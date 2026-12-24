@@ -6,6 +6,8 @@ pub enum TransientPrompt {
     ExitContract(&'static str),
     EmptyResponse(&'static str),
     ToolFailure(String),
+    /// Non-blocking advisory reminder injected after repeated identical tool calls.
+    RepeatToolReminder(String),
     /// Single-step image delivery (e.g. `read_image`): sent once, never persisted in history.
     Images {
         text: String,
@@ -17,7 +19,7 @@ impl TransientPrompt {
     pub fn message(&self) -> ModelMessage {
         let (text, images) = match self {
             Self::ExitContract(text) | Self::EmptyResponse(text) => (*text, Vec::new()),
-            Self::ToolFailure(text) => (text.as_str(), Vec::new()),
+            Self::ToolFailure(text) | Self::RepeatToolReminder(text) => (text.as_str(), Vec::new()),
             Self::Images { text, images } => (text.as_str(), images.clone()),
         };
         ModelMessage {

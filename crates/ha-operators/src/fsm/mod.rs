@@ -14,6 +14,7 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
+pub mod compaction_hygiene_op;
 pub mod connection_route_fsm_op;
 pub mod design_fsm_op;
 pub mod deadline_guard_op;
@@ -31,10 +32,12 @@ pub mod managed_exec_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod memory_reconcile_fsm_op;
 pub mod object_coupling_table;
+pub mod output_cap_policy_op;
 pub mod patrol_fsm_op;
 pub mod queue_admission_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
+pub mod repeat_tool_guard_op;
 pub mod runtime_policy_dag;
 pub mod stall_watchdog_op;
 pub mod table_engine;
@@ -333,6 +336,30 @@ pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, resolve_role_tool_definitions,
     resolve_turn_tool_policy, ToolPolicyProfile, TurnToolAuthDecision, TurnToolPolicy,
     TurnToolPolicyInput,
+};
+pub use compaction_hygiene_op::{
+    compose_checkpoint_result_with_recent_quote, evaluate_compaction_pressure_backoff,
+    omit_oldest_tool_pair_safe_messages, render_recent_messages_quote_pure,
+    update_compaction_pressure_state, CompactionPressureBackoffRule,
+    CompactionPressureDisposition, CompactionPressureEvent, CompactionPressureState,
+    COMPACTION_PRESSURE_BACKOFF_TABLE, MAX_COMPACTION_PRESSURE_FAILURES, MAX_SUMMARY_OMISSIONS,
+    RECENT_QUOTE_MAX_CHARS, SUMMARY_TOOL_RESULT_HEAD_CHARS, SUMMARY_TOOL_RESULT_TAIL_CHARS,
+    SUMMARY_TOOL_RESULT_THRESHOLD_CHARS,
+};
+pub use output_cap_policy_op::{
+    evaluate_fitted_output_cap, evaluate_truncation_recovery, is_max_tokens_finish_reason,
+    is_truncation_codec_error, FinishReasonTruncationRule, OutputCapFitDecision, OutputCapFitKind,
+    OutputCapFitPolicyRule, TruncationRecoveryAction, TruncationRecoveryFacts,
+    TruncationRecoveryRule, FINISH_REASON_TRUNCATION_TABLE, MAX_TRUNCATION_COMPACT_RETRIES,
+    MIN_FITTED_OUTPUT_TOKENS, OUTPUT_CAP_FIT_POLICY_TABLE, OUTPUT_CAP_SAFETY_MARGIN_TOKENS,
+    TRUNCATION_RECOVERY_POLICY_TABLE,
+};
+pub use repeat_tool_guard_op::{
+    canonicalize_tool_arguments, classify_repeat_tool, evaluate_repeat_tool_call,
+    RepeatChainAction, RepeatReminderTier, RepeatToolChain, RepeatToolClass,
+    RepeatToolClassRule, RepeatToolThresholdRule, RepeatToolTransitionRule,
+    REPEAT_ARG_PREVIEW_MAX_CHARS, REPEAT_TOOL_CLASS_TABLE, REPEAT_TOOL_THRESHOLD_TABLE,
+    REPEAT_TOOL_TRANSITION_TABLE,
 };
 
 pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;

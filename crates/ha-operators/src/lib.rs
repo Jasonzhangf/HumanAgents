@@ -18,6 +18,7 @@ pub mod codec_anthropic;
 pub mod codec_openai_chat;
 pub mod codec_responses;
 mod codec_transport;
+pub use codec_transport::extract_finish_reason_from_frames;
 pub mod codex_oauth_op;
 pub mod daemon_permission_op;
 pub mod dispatch_log_op;

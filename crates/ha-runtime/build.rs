@@ -195,6 +195,30 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     rel, line_no
                 ));
             }
+
+            // G10a: normal-run spill persistence must be table-driven via evaluate_tool_output_spill_policy.
+            if rel == "turn_loop/tool_exec.rs"
+                && line.contains("save_success_logs")
+                && line.contains("needs_spill")
+                && line.contains("&&")
+            {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G10]: src/{}:{}: gating spill persistence on `save_success_logs && reduced.needs_spill` is forbidden; use evaluate_tool_output_spill_policy.",
+                    rel, line_no
+                ));
+            }
+
+            // G10b: truncation detection in http_sse.rs must delegate to FINISH_REASON_TRUNCATION_TABLE.
+            if rel == "turn_loop/stream/http_sse.rs" {
+                for pat in ["\"max_output_tokens\"", "\"length\""] {
+                    if line.contains(pat) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G10]: src/{}:{}: handwritten truncation literal {} is forbidden in http_sse.rs; use is_max_tokens_finish_reason / evaluate_truncation_recovery.",
+                            rel, line_no, pat
+                        ));
+                    }
+                }
+            }
         }
     }
 

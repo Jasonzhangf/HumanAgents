@@ -216,6 +216,105 @@ pub(crate) async fn read_http_status_error(
     }
 }
 
+/// Extracts a normalized terminal finish/stop reason from raw SSE frames or JSON body across
+/// OpenAI Responses, OpenAI Chat, and Anthropic protocols.
+pub fn extract_finish_reason_from_frames(
+    protocol: ProviderProtocol,
+    sse_lines: Option<&[String]>,
+    raw_json: Option<&str>,
+) -> Option<String> {
+    let parse_one = |val: &serde_json::Value| -> Option<String> {
+        match protocol {
+            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => val
+                .get("response")
+                .and_then(|r| {
+                    r.get("incomplete_details")
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|s| s.as_str())
+                })
+                .or_else(|| {
+                    val.get("incomplete_details")
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|s| s.as_str())
+                })
+                .map(ToString::to_string),
+            ProviderProtocol::OpenAiChat => val
+                .get("choices")
+                .and_then(|c| c.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("finish_reason"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string),
+            ProviderProtocol::Anthropic => val
+                .get("delta")
+                .and_then(|d| d.get("stop_reason"))
+                .and_then(|s| s.as_str())
+                .or_else(|| val.get("stop_reason").and_then(|s| s.as_str()))
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string),
+        }
+    };
+
+    if let Some(lines) = sse_lines {
+        for raw in lines.iter().rev() {
+            let trimmed = raw.trim();
+            let trimmed = trimmed.strip_prefix("data:").map(str::trim).unwrap_or(trimmed);
+            if trimmed.is_empty() || trimmed == "[DONE]" {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if let Some(reason) = parse_one(&val) {
+                    return Some(reason);
+                }
+            }
+        }
+    }
+    if let Some(body) = raw_json {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+            return parse_one(&val);
+        }
+    }
+    None
+}
+
+fn attach_finish_reason(
+    result: Result<Vec<ModelEvent>, RetryError>,
+    reason: Option<String>,
+) -> Result<Vec<ModelEvent>, RetryError> {
+    match result {
+        Ok(mut events) => {
+            if let Some(r) = reason {
+                if let Some(ModelEvent::Completed { finish_reason, .. }) = events.last_mut() {
+                    if finish_reason.is_none() {
+                        *finish_reason = Some(r);
+                    }
+                }
+            }
+            Ok(events)
+        }
+        Err(err) => {
+            // Preserve strict wire_protocol atomic error contract; append extracted truncation
+            // reason detail only when missing so upper-layer truncation recovery can identify it.
+            if err.code == "provider.incomplete"
+                && crate::fsm::is_max_tokens_finish_reason(reason.as_deref())
+                && reason
+                    .as_deref()
+                    .is_some_and(|r| !err.message.contains(r))
+            {
+                let r = reason.unwrap();
+                Err(RetryError {
+                    code: err.code,
+                    message: format!("{} (reason={r})", err.message),
+                    retryable: err.retryable,
+                })
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 pub(crate) async fn decode_json_response(
     resp: reqwest::Response,
     protocol: ProviderProtocol,
@@ -223,15 +322,21 @@ pub(crate) async fn decode_json_response(
     wire_to_internal: &BTreeMap<String, String>,
 ) -> Result<Vec<ModelEvent>, RetryError> {
     match resp.text().await {
-        Ok(raw_body) => match serde_json::value::RawValue::from_string(raw_body) {
-            Ok(raw_json) => crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
-                protocol,
-                model,
-                &raw_json,
-                wire_to_internal,
-            ),
-            Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
-        },
+        Ok(raw_body) => {
+            let reason = extract_finish_reason_from_frames(protocol, None, Some(&raw_body));
+            match serde_json::value::RawValue::from_string(raw_body) {
+                Ok(raw_json) => attach_finish_reason(
+                    crate::wasm_chips::sse_decode::decode_raw_json_response_via_wasm(
+                        protocol,
+                        model,
+                        &raw_json,
+                        wire_to_internal,
+                    ),
+                    reason,
+                ),
+                Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
+            }
+        }
         Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
     }
 }
@@ -308,7 +413,12 @@ pub(crate) async fn decode_sse_response(
     .map_err(|code| crate::wasm_chips::sse_decode::invalid(code.to_string()))?
     .ok_or_else(|| crate::wasm_chips::sse_decode::invalid("missing SSE read termination rule"))?;
 
-    match row.action {
+    let raw_reason = extract_finish_reason_from_frames(
+        protocol,
+        Some(&lines),
+        outcome.raw_non_sse_body.as_deref(),
+    );
+    let mapped = match row.action {
         SseReadTerminationAction::AcceptRecoveredSse => {
             tentative_decode.expect("sse_decode_ok requires tentative_decode")
         }
@@ -340,15 +450,15 @@ pub(crate) async fn decode_sse_response(
         }
         SseReadTerminationAction::DecodeSse => {
             let dur = started.elapsed().as_millis() as u64;
-            let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
+            crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
                 protocol,
                 &req.endpoint.model,
                 &lines,
                 wire_to_internal,
                 dur,
                 Some(dur),
-            )?;
-            Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
+            )
+            .map(crate::wasm_chips::sse_decode::decoded_to_model_events)
         }
         SseReadTerminationAction::FailUpstreamPoolClosedEmpty => {
             let detail = outcome
@@ -376,7 +486,8 @@ pub(crate) async fn decode_sse_response(
                 retryable: true,
             })
         }
-    }
+    };
+    attach_finish_reason(mapped, raw_reason)
 }
 
 pub(crate) enum EncodedHttpObservation<'a> {

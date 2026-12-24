@@ -66,9 +66,10 @@ pub(super) fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
 pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 180_000;
 pub const MAX_SHELL_PIPE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 pub use tool_output_inline_limit::{
-    tool_output_inline_char_limit, ToolOutputInlineLimitRule, ToolOutputLimitMatch,
+    evaluate_tool_output_spill_policy, tool_output_inline_char_limit, ToolOutputInlineLimitRule,
+    ToolOutputLimitMatch, ToolOutputSpillPolicyRule, ToolSpillDisposition,
     DEFAULT_TOOL_OUTPUT_INLINE_CHAR_LIMIT, HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT,
-    TOOL_OUTPUT_INLINE_LIMIT_TABLE,
+    TOOL_OUTPUT_INLINE_LIMIT_TABLE, TOOL_OUTPUT_SPILL_POLICY_TABLE,
 };
 
 

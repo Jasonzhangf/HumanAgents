@@ -159,7 +159,7 @@ pub const TOOL_OUTPUT_INLINE_LIMIT_TABLE: &[ToolOutputInlineLimitRule] = &[
     },
 ];
 
-/// Returns the tiered inline model-context character limit for a tool's output.
+    /// Returns the tiered inline model-context character limit for a tool's output.
 pub fn tool_output_inline_char_limit(tool_name: &str) -> usize {
     let normalized = tool_name.trim();
     appsdk_table_engine::decide(&(TOOL_OUTPUT_INLINE_LIMIT_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
@@ -171,4 +171,84 @@ pub fn tool_output_inline_char_limit(tool_name: &str) -> usize {
     } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.max_inline_chars)
     .expect("TOOL_OUTPUT_INLINE_LIMIT_TABLE has terminal Any rule")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolSpillDisposition {
+    NoSpillNeeded,
+    SkipReadTool,
+    PersistSpillFile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolOutputSpillPolicyRule {
+    pub requires_spill: Option<bool>,
+    pub match_kind: ToolOutputLimitMatch,
+    pub pattern: &'static str,
+    pub disposition: ToolSpillDisposition,
+}
+
+/// Declarative normal-run spill persistence policy table.
+/// Read tools (`fs.read`, `file.read`, `read_file`) are explicitly skipped to prevent
+/// `read -> spill -> read` feedback loops; all other overflowing tool outputs persist
+/// to `<playgroundDir>/.ha-tmp/spills/` with a recoverable file pointer.
+// @table:decisions object=ToolOutputSpillPolicy module=tool_output_inline_limit
+pub const TOOL_OUTPUT_SPILL_POLICY_TABLE: &[ToolOutputSpillPolicyRule] = &[
+    ToolOutputSpillPolicyRule {
+        requires_spill: Some(false),
+        match_kind: ToolOutputLimitMatch::Any,
+        pattern: "*",
+        disposition: ToolSpillDisposition::NoSpillNeeded,
+    },
+    ToolOutputSpillPolicyRule {
+        requires_spill: Some(true),
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "fs.read",
+        disposition: ToolSpillDisposition::SkipReadTool,
+    },
+    ToolOutputSpillPolicyRule {
+        requires_spill: Some(true),
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "file.read",
+        disposition: ToolSpillDisposition::SkipReadTool,
+    },
+    ToolOutputSpillPolicyRule {
+        requires_spill: Some(true),
+        match_kind: ToolOutputLimitMatch::Exact,
+        pattern: "read_file",
+        disposition: ToolSpillDisposition::SkipReadTool,
+    },
+    ToolOutputSpillPolicyRule {
+        requires_spill: Some(true),
+        match_kind: ToolOutputLimitMatch::Any,
+        pattern: "*",
+        disposition: ToolSpillDisposition::PersistSpillFile,
+    },
+];
+
+/// Evaluates whether an overflowing tool output should be persisted as a recoverable spill file.
+pub fn evaluate_tool_output_spill_policy(
+    tool_name: &str,
+    needs_spill: bool,
+) -> ToolSpillDisposition {
+    let normalized = tool_name.trim();
+    appsdk_table_engine::decide(
+        &TOOL_OUTPUT_SPILL_POLICY_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let rule = *__r;
+            let spill_match = rule.requires_spill.is_none_or(|v| v == needs_spill);
+            let name_match = match rule.match_kind {
+                ToolOutputLimitMatch::Exact => normalized == rule.pattern,
+                ToolOutputLimitMatch::Prefix => normalized.starts_with(rule.pattern),
+                ToolOutputLimitMatch::Any => true,
+            };
+            spill_match && name_match
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map(|rule| rule.disposition)
+    .expect("TOOL_OUTPUT_SPILL_POLICY_TABLE has terminal Any rule")
 }

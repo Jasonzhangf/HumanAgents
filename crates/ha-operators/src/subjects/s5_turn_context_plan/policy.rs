@@ -316,6 +316,8 @@ pub struct PendingCheckpointRotation {
     pub reason: RotationReason,
     pub retained_steps: usize,
     pub retained: Vec<ModelMessage>,
+    /// Masked conversation span (`frozen_len..summary_end`) used to quote `<recent-messages>` on commit.
+    pub compacted_span: Vec<ModelMessage>,
 }
 
 #[derive(Debug, Clone)]

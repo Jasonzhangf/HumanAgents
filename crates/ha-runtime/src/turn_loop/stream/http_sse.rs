@@ -26,6 +26,7 @@ type ModelAttemptSuccess = (
     Option<ModelUsage>,
     u64,
     Option<u64>,
+    Option<String>,
 );
 
 impl KernelRuntime {
@@ -61,6 +62,14 @@ impl KernelRuntime {
         let _turn_started_at = std::time::Instant::now();
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
+        let mut repeat_tool_chain = ha_operators::fsm::RepeatToolChain::default();
+        let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
+        let mut force_rotate_next_step = false;
+        let mut truncation_retries_used: u8 = 0;
+        let mut last_output_cap_fit = ha_operators::fsm::OutputCapFitDecision {
+            effective_max_tokens: endpoint.max_tokens,
+            was_reduced: false,
+        };
         let mut prompt: Option<TransientPrompt> = initial_prompt;
         let mut pending_rotation: Option<super::super::context::PendingCheckpointRotation> = None;
 
@@ -264,9 +273,14 @@ impl KernelRuntime {
                         };
                         let prep_result = (|| -> Result<ModelRequest, RetryError> {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
-                            match self.prepare_step_context_budget(
+                            let force_rotate = std::mem::take(&mut force_rotate_next_step);
+                            let pause_auto_summary = ha_operators::fsm::evaluate_compaction_pressure_backoff(
+                                &compaction_pressure_state,
+                            ) == ha_operators::fsm::CompactionPressureDisposition::PauseAutoSummary;
+                            match self.prepare_step_context_budget_with_force_rotate(
                                 task_id, snap, layout, &mut req, reminder.as_ref(),
                                 pending_rotation.as_ref().map_or(self.config.compact_keep_recent_steps, |r| r.retained_steps),
+                                force_rotate,
                             )? {
                                 super::super::context::StepBudgetPlan::Normal { folded } => {
                                     if folded || req.messages.len() != messages.len() {
@@ -277,13 +291,44 @@ impl KernelRuntime {
                                     req.messages.extend(reminder);
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
-                                    pending_rotation = Some(rot);
+                                    if pause_auto_summary && !force_rotate {
+                                        pending_rotation = None;
+                                        req.messages.extend(layout.resume_message().cloned());
+                                        req.messages.extend(reminder);
+                                    } else {
+                                        pending_rotation = Some(rot);
+                                    }
                                 }
+                            }
+                            if pending_rotation.is_none() {
+                                let fit_budget = ha_operators::context_op::budget::Budget::new_with_threshold(
+                                    self.config.context_window_tokens,
+                                    self.config.compact_threshold_percent,
+                                    &req.endpoint,
+                                    &req.tools,
+                                );
+                                let est_input = fit_budget.tokens(&req.messages);
+                                let fit = ha_operators::fsm::evaluate_fitted_output_cap(
+                                    self.config.context_window_tokens,
+                                    est_input,
+                                    req.endpoint.max_tokens,
+                                );
+                                last_output_cap_fit = fit;
+                                req.endpoint.max_tokens = fit.effective_max_tokens;
                             }
                             Ok(req)
                         })();
                         match prep_result {
                             Err(reason) => {
+                                let ev = if reason.code == "context.budget.summary_too_large" {
+                                    ha_operators::fsm::CompactionPressureEvent::FailedTooLarge
+                                } else {
+                                    ha_operators::fsm::CompactionPressureEvent::FailedOther
+                                };
+                                compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
+                                    compaction_pressure_state,
+                                    ev,
+                                );
                                 turn.transition(TurnOp::Fail)?;
                                 self.fail_context_preparation(task_id, &reason, &turn_file_changes);
                                 ControlFlow::Break(())
@@ -320,27 +365,112 @@ impl KernelRuntime {
                                                     ControlFlow::Break(())
                                                 }
                                                 Some(Ok(ok_out)) => {
-                                                    saw_tool_calls = !ok_out.2.is_empty() && pending_rotation.is_none();
-                                                    self.handle_stream_step_model_output(
-                                                        task_id, snap, holder, ws_root, abort_rx, tool_policy,
-                                                        &mut messages, &mut prompt, &mut endpoint,
-                                                        &mut resolved_provider_id, &mut resolved_key_id, turn,
-                                                        &mut tried_providers, is_ceo_emergency_pool, &debug_path,
-                                                        role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
-                                                        &mut tool_progress, &mut last_failed_tool,
-                                                        &mut consecutive_tool_failures, &mut pending_rotation,
-                                                        &mut rotated_this_step, &stat_project_id, stat_agent_cat,
-                                                        stat_work_role, call_latency_ms, ok_out,
-                                                    ).await?
+                                                    let finish_reason = ok_out.6.as_deref();
+                                                    let has_compactable = messages.len() > layout.frozen_len;
+                                                    if ha_operators::fsm::evaluate_truncation_recovery(
+                                                        ha_operators::fsm::TruncationRecoveryFacts {
+                                                            was_cap_reduced: last_output_cap_fit.was_reduced,
+                                                            is_max_tokens_finish: ha_operators::fsm::is_max_tokens_finish_reason(finish_reason),
+                                                            is_pending_rotation: pending_rotation.is_some(),
+                                                            retries_used: truncation_retries_used,
+                                                            has_compactable_history: has_compactable,
+                                                        },
+                                                    ) == ha_operators::fsm::TruncationRecoveryAction::DiscardCompactAndRetry
+                                                    {
+                                                        truncation_retries_used = truncation_retries_used.saturating_add(1);
+                                                        let rec = BTreeMap::from([
+                                                            ("configuredMaxTokens".into(), json!(endpoint.max_tokens)),
+                                                            ("effectiveMaxTokens".into(), json!(last_output_cap_fit.effective_max_tokens)),
+                                                            ("finishReason".into(), json!(finish_reason.unwrap_or(""))),
+                                                            ("retryAttempt".into(), json!(truncation_retries_used)),
+                                                        ]);
+                                                        if let Err(err) = self.store.append(
+                                                            &self.store.journal_path(task_id),
+                                                            "model.output_truncated_retry",
+                                                            rec,
+                                                        ) {
+                                                            return Err(format!("append model.output_truncated_retry failed: {err}"));
+                                                        }
+                                                        force_rotate_next_step = true;
+                                                        turn.transition(TurnOp::CompactContext)?;
+                                                        ControlFlow::Continue(())
+                                                    } else {
+                                                        saw_tool_calls = !ok_out.2.is_empty() && pending_rotation.is_none();
+                                                        let prev_provider = resolved_provider_id.clone();
+                                                        let flow = self.handle_stream_step_model_output(
+                                                            task_id, snap, holder, ws_root, abort_rx, tool_policy,
+                                                            &mut messages, &mut prompt, &mut endpoint,
+                                                            &mut resolved_provider_id, &mut resolved_key_id, turn,
+                                                            &mut tried_providers, is_ceo_emergency_pool, &debug_path,
+                                                            role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
+                                                            &mut tool_progress, &mut last_failed_tool,
+                                                            &mut consecutive_tool_failures, &mut repeat_tool_chain,
+                                                            &mut compaction_pressure_state, &mut pending_rotation,
+                                                            &mut rotated_this_step, &stat_project_id, stat_agent_cat,
+                                                            stat_work_role, call_latency_ms, ok_out,
+                                                        ).await?;
+                                                        if resolved_provider_id != prev_provider {
+                                                            compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
+                                                                compaction_pressure_state,
+                                                                ha_operators::fsm::CompactionPressureEvent::ModelChanged,
+                                                            );
+                                                        }
+                                                        if rotated_this_step && pending_rotation.is_none() {
+                                                            repeat_tool_chain.clear();
+                                                            truncation_retries_used = 0;
+                                                        }
+                                                        flow
+                                                    }
                                                 }
                                                 Some(Err(err)) => {
-                                                    self.handle_stream_step_model_error(
-                                                        task_id, snap, holder, abort_rx, tools, &messages,
-                                                        &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
-                                                        turn, &mut tried_providers, &turn_file_changes,
-                                                        &stat_project_id, stat_agent_cat, stat_work_role,
-                                                        call_latency_ms, err,
-                                                    ).await?
+                                                    let has_compactable = messages.len() > layout.frozen_len;
+                                                    if ha_operators::fsm::evaluate_truncation_recovery(
+                                                        ha_operators::fsm::TruncationRecoveryFacts {
+                                                            was_cap_reduced: last_output_cap_fit.was_reduced,
+                                                            is_max_tokens_finish: ha_operators::fsm::is_truncation_codec_error(
+                                                                &err.code,
+                                                                &err.message,
+                                                            ),
+                                                            is_pending_rotation: pending_rotation.is_some(),
+                                                            retries_used: truncation_retries_used,
+                                                            has_compactable_history: has_compactable,
+                                                        },
+                                                    ) == ha_operators::fsm::TruncationRecoveryAction::DiscardCompactAndRetry
+                                                    {
+                                                        truncation_retries_used = truncation_retries_used.saturating_add(1);
+                                                        let rec = BTreeMap::from([
+                                                            ("configuredMaxTokens".into(), json!(endpoint.max_tokens)),
+                                                            ("effectiveMaxTokens".into(), json!(last_output_cap_fit.effective_max_tokens)),
+                                                            ("finishReason".into(), json!(err.code)),
+                                                            ("retryAttempt".into(), json!(truncation_retries_used)),
+                                                        ]);
+                                                        if let Err(append_err) = self.store.append(
+                                                            &self.store.journal_path(task_id),
+                                                            "model.output_truncated_retry",
+                                                            rec,
+                                                        ) {
+                                                            return Err(format!("append model.output_truncated_retry failed: {append_err}"));
+                                                        }
+                                                        force_rotate_next_step = true;
+                                                        turn.transition(TurnOp::CompactContext)?;
+                                                        ControlFlow::Continue(())
+                                                    } else {
+                                                        let prev_provider = resolved_provider_id.clone();
+                                                        let flow = self.handle_stream_step_model_error(
+                                                            task_id, snap, holder, abort_rx, tools, &messages,
+                                                            &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
+                                                            turn, &mut tried_providers, &turn_file_changes,
+                                                            &stat_project_id, stat_agent_cat, stat_work_role,
+                                                            call_latency_ms, err,
+                                                        ).await?;
+                                                        if resolved_provider_id != prev_provider {
+                                                            compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
+                                                                compaction_pressure_state,
+                                                                ha_operators::fsm::CompactionPressureEvent::ModelChanged,
+                                                            );
+                                                        }
+                                                        flow
+                                                    }
                                                 }
                                             }
                                         } else {
@@ -419,6 +549,7 @@ impl KernelRuntime {
                     fold.usage,
                     duration_ms,
                     fold.first_token_ms,
+                    fold.finish_reason,
                 )),
             }
         };
@@ -455,6 +586,8 @@ impl KernelRuntime {
         tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
         last_failed_tool: &mut Option<String>,
         consecutive_tool_failures: &mut u8,
+        repeat_tool_chain: &mut ha_operators::fsm::RepeatToolChain,
+        compaction_pressure_state: &mut ha_operators::fsm::CompactionPressureState,
         pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
         rotated_this_step: &mut bool,
         stat_project_id: &str,
@@ -463,7 +596,7 @@ impl KernelRuntime {
         call_latency_ms: u64,
         ok_out: ModelAttemptSuccess,
     ) -> Result<ControlFlow<()>, String> {
-        let (text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms) = ok_out;
+        let (text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms, _finish_reason) = ok_out;
         let now_epoch_ms = chrono::Utc::now().timestamp_millis();
         let round_model_timing = ha_operators::stats_op::compute_round_model_timing(
             &endpoint.model, &text, &tool_calls, usage.as_ref(), model_duration_ms, first_token_ms,
@@ -595,7 +728,7 @@ impl KernelRuntime {
                     task_id, snap, holder, abort_rx, tool_policy, messages, prompt,
                     endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers,
                     is_ceo_emergency_pool, role, layout, turn_file_changes,
-                    pending_rotation, rotated_this_step, &text,
+                    compaction_pressure_state, pending_rotation, rotated_this_step, &text,
                 )
                 .await;
         }
@@ -723,6 +856,7 @@ impl KernelRuntime {
                             progress: std::mem::take(tool_progress),
                             last_failed_tool: last_failed_tool.take(),
                             consecutive_tool_failures: *consecutive_tool_failures,
+                            repeat_tool_chain: std::mem::take(repeat_tool_chain),
                             consumed_journal_len: layout.journal_len,
                             checkpoint_count: layout.checkpoint_count,
                             seen_goal_patch_seq: layout.seen_goal_patch_seq,
@@ -740,6 +874,7 @@ impl KernelRuntime {
                 *tool_progress = batch_outcome.state.progress;
                 *last_failed_tool = batch_outcome.state.last_failed_tool;
                 *consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
+                *repeat_tool_chain = batch_outcome.state.repeat_tool_chain;
                 if batch_outcome.turn_ended {
                     ControlFlow::Break(())
                 } else {
@@ -754,6 +889,7 @@ impl KernelRuntime {
                             Ok((new_messages, new_layout)) => {
                                 *messages = new_messages;
                                 *layout = new_layout;
+                                repeat_tool_chain.clear();
                                 *prompt = None;
                             }
                             Err(reason) => {
@@ -792,6 +928,7 @@ impl KernelRuntime {
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
         turn_file_changes: &mut [FileChangeRecord],
+        compaction_pressure_state: &mut ha_operators::fsm::CompactionPressureState,
         pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
         rotated_this_step: &mut bool,
         text: &str,
@@ -886,6 +1023,10 @@ impl KernelRuntime {
                             RotationResult::Published(new_messages, new_layout) => {
                                 *messages = new_messages;
                                 *layout = new_layout;
+                                *compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
+                                    *compaction_pressure_state,
+                                    ha_operators::fsm::CompactionPressureEvent::Succeeded,
+                                );
                             }
                         }
                         *rotated_this_step = true;
@@ -893,6 +1034,15 @@ impl KernelRuntime {
                         Ok(ControlFlow::Continue(()))
                     }
                     Err(reason) => {
+                        let ev = if reason.code == "context.budget.summary_too_large" {
+                            ha_operators::fsm::CompactionPressureEvent::FailedTooLarge
+                        } else {
+                            ha_operators::fsm::CompactionPressureEvent::FailedOther
+                        };
+                        *compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
+                            *compaction_pressure_state,
+                            ev,
+                        );
                         turn.transition(TurnOp::Fail)?;
                         self.fail_context_preparation(task_id, &reason, turn_file_changes);
                         Ok(ControlFlow::Break(()))
