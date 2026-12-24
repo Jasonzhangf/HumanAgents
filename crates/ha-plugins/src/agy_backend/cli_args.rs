@@ -1,11 +1,7 @@
 pub use ha_operators::stream_fold_op::{
     build_agy_probe_args, build_agy_single_turn_args, build_agy_turn_args, AgyToolStepState,
 };
-use ha_operators::cli_backend_op::should_use_agent_cli_session_scope;
-use ha_types::{ConsoleAgentRole, SubagentRole};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use tokio::process::Command;
 
 pub type AgySessionScope<'a> = crate::ext_cli_common::ExtCliSessionScope<'a>;
 pub(crate) type AgySessionPolicy = crate::ext_cli_common::ExtCliSessionPolicy;
@@ -18,18 +14,9 @@ pub fn resolve_agy_session_scope<'a>(
     holder: &'a str,
     task_id: &'a str,
     has_parent_task: bool,
-    subagent_role: Option<SubagentRole>,
+    subagent_role: Option<ha_types::SubagentRole>,
 ) -> AgySessionScope<'a> {
-    if should_use_agent_cli_session_scope(
-        ha_types::is_design_agent_key(holder),
-        has_parent_task,
-        subagent_role.is_some(),
-        ConsoleAgentRole::from_agent_key(holder),
-    ) {
-        AgySessionScope::Agent(holder)
-    } else {
-        AgySessionScope::Task(task_id)
-    }
+    crate::ext_cli_common::resolve_ext_cli_session_scope(holder, task_id, has_parent_task, subagent_role)
 }
 
 /// Persisted AGY CLI conversation binding (`agy-session.json`).
@@ -117,24 +104,7 @@ pub fn resolve_agy_binary() -> Result<PathBuf, String> {
 /// Calls `agy models` and parses the live model catalog (`<model_id>\t<label>`).
 pub async fn list_agy_models() -> Result<Vec<String>, String> {
     let bin = resolve_agy_binary()?;
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        Command::new(&bin)
-            .arg("models")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| "agy models 超时（>20s）".to_string())?
-    .map_err(|e| format!("执行 agy models 失败：{e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("agy models 返回非零退出码：{}", stderr.trim()));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = crate::ext_cli_common::run_ext_cli_stdout(&bin, &["models"], "agy models").await?;
     let mut models = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
