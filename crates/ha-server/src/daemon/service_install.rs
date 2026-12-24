@@ -328,31 +328,11 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             .unwrap_or(in_proc_screen);
 
         signals.extend([
-            DaemonPermissionSignal {
-                id: "full_disk_access",
-                granted: fda_ok,
-                in_process_granted: in_proc_fda,
-            },
-            DaemonPermissionSignal {
-                id: "files_and_folders",
-                granted: folders_ok,
-                in_process_granted: in_proc_folders,
-            },
-            DaemonPermissionSignal {
-                id: "accessibility",
-                granted: acc_ok,
-                in_process_granted: in_proc_acc,
-            },
-            DaemonPermissionSignal {
-                id: "automation",
-                granted: auto_ok,
-                in_process_granted: in_proc_auto,
-            },
-            DaemonPermissionSignal {
-                id: "screen_recording",
-                granted: screen_ok,
-                in_process_granted: in_proc_screen,
-            },
+            DaemonPermissionSignal { id: "full_disk_access", granted: fda_ok, in_process_granted: in_proc_fda, },
+            DaemonPermissionSignal { id: "files_and_folders", granted: folders_ok, in_process_granted: in_proc_folders, },
+            DaemonPermissionSignal { id: "accessibility", granted: acc_ok, in_process_granted: in_proc_acc, },
+            DaemonPermissionSignal { id: "automation", granted: auto_ok, in_process_granted: in_proc_auto, },
+            DaemonPermissionSignal { id: "screen_recording", granted: screen_ok, in_process_granted: in_proc_screen, },
         ]);
     } else {
         let folders_ok = probe_files_and_folders();

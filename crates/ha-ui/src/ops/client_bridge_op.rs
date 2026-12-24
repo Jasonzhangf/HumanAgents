@@ -42,16 +42,7 @@ pub struct ClientCapabilities {
 
 impl Default for ClientCapabilities {
     fn default() -> Self {
-        Self {
-            remote_ui_only: false,
-            can_host_local_daemon: false,
-            supports_native_notifications: false,
-            supports_clipboard_images: true,
-            supports_endpoint_switcher: true,
-            supports_external_links: false,
-            supports_global_floating_window: false,
-            supports_inbound_share: false,
-        }
+        Self { remote_ui_only: false, can_host_local_daemon: false, supports_native_notifications: false, supports_clipboard_images: true, supports_endpoint_switcher: true, supports_external_links: false, supports_global_floating_window: false, supports_inbound_share: false, }
     }
 }
 
@@ -75,14 +66,7 @@ pub struct ClientBootstrap {
 
 impl Default for ClientBootstrap {
     fn default() -> Self {
-        Self {
-            protocol_version: CLIENT_BRIDGE_PROTOCOL_VERSION,
-            platform: ClientPlatform::Web,
-            mode: "local-host-and-ui".to_string(),
-            capabilities: ClientCapabilities::default(),
-            active_endpoint: String::new(),
-            endpoints: Vec::new(),
-        }
+        Self { protocol_version: CLIENT_BRIDGE_PROTOCOL_VERSION, platform: ClientPlatform::Web, mode: "local-host-and-ui".to_string(), capabilities: ClientCapabilities::default(), active_endpoint: String::new(), endpoints: Vec::new(), }
     }
 }
 
@@ -111,13 +95,7 @@ struct PlatformBridgeRule {
 
 /// Single capability matrix governing which `BridgeCommand` actions each native thin shell accepts.
 const BRIDGE_ACTION_CAPABILITY_TABLE: &[PlatformBridgeRule] = &[
-    PlatformBridgeRule {
-        action: "switchEndpoint",
-        macos: true,
-        ios: true,
-        android: true,
-        harmony: true,
-    },
+    PlatformBridgeRule { action: "switchEndpoint", macos: true, ios: true, android: true, harmony: true, },
 ];
 
 /// Checks whether `platform` supports `cmd` according to `BRIDGE_ACTION_CAPABILITY_TABLE` and `bootstrap`.

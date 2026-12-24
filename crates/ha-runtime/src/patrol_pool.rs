@@ -204,22 +204,7 @@ impl KernelRuntime {
             None => {
                 pool.insert(
                     admitted.pool_key.clone(),
-                    PatrolPoolEvent {
-                        key: admitted.pool_key.clone(),
-                        source_id: admitted.source_id,
-                        dedup_key: admitted.dedup_key,
-                        status: admitted.status,
-                        severity: admitted.severity,
-                        summary: admitted.summary,
-                        fingerprint: admitted.fingerprint,
-                        metrics: admitted.metrics,
-                        occurrence_count: 1,
-                        first_seen_at: admitted.now_epoch,
-                        last_seen_at: admitted.now_epoch,
-                        last_evaluated_fingerprint: None,
-                        last_dispatched_at: None,
-                        pending_evaluation: true,
-                    },
+                    PatrolPoolEvent { key: admitted.pool_key.clone(), source_id: admitted.source_id, dedup_key: admitted.dedup_key, status: admitted.status, severity: admitted.severity, summary: admitted.summary, fingerprint: admitted.fingerprint, metrics: admitted.metrics, occurrence_count: 1, first_seen_at: admitted.now_epoch, last_seen_at: admitted.now_epoch, last_evaluated_fingerprint: None, last_dispatched_at: None, pending_evaluation: true, },
                 );
                 1
             }

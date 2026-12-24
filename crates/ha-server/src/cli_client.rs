@@ -884,24 +884,9 @@ fn bug_reopen_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
 }
 
 pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
-    CliBugOpRouteRow {
-        subcommand: "list",
-        aliases: &["ls", "search"],
-        target_endpoint: "GET /api/bugs",
-        handler: bug_list_handler,
-    },
-    CliBugOpRouteRow {
-        subcommand: "create",
-        aliases: &["report", "new"],
-        target_endpoint: "POST /api/op/bug/new",
-        handler: bug_create_handler,
-    },
-    CliBugOpRouteRow {
-        subcommand: "show",
-        aliases: &["get", "inspect"],
-        target_endpoint: "GET /api/bugs",
-        handler: bug_show_handler,
-    },
+    CliBugOpRouteRow { subcommand: "list", aliases: &["ls", "search"], target_endpoint: "GET /api/bugs", handler: bug_list_handler, },
+    CliBugOpRouteRow { subcommand: "create", aliases: &["report", "new"], target_endpoint: "POST /api/op/bug/new", handler: bug_create_handler, },
+    CliBugOpRouteRow { subcommand: "show", aliases: &["get", "inspect"], target_endpoint: "GET /api/bugs", handler: bug_show_handler, },
     CliBugOpRouteRow {
         subcommand: "dispatch",
         aliases: &["notify", "assign"],
@@ -1476,24 +1461,9 @@ fn workspace_create_project_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
 }
 
 pub static CLI_WORKSPACE_OP_ROUTE_TABLE: &[CliWorkspaceOpRouteRow] = &[
-    CliWorkspaceOpRouteRow {
-        subcommand: "list",
-        aliases: &["ls"],
-        target_endpoint: "GET /api/workspaces",
-        handler: workspace_list_handler,
-    },
-    CliWorkspaceOpRouteRow {
-        subcommand: "show",
-        aliases: &["get", "inspect"],
-        target_endpoint: "GET /api/workspaces",
-        handler: workspace_show_handler,
-    },
-    CliWorkspaceOpRouteRow {
-        subcommand: "create",
-        aliases: &["new", "ensure"],
-        target_endpoint: "POST /api/op/workspace/new",
-        handler: workspace_create_handler,
-    },
+    CliWorkspaceOpRouteRow { subcommand: "list", aliases: &["ls"], target_endpoint: "GET /api/workspaces", handler: workspace_list_handler, },
+    CliWorkspaceOpRouteRow { subcommand: "show", aliases: &["get", "inspect"], target_endpoint: "GET /api/workspaces", handler: workspace_show_handler, },
+    CliWorkspaceOpRouteRow { subcommand: "create", aliases: &["new", "ensure"], target_endpoint: "POST /api/op/workspace/new", handler: workspace_create_handler, },
     CliWorkspaceOpRouteRow {
         subcommand: "create-project",
         aliases: &["add-project"],
@@ -1529,42 +1499,12 @@ fn cli_workspace_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
 }
 
 pub static CLI_CLIENT_COMMAND_TABLE: &[CliCommandRouteRow] = &[
-    CliCommandRouteRow {
-        command: "projects",
-        aliases: &[],
-        target_endpoint: "GET /api/workspaces",
-        handler: cli_projects_handler,
-    },
-    CliCommandRouteRow {
-        command: "workspace",
-        aliases: &["workspaces"],
-        target_endpoint: "CLI_WORKSPACE_OP_ROUTE_TABLE",
-        handler: cli_workspace_dispatch_handler,
-    },
-    CliCommandRouteRow {
-        command: "status",
-        aliases: &[],
-        target_endpoint: "GET /api/chat/history",
-        handler: cli_status_or_history_handler,
-    },
-    CliCommandRouteRow {
-        command: "history",
-        aliases: &[],
-        target_endpoint: "GET /api/chat/history",
-        handler: cli_status_or_history_handler,
-    },
-    CliCommandRouteRow {
-        command: "send",
-        aliases: &[],
-        target_endpoint: "POST /api/chat",
-        handler: cli_send_handler,
-    },
-    CliCommandRouteRow {
-        command: "bug",
-        aliases: &["bugs"],
-        target_endpoint: "CLI_BUG_OP_ROUTE_TABLE",
-        handler: cli_bug_dispatch_handler,
-    },
+    CliCommandRouteRow { command: "projects", aliases: &[], target_endpoint: "GET /api/workspaces", handler: cli_projects_handler, },
+    CliCommandRouteRow { command: "workspace", aliases: &["workspaces"], target_endpoint: "CLI_WORKSPACE_OP_ROUTE_TABLE", handler: cli_workspace_dispatch_handler, },
+    CliCommandRouteRow { command: "status", aliases: &[], target_endpoint: "GET /api/chat/history", handler: cli_status_or_history_handler, },
+    CliCommandRouteRow { command: "history", aliases: &[], target_endpoint: "GET /api/chat/history", handler: cli_status_or_history_handler, },
+    CliCommandRouteRow { command: "send", aliases: &[], target_endpoint: "POST /api/chat", handler: cli_send_handler, },
+    CliCommandRouteRow { command: "bug", aliases: &["bugs"], target_endpoint: "CLI_BUG_OP_ROUTE_TABLE", handler: cli_bug_dispatch_handler, },
 ];
 
 pub fn lookup_cli_command_route(cmd: &str) -> Option<&'static CliCommandRouteRow> {

@@ -106,15 +106,6 @@ impl KernelRuntime {
                 }
             }
         }
-        LocalInfraState {
-            local_node_id: st.cluster.local_node_id.clone(),
-            account_id: st.cluster.account_id.clone(),
-            role: st.cluster.role,
-            lease_epoch: st.cluster.lease_epoch,
-            sync_version: st.cluster.sync_version,
-            live_tasks: live_total,
-            waiting_tasks: wait_total,
-            projects: proj_map.into_values().collect(),
-        }
+        LocalInfraState { local_node_id: st.cluster.local_node_id.clone(), account_id: st.cluster.account_id.clone(), role: st.cluster.role, lease_epoch: st.cluster.lease_epoch, sync_version: st.cluster.sync_version, live_tasks: live_total, waiting_tasks: wait_total, projects: proj_map.into_values().collect(), }
     }
 }

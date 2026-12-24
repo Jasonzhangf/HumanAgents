@@ -560,15 +560,7 @@ model = "claude-sonnet-4-6"
         let mut subs = BTreeMap::new();
         subs.insert(
             "worker".into(),
-            SubagentDefaultConfig {
-                provider: Some("codex-oauth-main".into()),
-                model: Some("gpt-5.4-mini".into()),
-                effort: Some("high".into()),
-                fallback_provider: Some("rcc-responses".into()),
-                fallback_model: Some("deepseek-v4.1-flash".into()),
-                fallback_providers: vec!["rcc-anthropic".into()],
-                failover_strategy: Some("on_failure".into()),
-            },
+            SubagentDefaultConfig { provider: Some("codex-oauth-main".into()), model: Some("gpt-5.4-mini".into()), effort: Some("high".into()), fallback_provider: Some("rcc-responses".into()), fallback_model: Some("deepseek-v4.1-flash".into()), fallback_providers: vec!["rcc-anthropic".into()], failover_strategy: Some("on_failure".into()), },
         );
         update_provider_defaults_in_config_toml(
             &dir,

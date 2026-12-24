@@ -18,13 +18,7 @@ pub struct PendingWakeupItem {
 
 impl From<&ha_operators::fsm::HolderWakeupItem> for PendingWakeupItem {
     fn from(item: &ha_operators::fsm::HolderWakeupItem) -> Self {
-        Self {
-            project_id: item.project_id.clone(),
-            category: item.category,
-            dedupe_key: item.dedupe_key.clone(),
-            inbox_title: item.inbox_title.clone(),
-            summary: item.summary.clone(),
-        }
+        Self { project_id: item.project_id.clone(), category: item.category, dedupe_key: item.dedupe_key.clone(), inbox_title: item.inbox_title.clone(), summary: item.summary.clone(), }
     }
 }
 
@@ -38,11 +32,7 @@ pub struct PendingWakeHolder {
 
 impl From<&ha_operators::fsm::BootWakeHolder> for PendingWakeHolder {
     fn from(wh: &ha_operators::fsm::BootWakeHolder) -> Self {
-        Self {
-            holder: wh.holder.clone(),
-            project_id: wh.project_id.clone(),
-            items: wh.items.iter().map(PendingWakeupItem::from).collect(),
-        }
+        Self { holder: wh.holder.clone(), project_id: wh.project_id.clone(), items: wh.items.iter().map(PendingWakeupItem::from).collect(), }
     }
 }
 

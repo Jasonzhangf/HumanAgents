@@ -369,12 +369,7 @@ fn stage_and_activate_release_inner(
     manifest.updated_at = Some(ts.clone());
     manifest.history.insert(
         0,
-        DaemonReleaseEntry {
-            release_id: release_id.clone(),
-            version: ver.clone(),
-            binary_path: dest_bin.display().to_string(),
-            installed_at: ts,
-        },
+        DaemonReleaseEntry { release_id: release_id.clone(), version: ver.clone(), binary_path: dest_bin.display().to_string(), installed_at: ts, },
     );
     manifest.history.truncate(20);
     write_release_manifest(data_root, &manifest)?;

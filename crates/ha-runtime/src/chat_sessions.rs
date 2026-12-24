@@ -206,20 +206,7 @@ impl KernelRuntime {
         } else {
             let now = chrono::Utc::now().to_rfc3339();
             let is_sub = policy.allow_create_sub;
-            ChatSessionRecord {
-                session_id: sid.clone(),
-                agent_key: agent_key.to_string(),
-                project_id: project_id_from_agent_key(agent_key).to_string(),
-                role: policy.role_segment.to_string(),
-                is_main: false,
-                is_sub_session: is_sub,
-                title: default_session_title(false, is_sub),
-                created_at: now.clone(),
-                updated_at: now,
-                last_message_preview: None,
-                message_count: 0,
-                archived: false,
-            }
+            ChatSessionRecord { session_id: sid.clone(), agent_key: agent_key.to_string(), project_id: project_id_from_agent_key(agent_key).to_string(), role: policy.role_segment.to_string(), is_main: false, is_sub_session: is_sub, title: default_session_title(false, is_sub), created_at: now.clone(), updated_at: now, last_message_preview: None, message_count: 0, archived: false, }
         };
         {
             let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());

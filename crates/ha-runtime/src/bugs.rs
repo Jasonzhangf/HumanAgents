@@ -1777,12 +1777,7 @@ pub fn dispatch_bugs_batch_to_explicit(
                 }
                 let admitted_plan = s2_bug_dispatch().run(
                     &DEFAULT_S2_BUG_POLICY_TABLE,
-                    BugDispatchRequest {
-                        existing: &bug,
-                        to_implicit: false,
-                        has_active_ticket: false,
-                        has_existing_open_task: false,
-                    },
+                    BugDispatchRequest { existing: &bug, to_implicit: false, has_active_ticket: false, has_existing_open_task: false, },
                 );
                 match admitted_plan {
                     Ok((admitted, plan)) => {

@@ -7,11 +7,7 @@
 /// Never touches active `<input>` selection unless `SetInputValue` is explicitly emitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomPatch {
-    ToggleClass {
-        selector: String,
-        class_name: String,
-        enabled: bool,
-    },
+    ToggleClass { selector: String, class_name: String, enabled: bool, },
     SetInputValue {
         selector: String,
         value: String,

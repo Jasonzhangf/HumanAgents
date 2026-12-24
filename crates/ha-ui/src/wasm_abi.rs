@@ -391,13 +391,7 @@ fn render_named_surface(store: &UiV2AppStore, surface: &str) -> Result<String, S
 
 fn err_response(store: &UiV2AppStore, msg: String) -> WasmUiResponse {
     let proj = store.drawer.project();
-    WasmUiResponse {
-        ok: false,
-        scene: store.scene,
-        form_factor: form_factor_name(proj),
-        payload: WasmUiPayload::default(),
-        error: Some(msg),
-    }
+    WasmUiResponse { ok: false, scene: store.scene, form_factor: form_factor_name(proj), payload: WasmUiPayload::default(), error: Some(msg), }
 }
 
 fn drain_effects(

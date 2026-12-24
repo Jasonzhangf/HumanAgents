@@ -1354,11 +1354,7 @@ impl KernelRuntime {
                 };
             }
         }
-        ProjectConcurrencyConfig {
-            high_concurrency: self.config.default_project_high_concurrency,
-            max_concurrency: self.config.default_project_max_concurrency.clamp(1, global_max),
-            berserk_mode: self.config.default_project_berserk_mode,
-        }
+        ProjectConcurrencyConfig { high_concurrency: self.config.default_project_high_concurrency, max_concurrency: self.config.default_project_max_concurrency.clamp(1, global_max), berserk_mode: self.config.default_project_berserk_mode, }
     }
 
     pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {

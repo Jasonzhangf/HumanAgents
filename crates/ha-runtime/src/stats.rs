@@ -360,14 +360,7 @@ pub(crate) struct UsageLedgerIncrementalCache {
 
 impl Default for UsageLedgerIncrementalCache {
     fn default() -> Self {
-        Self {
-            dev: 0,
-            ino: 0,
-            modified_ns: 0,
-            file_len: 0,
-            earliest_ms: i64::MAX,
-            records: std::sync::Arc::new(Vec::new()),
-        }
+        Self { dev: 0, ino: 0, modified_ns: 0, file_len: 0, earliest_ms: i64::MAX, records: std::sync::Arc::new(Vec::new()), }
     }
 }
 

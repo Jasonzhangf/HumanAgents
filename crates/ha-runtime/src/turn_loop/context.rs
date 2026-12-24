@@ -1188,11 +1188,7 @@ impl KernelRuntime {
             let res = s5_checkpoint_rotation_commit_plan()
                 .run(
                     &rot_ctx,
-                    CheckpointRotationCommitRequest {
-                        before_tokens: rot.before,
-                        after_tokens: after,
-                        retained_steps: rot.retained_steps,
-                    },
+                    CheckpointRotationCommitRequest { before_tokens: rot.before, after_tokens: after, retained_steps: rot.retained_steps, },
                 )
                 .map_err(|err| context_error("context.budget", err))?;
             res

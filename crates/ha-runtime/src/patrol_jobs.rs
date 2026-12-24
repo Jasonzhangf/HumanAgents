@@ -1509,11 +1509,7 @@ impl KernelRuntime {
             .unwrap_or_else(|| "巡检轮次结束".to_string());
 
         enum FinalizeAction {
-            Updated {
-                job: Box<PatrolJob>,
-                old_ephemeral_to_prune: Option<String>,
-                auto_memory: Option<(String, String, String)>,
-            },
+            Updated { job: Box<PatrolJob>, old_ephemeral_to_prune: Option<String>, auto_memory: Option<(String, String, String)>, },
             NonTerminal,
         }
 
