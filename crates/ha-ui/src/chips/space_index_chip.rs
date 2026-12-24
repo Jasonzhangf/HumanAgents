@@ -45,6 +45,7 @@ pub struct SpaceRoleTreeNodeVm {
     pub label: String,
     pub is_active: bool,
     pub edge_cls: &'static str,
+    pub dot_cls: &'static str,
     pub state_cls: &'static str,
     pub status_text: String,
     pub nested_task_tree_html: String,
@@ -68,6 +69,7 @@ pub struct SpaceProjectTreeNodeVm {
     pub cwd: String,
     pub menu_open: bool,
     pub running_count: usize,
+    pub waiting_count: usize,
     pub pending_approvals: usize,
     pub peeks_html: String,
 }
@@ -220,6 +222,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         .iter()
         .filter(|t| store.is_task_actually_working(t))
         .count();
+    let global_waiting_count = global_active_tasks.len().saturating_sub(global_working_count);
     let global_is_expanded = store
         .folds
         .is_open_or("space_proj:global", true);
@@ -230,7 +233,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         || pending_cnt > 0
         || role_has_alert(&global_active_tasks);
     let (global_priority, global_dot_cls, global_state_cls, global_state_text) =
-        resolve_space_project_header_state(global_has_alert, global_working_count, global_is_expanded);
+        resolve_space_project_header_state(global_has_alert, global_working_count, global_waiting_count);
 
     let mut global_agents: Vec<AgentSessionEntry> = store.global_agents.clone();
     mux::mux2_lazy(
@@ -264,12 +267,11 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             (&mut global_roles, owned),
             |(roles, owned)| {
                 let role_alert = role_has_alert(&owned);
-                let (edge_cls, role_state_cls, status_text_static) = resolve_space_role_header_state(
-                    !owned.is_empty(),
-                    is_cur_role,
-                    store.is_agent_slot_busy(&ag.key),
-                    role_alert,
-                );
+                let role_working = owned.iter().any(|t| store.is_task_actually_working(t))
+                    || store.is_agent_slot_busy(&ag.key);
+                let role_waiting = !owned.is_empty() && !role_working;
+                let (edge_cls, role_dot_cls, role_state_cls, role_status_text) =
+                    resolve_space_role_header_state(role_alert, role_working, role_waiting);
                 let nested_task_tree_html = mux::mux2_lazy(
                     owned.is_empty(),
                     &owned,
@@ -285,8 +287,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                     label: friendly_role_label(ag),
                     is_active: is_cur_role,
                     edge_cls,
+                    dot_cls: role_dot_cls,
                     state_cls: role_state_cls,
-                    status_text: status_text_static.to_string(),
+                    status_text: role_status_text.to_string(),
                     nested_task_tree_html,
                     chat_sessions,
                     create_session_kind: is_ceo.then_some("sub"),
@@ -312,6 +315,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         cwd: String::new(),
         menu_open: false,
         running_count: global_working_count,
+        waiting_count: global_waiting_count,
         pending_approvals: global_pending_count,
         peeks_html: global_peeks_html,
     });
@@ -327,9 +331,10 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             .iter()
             .filter(|t| store.is_task_actually_working(t))
             .count();
-        let has_alert = proj.alert_count > 0 || tasks_alert;
+        let waiting_count = proj_active_tasks.len().saturating_sub(working_count);
         let project_approvals = store.approvals_for_project(&proj.id);
         let pending_approvals = project_approvals.len();
+        let has_alert = proj.alert_count > 0 || tasks_alert || pending_approvals > 0;
         let peeks_html = build_project_peeks_html(store, &proj_active_tasks, &project_approvals);
 
         let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
@@ -339,7 +344,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             .folds
             .is_open_or(&fold_key, store.is_space_project_default_open(&proj.id));
         let (priority_rank, dot_cls, state_cls, state_text) =
-            resolve_space_project_header_state(has_alert, working_count, is_expanded);
+            resolve_space_project_header_state(has_alert, working_count, waiting_count);
 
         let mut sorted_agents: Vec<&AgentSessionEntry> = proj.agents.iter().collect();
         sorted_agents.sort_by_key(|a| role_sort_rank(&a.role));
@@ -361,13 +366,11 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                         assigned_task_ids.push(t.task_id.as_str());
                     }
                     let role_alert = role_has_alert(&owned);
-                    let (edge_cls, role_state_cls, status_text_static) =
-                        resolve_space_role_header_state(
-                            !owned.is_empty(),
-                            is_cur_role,
-                            store.is_agent_slot_busy(&ag.key),
-                            role_alert,
-                        );
+                    let role_working = owned.iter().any(|t| store.is_task_actually_working(t))
+                        || store.is_agent_slot_busy(&ag.key);
+                    let role_waiting = !owned.is_empty() && !role_working;
+                    let (edge_cls, role_dot_cls, role_state_cls, status_text_static) =
+                        resolve_space_role_header_state(role_alert, role_working, role_waiting);
                     let status_text = status_text_static.to_string();
                     let nested_task_tree_html = mux::mux2_lazy(
                         owned.is_empty(),
@@ -412,6 +415,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                         label: friendly_role_label(ag),
                         is_active: is_cur_role,
                         edge_cls,
+                        dot_cls: role_dot_cls,
                         state_cls: role_state_cls,
                         status_text,
                         nested_task_tree_html,
@@ -453,6 +457,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             cwd: proj.cwd.clone(),
             menu_open,
             running_count: working_count,
+            waiting_count,
             pending_approvals,
             peeks_html,
         });
@@ -535,9 +540,10 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         String::new(),
     );
     out.push_str(&format!(
-        r#"<div class="agent-row-wrap tree-branch {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>{alert_jump_html}</div>"#,
+        r#"<div class="agent-row-wrap tree-branch {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span class="role-label-wrap"><span class="dot {}" aria-hidden="true"></span><span class="role-label-text">{}</span></span>{state_html}</button>{alert_jump_html}</div>"#,
         role.edge_cls,
         escape_html(&role.key),
+        role.dot_cls,
         escape_html(&role.label),
     ));
     let sublist = mux::mux_opt_lazy(
@@ -558,7 +564,7 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
     let mut html = String::new();
     let selected_cls = mux::mux2(proj.is_selected, " selected-proj", "");
     let busy_cls = mux::mux2(
-        proj.dot_cls == "live" || proj.dot_cls == "alert",
+        proj.dot_cls == "live" || proj.dot_cls == "alert" || proj.dot_cls == "wait",
         " is-busy",
         "",
     );
@@ -570,20 +576,12 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
     let stale_waiting_text = proj.pending_approvals == 0
         && matches!(proj.state_text.as_str(), "待确认" | "待审批" | "待回答");
     let primary_state_text = mux::mux2_owned(
-        proj.running_count > 0,
-        format!("运行 {}", proj.running_count),
+        stale_waiting_text,
+        "异常".to_string(),
         mux::mux2_owned(
-            proj.pending_approvals > 0,
-            "待确认".to_string(),
-            mux::mux2_owned(
-                stale_waiting_text,
-                "异常".to_string(),
-                mux::mux2_owned(
-                    proj.state_text.is_empty(),
-                    "空闲".to_string(),
-                    proj.state_text.clone(),
-                ),
-            ),
+            proj.state_text.is_empty(),
+            "空闲".to_string(),
+            proj.state_text.clone(),
         ),
     );
     let pending_clickable = proj.pending_approvals > 0 && proj.running_count == 0;
@@ -847,6 +845,7 @@ mod tests {
             cwd: String::new(),
             menu_open: false,
             running_count: 0,
+            waiting_count: 0,
             pending_approvals: 0,
             peeks_html: String::new(),
         };
