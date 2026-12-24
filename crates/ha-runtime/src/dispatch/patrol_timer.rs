@@ -68,7 +68,10 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                         );
                     }
                     ha_operators::patrol_op::PatrolScopeAdmissionDecision::DenyGlobalPatrolSingleton => {
-                        unreachable!("timer.schedule never requests the global patrol singleton")
+                        return err_outcome(
+                            AgentErrorCode::CrossProjectAccessDenied,
+                            "全局巡检单例不允许通过 timer.schedule 创建。",
+                        );
                     }
                 }
                 let target_pid = requested_pid.unwrap_or(caller_pid).to_string();

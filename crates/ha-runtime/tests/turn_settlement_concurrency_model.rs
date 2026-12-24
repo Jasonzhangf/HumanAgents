@@ -92,5 +92,5 @@ async fn concurrent_turn_end_settles_once_and_conserves_single_owner() {
         entries.iter().map(|e| &e.kind).collect::<Vec<_>>()
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove temp turn settlement dir");
 }

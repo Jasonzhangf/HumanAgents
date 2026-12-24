@@ -19,7 +19,7 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        axum::serve(listener, app).await.expect("test server stops unexpectedly");
     });
     (format!("http://{addr}"), rt, dir, handle)
 }
