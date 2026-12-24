@@ -1477,6 +1477,10 @@
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
       }
+      if (ds.triageForce) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'submit_triage', domain: ds.triageForce, approve: true, force: true });
+      }
       if (ds.sLayer) {
         blurDrawerInputOnUserCommit();
         const layer = ds.sLayer === 'server' || ds.sLayer === 'remote_server_and_providers'

@@ -93,6 +93,8 @@ pub struct BatchTriageConfig<'a> {
     pub top_n_shortcut_label: Option<&'a str>,
     /// When true, render the primary/reject action bar above the item list.
     pub submit_before_list: bool,
+    /// Optional forced re-dispatch action (currently used by the Bugs batch bar).
+    pub force_submit_label: Option<&'a str>,
 }
 
 /// Renders a multi-checkbox triage card group synchronized with `BatchSelection`.
@@ -156,8 +158,17 @@ fn emit_batch_triage_list_rows(
             )
         })
         .unwrap_or_default();
+    let force_btn = cfg
+        .force_submit_label
+        .map(|lbl| {
+            format!(
+                r#"<button type="button" class="mini-pill-action" data-triage-force="{dom}" style="height:34px;color:#ffffff;border-color:rgba(255,255,255,0.26);">{}</button>"#,
+                escape_html(lbl)
+            )
+        })
+        .unwrap_or_default();
     let submit_controls = format!(
-        r#"<div style="padding:10px 14px;display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{reject_btn}</div>"#,
+        r#"<div style="padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;min-width:180px;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{force_btn}{reject_btn}</div>"#,
         escape_html(cfg.primary_submit_label)
     );
     if cfg.submit_before_list {
@@ -221,6 +232,7 @@ mod tests {
             secondary_reject_label: Some("驳回"),
             top_n_shortcut_label: Some("选中前 5 项"),
             submit_before_list: false,
+            force_submit_label: None,
         };
         let mut sel = BatchSelection::new();
         assert!(render_batch_triage_list(&cfg, &sel, &[]).contains("所有待审事项已清零"));

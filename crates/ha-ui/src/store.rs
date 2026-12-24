@@ -497,6 +497,7 @@ pub enum UiV2Action {
     SubmitTriage {
         domain: String,
         approve: bool,
+        force: bool,
     },
     SetSettingsLayer {
         layer: SettingsLayer,
@@ -706,6 +707,10 @@ impl UiV2Action {
                     .get("approve")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(true),
+                force: v
+                    .get("force")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
             }),
             "set_settings_layer" => {
                 let layer = if str_field("layer") == "remote_server_and_providers" {
@@ -2600,7 +2605,7 @@ impl UiV2AppStore {
                     .collect();
                 self.bug_selection.select_top_n(&candidates, 5);
             }
-            UiV2Action::SubmitTriage { domain, approve } => match domain.as_str() {
+            UiV2Action::SubmitTriage { domain, approve, force } => match domain.as_str() {
                 "approvals" => {
                     let allowed_ids: std::collections::BTreeSet<String> = self
                         .active_scene_approvals()
@@ -2613,7 +2618,7 @@ impl UiV2AppStore {
                         .into_iter()
                         .filter(|id| allowed_ids.contains(id))
                         .collect();
-                    live_sync::on_triage_submitted(self, "approvals", &picked, approve);
+                    live_sync::on_triage_submitted(self, "approvals", &picked, approve, force);
                     self.approval_items.retain(|it| !picked.contains(&it.id));
                     let next_st = if approve {
                         Some(TaskStatus::Running)
@@ -2640,15 +2645,18 @@ impl UiV2AppStore {
                         self.remote_flags.status_notice =
                             Some("请先勾选要派发的 Bug".to_string());
                     } else {
-                        live_sync::on_triage_submitted(self, "bugs", &picked, approve);
+                        live_sync::on_triage_submitted(self, "bugs", &picked, approve, force);
                         self.bug_selection.clear();
-                        self.remote_flags.status_notice =
-                            Some(format!("正在向项目交互 Agent 派发 {} 项 Bug...", picked.len()));
+                        self.remote_flags.status_notice = Some(if force {
+                            format!("正在强制再派发 {} 项 Bug 给项目交互 Agent...", picked.len())
+                        } else {
+                            format!("正在向项目交互 Agent 派发 {} 项 Bug...", picked.len())
+                        });
                     }
                 }
                 "memory" => {
                     let picked = self.memory_selection.selected_ids();
-                    live_sync::on_triage_submitted(self, "memory", &picked, approve);
+                    live_sync::on_triage_submitted(self, "memory", &picked, approve, force);
                     self.memory_candidates.retain(|m| !picked.contains(&m.id));
                     self.memory_selection.clear();
                     self.remote_flags.status_notice = Some(format!(
@@ -3703,6 +3711,7 @@ mod tests {
             .apply_action(UiV2Action::SubmitTriage {
                 domain: "bugs".into(),
                 approve: true,
+                force: false,
             })
             .unwrap();
         assert_eq!(store.bug_selection.len(), 0);
@@ -3717,6 +3726,7 @@ mod tests {
             .apply_action(UiV2Action::SubmitTriage {
                 domain: "approvals".into(),
                 approve: true,
+                force: false,
             })
             .unwrap();
         assert!(store.approval_items.is_empty());

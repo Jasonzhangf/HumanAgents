@@ -532,7 +532,16 @@ impl KernelRuntime {
         bug_ids: &[String],
         actor: &str,
     ) -> Result<Value, KernelError> {
-        self.dispatch_bugs_inner(bug_ids, actor, false)
+        self.dispatch_bugs_inner(bug_ids, actor, false, false)
+    }
+
+    pub fn dispatch_bugs_to_explicit_with_force(
+        self: &std::sync::Arc<Self>,
+        bug_ids: &[String],
+        actor: &str,
+        force: bool,
+    ) -> Result<Value, KernelError> {
+        self.dispatch_bugs_inner(bug_ids, actor, false, force)
     }
 
     pub fn dispatch_bugs_to_implicit(
@@ -540,7 +549,7 @@ impl KernelRuntime {
         bug_ids: &[String],
         actor: &str,
     ) -> Result<Value, KernelError> {
-        self.dispatch_bugs_inner(bug_ids, actor, true)
+        self.dispatch_bugs_inner(bug_ids, actor, true, false)
     }
 
     fn dispatch_bugs_inner(
@@ -548,6 +557,7 @@ impl KernelRuntime {
         bug_ids: &[String],
         actor: &str,
         to_implicit: bool,
+        force: bool,
     ) -> Result<Value, KernelError> {
         if self.is_restarting_freeze() {
             return Err(KernelError::Invalid(
@@ -558,8 +568,9 @@ impl KernelRuntime {
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
         for bid in unique_ids {
-            match crate::bugs::dispatch_bug_via_chip(self, &bid, actor, to_implicit)
-            {
+            match crate::bugs::dispatch_bug_via_chip_with_mode(
+                self, &bid, actor, to_implicit, force,
+            ) {
                 Ok(receipt) => dispatched.push(receipt),
                 Err(error) => errors.push(json!({"bugId": bid, "error": error.to_string()})),
             }
@@ -1474,17 +1485,33 @@ pub fn dispatch_bug_via_chip(
     actor: &str,
     to_implicit: bool,
 ) -> Result<Value, KernelError> {
+    dispatch_bug_via_chip_with_mode(rt, bug_id, actor, to_implicit, false)
+}
+
+pub fn dispatch_bug_via_chip_with_mode(
+    rt: &Arc<KernelRuntime>,
+    bug_id: &str,
+    actor: &str,
+    to_implicit: bool,
+    force: bool,
+) -> Result<Value, KernelError> {
     rt.with_bug_dispatch_lock(|| -> Result<Value, KernelError> {
         let bug = rt
             .get_bug(bug_id)
             .ok_or_else(|| KernelError::Invalid(format!("未找到 Bug：{bug_id}")))?;
         let ticket = rt.find_active_ticket_for_bug(&bug.project_id, &bug.bug_id);
+        let desired_agent = if to_implicit {
+            ha_types::default_implicit_agent_for_project(&bug.project_id)
+        } else {
+            ha_types::default_explicit_agent_for_project(&bug.project_id)
+        };
         let existing = rt.list_tasks(Some(&bug.project_id)).into_iter().find(|t| {
             let s = &t.snapshot;
             !s.archived
                 && s.stage != Some(TaskStage::Closed)
                 && s.task_category.is_standard()
                 && s.subagent_role.is_none()
+                && s.agent_key.as_deref() == Some(desired_agent.as_str())
                 && (s
                     .bug_ids
                     .iter()
@@ -1501,7 +1528,7 @@ pub fn dispatch_bug_via_chip(
                     existing: &bug,
                     to_implicit,
                     has_active_ticket: ticket.is_some(),
-                    has_existing_open_task: existing.is_some(),
+                    has_existing_open_task: existing.is_some() && !force,
                 },
             )
             .map_err(KernelError::Invalid)?;
@@ -1560,6 +1587,19 @@ pub fn dispatch_bug_via_chip(
                         "BUG_DISPATCH_REUSE_TABLE open task fact disappeared".into(),
                     )
                 })?;
+                let status = task.snapshot.status;
+                let active_ok = matches!(
+                    status,
+                    TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
+                );
+                if !active_ok {
+                    return Err(KernelError::Invalid(format!(
+                        "Bug {} 已有任务 {} 处于 {}，复用不会重新触发执行；如需重新投递请使用「强制再派发」",
+                        bug.bug_id,
+                        task.snapshot.task_id,
+                        format!("{status:?}")
+                    )));
+                }
                 (true, task)
             }
             BugDispatchReuseAction::CreateExplicitIntakeTask => {
@@ -1668,18 +1708,31 @@ pub fn dispatch_bug_via_chip(
             }
             rt.drain_queue();
         }
+        let after = rt
+            .get_task(task_ref.as_str())
+            .map(|p| p.snapshot)
+            .unwrap_or_else(|| task.snapshot.clone());
+        let delivery_state = match after.status {
+            TaskStatus::Running => "running",
+            TaskStatus::Queued => "queued",
+            TaskStatus::Created => "created_waiting_resume",
+            _ => "accepted",
+        };
         Ok(json!({
             "bugId": bug_ref,
             "taskId": task_ref,
             "ticketId": ticket_ref,
             "projectId": project_ref,
             "explicitAgent": explicit,
-            "agentKey": task.snapshot.agent_key,
+            "agentKey": after.agent_key,
             "reused": reused,
+            "forced": force,
+            "deliveryState": delivery_state,
+            "taskStatus": after.status,
         }))
     })
 }
 
 }
-pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, update_bug_via_chip};
+pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, dispatch_bug_via_chip_with_mode, update_bug_via_chip};
 pub(crate) use s2_archive_bridge::update_bug_via_chip_ref;

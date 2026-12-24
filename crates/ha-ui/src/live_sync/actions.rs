@@ -421,6 +421,7 @@ pub fn on_triage_submitted(
     domain: &str,
     picked_ids: &[String],
     approve: bool,
+    force: bool,
 ) {
     let Some(()) = (!(!store.live_sync_enabled || picked_ids.is_empty())).then_some(()) else { return; };
     let is_approvals = domain == "approvals";
@@ -454,6 +455,9 @@ pub fn on_triage_submitted(
             ids_json.push_str(&q(id));
         }
         ids_json.push(']');
+        when(force, || {
+            ids_json.push_str(",\"force\":true");
+        });
         push_op_json(
             store,
             "op:bug.dispatch_batch",
@@ -709,6 +713,8 @@ pub fn ingest_http_response(
                 .unwrap_or("未知错误");
             store.remote_flags.status_notice = Some(if ok {
                 format!("已向项目交互 Agent 投递 {dispatched} 项 Bug")
+            } else if dispatched > 0 {
+                format!("部分派发：成功 {dispatched} 项，{err_count} 项失败（{first_err}）")
             } else {
                 format!("批量派发未生效：{err_count} 项失败（{first_err}）")
             });

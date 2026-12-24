@@ -1309,6 +1309,7 @@ fn render_bugs_panel(store: &UiV2AppStore) -> String {
         secondary_reject_label: None,
         top_n_shortcut_label: Some("按 P0→P3 选中前 5 项待派发"),
         submit_before_list: true,
+        force_submit_label: Some("强制再派发（忽略已有任务）"),
     };
     out.push_str(&render_batch_triage_list(&cfg, &store.bug_selection, &rows));
 
@@ -1785,6 +1786,7 @@ fn render_memory_panel(store: &UiV2AppStore) -> String {
         secondary_reject_label: Some("驳回"),
         top_n_shortcut_label: None,
         submit_before_list: false,
+        force_submit_label: None,
     };
     let mut out = render_batch_triage_list(&cfg, &store.memory_selection, &rows);
 

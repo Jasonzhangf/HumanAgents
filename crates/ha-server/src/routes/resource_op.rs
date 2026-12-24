@@ -316,7 +316,11 @@ fn op_ticket_audit((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 
 fn op_bug_dispatch_ticket((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     let actor = opt_trimmed(&body, "actor").unwrap_or("user");
-    sync_ok(st.runtime.dispatch_bugs_to_explicit(&[id], actor))
+    let force = opt_bool(&body, "force", false);
+    sync_ok(
+        st.runtime
+            .dispatch_bugs_to_explicit_with_force(&[id], actor, force),
+    )
 }
 
 fn op_bug_dispatch_batch((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -327,7 +331,11 @@ fn op_bug_dispatch_batch((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
         }
     }
     let actor = opt_trimmed(&body, "actor").unwrap_or("user");
-    sync_ok(st.runtime.dispatch_bugs_to_explicit(&bug_ids, actor))
+    let force = opt_bool(&body, "force", false);
+    sync_ok(
+        st.runtime
+            .dispatch_bugs_to_explicit_with_force(&bug_ids, actor, force),
+    )
 }
 
 fn op_bug_reopen((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
