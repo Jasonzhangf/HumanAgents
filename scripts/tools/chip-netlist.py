@@ -81,6 +81,7 @@ def find_table_tool() -> Path | None:
         candidates.append(Path(env_tool))
     candidates.extend(
         [
+            Path(__file__).resolve().with_name("table_tool.py"),
             Path.home() / ".agents/skills/table-driven-architecture/scripts/table_tool.py",
             Path.home() / ".codex/skills/table-driven-architecture/scripts/table_tool.py",
             Path.home() / ".gemini/config/skills/table-driven-architecture/scripts/table_tool.py",
