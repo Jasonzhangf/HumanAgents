@@ -764,14 +764,11 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         trailing_tool_result["content"][0].get("cache_control").is_some(),
         "BP4 must sit on the trailing tool_result message"
     );
-    let trailing_telemetry = imp_msgs.last().unwrap();
     assert!(
-        trailing_telemetry.to_string().contains("<turn-telemetry>"),
-        "ephemeral telemetry must remain the final tail message"
-    );
-    assert!(
-        trailing_telemetry["content"][0].get("cache_control").is_none(),
-        "ephemeral turn telemetry must not consume a cache breakpoint"
+        imp_msgs
+            .iter()
+            .all(|m| !m.to_string().contains("<turn-telemetry>")),
+        "turn telemetry injection must stay disabled across outbound model messages"
     );
 
     srv.abort();

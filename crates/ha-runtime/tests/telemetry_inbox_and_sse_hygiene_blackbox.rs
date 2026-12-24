@@ -1,0 +1,440 @@
+//! Blackbox empirical tests for:
+//! 1. Table-driven `agent-inbox.json` zombie reconciliation (unconsumable `:reviewer` slots,
+//!    legacy `dedupeKey` ref extraction, TTL expiry, and boot/runtime sweeps).
+//! 2. Removal of `<turn-telemetry>` tail injection from outbound LLM requests.
+//! 3. Settling claimed inbox items on `Waiting` turn finalization.
+//! 4. Removal of zero-subscriber `[sse] relay broadcast dropped` stderr spam.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+use std::time::Duration;
+
+use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{CreateTrustLevel, KernelRuntime};
+use ha_types::{agent_key_for_project, ConsoleAgentRole, InboxItemStatus, TaskStatus};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+struct TempRunDir {
+    path: PathBuf,
+    ws_dir: PathBuf,
+}
+
+impl TempRunDir {
+    fn new(label: &str) -> Self {
+        let base = if Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
+        let path = base.join(format!(
+            "telemetry_inbox_sse_{}_{}",
+            label,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = path.join("ws");
+        std::fs::create_dir_all(&ws_dir).expect("create temp workspace");
+        Self { path, ws_dir }
+    }
+}
+
+impl Drop for TempRunDir {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            match std::fs::remove_dir_all(&self.path) {
+                Ok(()) => {}
+                Err(err) => eprintln!("cleanup {}: {err}", self.path.display()),
+            }
+        }
+    }
+}
+
+fn responses_turn_end_sse(resp_id: &str) -> String {
+    let args_str = serde_json::to_string(&json!({
+        "outcome": "succeeded",
+        "deliveryOutcome": "investigated_only",
+        "summary": "turn complete waiting on external signal",
+        "userSummary": "Turn complete and standing by."
+    }))
+    .unwrap();
+    format!(
+        "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "call_id": format!("call_turn_end_{resp_id}"),
+                "name": "turn.end",
+                "arguments": args_str,
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 20, "output_tokens": 10, "total_tokens": 30 }
+            }
+        })
+    )
+}
+
+async fn spawn_mock_model_server() -> (
+    String,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seq = Arc::new(AtomicUsize::new(0));
+    let captured_ref = Arc::clone(&captured);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_ref);
+            let seq = Arc::clone(&seq);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let mut content_len = 0usize;
+                let mut header_end = None;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+                if let Some(hend) = header_end {
+                    let body_bytes = &buf[hend..buf.len().min(hend + content_len)];
+                    if let Ok(body) = serde_json::from_slice::<Value>(body_bytes) {
+                        captured.lock().unwrap().push(body);
+                    }
+                }
+                let idx = seq.fetch_add(1, Ordering::SeqCst);
+                if idx == 1 {
+                    let guard = captured.lock().unwrap();
+                    if let Some(last) = guard.last() {
+                        eprintln!("[mock-server] req #1 tail: {}", last.to_string().chars().rev().take(500).collect::<String>().chars().rev().collect::<String>());
+                    }
+                }
+                let sse = responses_turn_end_sse(&format!("resp-{idx}"));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), captured, handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_reconciles_unconsumable_reviewer_zombie_and_legacy_dedupe_refs() {
+    let tmp = TempRunDir::new("inbox_reconcile");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg.clone(), true);
+    let ws = rt.create_workspace_with_machine(
+        "InboxProj",
+        tmp.ws_dir.to_str().expect("ws path"),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    // Create a closed terminal task so `boot-rfr:<closed_tid>:4` points to a terminal entity.
+    let closed_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Closed task for legacy dedupe test".into(),
+                directive: "finish".into(),
+                agent_key: Some(explicit_key.clone()),
+                project_id: Some(proj_id.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_str().unwrap().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create closed task")
+        .snapshot;
+    let mut finish_data = BTreeMap::new();
+    finish_data.insert("outcome".into(), json!("succeeded"));
+    rt.store
+        .append(&rt.store.journal_path(&closed_task.task_id), "task.completed", finish_data)
+        .expect("append task.completed");
+    let rebuilt = rt.store.rebuild_task_snapshot(&closed_task.task_id).expect("rebuild");
+    rt.cache_task_snapshot(&closed_task.task_id, rebuilt);
+
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let seeded_inbox = json!([
+        {
+            "id": "ibx-b480fcec",
+            "targetAgentKey": format!("{proj_id}:reviewer"),
+            "projectId": proj_id,
+            "category": "task",
+            "priority": "p1",
+            "title": "Old unconsumable reviewer zombie",
+            "summary": "Item sent to unconsumable reviewer slot",
+            "source": "boot-authority-recovery",
+            "dedupeKey": "custom:reviewer-zombie",
+            "status": "queued",
+            "createdAt": "2026-12-12T01:27:42.338Z",
+            "updatedAt": "2026-12-12T02:07:51.002Z"
+        },
+        {
+            "id": "ibx-missing-ticket",
+            "targetAgentKey": format!("{proj_id}:reviewer"),
+            "projectId": proj_id,
+            "category": "task",
+            "priority": "p1",
+            "title": "Ticket recovery pointing to missing ticket",
+            "summary": "Ticket recovery sent with missing ticket ref in dedupeKey",
+            "source": "boot-authority-recovery",
+            "dedupeKey": "ticket:tkt-proj-93fbbb9c-0028",
+            "status": "queued",
+            "createdAt": "2026-12-12T01:27:42.338Z",
+            "updatedAt": "2026-12-12T02:07:51.002Z"
+        },
+        {
+            "id": "ibx-legacy-rfr",
+            "targetAgentKey": explicit_key,
+            "projectId": proj_id,
+            "category": "task",
+            "priority": "p1",
+            "title": "Legacy boot-rfr without refTaskId",
+            "summary": "Boot recovery item whose dedupeKey encodes a closed task",
+            "source": "boot-authority-recovery",
+            "dedupeKey": format!("boot-rfr:{}:4", closed_task.task_id),
+            "status": "claimed",
+            "claimedByTaskId": "task-dead-claimer",
+            "claimedAt": now,
+            "createdAt": now,
+            "updatedAt": now
+        },
+        {
+            "id": "ibx-healthy-queued",
+            "targetAgentKey": explicit_key,
+            "projectId": proj_id,
+            "category": "task",
+            "priority": "p1",
+            "title": "Healthy active explicit inbox item",
+            "summary": "Still waiting for explicit agent pickup",
+            "source": "user",
+            "dedupeKey": "custom:healthy-1",
+            "status": "queued",
+            "createdAt": now,
+            "updatedAt": now
+        }
+    ]);
+    std::fs::write(
+        tmp.path.join("agent-inbox.json"),
+        serde_json::to_string_pretty(&seeded_inbox).unwrap(),
+    )
+    .expect("seed agent-inbox.json");
+
+    // Re-boot fresh runtime reading seeded `agent-inbox.json`.
+    let rt2 = KernelRuntime::new(cfg, false);
+    let _ = rt2.rehydrate_runtime_topology(&HashSet::new());
+    let _ = rt2.reclaim_stale_claimed_inbox_items();
+
+    let raw = std::fs::read_to_string(tmp.path.join("agent-inbox.json")).expect("read inbox");
+    let items: Vec<ha_types::AgentInboxItem> = serde_json::from_str(&raw).expect("parse inbox");
+    let by_id: HashMap<&str, &ha_types::AgentInboxItem> =
+        items.iter().map(|i| (i.id.as_str(), i)).collect();
+
+    assert_eq!(
+        by_id["ibx-b480fcec"].status,
+        InboxItemStatus::Dismissed,
+        "unconsumable :reviewer zombie must be dismissed (got {:?})",
+        by_id["ibx-b480fcec"].status
+    );
+    assert_eq!(
+        by_id["ibx-missing-ticket"].status,
+        InboxItemStatus::Done,
+        "missing ticket ref via dedupeKey must auto-complete to Done (got {:?})",
+        by_id["ibx-missing-ticket"].status
+    );
+    assert_eq!(
+        by_id["ibx-legacy-rfr"].status,
+        InboxItemStatus::Done,
+        "boot-rfr item referencing closed task via dedupeKey must auto-complete to Done (got {:?})",
+        by_id["ibx-legacy-rfr"].status
+    );
+    assert_eq!(
+        by_id["ibx-healthy-queued"].status,
+        InboxItemStatus::Queued,
+        "healthy queued explicit item must remain Queued"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_turn_sends_zero_turn_telemetry_and_settles_claimed_inbox_on_waiting_turn_end() {
+    let tmp = TempRunDir::new("telemetry_off");
+    let (mock_url, captured, srv) = spawn_mock_model_server().await;
+    let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("mock-responses".into()),
+        model: Some("mock-model".into()),
+        ..Default::default()
+    }));
+    cfg.default_provider_id = Some("mock-responses".into());
+    let rt = KernelRuntime::new(cfg, true);
+    rt.upsert_provider_pool_entry(ProviderPoolEntry {
+        id: "mock-responses".into(),
+        kind: "http".into(),
+        label: Some("Mock Responses".into()),
+        enabled: true,
+        protocol: Some("responses".into()),
+        base_url: Some(mock_url),
+        api_key: Some("mock-key".into()),
+        profile: None,
+        model: Some("mock-model".into()),
+        models: vec!["mock-model".into()],
+        headers: BTreeMap::new(),
+        effort: None,
+        prompt_mode: None,
+        custom_system_prompt: None,
+        timeout_ms: None,
+        first_response_timeout_ms: 45_000,
+        max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+    })
+    .expect("upsert provider");
+    rt.update_provider_defaults(
+        Some("mock-responses".into()),
+        Some("mock-model".into()),
+        None,
+        None,
+        BTreeMap::new(),
+    )
+    .expect("set default provider");
+
+    let ws = rt.create_workspace_with_machine(
+        "TelemetryOffProj",
+        tmp.ws_dir.to_str().expect("ws path"),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    let (item, _created_new) = rt
+        .enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+            target_agent_key: explicit_key.clone(),
+            project_id: Some(proj_id.clone()),
+            category: ha_types::InboxCategory::Task,
+            priority: ha_types::InboxPriority::P1,
+            title: "Queued notice for explicit".into(),
+            summary: "Should settle to Done when turn ends in Waiting".into(),
+            source: "test".into(),
+            dedupe_key: Some("test:settle-on-wait".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        })
+        .expect("enqueue inbox item");
+
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Verify zero turn-telemetry and inbox settle".into(),
+                directive: "end turn waiting".into(),
+                agent_key: Some(explicit_key.clone()),
+                project_id: Some(proj_id.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_str().unwrap().into()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task")
+        .snapshot;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        let req_count = captured.lock().unwrap().len();
+        let snap = rt.get_task(&created.task_id);
+        let settled = snap.as_ref().is_some_and(|t| {
+            matches!(
+                t.snapshot.status,
+                TaskStatus::Waiting | TaskStatus::Succeeded | TaskStatus::Failed
+            )
+        });
+        if req_count > 0 && settled {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for turn completion (reqs={req_count}, status={:?})",
+            snap.map(|t| t.snapshot.status)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let reqs = captured.lock().unwrap().clone();
+    assert!(!reqs.is_empty(), "mock server must receive at least one outbound model request");
+    for (i, body) in reqs.iter().enumerate() {
+        let serialized = body.to_string();
+        assert!(
+            !serialized.contains("<turn-telemetry>"),
+            "outbound request #{i} must NOT contain <turn-telemetry>: {serialized}"
+        );
+    }
+
+    let raw = std::fs::read_to_string(tmp.path.join("agent-inbox.json")).expect("read inbox");
+    let items: Vec<ha_types::AgentInboxItem> = serde_json::from_str(&raw).expect("parse inbox");
+    let found = items.iter().find(|x| x.id == item.id).expect("inbox item exists");
+    assert_eq!(
+        found.status,
+        InboxItemStatus::Done,
+        "claimed inbox item must settle to Done when task finishes turn into Waiting/Succeeded (got {:?})",
+        found.status
+    );
+
+    let proj_src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/projection.rs"),
+    )
+    .expect("read projection.rs");
+    assert!(
+        !proj_src.contains("[sse] relay broadcast dropped"),
+        "projection.rs must not emit zero-subscriber SSE broadcast drop logs"
+    );
+
+    srv.abort();
+}
