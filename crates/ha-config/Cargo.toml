@@ -10,6 +10,9 @@ ha-types = { path = "../ha-types" }
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+ha-compile-gate = { path = "../ha-compile-gate" }
+
 [build-dependencies]
 appsdk-table-engine.workspace = true
 ha-compile-gate = { path = "../ha-compile-gate" }

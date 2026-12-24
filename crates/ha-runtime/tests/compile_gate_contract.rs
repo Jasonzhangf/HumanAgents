@@ -14,6 +14,22 @@ mod runtime_build;
 #[path = "../../ha-server/build.rs"]
 mod server_build;
 
+#[allow(dead_code)]
+#[path = "../../ha-types/build.rs"]
+mod types_build;
+
+#[allow(dead_code)]
+#[path = "../../ha-store/build.rs"]
+mod store_build;
+
+#[allow(dead_code)]
+#[path = "../../ha-ui/build.rs"]
+mod ui_build;
+
+#[allow(dead_code)]
+#[path = "../../ha-plugins/build.rs"]
+mod plugins_build;
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 struct TempCrateDir {
@@ -61,6 +77,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G6]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G7]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G8]"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G9]"));
 
     let rt_build = fs::read_to_string(crates_dir.join("ha-runtime/build.rs"))
         .expect("ha-runtime/build.rs must exist");
@@ -285,6 +302,87 @@ pub fn good(path: &std::path::Path) {
     let joined = err.join("\n");
     assert!(joined.contains("[G6]"), "expected G6 in:\n{}", joined);
     assert_eq!(err.len(), 2, "expected 2 G6 violations, got:\n{}", joined);
+}
+
+
+#[test]
+fn operators_gate_rejects_g9_unregistered_compile_chips_function() {
+    let tmp = TempCrateDir::new("ops_g9");
+    tmp.write_file(
+        "src/subjects/mod.rs",
+        "pub const REGISTERED_CHIPS_TABLE: &[&str] = &[\"registered_chip\"];\n",
+    );
+    tmp.write_file(
+        "src/subjects/s9.rs",
+        r#"
+#[compile_chips]
+pub fn ghost_chip(input: u8) -> u8 { input }
+"#,
+    );
+    let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G9");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G9]"), "expected G9 in:\n{}", joined);
+    assert!(joined.contains("ghost_chip"));
+}
+
+#[test]
+fn operators_gate_rejects_g7_io_in_decision_table_file_outside_pure_domains() {
+    let tmp = TempCrateDir::new("ops_g7_table");
+    let annotation = ["@table", ":decisions object=EffectorLeak"].concat();
+    tmp.write_file(
+        "src/tool_ops/rules.rs",
+        &format!(
+            "// {annotation}\npub fn leak() {{\n    let _ = std::fs::read_to_string(\"x\");\n}}\n"
+        ),
+    );
+    let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G7 in decision-table file");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G7]"), "expected G7 in:\n{}", joined);
+    assert!(joined.contains("decision-table file"), "expected decision-table scope in:\n{}", joined);
+    assert_eq!(err.len(), 1, "expected exactly 1 violation, got:\n{}", joined);
+}
+
+#[test]
+fn other_crate_gates_reject_their_declared_violations() {
+    let tmp_types = TempCrateDir::new("types_neg");
+    tmp_types.write_file(
+        "src/lib.rs",
+        "pub fn bypass() { let _ = FOO_TABLE.iter().any(|_| true); }\npub fn table_rows() {}\n",
+    );
+    let err = types_build::check_crate_dir(&tmp_types.path).expect_err("types must reject G1");
+    assert!(err.join("\n").contains("[G1]"));
+    assert_eq!(err.len(), 2);
+
+    let tmp_store = TempCrateDir::new("store_neg");
+    tmp_store.write_file(
+        "src/lib.rs",
+        "pub fn bypass() { let _ = FOO_TABLE.iter().find_map(|_| Some(1)); }\n",
+    );
+    let err = store_build::check_crate_dir(&tmp_store.path).expect_err("store must reject G1");
+    assert!(err.join("\n").contains("[G1]"));
+
+    let tmp_ui = TempCrateDir::new("ui_neg");
+    tmp_ui.write_file(
+        "src/lib.rs",
+        "pub fn helper() {}\npub fn table_select() {}\n",
+    );
+    let err = ui_build::check_crate_dir(&tmp_ui.path).expect_err("ui must reject table_select");
+    assert!(err.join("\n").contains("[G1]"));
+
+    let tmp_plugins = TempCrateDir::new("plugins_neg");
+    tmp_plugins.write_file(
+        "src/lib.rs",
+        r#"
+const PRIVATE_TABLE: &[u8] = &[];
+pub fn bypass() { let _ = PRIVATE_TABLE.iter().any(|_| true); }
+pub fn ledger() { let _ = "bugs.jsonl"; }
+"#,
+    );
+    let err = plugins_build::check_crate_dir(&tmp_plugins.path).expect_err("plugins must reject G1/G2/G4");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G1]"), "expected G1 in:\n{}", joined);
+    assert!(joined.contains("[G2]"), "expected G2 in:\n{}", joined);
+    assert!(joined.contains("[G4]"), "expected G4 in:\n{}", joined);
 }
 
 #[test]
