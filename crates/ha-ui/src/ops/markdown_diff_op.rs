@@ -8,6 +8,7 @@
 
 use crate::icons::DotSemantic;
 use crate::ops::dom_signal_op::escape_html;
+use pipeline_runtime::operators::mux;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +309,180 @@ fn render_inline_html_snippet_card(html_snippet: &str) -> String {
         .replace('>', "&gt;");
     format!(
         r#"<section class="ha-deliv-card is-html-snippet" data-html-inline-card="1" data-html-card-mode="preview"><div class="ha-deliv-card-head"><div class="ha-deliv-card-meta"><span class="kind-micro-tag">HTML 预览</span><strong class="ha-deliv-card-title">内联 HTML 交付片段</strong></div><div class="ha-deliv-card-actions"><button type="button" class="deliv-mini-btn is-primary" data-toggle-html-snippet-mode="1">切换源码 / 预览</button><button type="button" class="deliv-mini-btn" data-open-html-snippet-tab="1">新窗口打开 ↗</button><button type="button" class="deliv-mini-btn" data-copy-code="1">复制源码</button></div></div><div class="ha-html-snippet-preview"><iframe class="ha-html-sandbox-frame" sandbox="allow-scripts" srcdoc="{srcdoc_esc}" title="HTML 交付片段预览"></iframe></div><pre class="ha-code-fence ha-html-snippet-source" data-lang="html" hidden><code>{escaped_code}</code></pre></section>"#
+    )
+}
+
+/// Read-only view model for rendering a pending human approval card.
+/// Used by both the session stream and the approval inbox drawer so detail and actions have one source.
+pub struct ApprovalAuditView<'a> {
+    pub status: &'a str,
+    pub verdict: &'a str,
+    pub advice: &'a str,
+}
+
+pub struct ApprovalCardView<'a> {
+    pub task_id: &'a str,
+    pub ticket_id: &'a str,
+    pub kind_tag: &'a str,
+    pub reviewer_hint: &'a str,
+    pub title: &'a str,
+    pub reason: &'a str,
+    pub daemon_base_url: &'a str,
+    pub options: &'a [String],
+    pub is_multi: bool,
+    pub selected: &'a [String],
+    pub audit: Option<ApprovalAuditView<'a>>,
+}
+
+fn render_markdown_with_base_for_approval(md: &str, daemon_base_url: &str) -> String {
+    let html = render_safe_markdown_html(md);
+    let base = daemon_base_url.trim().trim_end_matches('/');
+    mux::mux2_lazy(
+        base.is_empty(),
+        (html, base),
+        |(html, _)| html,
+        |(html, base)| {
+            html.replace(
+                "/api/query/fs/raw?path=",
+                &format!("{base}/api/query/fs/raw?path="),
+            )
+        },
+    )
+}
+
+fn render_approval_dot_label(dot: DotSemantic, label: &str) -> String {
+    let dot_cls = mux::mux2(
+        dot == DotSemantic::Abnormal,
+        "status-dot is-prob",
+        "status-dot is-ok",
+    );
+    format!(
+        r#"<span class="ha-dot-label" style="display:inline-flex;align-items:center;gap:5px;"><span class="{dot_cls}" aria-hidden="true"></span><span>{}</span></span>"#,
+        escape_html(label)
+    )
+}
+
+/// Renders a complete pending-approval card with reason, document chips, options, custom reply,
+/// approve/reject/audit buttons and task detail link so both the stream and drawer act in place.
+pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
+    let tid_esc = escape_html(view.task_id);
+    let ticket_esc = escape_html(view.ticket_id);
+    let tag_esc = escape_html(view.kind_tag);
+    let hint_esc = escape_html(view.reviewer_hint);
+    let title_esc = escape_html(view.title);
+    let reason_text = mux::mux2(
+        view.reason.trim().is_empty(),
+        view.title,
+        view.reason,
+    );
+    let reason_block = mux::mux2_lazy(
+        reason_text.trim().is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="v2-approval-reason md-prose" style="font-size:12.5px;color:#d6d6d6;line-height:1.58;margin-top:6px;">{}</div>"#,
+                render_markdown_with_base_for_approval(reason_text, view.daemon_base_url)
+            )
+        },
+    );
+    let doc_paths = extract_doc_paths(reason_text);
+    let docs_row = mux::mux2_lazy(
+        doc_paths.is_empty(),
+        &doc_paths,
+        |_| String::new(),
+        |paths| {
+            let mut buf = String::from(
+                r#"<div class="v2-approval-docs-row" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;">"#,
+            );
+            for p in paths {
+                let p_esc = escape_html(p);
+                buf.push_str(&format!(
+                    r#"<button type="button" class="doc-path-chip" data-open-doc-path="{p_esc}" title="点击预览待审关联文档">📄 <code>{p_esc}</code></button>"#
+                ));
+            }
+            buf.push_str("</div>");
+            buf
+        },
+    );
+    let mut opts_html = String::new();
+    for opt in view.options {
+        let opt_esc = escape_html(opt);
+        let item_btn = mux::mux2_lazy(
+            view.is_multi,
+            opt,
+            |opt| {
+                let is_sel = view.selected.iter().any(|x| x == opt);
+                let sel_cls = mux::mux2(is_sel, " is-selected", "");
+                let mark = mux::mux2(is_sel, "☑", "☐");
+                format!(
+                    r#"<button type="button" class="mini-pill-action v2-multi-opt{sel_cls}" data-bop="task:{tid_esc}:toggle_ask_multi" data-bop-arg1="{opt_esc}" aria-pressed="{is_sel}">{mark} {opt_esc}</button>"#
+                )
+            },
+            |_| {
+                format!(
+                    r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:#222222;color:#ffffff;border:1px solid rgba(255,255,255,0.16);">{opt_esc}</button>"#
+                )
+            },
+        );
+        opts_html.push_str(&item_btn);
+    }
+    let multi_submit_btn = mux::mux2_lazy(
+        view.is_multi && !view.options.is_empty(),
+        view.selected.len(),
+        |cnt| {
+            format!(
+                r#"<button type="button" class="mini-pill-action is-primary" data-bop="task:{tid_esc}:submit_ask_multi" style="background:#ffffff;color:#000000;font-weight:650;">提交所选 ({cnt})</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let opts_row = mux::mux2_lazy(
+        opts_html.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}{multi_submit_btn}</div>"#
+            )
+        },
+    );
+    let audit_box = mux::mux_opt_lazy(view.audit.as_ref(), |adv| {
+        let is_running = adv.status == "running";
+        let badge_dot = mux::mux2(
+            adv.verdict.eq_ignore_ascii_case("reject"),
+            DotSemantic::Abnormal,
+            DotSemantic::Normal,
+        );
+        let head_lbl = mux::mux2(
+            is_running,
+            "独立审计建议 · 正在核验…",
+            "独立审计建议",
+        );
+        let body_html = mux::mux2_lazy(
+            adv.advice.trim().is_empty(),
+            adv.advice,
+            |_| "独立 Reviewer 正在核查上下文与风险边界…".to_string(),
+            |txt| render_markdown_with_base_for_approval(txt, view.daemon_base_url),
+        );
+        let apply_reject_btn = mux::mux2_lazy(
+            !is_running && !adv.advice.trim().is_empty(),
+            adv.advice,
+            |txt| {
+                let txt_esc = escape_html(txt);
+                format!(
+                    r#"<button type="button" class="deliv-mini-btn" data-bop="task:{tid_esc}:reject" data-bop-arg1="{txt_esc}">填入建议并驳回</button>"#
+                )
+            },
+            |_| String::new(),
+        );
+        format!(
+            r#"<div class="v2-approval-audit-box" style="margin-top:8px;padding:9px 11px;border-radius:10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}<span>{apply_reject_btn}</span></div><div class="md-prose" style="font-size:12px;color:#e4e4e7;line-height:1.55;">{body_html}</div></div>"#,
+            render_approval_dot_label(badge_dot, head_lbl)
+        )
+    }, String::new);
+    format!(
+        r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{docs_row}{audit_box}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="chip-btn" data-bop="task:{tid_esc}:approval_audit" title="召唤独立 Reviewer 审计此项申请"><span>独立审计</span></button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
     )
 }
 

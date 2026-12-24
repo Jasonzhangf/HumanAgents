@@ -58,7 +58,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
                 mux::mux2(
                     scene == PrimaryScene::ProjectExplicitSession,
                     "当前项目待审批",
-                    "CEO 待审批",
+                    "待审批收件箱",
                 )
             }),
             (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
@@ -188,7 +188,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
             ),
             (
                 ceo_pending_cnt > 0,
-                (DotSemantic::Abnormal, format!("CEO · {ceo_pending_cnt}")),
+                (DotSemantic::Abnormal, format!("待审批 · {ceo_pending_cnt}")),
             ),
         ],
         (store.ceo_pulse_dot(), "CEO".to_string()),

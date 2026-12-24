@@ -471,6 +471,10 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     for ag in &vm.extra_global_agents {
         emit_role_branch_html(&mut out, ag);
     }
+    out.push_str(&format!(
+        r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({})</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div></div>"#,
+        vm.online_hosts_count
+    ));
     let ap_badge = mux::mux2_lazy(
         vm.total_approvals_count > 0,
         vm.total_approvals_count,
@@ -478,8 +482,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         |_| "<span>›</span>".to_string(),
     );
     out.push_str(&format!(
-        r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-open-drawer="approvals"><span>审批收件箱</span>{ap_badge}</button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({})</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div></div>"#,
-        vm.online_hosts_count
+        r#"<div class="rail-approval-entry" style="padding:2px 12px 6px;"><button type="button" class="rail-role-btn is-link" data-open-drawer="approvals"><span>审批收件箱</span>{ap_badge}</button></div>"#
     ));
 
     out.push_str(

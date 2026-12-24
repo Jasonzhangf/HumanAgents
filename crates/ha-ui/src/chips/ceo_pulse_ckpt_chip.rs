@@ -10,11 +10,11 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_batch_triage_list, render_count_pill, render_planar_group_box, render_sec_label_raw,
-    render_sec_label_spaced, BatchTriageConfig, PlanarGroupRow, TriageItemRow,
+    render_count_pill, render_empty_group_notice, render_planar_group_box,
+    render_sec_label_raw, render_sec_label_spaced, PlanarGroupRow,
 };
 use crate::ops::{
-    ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, PrimaryScene, UiL0DomProjection,
+    ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
@@ -27,10 +27,15 @@ pub struct CeoPulseViewModel<'a> {
     pub section_heading: String,
     pub empty_ok_message: String,
     pub pulse_dot: DotSemantic,
-    pub triage_rows: Vec<TriageItemRow>,
-    pub jump_rows: Vec<PlanarGroupRow>,
+    pub approvals: Vec<crate::store::ApprovalInboxItem>,
     pub other_project_rows: Vec<PlanarGroupRow>,
-    pub selection: &'a BatchSelection,
+    pub daemon_base_url: &'a str,
+    pub approval_audit_advice:
+        &'a std::collections::BTreeMap<String, crate::store::ApprovalAuditAdvice>,
+    pub approval_extra_meta:
+        &'a std::collections::BTreeMap<String, crate::store::ApprovalExtraMeta>,
+    pub approval_multi_selected: &'a std::collections::BTreeMap<String, Vec<String>>,
+    pub sse_store: &'a crate::ops::SseDeltaStore,
     pub context_layers: &'a [(String, String)],
     pub context_layer_summary: &'a str,
     pub context_used_tokens: u32,
@@ -38,32 +43,7 @@ pub struct CeoPulseViewModel<'a> {
 }
 
 fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, String> {
-    let scoped = store.active_scene_approvals();
-    let mut triage_rows = Vec::with_capacity(scoped.len());
-    let mut jump_rows = Vec::with_capacity(scoped.len());
-    for it in &scoped {
-        let proj_name = mux::mux2_owned(
-            !it.project_name.trim().is_empty(),
-            it.project_name.clone(),
-            store.project_display_name(Some(&it.project_id), None),
-        );
-        triage_rows.push(TriageItemRow {
-            id: it.id.clone(),
-            tag_prefix: it.kind_tag.clone(),
-            title: it.title.clone(),
-            subtitle: Some(format!("{proj_name} · {}", it.reviewer_hint)),
-            right_badge: Some(it.ticket_id.clone()),
-            dot: DotSemantic::Abnormal,
-        });
-        jump_rows.push(PlanarGroupRow::interactive(
-            Some((IconId::ToolAudit, DotSemantic::Abnormal)),
-            format!("{} {}", it.kind_tag, it.title),
-            Some(format!("{} · {proj_name}", it.ticket_id)),
-            "查看任务 ›",
-            "data-drill-task",
-            it.id.clone(),
-        ));
-    }
+    let approvals = store.active_scene_approvals();
 
     let other_project_rows = mux::mux2_lazy(
         store.scene == PrimaryScene::CeoOriginHome,
@@ -103,19 +83,19 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
         |store| {
             let pname = store.project_display_name(Some(&store.active_project_id), None);
             (
-                format!("当前项目待审批（{pname}）"),
-                "当前项目暂无待人工拍板事项".to_string(),
+                format!("当前项目待人工审批（{pname}）"),
+                "当前项目暂无待人工裁决事项".to_string(),
             )
         },
         |_| {
             (
-                "全局总控自身待审批".to_string(),
-                "全局总控自身暂无待拍板事项".to_string(),
+                "待人工裁决".to_string(),
+                "当前暂无待人工裁决事项".to_string(),
             )
         },
     );
     let pulse_dot = mux::mux2(
-        !triage_rows.is_empty(),
+        !approvals.is_empty(),
         DotSemantic::Abnormal,
         mux::mux2(
             store.scene == PrimaryScene::ProjectExplicitSession,
@@ -129,10 +109,13 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
         section_heading,
         empty_ok_message,
         pulse_dot,
-        triage_rows,
-        jump_rows,
+        approvals,
         other_project_rows,
-        selection: &store.approval_selection,
+        daemon_base_url: &store.conn.active_url,
+        approval_audit_advice: &store.approval_audit_advice,
+        approval_extra_meta: &store.approval_extra_meta,
+        approval_multi_selected: &store.approval_multi_selected,
+        sse_store: &store.sse_store,
         context_layers: &store.context_layers,
         context_layer_summary: &store.provider_model.context_layer_summary,
         context_used_tokens: store.provider_model.context_used_tokens,
@@ -143,27 +126,61 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
 fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(4400);
     let badge = mux::mux2_lazy(
-        vm.triage_rows.is_empty(),
-        vm.triage_rows.len(),
+        vm.approvals.is_empty(),
+        vm.approvals.len(),
         |_| render_count_pill("0 待审 · 全绿", DotSemantic::Normal),
-        |len| render_count_pill(&format!("{len} 待拍板"), vm.pulse_dot),
+        |len| render_count_pill(&format!("{len} 待裁决"), vm.pulse_dot),
     );
     out.push_str(&render_sec_label_raw(&vm.section_heading, &badge));
-
-    let cfg = BatchTriageConfig {
-        domain_key: "approvals",
-        empty_ok_message: &vm.empty_ok_message,
-        primary_submit_label: "一次性批准选中事项",
-        secondary_reject_label: Some("批量驳回"),
-        top_n_shortcut_label: None,
-    };
-    out.push_str(&render_batch_triage_list(&cfg, vm.selection, &vm.triage_rows));
-
     out.push_str(&mux::mux2_lazy(
-        vm.jump_rows.is_empty(),
-        &vm.jump_rows,
-        |_| String::new(),
-        |rows| render_planar_group_box(rows),
+        vm.approvals.is_empty(),
+        &vm.empty_ok_message,
+        |msg| render_empty_group_notice(msg),
+        |_| {
+            let mut cards = String::from(
+                r#"<div id="ha-drawer-approval-cards" style="display:flex;flex-direction:column;gap:10px;">"#,
+            );
+            for ap in &vm.approvals {
+                let is_multi = vm
+                    .approval_extra_meta
+                    .get(&ap.id)
+                    .is_some_and(|m| m.multi_select)
+                    || vm
+                        .sse_store
+                        .get_task(&ap.id)
+                        .and_then(|t| t.pending_ask.as_ref())
+                        .is_some_and(|pa| pa.multi_select);
+                let selected = vm
+                    .approval_multi_selected
+                    .get(&ap.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let audit = vm.approval_audit_advice.get(&ap.id).map(|adv| {
+                    crate::ops::ApprovalAuditView {
+                        status: adv.status.as_str(),
+                        verdict: adv.verdict.as_str(),
+                        advice: adv.advice.as_str(),
+                    }
+                });
+                cards.push_str(&crate::ops::render_approval_detail_card_html(
+                    &crate::ops::ApprovalCardView {
+                        task_id: &ap.id,
+                        ticket_id: &ap.ticket_id,
+                        kind_tag: &ap.kind_tag,
+                        reviewer_hint: &ap.reviewer_hint,
+                        title: &ap.title,
+                        reason: &ap.reason,
+                        daemon_base_url: vm.daemon_base_url,
+                        options: &ap.options,
+                        is_multi,
+                        selected,
+                        audit,
+                    },
+                ));
+            }
+            cards.push_str("</div>");
+            cards
+        },
     ));
 
     out.push_str(&mux::mux2_lazy(
@@ -171,7 +188,7 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
         &vm.other_project_rows,
         |rows| {
             let mut section = render_sec_label_spaced(
-                "各项目待审批汇总投影（归属原项目）",
+                "其他项目待审批（归属原项目）",
                 "只读投影",
                 14,
             );
@@ -271,10 +288,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_ticket_batch_approvals_and_omits_right_side_checkpoint_tree() {
+    fn renders_full_approval_cards_and_omits_right_side_checkpoint_tree() {
         let mut store = UiV2AppStore::new(392);
         let ceo_html = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(ceo_html.contains("各项目待审批汇总投影"));
+        assert!(ceo_html.contains("其他项目待审批（归属原项目）"));
         assert!(ceo_html.contains("HumanAgent"));
         assert!(!ceo_html.contains("TKT-204"));
         assert!(!ceo_html.contains("纵向三层 Checkpoint"));
@@ -286,7 +303,11 @@ mod tests {
             .unwrap();
         let html = render_ceo_pulse_ckpt_chip(&store).unwrap();
         assert!(html.contains("TKT-204"));
-        assert!(html.contains("一次性批准选中事项"));
+        assert!(html.contains("data-inline-approval-task=\"ap-204-1\""));
+        assert!(html.contains("允许 Worker 写入 clients/shared-bridge 离线引导资源"));
+        assert!(html.contains("data-task-act=\"approve\" data-tid=\"ap-204-1\""));
+        assert!(html.contains("data-approval-custom-input=\"ap-204-1\""));
+        assert!(!html.contains("查看任务 ›"));
         assert!(!html.contains("纵向三层 Checkpoint"));
         assert!(!html.contains("L2 · 已废弃分支"));
         assert!(html.contains("Prompt 上下文透视"));
@@ -353,8 +374,8 @@ mod tests {
         let ceo_shell = crate::chips::render_app_shell_chip(&store).unwrap();
         assert!(!ceo_shell.contains("CEO · 1"));
         let ceo_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(ceo_drawer.contains("全局总控自身暂无待拍板事项"));
-        assert!(ceo_drawer.contains("各项目待审批汇总投影"));
+        assert!(ceo_drawer.contains("当前暂无待人工裁决事项"));
+        assert!(ceo_drawer.contains("其他项目待审批（归属原项目）"));
         assert!(ceo_drawer.contains("ZTerm 跨机终端"));
 
         // Inside `zterm` project: top bar shows `待审批 · 1`, inline card renders in stream!
@@ -373,7 +394,10 @@ mod tests {
 
         // Drawer inside `zterm` shows current project's approval directly.
         let proj_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(proj_drawer.contains("当前项目待审批（ZTerm 跨机终端）"));
+        assert!(proj_drawer.contains("当前项目待人工审批（ZTerm 跨机终端）"));
         assert!(proj_drawer.contains("TKT-901"));
+        assert!(proj_drawer.contains("data-inline-approval-task=\"t-zterm-ap-1\""));
+        assert!(proj_drawer.contains("需要读取构建产物"));
+        assert!(proj_drawer.contains("data-task-act=\"approve\" data-tid=\"t-zterm-ap-1\""));
     }
 }
