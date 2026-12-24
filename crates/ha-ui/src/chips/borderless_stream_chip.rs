@@ -1718,7 +1718,7 @@ fn render_drill_detail_sections(
         |_| {
             format!(
                 r#"{}{}"#,
-                render_sec_label("任务原始指令 (Directive)", &detail.status_label),
+                render_sec_label("任务指令", &detail.status_label),
                 format!(
                     r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:var(--text);line-height:1.6;">{}</div>"#,
                     render_safe_markdown_html(&detail.directive)
@@ -1769,7 +1769,7 @@ fn render_drill_detail_sections(
                 .collect();
             format!(
                 r#"{}{}"#,
-                render_sec_label("计划步骤 (Plan)", "Steps"),
+                render_sec_label("计划步骤", ""),
                 render_planar_group_box(&rows)
             )
         },
@@ -1781,7 +1781,7 @@ fn render_drill_detail_sections(
         |_| {
             format!(
                 r#"{}{}"#,
-                render_sec_label("工具调用轨迹 (Tool Calls)", "Trace"),
+                render_sec_label("工具调用", ""),
                 render_tool_trace_fold(
                     &format!("drill_trace:{}", detail.task_id),
                     vm.folds,
@@ -1797,7 +1797,7 @@ fn render_drill_detail_sections(
         |_| {
             format!(
                 r#"{}{}"#,
-                render_sec_label("完整执行产出 / 结论 (Output)", "Markdown"),
+                render_sec_label("执行产出", ""),
                 format!(
                     r#"<div class="group-box md-prose" style="padding:14px 16px;color:var(--text);font-size:14px;line-height:1.68;">{}</div>"#,
                     render_safe_markdown_html(&detail.output_markdown)
@@ -1817,7 +1817,7 @@ fn render_drill_detail_sections(
                 .collect();
             format!(
                 r#"{}{}"#,
-                render_sec_label("变更文件清单", "Files"),
+                render_sec_label("变更文件", ""),
                 render_planar_group_box(&rows)
             )
         },
@@ -1827,17 +1827,17 @@ fn render_drill_detail_sections(
         (),
         |_| String::new(),
         |_| {
-            let rows: Vec<PlanarGroupRow> = detail
+            let lines = detail
                 .journal_events
                 .iter()
                 .rev()
                 .take(25)
-                .map(|(k, sum)| PlanarGroupRow::static_kv(sum.clone(), k.clone(), DotSemantic::None))
-                .collect();
+                .map(|(k, sum)| format!("[{k}] {sum}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             format!(
-                r#"{}{}"#,
-                render_sec_label("运行事件时间线 (Journal)", "Timeline"),
-                render_planar_group_box(&rows)
+                r#"<div class="group-box v2-debug-journal debug-only block" data-debug-info="运行事件时间线&#10;{}"></div>"#,
+                escape_html(&lines)
             )
         },
     ));
@@ -2689,6 +2689,40 @@ mod tests {
         assert!(drill_html.contains("ReviewReceipt"));
         assert!(drill_html.contains("返回上一会话"));
         assert!(!drill_html.contains("3b82f6"));
+    }
+
+    #[test]
+    fn drill_journal_events_are_debug_only_and_hidden_from_normal_session() {
+        let mut store = UiV2AppStore::new(392);
+        store.task_details.insert(
+            "task-journal".into(),
+            crate::store::TaskDetailView {
+                task_id: "task-journal".into(),
+                journal_events: vec![(
+                    "task.started · 08:30:00".into(),
+                    "task.started".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        store
+            .apply_action(UiV2Action::DrillTask {
+                task_id: "task-journal".into(),
+            })
+            .unwrap();
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(
+            html.contains(r#"class="group-box v2-debug-journal debug-only block""#),
+            "journal events must live in a debug-only container"
+        );
+        assert!(
+            html.contains(r#"data-debug-info="运行事件时间线&#10;[task.started · 08:30:00] task.started""#),
+            "raw journal events must be attached as debug info only: {html}"
+        );
+        assert!(
+            !html.contains("运行事件时间线 (Journal)"),
+            "normal UI must not render raw journal timeline section"
+        );
     }
 
     #[test]

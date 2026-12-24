@@ -225,6 +225,81 @@ try {
     assert.ok(cardFlat.includes(action), `inline approval card must expose the "${action}" action: ${cardFlat.slice(0, 160)}`);
   }
 
+  // Task detail opened from the session must start at the top and hide raw journal events unless debug mode is on.
+  await approvalCard.locator(`[data-drill-task="${mainTaskId}"]`).first().click();
+  await page.waitForSelector('[data-drill-view]', { timeout: 10000 });
+  await page.waitForFunction(() => {
+    const el = document.getElementById('ha-stream-scroll');
+    return el && el.scrollTop <= 8;
+  }, null, { timeout: 5000 });
+  const drillVisible = await page.evaluate(() => {
+    const stream = document.getElementById('ha-stream-scroll');
+    return { text: stream ? stream.innerText : '', top: stream ? stream.scrollTop : -1 };
+  });
+  assert.ok(drillVisible.top <= 8, `task detail must open scrolled to the top, got scrollTop=${drillVisible.top}`);
+  assert.ok(!/\b(task\.(?:inbox_presented|started|queued|updated))\b/.test(drillVisible.text), `raw journal events must not be visible in normal task detail: ${drillVisible.text.slice(0, 200)}`);
+  assert.match(drillVisible.text, /任务指令|执行产出|计划步骤/, 'task detail must show human-readable task summary sections');
+  await page.locator('[data-ui-act="exit-drill"]').first().click();
+  await page.waitForFunction(() => !document.querySelector('[data-drill-view]'), null, { timeout: 10000 });
+  await page.waitForFunction(() => {
+    const el = document.getElementById('ha-stream-scroll');
+    return el && el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  }, null, { timeout: 10000 });
+  await approvalCard.waitFor({ state: 'visible', timeout: 10000 });
+
+  // Scroll contract: default pinned to latest; scrolling up locks reading position across new content;
+  // returning to the bottom resumes auto-follow for subsequent content.
+  await page.waitForTimeout(250);
+  const streamBox = await page.locator('#ha-stream-scroll').boundingBox();
+  assert.ok(streamBox, 'session stream must be visible for scroll checks');
+  await page.mouse.move(streamBox.x + streamBox.width / 2, streamBox.y + Math.min(200, streamBox.height / 2));
+  await page.mouse.wheel(0, -2000);
+  await page.waitForTimeout(200);
+  const afterScrollUp = await page.evaluate(() => {
+    const el = document.getElementById('ha-stream-scroll');
+    return { top: el.scrollTop, dist: el.scrollHeight - el.scrollTop - el.clientHeight };
+  });
+  assert.ok(afterScrollUp.top <= 100, `wheel up must move session away from bottom, got top=${afterScrollUp.top}`);
+  const lockedFollow = await page.evaluate(async () => {
+    const el = document.getElementById('ha-stream-scroll');
+    const feed = document.getElementById('chat-feed');
+    const before = el.scrollTop;
+    const spacer = document.createElement('div');
+    spacer.id = 'e2e-scroll-spacer';
+    spacer.style.height = '900px';
+    feed.appendChild(spacer);
+    await new Promise((r) => setTimeout(r, 300));
+    const after = el.scrollTop;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    spacer.remove();
+    return { before, after, dist };
+  });
+  assert.ok(lockedFollow.after - lockedFollow.before < 20, `scrolled-up session must hold reading position, moved ${lockedFollow.after - lockedFollow.before}px`);
+  assert.ok(lockedFollow.dist > 48, `scrolled-up session must not auto-follow new content, dist=${lockedFollow.dist}`);
+  await page.evaluate(() => {
+    const el = document.getElementById('ha-stream-scroll');
+    el.scrollTop = el.scrollHeight;
+  });
+  await page.waitForTimeout(200);
+  const resumedFollow = await page.evaluate(async () => {
+    const el = document.getElementById('ha-stream-scroll');
+    const feed = document.getElementById('chat-feed');
+    const spacer = document.createElement('div');
+    spacer.id = 'e2e-scroll-spacer';
+    spacer.style.height = '900px';
+    feed.appendChild(spacer);
+    await new Promise((r) => setTimeout(r, 300));
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    spacer.remove();
+    return dist;
+  });
+  assert.ok(resumedFollow <= 48, `scrolling back to bottom must resume auto-follow, dist=${resumedFollow}`);
+  await page.evaluate(() => {
+    const el = document.getElementById('ha-stream-scroll');
+    el.scrollTop = el.scrollHeight;
+  });
+  await page.waitForTimeout(150);
+
   // Clicking the sidebar pending-confirm badge (not just the inbox row) must surface the same pending ask item.
   await pendingJump.click();
   const drawer = page.locator('#ha-active-drawer');

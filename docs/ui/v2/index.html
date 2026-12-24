@@ -58,6 +58,9 @@
     let forcePinBottomNext = false;
     let olderChatLoading = false;
     let pendingPrependAnchor = null;
+    let streamResizeObserver = null;
+    let streamResizeFeed = null;
+    let lastUserScrollInputAt = 0;
     let currentActiveAgentKey = '';
     const techMasterModeByAgent = new Map();
     const SCROLL_SETTLE_MS = 700;
@@ -146,6 +149,17 @@
         if (slot) {
           scrollState.touching[slot] = true;
           scrollState.lastScrollAt[slot] = Date.now();
+          if (slot === 'stream') lastUserScrollInputAt = Date.now();
+        }
+      }, { passive: true, capture: true });
+      rootEl.addEventListener('pointerdown', (ev) => {
+        const streamEl = document.getElementById('ha-stream-scroll');
+        if (streamEl && ev.target === streamEl) lastUserScrollInputAt = Date.now();
+      }, { passive: true, capture: true });
+      rootEl.addEventListener('keydown', (ev) => {
+        if (slotForEventTarget(ev.target) !== 'stream') return;
+        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(ev.key)) {
+          lastUserScrollInputAt = Date.now();
         }
       }, { passive: true, capture: true });
       const endTouch = () => {
@@ -158,7 +172,10 @@
       rootEl.addEventListener('touchcancel', endTouch, { passive: true, capture: true });
       rootEl.addEventListener('wheel', (ev) => {
         const slot = slotForEventTarget(ev.target);
-        if (slot) scrollState.lastScrollAt[slot] = Date.now();
+        if (slot) {
+          scrollState.lastScrollAt[slot] = Date.now();
+          if (slot === 'stream') lastUserScrollInputAt = Date.now();
+        }
       }, { passive: true, capture: true });
       rootEl.addEventListener('scroll', (ev) => {
         const slot = slotForEventTarget(ev.target);
@@ -479,6 +496,11 @@
         scrollState.lastHtml.drawerBodyHtml = initBody ? initBody.innerHTML : '';
         scrollState.lastHtml.drawerFullHtml = initDrawer ? initDrawer.innerHTML : '';
         bindStreamScrollListener();
+        bindStreamFeedResizeFollower();
+        if (initStream) {
+          streamStickyBottom = true;
+          setProgrammaticScrollTop(initStream, initStream.scrollHeight, 'stream');
+        }
         tickLiveTimers();
         return;
       }
@@ -570,6 +592,11 @@
                 olderChatLoading = false;
                 const nextTop = prevScrollTop + Math.max(0, curStream.scrollHeight - prevScrollHeight);
                 setProgrammaticScrollTop(curStream, nextTop, 'stream');
+              } else if (nextIsDrill && !inDrillView) {
+                setProgrammaticScrollTop(curStream, 0, 'stream');
+              } else if (!nextIsDrill && inDrillView) {
+                streamStickyBottom = true;
+                setProgrammaticScrollTop(curStream, curStream.scrollHeight, 'stream');
               } else if (wasAtBottom && !nextIsDrill) {
                 setProgrammaticScrollTop(curStream, curStream.scrollHeight, 'stream');
               } else {
@@ -683,6 +710,7 @@
       }
 
       bindStreamScrollListener();
+      bindStreamFeedResizeFollower();
       tickLiveTimers();
     }
 
@@ -987,6 +1015,7 @@
           || action.act === 'select_chat_session'
           || action.act === 'create_chat_session'
           || action.act === 'jump_to_bottom'
+          || action.act === 'exit_drill'
         )
       ) {
         streamStickyBottom = true;
@@ -1027,14 +1056,34 @@
       imgInputEl.value = '';
     });
 
+    function bindStreamFeedResizeFollower() {
+      const feed = document.getElementById('chat-feed');
+      if (!feed || typeof ResizeObserver !== 'function') return;
+      if (feed === streamResizeFeed && streamResizeObserver) return;
+      if (streamResizeObserver) streamResizeObserver.disconnect();
+      streamResizeFeed = feed;
+      streamResizeObserver = new ResizeObserver(() => {
+        const streamEl = document.getElementById('ha-stream-scroll');
+        if (!streamEl || !streamStickyBottom) return;
+        if (streamEl.querySelector('[data-drill-view]')) return;
+        setProgrammaticScrollTop(streamEl, streamEl.scrollHeight, 'stream');
+      });
+      streamResizeObserver.observe(feed);
+    }
+
     function bindStreamScrollListener() {
       const streamEl = document.getElementById('ha-stream-scroll');
       if (!streamEl || streamEl.dataset.scrollBound === '1') return;
       streamEl.dataset.scrollBound = '1';
       streamEl.addEventListener('scroll', () => {
-        if (Date.now() < (scrollState.programmaticScrollUntil.stream || 0)) return;
         const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
-        streamStickyBottom = dist <= 48;
+        const now = Date.now();
+        const programmatic = now < (scrollState.programmaticScrollUntil.stream || 0);
+        const userDriven = now - lastUserScrollInputAt < 180;
+        if (!programmatic || userDriven || dist <= 48) {
+          streamStickyBottom = dist <= 48;
+        }
+        if (programmatic && !userDriven) return;
         const res = callWasm({
           cmd: 'dispatch_action',
           action: {
