@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/governance-p0-green-gates-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1224-GOVERNANCE-P0-ZERO-BRANCH",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "node --test tests/release/dead-code-operators-f1.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "canned\": 621,\n        \"circuits\": 141,\n        \"chips\": 304,\n        \"registered_chips\": 147,\n        \"circuit_pure_files\": 155,\n        \"objects\": 32,\n        \"relations\": 21,\n        \"transitions\": 299,\n        \"permissions\": 233,\n        \"sealed_refs\": 8,\n        \"indexed_files\": 279,\n        \"reused_step_fns\": 3,\n        \"single_chip_circuits\": 0,\n        \"empty_cold_circuits\": 0,\n        \"topology_errors\": 0,\n        \"registry_errors\": 0,\n        \"reuse_errors\": 0,\n        \"zero_branch_errors\": 21,\n        \"spec_warnings\": 0\n      }\n    }\n    \n    \n    2 !== 0\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 0\n  actual: 2\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/governance-p0-green-gates-20261223/tests/release/dead-code-operators-f1.test.mjs:52:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4289.750375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T02:46:53Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "edesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 7.061791\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\nok 9 - shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\n  ---\n  duration_ms: 3.082084\n  type: 'test'\n  ...\n# Subtest: docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\nok 10 - docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 1.11775\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nok 11 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 2.621083\n  type: 'test'\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 10\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4390.578917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T02:46:58Z"
+  },
+  "whitebox_green": {
+    "cmd": "node --test tests/release/dead-code-operators-f1.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed\nok 1 - F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed\n  ---\n  duration_ms: 4174.349125\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4251.170708\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T02:50:35Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "ne redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 7.0015\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\nok 9 - shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\n  ---\n  duration_ms: 3.202959\n  type: 'test'\n  ...\n# Subtest: docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\nok 10 - docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 1.1615\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nok 11 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 2.627042\n  type: 'test'\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 11\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4294.89325\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T02:50:39Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 141,
+    "chips": 304,
+    "registered_chips": 147,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 279,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T02:50:42Z",
+  "bug_bound_at": "2026-12-24T02:46:58Z",
+  "verified_at": "2026-12-24T02:50:42Z"
+}

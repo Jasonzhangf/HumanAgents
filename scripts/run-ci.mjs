@@ -217,7 +217,7 @@ function deriveCrateReverseDeps() {
       }
     }
     reverse[name] = [...affected].sort((a, b) => {
-        const order = ['ha-types', 'ha-config', 'ha-store', 'ha-compile-gate', 'ha-operators', 'ha-runtime', 'ha-server'];
+        const order = ['ha-types', 'ha-config', 'ha-store', 'ha-compile-gate', 'ha-operators', 'ha-runtime', 'ha-plugins', 'ha-ui', 'ha-cua', 'ha-server'];
         const ai = order.indexOf(a); const bi = order.indexOf(b);
         return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
     });
@@ -243,6 +243,8 @@ export const FILE_RULES = [
   { when: { directory: 'tests/ui' }, plan: ['ui', 'uiBehavior'] },
   { when: { directory: 'tests/release' }, plan: ['gates'] },
   { when: { root: '.appsdk' }, plan: ['gates', 'appsdkVerify'] },
+  { when: { subdir: '.agents/skills/verify-humanagent' }, plan: ['appsdkVerify'] },
+  { when: { file: 'scripts/install-appsdk-cli.py' }, plan: ['gates'] },
   { when: { directory: 'clients/macos' }, plan: ['macos'] },
   { when: { directory: 'clients/android' }, plan: ['android'] },
   { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },

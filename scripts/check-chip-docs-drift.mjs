@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tool = process.env.CHIP_NETLIST_PATH || join(root, 'scripts/tools/chip-netlist.py');
+const globalBin = join(homedir(), '.local/bin/chip-netlist');
+const fallbackTool = join(root, 'scripts/tools/chip-netlist.py');
+const tool = process.env.CHIP_NETLIST_PATH || (existsSync(globalBin) ? globalBin : fallbackTool);
 if (!existsSync(tool)) {
   console.error(`chip-netlist tool not found: ${tool} (set CHIP_NETLIST_PATH)`);
   process.exit(1);

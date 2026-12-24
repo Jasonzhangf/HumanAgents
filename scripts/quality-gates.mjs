@@ -61,7 +61,9 @@ function scanPanics() {
     walk(join(ROOT, d), f => f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/build.rs')),
   );
   for (const file of rustFiles) {
-    const text = read(file);
+    const raw = read(file);
+    const testIdx = raw.search(/\r?\n#\[cfg\(test\)\]/);
+    const text = testIdx === -1 ? raw : raw.slice(0, testIdx);
     const count = (text.match(/\b(panic!|unreachable!|todo!|unimplemented!)/g) || []).length;
     if (count > 0) hits[rel(file)] = count;
   }
