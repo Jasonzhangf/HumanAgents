@@ -12,7 +12,7 @@ Daemon health and CLI lets operators and verification harnesses confirm server l
 
 - Call `GET /api/health` over HTTP.
 - Run `humanagent-rs projects --url <base_url> --json`.
-- Run `verify-humanagent.sh self-proof` for an automated Launch -> Doctor -> Drive -> Cleanup cycle.
+- Run `verify-humanagent.sh self-proof` for an automated Launch -> Doctor -> Drive -> Cleanup cycle; run `pnpm run verify:empirical` to add the V2 WebUI browser proof.
 
 ## Driving it with verify-humanagent.sh
 

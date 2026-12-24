@@ -12,14 +12,16 @@
     "test:ui:syntax": "node --test tests/ui/harmony-client-contract.mjs tests/ui/client-bootstrap-contract.test.mjs",
     "test:ui:behavior": "node --test tests/ui/harmony-client-contract.mjs tests/ui/client-bootstrap-contract.test.mjs",
     "test:ui:design": "node --test tests/release/multi-client-wasm-sync.test.mjs",
-    "e2e:mia:rust": "cargo build --release --bin humanagent-rs && HUMANAGENT_BIN=$PWD/target/release/humanagent-rs HUMANAGENT_UI_ROOT=$PWD/docs/ui node tests/e2e/mia-mvp-5-gates.mjs",
+    "e2e:mia:rust": "pnpm run e2e:ui:v2",
     "serve:rust": "cargo run --release --bin humanagent-rs -- serve",
     "test": "pnpm run test:quality && pnpm run test:rust && pnpm run test:gates && pnpm run test:ui:syntax && pnpm run test:ui:behavior",
     "ci": "node scripts/run-ci.mjs",
     "ci:full": "node scripts/run-ci.mjs --full",
     "test:quality": "node scripts/quality-gates.mjs",
     "test:chip-docs-drift": "node scripts/check-chip-docs-drift.mjs",
-    "verify:self-proof": "bash .agents/skills/verify-humanagent/scripts/verify-humanagent.sh self-proof",
-    "release:gate": "bash scripts/release-gate.sh"
+    "verify:self-proof": "cargo build --bin humanagent-rs && bash .agents/skills/verify-humanagent/scripts/verify-humanagent.sh self-proof --bin ${CARGO_TARGET_DIR:-$PWD/target}/debug/humanagent-rs",
+    "release:gate": "bash scripts/release-gate.sh",
+    "e2e:ui:v2": "cargo build --bin humanagent-rs && HUMANAGENT_BIN=${CARGO_TARGET_DIR:-$PWD/target}/debug/humanagent-rs node tests/e2e/v2-ui-empirical.mjs",
+    "verify:empirical": "pnpm run verify:self-proof && pnpm run e2e:ui:v2"
   }
 }

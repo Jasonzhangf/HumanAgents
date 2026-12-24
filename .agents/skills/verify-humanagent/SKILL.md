@@ -1,6 +1,6 @@
 ---
 name: verify-humanagent
-description: "Empirical verification skill for HumanAgent (HTTP/SSE API, CLI, and WebUI): isolated launch, read-only health doctor, real user-path driving, persistent proof capture, and safe PID-only cleanup."
+description: "Empirical verification skill for HumanAgent (HTTP/SSE API, CLI, and V2 WASM WebUI): isolated launch, read-only health doctor, real user-path driving, persistent proof capture, and safe PID-only cleanup."
 disable-model-invocation: true
 user-invocable: true
 ---
@@ -41,11 +41,14 @@ Drive mapped features documented under [`features/README.md`](features/README.md
   --evidence-dir /Volumes/extension/tmp/humanagent/evidence-local
 ```
 
-For full WebUI Playwright end-to-end verification against the isolated fake provider:
+For full V2 WebUI Playwright end-to-end verification against the isolated fake provider (it launches its own isolated server through `verify-humanagent.sh launch`, opens `/v2/`, submits a chat message, checks the real task conclusion card, and asserts plain progress replies render without conclusion chrome):
 
 ```sh
-pnpm run e2e:mia:rust
+pnpm run e2e:ui:v2   # alias: pnpm run e2e:mia:rust
+pnpm run verify:empirical   # self-proof + e2e:ui:v2
 ```
+
+If the global playwright module is missing, the script reports `VERIFY_UNREACHABLE: playwright module not found` instead of silently passing.
 
 ## Evidence
 
@@ -53,10 +56,15 @@ pnpm run e2e:mia:rust
 - Captured proof pairs action, resulting state, and side-effect readback:
   - `health.json`: `GET /api/health` status and node identity JSON.
   - `workspaces.json`: seeded workspace projection from `GET /api/workspaces`.
-  - `chat_request.json` and `chat_response.json`: `POST /api/chat` action payload and HTTP response.
+  - `chat_request.json` and `chat_response.json`: `POST /api/chat` action payload and HTTP response (including `task.taskId`).
   - `tasks_after.json`: read-only second view via `GET /api/tasks`.
+  - `task_detail.json` and `task_journal.json`: `GET /api/tasks/{id}` terminal status and `GET /api/tasks/{id}/journal` append-only entries.
+  - `chat_history.json`: `GET /api/chat/history?agentKey=global%3Aceo` persisted user message plus task conclusion record.
+  - `approvals_inbox.json`, `swarm_board.json`, `state_snapshot.json`: projection and approval-inbox readbacks.
+  - `ui_index.html`, `ui_ha_ui.wasm`, `ui_version.json`, `sse_probe.txt`: `/v2/` shell HTML, wasm magic, bundle version compatibility, and `/api/events` SSE frame.
   - `cli_projects.json` and `cli_projects.exit`: `humanagent-rs projects --url <base_url> --json` output and exit code.
-  - `manifest.json`: feature IDs, entry points, HTTP statuses, exit codes, and artifact list.
+  - `manifest.json`: feature IDs, per-feature `featureChecks` (with `contractTestsOnly` for paths not empirically driven), HTTP statuses, exit codes, and artifact list.
+- The V2 browser flow writes its own evidence dir with `manifest.json` and `v2_ui_screenshot.png`.
 
 ## Cleanup
 

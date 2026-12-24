@@ -122,6 +122,13 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   assert.match(uiV2Out, /test:gates/);
   assert.match(uiV2Out, /test:ui:syntax/);
   assert.match(uiV2Out, /test:ui:behavior/);
+  assert.match(uiV2Out, /test:ui:design/);
+  assert.match(uiV2Out, /e2e:ui:v2/);
+
+  const haUiOut = runDry('crates/ha-ui/src/chips/borderless_stream_chip.rs');
+  assert.doesNotMatch(haUiOut, /skipping\./);
+  assert.match(haUiOut, /test:ui:design/);
+  assert.match(haUiOut, /e2e:ui:v2/);
 
   const appsdkConfigOut = runDry('.appsdk/project.json');
   assert.doesNotMatch(appsdkConfigOut, /skipping\./);
@@ -142,6 +149,7 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   const verifyScriptOut = runDry('.agents/skills/verify-humanagent/scripts/verify-humanagent.sh');
   assert.doesNotMatch(verifyScriptOut, /skipping\./);
   assert.match(verifyScriptOut, /appsdk:(verify|skip)/);
+  assert.match(verifyScriptOut, /verify:self-proof/);
 
   const linuxFullOut = execFileSync('node', [
     'scripts/run-ci.mjs', '--full', '--platform', 'linux', '--dry-run',
@@ -166,7 +174,7 @@ test('changing a UI bundle rule in FILE_RULES changes the real selector plan', (
     assert.equal(names[3], 'chipFreezeGate');
     assert.deepEqual(
       names.slice(4),
-      ['test:gates', 'test:ui:syntax', 'test:ui:behavior'],
+      ['test:gates', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design', 'e2e:ui:v2'],
     );
     uiRule.plan = ['ui', 'gates'];
     const narrowed = planAffectedCi(['docs/ui/v2/styles.css'], opts).map((step) => step.name);

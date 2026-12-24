@@ -220,7 +220,52 @@ JSON
     --data @"$abs_ev/chat_request.json" \
     "$base_url/api/chat")"
 
+  local task_id=""
+  task_id="$(python3 - "$abs_ev/chat_response.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    raise SystemExit(0)
+t = d.get("task") if isinstance(d, dict) else None
+print((t or {}).get("taskId", ""))
+PY
+)"
+
+  local task_detail_code=000 task_journal_code=000
+  if [[ -n "$task_id" ]]; then
+    local i st
+    for i in $(seq 1 40); do
+      st="$(curl -sS --max-time 5 "$base_url/api/tasks/$task_id" | python3 -c 'import sys,json;d=json.load(sys.stdin);print((d.get("task") or {}).get("status",""))' 2>/dev/null || true)"
+      case "$st" in
+        succeeded|failed|stopped|cancelled|closed) break ;;
+      esac
+      sleep 0.25
+    done
+    task_detail_code="$(curl -sS -o "$abs_ev/task_detail.json" -w '%{http_code}' --max-time 5 "$base_url/api/tasks/$task_id")"
+    task_journal_code="$(curl -sS -o "$abs_ev/task_journal.json" -w '%{http_code}' --max-time 5 "$base_url/api/tasks/$task_id/journal")"
+  fi
+
   tasks_code="$(curl -sS -o "$abs_ev/tasks_after.json" -w '%{http_code}' --max-time 5 "$base_url/api/tasks")"
+
+  local history_code approvals_code board_code snapshot_code
+  history_code="$(curl -sS -o "$abs_ev/chat_history.json" -w '%{http_code}' --max-time 5 "$base_url/api/chat/history?agentKey=global%3Aceo")"
+  approvals_code="$(curl -sS -o "$abs_ev/approvals_inbox.json" -w '%{http_code}' --max-time 5 "$base_url/api/approvals/inbox")"
+  board_code="$(curl -sS -o "$abs_ev/swarm_board.json" -w '%{http_code}' --max-time 5 "$base_url/api/projects/global/swarm-board")"
+  snapshot_code="$(curl -sS -o "$abs_ev/state_snapshot.json" -w '%{http_code}' --max-time 5 "$base_url/api/state/snapshot")"
+
+  local root_pair root_code root_redirect
+  root_pair="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 "$base_url/")"
+  root_code="${root_pair%% *}"
+  root_redirect="${root_pair#* }"
+
+  local ui_index_code ui_wasm_code ui_version_code
+  ui_index_code="$(curl -sS -o "$abs_ev/ui_index.html" -w '%{http_code}' --max-time 10 "$base_url/v2/")"
+  ui_wasm_code="$(curl -sS -o "$abs_ev/ui_ha_ui.wasm" -w '%{http_code}' --max-time 20 "$base_url/v2/ha_ui.wasm")"
+  ui_version_code="$(curl -sS -o "$abs_ev/ui_version.json" -w '%{http_code}' --max-time 5 "$base_url/v2/ui-version.json")"
+
+  (curl -sS -N --max-time 2 "$base_url/api/events" >"$abs_ev/sse_probe.txt" 2>"$abs_ev/sse_probe.stderr") || true
 
   set +e
   "$bin" projects --url "$base_url" --json >"$abs_ev/cli_projects.json" 2>"$abs_ev/cli_projects.stderr"
@@ -231,33 +276,138 @@ JSON
   [[ "$health_code" == "200" ]] || die "health returned HTTP $health_code"
   [[ "$ws_code" == "200" ]] || die "workspaces returned HTTP $ws_code"
   [[ "$chat_code" == "200" ]] || die "post /api/chat returned HTTP $chat_code: $(cat "$abs_ev/chat_response.json")"
+  [[ -n "$task_id" ]] || die "post /api/chat response did not expose task.taskId"
   [[ "$tasks_code" == "200" ]] || die "get /api/tasks returned HTTP $tasks_code"
+  [[ "$task_detail_code" == "200" ]] || die "get /api/tasks/$task_id returned HTTP $task_detail_code"
+  [[ "$task_journal_code" == "200" ]] || die "get /api/tasks/$task_id/journal returned HTTP $task_journal_code"
+  [[ "$history_code" == "200" ]] || die "get /api/chat/history returned HTTP $history_code"
+  [[ "$approvals_code" == "200" ]] || die "get /api/approvals/inbox returned HTTP $approvals_code"
+  [[ "$board_code" == "200" ]] || die "get /api/projects/global/swarm-board returned HTTP $board_code"
+  [[ "$snapshot_code" == "200" ]] || die "get /api/state/snapshot returned HTTP $snapshot_code"
+  [[ "$ui_index_code" == "200" ]] || die "get /v2/ returned HTTP $ui_index_code"
+  [[ "$ui_wasm_code" == "200" ]] || die "get /v2/ha_ui.wasm returned HTTP $ui_wasm_code"
+  [[ "$ui_version_code" == "200" ]] || die "get /v2/ui-version.json returned HTTP $ui_version_code"
   [[ "$cli_exit" -eq 0 ]] || die "cli projects exited with $cli_exit: $(cat "$abs_ev/cli_projects.stderr")"
 
-  python3 - "$abs_ev" "$base_url" "$health_code" "$ws_code" "$chat_code" "$tasks_code" "$cli_exit" <<'PY'
+  python3 - "$abs_ev" "$base_url" "$health_code" "$ws_code" "$chat_code" "$tasks_code" "$cli_exit" \
+    "$task_id" "$task_detail_code" "$task_journal_code" "$history_code" "$approvals_code" "$board_code" \
+    "$snapshot_code" "$root_code" "$root_redirect" "$ui_index_code" "$ui_wasm_code" "$ui_version_code" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
-ev, base_url, hc, wc, cc, tc, ce = sys.argv[1:]
-tasks = json.load(open(os.path.join(ev, "tasks_after.json")))
+
+(ev, base_url, hc, wc, cc, tc, ce, tid, tdc, tjc, histc, apprc, boardc, snapc,
+ root_code, root_redirect, uic, wasmc, verc) = sys.argv[1:]
+
+def load(name):
+    return json.load(open(os.path.join(ev, name), encoding="utf-8"))
+
+tasks = load("tasks_after.json")
 task_list = tasks.get("tasks", []) if isinstance(tasks, dict) else tasks
 assert len(task_list) >= 1, f"expected at least 1 task after POST /api/chat, got {tasks}"
+assert any(t.get("taskId") == tid for t in task_list), f"POST /api/chat task {tid} missing from GET /api/tasks"
+
+task_detail = load("task_detail.json")
+task_obj = task_detail.get("task") or {}
+assert task_obj.get("taskId") == tid, f"task detail mismatch: {task_detail}"
+terminal = {"succeeded", "failed", "stopped", "cancelled", "closed"}
+status = task_obj.get("status", "")
+assert status in terminal, f"task {tid} did not reach terminal status in time (status={status})"
+
+journal = load("task_journal.json")
+entries = journal.get("entries", []) if isinstance(journal, dict) else journal
+assert journal.get("taskId") in (None, tid), f"journal taskId mismatch: {journal.get('taskId')}"
+assert len(entries) >= 1, f"expected at least 1 journal entry for {tid}, got {journal}"
+
+history = load("chat_history.json")
+messages = history.get("messages", []) if isinstance(history, dict) else history
+assert any((m.get("data") or {}).get("role") == "user" and (m.get("data") or {}).get("content") == "verify-humanagent smoke check"
+           for m in messages), "chat history missing persisted user message"
+assert any((m.get("data") or {}).get("isTaskConclusion") is True and (m.get("data") or {}).get("taskId") == tid
+           for m in messages), "chat history missing task conclusion record for created task"
+
+approvals = load("approvals_inbox.json")
+assert isinstance(approvals.get("projects"), list), f"approvals inbox malformed: {approvals}"
+
+board = load("swarm_board.json")
+assert isinstance(board, dict) and ("messages" in board or "ok" in board), f"swarm-board malformed: {board}"
+
+snapshot = load("state_snapshot.json")
+assert isinstance(snapshot.get("tasksVersion"), int) and isinstance(snapshot.get("projection"), dict), f"state snapshot malformed: {snapshot}"
+
+assert root_code.startswith("3") and "/v2/" in (root_redirect or ""), f"GET / must redirect to /v2/, got {root_code} {root_redirect}"
+
+ui_index = open(os.path.join(ev, "ui_index.html"), encoding="utf-8").read()
+assert "ha-ui-v2-root" in ui_index and "ha_ui.wasm" in ui_index, "v2 index.html missing V2 shell markers"
+
+wasm = open(os.path.join(ev, "ui_ha_ui.wasm"), "rb").read()
+assert wasm[:4] == b"\x00asm" and len(wasm) >= 50000, f"v2 ha_ui.wasm invalid (magic={wasm[:4]!r}, bytes={len(wasm)})"
+
+version = load("ui_version.json")
+assert str(version.get("uiVersion", "")).startswith("2."), f"unexpected uiVersion: {version}"
+assert version.get("compatibleApiRange"), f"ui-version.json missing compatibleApiRange: {version}"
+
+sse = open(os.path.join(ev, "sse_probe.txt"), encoding="utf-8", errors="replace").read()
+assert "event:" in sse and "data:" in sse, f"/api/events did not emit an SSE frame: {sse[:200]!r}"
+
 manifest = {
     "ok": True,
     "step": "drive",
     "timestamp": datetime.now(timezone.utc).isoformat(),
     "baseUrl": base_url,
+    "taskId": tid,
+    "taskStatus": status,
     "features": [
         "daemon-health-and-cli",
         "workspace-and-chat-routing",
         "task-and-approval-lifecycle",
         "project-center-and-projection",
+        "ui-v2-wasm-shell",
     ],
+    "featureChecks": {
+        "daemon-health-and-cli": {
+            "status": "verified",
+            "checks": ["healthHttp", "cliProjectsExit", "cleanupProofSurvival"],
+        },
+        "workspace-and-chat-routing": {
+            "status": "verified",
+            "checks": ["workspacesHttp", "chatHttp", "chatHistoryUserMessage", "tasksAfterContainsChatTask"],
+        },
+        "task-and-approval-lifecycle": {
+            "status": "verified",
+            "checks": ["taskDetailHttp", "taskTerminalStatus", "taskJournalHttp", "approvalsInboxHttp", "chatHistoryTaskConclusion"],
+            "contractTestsOnly": ["hitl-interrupt-ask-user", "single-owner-lease"],
+        },
+        "project-center-and-projection": {
+            "status": "verified",
+            "checks": ["swarmBoardHttp", "stateSnapshotHttp"],
+        },
+        "ui-v2-wasm-shell": {
+            "status": "verified",
+            "checks": ["rootRedirectV2", "v2IndexHttp", "v2WasmMagic", "v2UiVersion", "sseProbe"],
+        },
+    },
     "checks": {
         "healthHttp": int(hc),
         "workspacesHttp": int(wc),
         "chatHttp": int(cc),
         "tasksAfterHttp": int(tc),
         "tasksCount": len(task_list),
+        "taskDetailHttp": int(tdc),
+        "taskJournalHttp": int(tjc),
+        "taskJournalEntries": len(entries),
+        "taskStatus": status,
+        "chatHistoryHttp": int(histc),
+        "approvalsInboxHttp": int(apprc),
+        "swarmBoardHttp": int(boardc),
+        "stateSnapshotHttp": int(snapc),
+        "rootRedirectHttp": int(root_code),
+        "rootRedirectLocation": root_redirect,
+        "uiIndexHttp": int(uic),
+        "uiWasmHttp": int(wasmc),
+        "uiWasmBytes": len(wasm),
+        "uiVersionHttp": int(verc),
+        "uiVersion": version.get("uiVersion"),
+        "sseProbeBytes": len(sse.encode("utf-8")),
         "cliProjectsExit": int(ce),
     },
     "artifacts": sorted(os.listdir(ev)),

@@ -50,7 +50,7 @@ fail() {
 # ---------------------------------------------------------
 # 1. 架构边界与消融扫描（零残留红线）
 # ---------------------------------------------------------
-step "1/5 检查架构边界（CompositeChip<()>、硬编码 Shell 与跨端 cfg 分支）"
+step "1/6 检查架构边界（CompositeChip<()>、硬编码 Shell 与跨端 cfg 分支）"
 
 if command -v rg >/dev/null 2>&1; then
   if rg -n "CompositeChip<\(\)>" crates/*/src/ 2>/dev/null; then
@@ -84,7 +84,7 @@ pass "架构边界检查通过（无 CompositeChip<()> 空壳、无硬编码 She
 # ---------------------------------------------------------
 # 2. 统一治理门禁（质量 / 网表文档 / 冻结芯片 / 表驱动 / AppSDK）
 # ---------------------------------------------------------
-step "2/5 执行统一治理门禁"
+step "2/6 执行统一治理门禁"
 
 pnpm run test:quality || fail "pnpm run test:quality 未通过"
 pnpm run test:chip-docs-drift || fail "pnpm run test:chip-docs-drift 未通过"
@@ -100,7 +100,7 @@ pass "统一治理门禁通过"
 # ---------------------------------------------------------
 # 3. 双端编译检查（本地 + Windows 交叉编译）
 # ---------------------------------------------------------
-step "3/5 执行双端编译检查"
+step "3/6 执行双端编译检查"
 
 cargo check --workspace || fail "本地 cargo check --workspace 失败"
 pass "本地工作区编译通过"
@@ -122,7 +122,7 @@ fi
 # ---------------------------------------------------------
 # 4. 契约与 UI 语法门禁 (pnpm run test:gates && test:ui:syntax)
 # ---------------------------------------------------------
-step "4/5 运行 pnpm run test:gates && pnpm run test:ui:syntax"
+step "4/6 运行 pnpm run test:gates && pnpm run test:ui:syntax"
 
 if [ -f "package.json" ] && grep -q '"test:gates"' package.json; then
   pnpm run test:gates || fail "pnpm run test:gates 未通过"
@@ -135,7 +135,7 @@ fi
 # ---------------------------------------------------------
 # 5. Rust 全工作区测试 (cargo test --workspace)
 # ---------------------------------------------------------
-step "5/5 运行 cargo test --workspace"
+step "5/6 运行 cargo test --workspace"
 
 if [ -d "/Volumes/extension" ] && [ -f "scripts/lib/tmp-root.sh" ]; then
   # shellcheck source=scripts/lib/tmp-root.sh
@@ -147,6 +147,24 @@ else
 fi
 cargo test --workspace || fail "cargo test --workspace 存在失败用例"
 pass "cargo test --workspace 全部通过"
+
+# ---------------------------------------------------------
+# 6. 实证验收 (verify-humanagent self-proof + V2 WebUI 浏览器实证)
+# ---------------------------------------------------------
+step "6/6 执行实证验收（verify-humanagent self-proof + V2 WebUI 浏览器实证）"
+
+cargo build --bin humanagent-rs || fail "humanagent-rs 构建失败，无法执行实证验收"
+EMPIRICAL_BIN="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug/humanagent-rs"
+if bash .agents/skills/verify-humanagent/scripts/verify-humanagent.sh self-proof --bin "$EMPIRICAL_BIN"; then
+  pass "verify-humanagent self-proof 通过（Launch -> Doctor -> Drive -> Evidence -> Cleanup）"
+else
+  fail "verify-humanagent self-proof 未通过"
+fi
+if HUMANAGENT_BIN="$EMPIRICAL_BIN" node tests/e2e/v2-ui-empirical.mjs; then
+  pass "V2 WebUI 浏览器实证通过（真实 wasm + /v2/ + 聊天提交 + 结案渲染门禁）"
+else
+  fail "V2 WebUI 浏览器实证未通过（若输出 VERIFY_UNREACHABLE，请安装 playwright 与 chromium）"
+fi
 
 echo -e "\n${PASS_COLOR}========================================${RESET}"
 echo -e "${PASS_COLOR}  全部 Release Gate 已通过，可安全合并/发布${RESET}"

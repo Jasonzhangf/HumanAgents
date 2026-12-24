@@ -23,7 +23,8 @@ Preconditions:
 
 - **Discover workspaces.** Run `verify-humanagent.sh drive --run-dir <run_dir> --evidence-dir <ev_dir>`. `workspaces.json` returns HTTP `200` containing `globalProjects` (seeded `global` control center with `global:ceo`, `global:implicit`, etc.) and the `workspaces` list.
 - **Submit chat message.** `drive` posts `{"input":"verify-humanagent smoke check","agentKey":"global:ceo"}` to `/api/chat`. `chat_response.json` returns HTTP `200`.
-- **Confirm persisted side effect.** `drive` reads `GET /api/tasks` into `tasks_after.json`. At least one task record exists after the chat submission.
+- **Confirm persisted side effect.** `drive` extracts `task.taskId` from `chat_response.json`, waits for terminal `status` via `GET /api/tasks/{id}`, and confirms the same id appears in `tasks_after.json` (`GET /api/tasks`).
+- **Confirm chat history readback.** `drive` reads `GET /api/chat/history?agentKey=global%3Aceo` into `chat_history.json` and asserts the submitted user message and a `isTaskConclusion=true` record for the created task both exist.
 - **Cross-check via CLI.** `drive` runs `humanagent-rs projects --url <base_url> --json`. `cli_projects.exit` is `0` and `cli_projects.json` matches the HTTP workspace list.
 
 ## Gotchas

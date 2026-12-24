@@ -22,7 +22,8 @@ Preconditions:
 - A task has been created through `POST /api/chat` during `drive`.
 
 - **Read tasks after action.** Run `verify-humanagent.sh drive --run-dir <run_dir> --evidence-dir <ev_dir>`. `tasks_after.json` returns HTTP `200` and includes the created task record.
-- **Verify ontology gates.** Run `cargo test -p ha-runtime --test ontology_gates` to exercise execution-authority conservation, anti-ping-pong circuit breakers, and approval FIFO rules.
+- **Read task detail, journal and approvals inbox.** The same `drive` captures `task_detail.json` (`GET /api/tasks/{id}`, terminal status), `task_journal.json` (`GET /api/tasks/{id}/journal`, at least one entry) and `approvals_inbox.json` (`GET /api/approvals/inbox`, HTTP `200`).
+- **Verify ontology gates (contract tests, not empirical drive).** Run `cargo test -p ha-runtime --test ontology_gates` to exercise execution-authority conservation, anti-ping-pong circuit breakers, and approval FIFO rules. The drive manifest marks these as `contractTestsOnly` so they are not mistaken for empirically driven paths.
 - **Verify proof survival.** Run `verify-humanagent.sh cleanup --run-dir <run_dir> --evidence-dir <ev_dir>`. Exit code is `0` and `tasks_after.json` plus `manifest.json` remain readable.
 
 ## Gotchas
