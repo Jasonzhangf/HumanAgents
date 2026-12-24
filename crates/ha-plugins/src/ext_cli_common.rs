@@ -1,13 +1,17 @@
 //! Shared external-CLI turn lifecycle, session-scope, sandbox-scope validation, usage-ledger,
 //! unlinked-stdin, stderr-drain, and RAII cleanup helpers shared across `agy_backend` and `pi_backend`.
 
+use ha_operators::cli_backend_op::should_use_agent_cli_session_scope;
+use ha_operators::retry_op::RetryError;
 use ha_runtime::KernelRuntime;
-use ha_types::{KernelError, SandboxConfig, TaskSnapshot};
+use ha_types::{ConsoleAgentRole, FileChangeRecord, KernelError, SandboxConfig, SubagentRole, TaskSnapshot};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
 /// Shared persistence scope (`Agent` vs `Task`) for external CLI session bindings.
@@ -21,6 +25,24 @@ pub enum ExtCliSessionScope<'a> {
 pub(crate) use ha_operators::runtime_policy_tables::{
     ext_cli_session_policy, ExtCliSessionPolicy,
 };
+pub(crate) fn resolve_ext_cli_session_scope<'a>(
+    holder: &'a str,
+    task_id: &'a str,
+    has_parent_task: bool,
+    subagent_role: Option<SubagentRole>,
+) -> ExtCliSessionScope<'a> {
+    if should_use_agent_cli_session_scope(
+        ha_types::is_design_agent_key(holder),
+        has_parent_task,
+        subagent_role.is_some(),
+        ConsoleAgentRole::from_agent_key(holder),
+    ) {
+        ExtCliSessionScope::Agent(holder)
+    } else {
+        ExtCliSessionScope::Task(task_id)
+    }
+}
+
 pub(crate) fn scoped_ext_cli_path(
     data_root: &Path,
     scope: ExtCliSessionScope<'_>,
@@ -195,6 +217,70 @@ pub(crate) fn resolve_usage_ledger_project_id(holder: &str, snap: &TaskSnapshot)
             .filter(|s| !s.is_empty())
             .map(|s| ha_types::canonical_project_id(s).to_string())
             .unwrap_or_else(|| holder_proj.to_string())
+    }
+}
+
+pub(crate) async fn run_ext_cli_stdout(
+    bin: &Path,
+    args: &[&str],
+    label: &str,
+) -> Result<String, String> {
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        tokio::process::Command::new(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await
+    .map_err(|_| format!("{label} 超时（>20s）"))?
+    .map_err(|e| format!("执行 {label} 失败：{e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{label} 返回非零退出码：{}", stderr.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Shared abort/outcome/reset/settlement flow for external CLI stream branches.
+pub(crate) fn finish_ext_cli_stream_result(
+    rt: &Arc<KernelRuntime>, task_id: &str, snap: &TaskSnapshot, holder: &str,
+    turn_file_changes: &mut Vec<FileChangeRecord>, resolved_provider_id: &str, model: &str,
+    started: std::time::Instant, abort_rx: &tokio::sync::watch::Receiver<bool>,
+    exec_res: Result<(String, Vec<FileChangeRecord>, bool), RetryError>,
+    summary: &str, failure_code: &str, backend_label: &str,
+    on_context_reset: Option<impl FnOnce(&KernelRuntime, &TaskSnapshot)>,
+) -> ControlFlow<(), RetryError> {
+    let file_changes = match &exec_res { Ok((_, c, _)) if !*abort_rx.borrow() => c.clone(), _ => Vec::new() };
+    if *abort_rx.borrow() {
+        let mut cancelled = exec_res.err().unwrap_or_else(|| RetryError { code: "task.aborted".into(), message: "任务已取消".into(), retryable: false });
+        cancelled.retryable = false;
+        cancelled.code = "task.aborted".into();
+        rt.broadcast_update("task.state_anomaly", json!({
+            "taskId": task_id, "reason": cancelled.code, "message": cancelled.message, "retryable": false,
+        }));
+        return ControlFlow::Continue(cancelled);
+    }
+    ha_runtime::plugins::merge_bounded_turn_file_changes(turn_file_changes, &file_changes);
+    match exec_res {
+        Ok((response_text, _, terminal_outcome_committed)) => {
+            rt.record_provider_outcome(resolved_provider_id, true, started.elapsed().as_millis() as u64, Some(model), None);
+            if terminal_outcome_committed { return ControlFlow::Break(()); }
+            let Some(latest_snap) = rt.store.rebuild_task_snapshot(task_id) else {
+                rt.report_cli_turn_failure(task_id, failure_code, &KernelError::UnknownTask(task_id.into()).to_string());
+                return ControlFlow::Break(());
+            };
+            if let (Some(on_reset), Some(reset)) = (on_context_reset, rt.take_pending_context_reset_for_plugin(task_id)) {
+                on_reset(rt, &latest_snap);
+                rt.commit_cli_checkpoint_reset_requeue(task_id, &latest_snap, reset, backend_label);
+                return ControlFlow::Break(());
+            }
+            rt.settle_completed_cli_turn_output(task_id, snap, &latest_snap, holder, &response_text, summary, turn_file_changes);
+            ControlFlow::Break(())
+        }
+        Err(err) => ControlFlow::Continue(err),
     }
 }
 

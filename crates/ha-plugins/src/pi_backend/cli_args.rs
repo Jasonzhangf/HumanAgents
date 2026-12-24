@@ -3,8 +3,6 @@ pub use ha_operators::pi_cli_op::{
     build_pi_single_turn_args, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
     parse_pi_endpoint_marker,
 };
-use ha_operators::cli_backend_op::should_use_agent_cli_session_scope;
-use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,18 +18,9 @@ pub fn resolve_pi_session_scope<'a>(
     holder: &'a str,
     task_id: &'a str,
     has_parent_task: bool,
-    subagent_role: Option<SubagentRole>,
+    subagent_role: Option<ha_types::SubagentRole>,
 ) -> PiSessionScope<'a> {
-    if should_use_agent_cli_session_scope(
-        ha_types::is_design_agent_key(holder),
-        has_parent_task,
-        subagent_role.is_some(),
-        ConsoleAgentRole::from_agent_key(holder),
-    ) {
-        PiSessionScope::Agent(holder)
-    } else {
-        PiSessionScope::Task(task_id)
-    }
+    crate::ext_cli_common::resolve_ext_cli_session_scope(holder, task_id, has_parent_task, subagent_role)
 }
 
 /// Persisted Pi CLI session binding (`pi-session.json`) and dedicated session directory
@@ -137,27 +126,12 @@ pub fn resolve_pi_binary() -> Result<PathBuf, String> {
 /// Calls `pi --offline --no-extensions --no-mcp --list-models` and parses `<provider>/<model>` IDs.
 pub async fn list_pi_models() -> Result<Vec<String>, String> {
     let bin = resolve_pi_binary()?;
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        Command::new(&bin)
-            .args(["--offline", "--no-extensions", "--no-mcp", "--list-models"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
+    let stdout = crate::ext_cli_common::run_ext_cli_stdout(
+        &bin,
+        &["--offline", "--no-extensions", "--no-mcp", "--list-models"],
+        "pi --list-models",
     )
-    .await
-    .map_err(|_| "pi --list-models 超时（>20s）".to_string())?
-    .map_err(|e| format!("执行 pi --list-models 失败：{e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "pi --list-models 返回非零退出码：{}",
-            stderr.trim()
-        ));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    .await?;
     let mut models = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();

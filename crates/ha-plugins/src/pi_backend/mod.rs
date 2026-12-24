@@ -760,7 +760,6 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
         args: ha_runtime::plugins::CliStreamBranchArgs<'a>,
     ) -> ha_runtime::plugins::PluginFuture<'a, std::ops::ControlFlow<(), RetryError>> {
         Box::pin(async move {
-            use serde_json::json;
             use std::ops::ControlFlow;
             let ha_runtime::plugins::CliStreamBranchArgs {
                 task_id,
@@ -796,63 +795,25 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
                 )
                 .await
                 .map_err(|err| classify_pi_error(&err, *abort_rx.borrow()));
-            let file_changes = match pi_exec_res {
-                Ok(ref pi_out) if !*abort_rx.borrow() => pi_out.file_changes.clone(),
-                _ => Vec::new(),
-            };
-            if *abort_rx.borrow() {
-                let mut cancelled = pi_exec_res.err().unwrap_or_else(|| RetryError {
-                    code: "task.aborted".into(),
-                    message: "任务已取消".into(),
-                    retryable: false,
-                });
-                cancelled.retryable = false;
-                cancelled.code = "task.aborted".into();
-                rt.broadcast_update(
-                    "task.state_anomaly",
-                    json!({
-                        "taskId": task_id,
-                        "reason": cancelled.code,
-                        "message": cancelled.message,
-                        "retryable": false,
-                    }),
-                );
-                return ControlFlow::Continue(cancelled);
-            }
-            ha_runtime::plugins::merge_bounded_turn_file_changes(turn_file_changes, &file_changes);
-            match pi_exec_res {
-                Ok(pi_out) => {
-                    rt.record_provider_outcome(
-                        resolved_provider_id,
-                        true,
-                        pi_started.elapsed().as_millis() as u64,
-                        Some(&endpoint.model),
-                        None,
-                    );
-                    if pi_out.terminal_outcome_committed {
-                        return ControlFlow::Break(());
-                    }
-                    let Some(latest_snap) = rt.store.rebuild_task_snapshot(task_id) else {
-                        rt.report_cli_turn_failure(
-                            task_id,
-                            "pi.turn_failed",
-                            &ha_types::KernelError::UnknownTask(task_id.into()).to_string(),
-                        );
-                        return ControlFlow::Break(());
-                    };
-                    rt.settle_completed_cli_turn_output(
-                        task_id,
-                        snap,
-                        &latest_snap,
-                        holder,
-                        &pi_out.response_text,
-                        &format!("Pi ({pi_prompt_mode}) 执行完成"),
-                        turn_file_changes,
-                    );
-                    ControlFlow::Break(())
-                }
-                Err(err) => ControlFlow::Continue(err),
-            }
+            let outcome = pi_exec_res.map(|out| {
+                (out.response_text, out.file_changes, out.terminal_outcome_committed)
+            });
+            crate::ext_cli_common::finish_ext_cli_stream_result(
+                rt,
+                task_id,
+                snap,
+                holder,
+                turn_file_changes,
+                resolved_provider_id,
+                &endpoint.model,
+                pi_started,
+                abort_rx,
+                outcome,
+                &format!("Pi ({pi_prompt_mode}) 执行完成"),
+                "pi.turn_failed",
+                "Pi",
+                None::<fn(&KernelRuntime, &ha_types::TaskSnapshot)>,
+            )
         })
     }
 }

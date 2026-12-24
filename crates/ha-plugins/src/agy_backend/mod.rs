@@ -734,76 +734,31 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
                 )
                 .await
                 .map_err(|err| classify_agy_error(&err, *abort_rx.borrow()));
-            let file_changes = match agy_exec_res {
-                Ok(ref agy_out) if !*abort_rx.borrow() => agy_out.file_changes.clone(),
-                _ => Vec::new(),
-            };
-            if *abort_rx.borrow() {
-                let mut cancelled = agy_exec_res.err().unwrap_or_else(|| RetryError {
-                    code: "task.aborted".into(),
-                    message: "任务已取消".into(),
-                    retryable: false,
-                });
-                cancelled.retryable = false;
-                cancelled.code = "task.aborted".into();
-                rt.broadcast_update(
-                    "task.state_anomaly",
-                    json!({
-                        "taskId": task_id,
-                        "reason": cancelled.code,
-                        "message": cancelled.message,
-                        "retryable": false,
-                    }),
-                );
-                return ControlFlow::Continue(cancelled);
-            }
-            ha_runtime::plugins::merge_bounded_turn_file_changes(turn_file_changes, &file_changes);
-            match agy_exec_res {
-                Ok(agy_out) => {
-                    rt.record_provider_outcome(
-                        resolved_provider_id,
-                        true,
-                        agy_started.elapsed().as_millis() as u64,
-                        Some(&endpoint.model),
-                        None,
-                    );
-                    let Some(latest_snap) = rt.store.rebuild_task_snapshot(task_id) else {
-                        rt.report_cli_turn_failure(
-                            task_id,
-                            "agy.turn_failed",
-                            &ha_types::KernelError::UnknownTask(task_id.into()).to_string(),
-                        );
-                        return ControlFlow::Break(());
-                    };
-                    if let Some(reset) = rt.take_pending_context_reset_for_plugin(task_id) {
-                        let scope = resolve_agy_session_scope(
-                            holder,
-                            task_id,
-                            latest_snap.parent_task_id.is_some(),
-                            latest_snap.subagent_role,
-                        );
-                        clear_agy_session(&rt.config.data_root, scope);
-                        rt.commit_cli_checkpoint_reset_requeue(
-                            task_id,
-                            &latest_snap,
-                            reset,
-                            "AGY",
-                        );
-                        return ControlFlow::Break(());
-                    }
-                    rt.settle_completed_cli_turn_output(
-                        task_id,
-                        snap,
-                        &latest_snap,
+            let outcome = agy_exec_res.map(|out| (out.response_text, out.file_changes, false));
+            crate::ext_cli_common::finish_ext_cli_stream_result(
+                rt,
+                task_id,
+                snap,
+                holder,
+                turn_file_changes,
+                resolved_provider_id,
+                &endpoint.model,
+                agy_started,
+                abort_rx,
+                outcome,
+                &format!("AGY ({agy_prompt_mode}) 单轮执行完成"),
+                "agy.turn_failed",
+                "AGY",
+                Some(|rt: &KernelRuntime, latest_snap: &ha_types::TaskSnapshot| {
+                    let scope = resolve_agy_session_scope(
                         holder,
-                        &agy_out.response_text,
-                        &format!("AGY ({agy_prompt_mode}) 单轮执行完成"),
-                        turn_file_changes,
+                        task_id,
+                        latest_snap.parent_task_id.is_some(),
+                        latest_snap.subagent_role,
                     );
-                    ControlFlow::Break(())
-                }
-                Err(err) => ControlFlow::Continue(err),
-            }
+                    clear_agy_session(&rt.config.data_root, scope);
+                }),
+            )
         })
     }
 }
