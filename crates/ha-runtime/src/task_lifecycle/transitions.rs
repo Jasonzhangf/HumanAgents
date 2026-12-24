@@ -35,7 +35,7 @@ impl KernelRuntime {
     pub(crate) fn commit_timer_wake(
         &self, id: &str, timer_id: &str, notice: &str,
     ) -> Result<PatrolTickOutcome, KernelError> {
-        use ha_operators::fsm::{TimerFireAdmissionAction, TIMER_IDLE_DEBOUNCE_SECS};
+        use ha_operators::fsm::TimerFireAdmissionAction;
         use PatrolTickOutcome::*;
         let mut drop_persist = false;
         let outcome = {
@@ -57,10 +57,7 @@ impl KernelRuntime {
                         && !self.has_unconsumed_midturn_input(id));
                 let agent_paused = Self::is_task_inference_paused_in_state(&st, &task)
                     || Self::is_agent_paused_in_state(&st, &holder_agent);
-                let (holder_busy, idle_secs) =
-                    Self::refresh_agent_idle_since_in_state(&mut st, &holder_agent, Some(id));
                 let task_active = st.active.contains(id);
-                let agent_busy = holder_busy || task_active;
                 if task_active {
                     Self::mark_agent_busy_in_state(&mut st, &holder_agent);
                 }
@@ -70,9 +67,11 @@ impl KernelRuntime {
                         ha_operators::shared_chips::S4TimerWakeRequest {
                             timer_present: true,
                             target_inactive_or_delivered,
+                            is_task_bound: true,
                             agent_paused,
-                            agent_busy,
-                            idle_debounce_satisfied: idle_secs >= TIMER_IDLE_DEBOUNCE_SECS,
+                            target_task_active: task_active,
+                            agent_busy: false,
+                            idle_debounce_satisfied: true,
                         },
                     )
                     .map_err(KernelError::Invalid)?;
@@ -980,15 +979,29 @@ impl KernelRuntime {
             Ok(ids) => ids,
             Err(e) => return json!({"ok": false, "error": e.to_string()}),
         };
-        if !stopped.is_empty() {
-            let table = self.paused_tasks_table();
-            if let Err(err) = table.write(&stopped) {
-                eprintln!(
-                    "[ha-runtime][task] failed to persist emergency-stopped task IDs to {}: {err}",
-                    table.path().display()
-                );
+        let plan = ha_operators::fsm::evaluate_pause_scope_reconcile(
+            ha_operators::fsm::PauseScope::Global,
+            ha_operators::fsm::PauseOp::Pause,
+        )
+        .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Global/Pause");
+        let pause_snapshot = {
+            let mut st = self.write_state();
+            if let Some(flag) = plan.set_global_paused {
+                st.inference_pause.global_paused = flag;
             }
-        }
+            for id in &stopped {
+                if !st.inference_pause.global_frozen_task_ids.contains(id) {
+                    st.inference_pause.global_frozen_task_ids.push(id.clone());
+                }
+            }
+            let snap = st.inference_pause.clone();
+            crate::pause_control::save_inference_pause_state(&self.config.data_root, &snap);
+            snap
+        };
+        self.broadcast_update(
+            "runtime.pause_updated",
+            json!({ "scope": "all", "paused": true, "pauseState": pause_snapshot }),
+        );
         self.broadcast_update(
             "runtime.emergency_stop",
             json!({
@@ -1002,15 +1015,8 @@ impl KernelRuntime {
             "stoppedTaskIds": stopped,
             "stoppedIntakeIds": stopped_intakes,
             "count": stopped.len() + stopped_intakes.len(),
+            "pauseState": pause_snapshot,
         })
-    }
-
-    pub(crate) fn paused_tasks_path(&self) -> std::path::PathBuf {
-        self.config.data_root.join("paused-tasks.json")
-    }
-
-    pub(crate) fn paused_tasks_table(&self) -> ha_store::TypedStateTable<Vec<String>> {
-        ha_store::TypedStateTable::new(self.paused_tasks_path())
     }
 
     pub(crate) fn live_turn_context_path(&self, task_id: &str) -> std::path::PathBuf {
@@ -1161,32 +1167,40 @@ impl KernelRuntime {
         }
     }
 
-    /// Global resume: restarts all tasks frozen by `stop_all_reasoning` (or any remaining
-    /// non-archived, non-closed `Stopped` tasks) in-place using their persisted `LiveTurnContext`.
+    /// Global resume: restarts all tasks frozen in `inference-pause.json` (and any remaining
+    /// non-archived, non-closed `Stopped` tasks) through `PAUSE_SCOPE_RECONCILE_TABLE` and
+    /// `PAUSE_ENTRY_DISPOSITION_TABLE`.
     pub async fn resume_all_reasoning(self: &Arc<Self>) -> Value {
-        let table = self.paused_tasks_table();
-        let saved_ids: Vec<String> = match table.read_or_default() {
-            Ok(ids) => ids,
-            Err(err) => {
-                eprintln!(
-                    "[ha-runtime][task] failed to read paused tasks from {}: {err}",
-                    table.path().display()
-                );
-                Vec::new()
-            }
-        };
+        let plan = ha_operators::fsm::evaluate_pause_scope_reconcile(
+            ha_operators::fsm::PauseScope::Global,
+            ha_operators::fsm::PauseOp::Resume,
+        )
+        .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Global/Resume");
         let mut target_ids: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let cleared_pause_state = {
             let mut st = self.write_state();
-            let mut had_pause_entries = !st.inference_pause.paused_projects.is_empty()
+            let had_pause_entries = st.inference_pause.global_paused
+                || !st.inference_pause.global_frozen_task_ids.is_empty()
+                || !st.inference_pause.paused_projects.is_empty()
                 || !st.inference_pause.paused_agents.is_empty();
             let mut frozen_from_pause = Vec::new();
-            for (_, tids) in std::mem::take(&mut st.inference_pause.paused_projects) {
-                frozen_from_pause.extend(tids);
+            if plan.clear_global_frozen_all {
+                frozen_from_pause
+                    .extend(std::mem::take(&mut st.inference_pause.global_frozen_task_ids));
             }
-            for (_, tids) in std::mem::take(&mut st.inference_pause.paused_agents) {
-                frozen_from_pause.extend(tids);
+            if plan.clear_all_projects {
+                for (_, tids) in std::mem::take(&mut st.inference_pause.paused_projects) {
+                    frozen_from_pause.extend(tids);
+                }
+            }
+            if plan.clear_all_agents {
+                for (_, tids) in std::mem::take(&mut st.inference_pause.paused_agents) {
+                    frozen_from_pause.extend(tids);
+                }
+            }
+            if let Some(flag) = plan.set_global_paused {
+                st.inference_pause.global_paused = flag;
             }
             let updated_pause = if had_pause_entries {
                 let snap = st.inference_pause.clone();
@@ -1195,21 +1209,9 @@ impl KernelRuntime {
             } else {
                 None
             };
-            for tid in saved_ids.into_iter().chain(frozen_from_pause) {
-                if let Some(t) = st.tasks.get(&tid) {
-                    if !t.archived
-                        && t.stage != Some(TaskStage::Closed)
-                        && matches!(
-                            t.status,
-                            TaskStatus::Created
-                                | TaskStatus::Stopped
-                                | TaskStatus::Waiting
-                                | TaskStatus::Queued
-                        )
-                        && seen.insert(tid.clone())
-                    {
-                        target_ids.push(tid);
-                    }
+            for tid in frozen_from_pause {
+                if seen.insert(tid.clone()) {
+                    target_ids.push(tid);
                 }
             }
             for t in st.tasks.values() {
@@ -1225,12 +1227,7 @@ impl KernelRuntime {
                     target_ids.push(t.task_id.clone());
                 }
             }
-            had_pause_entries = updated_pause.is_some();
-            if had_pause_entries {
-                updated_pause
-            } else {
-                None
-            }
+            updated_pause
         };
         if let Some(updated) = cleared_pause_state {
             self.broadcast_update(
@@ -1238,20 +1235,7 @@ impl KernelRuntime {
                 json!({ "scope": "all", "paused": false, "pauseState": updated }),
             );
         }
-        if let Err(err) = std::fs::remove_file(table.path()) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[ha-runtime][task] remove {} failed: {err}",
-                    table.path().display()
-                );
-            }
-        }
-        let mut resumed: Vec<String> = Vec::new();
-        for tid in target_ids {
-            if self.enqueue(&tid).is_ok() {
-                resumed.push(tid);
-            }
-        }
+        let resumed = self.resume_candidate_tasks_via_pause_table(target_ids);
         self.broadcast_update("runtime.resumed_all", json!({ "resumedTaskIds": resumed }));
         json!({
             "ok": true,

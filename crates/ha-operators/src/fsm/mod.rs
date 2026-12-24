@@ -235,7 +235,10 @@ pub use queue_admission_op::{
     QUEUE_ADMISSION_TABLE,
 };
 pub use pause_fsm_op::{
-    evaluate_pause_transition, PauseOp, PauseStatus,
+    evaluate_pause_entry_disposition, evaluate_pause_scope_reconcile, evaluate_pause_transition,
+    PauseEntryDisposition, PauseEntryDispositionRule, PauseEntryFacts, PauseOp, PauseScope,
+    PauseScopeReconcilePlan, PauseScopeReconcileRule, PauseStatus, PAUSE_ENTRY_DISPOSITION_TABLE,
+    PAUSE_SCOPE_RECONCILE_TABLE,
 };
 pub use plan_step_fsm_op::{
     evaluate_plan_step_transition,

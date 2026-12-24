@@ -68,6 +68,12 @@ pub(crate) fn consume_planned_restart_marker(data_root: &Path, max_age_secs: i64
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InferencePauseState {
+    /// Global emergency pause flag stored in the single authoritative pause ledger.
+    #[serde(default)]
+    pub global_paused: bool,
+    /// Task IDs frozen under global pause (pruned on boot and on scoped/global resume).
+    #[serde(default)]
+    pub global_frozen_task_ids: Vec<String>,
     /// Paused project IDs (`projectId` -> frozen task IDs captured at pause time).
     #[serde(default)]
     pub paused_projects: BTreeMap<String, Vec<String>>,
@@ -85,27 +91,54 @@ fn is_internal_background_agent_key(agent_key: &str) -> bool {
 
 pub(crate) fn load_inference_pause_state(data_root: &Path) -> InferencePauseState {
     let path = data_root.join(INFERENCE_PAUSE_FILE);
-    match ha_store::read_json_document::<InferencePauseState>(&path) {
-        Ok(Some(mut st)) => {
-            let before_len = st.paused_agents.len();
-            st.paused_agents.retain(|ak, frozen_tids| {
-                if !is_internal_background_agent_key(ak) || !frozen_tids.is_empty() {
-                    return true;
-                }
-                let pid = ha_types::project_id_from_agent_key(ak);
-                !pid.is_empty() && st.paused_projects.contains_key(pid)
-            });
-            if st.paused_agents.len() != before_len {
-                save_inference_pause_state(data_root, &st);
-            }
-            st
-        }
+    let mut st = match ha_store::read_json_document::<InferencePauseState>(&path) {
+        Ok(Some(s)) => s,
         Ok(None) => InferencePauseState::default(),
         Err(err) => {
             eprintln!("[ha-runtime] failed to load inference pause state {}: {err}", path.display());
             InferencePauseState::default()
         }
+    };
+    let mut dirty = false;
+
+    // One-time migration from legacy `paused-tasks.json` into the single SSOT ledger.
+    // Never flip `global_paused = true` from a stale legacy file.
+    let legacy_path = data_root.join("paused-tasks.json");
+    if legacy_path.exists() {
+        if let Ok(Some(legacy_ids)) = ha_store::read_json_document::<Vec<String>>(&legacy_path) {
+            for raw_id in legacy_ids {
+                let tid = raw_id.trim();
+                if !tid.is_empty() && !st.global_frozen_task_ids.iter().any(|x| x == tid) {
+                    st.global_frozen_task_ids.push(tid.to_string());
+                }
+            }
+        }
+        if let Err(err) = std::fs::remove_file(&legacy_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[ha-runtime][pause_control] remove legacy {} failed: {err}",
+                    legacy_path.display()
+                );
+            }
+        }
+        dirty = true;
     }
+
+    let before_len = st.paused_agents.len();
+    st.paused_agents.retain(|ak, frozen_tids| {
+        if !is_internal_background_agent_key(ak) || !frozen_tids.is_empty() {
+            return true;
+        }
+        let pid = ha_types::project_id_from_agent_key(ak);
+        !pid.is_empty() && st.paused_projects.contains_key(pid)
+    });
+    if st.paused_agents.len() != before_len {
+        dirty = true;
+    }
+    if dirty {
+        save_inference_pause_state(data_root, &st);
+    }
+    st
 }
 
 pub(crate) fn save_inference_pause_state(data_root: &Path, state: &InferencePauseState) {
@@ -215,6 +248,9 @@ impl KernelRuntime {
     }
 
     pub(crate) fn is_agent_paused_in_state(st: &RuntimeState, agent_key: &str) -> bool {
+        if st.inference_pause.global_paused {
+            return true;
+        }
         let ak = agent_key.trim();
         if st.inference_pause.paused_agents.contains_key(ak) {
             return true;
@@ -231,6 +267,15 @@ impl KernelRuntime {
         st: &RuntimeState,
         snap: &ha_types::TaskSnapshot,
     ) -> bool {
+        if st.inference_pause.global_paused
+            || st
+                .inference_pause
+                .global_frozen_task_ids
+                .iter()
+                .any(|id| id == &snap.task_id)
+        {
+            return true;
+        }
         if let Some(ref pid) = snap.project_id {
             let norm = ha_types::canonical_project_id(pid);
             if st.inference_pause.paused_projects.contains_key(norm) {
@@ -254,11 +299,14 @@ impl KernelRuntime {
         false
     }
 
-    /// Returns all task IDs currently frozen under a paused project or paused agent so
+    /// Returns all task IDs currently frozen under global, project, or agent pause so
     /// `compute_in_flight_ticket_ids`, `reconcile_global_ticket_and_bug_states`, and `list_bugs`
     /// preserve their `InProgress` Tickets & Bugs untouched while inference is paused.
     pub(crate) fn collect_paused_task_ids_in_state(st: &RuntimeState) -> HashSet<String> {
         let mut out = HashSet::new();
+        for tid in &st.inference_pause.global_frozen_task_ids {
+            out.insert(tid.clone());
+        }
         for tids in st.inference_pause.paused_projects.values() {
             for tid in tids {
                 out.insert(tid.clone());
@@ -270,6 +318,135 @@ impl KernelRuntime {
             }
         }
         out
+    }
+
+    fn pause_entry_facts_for_task(
+        st: &RuntimeState,
+        task_id: &str,
+        has_unread_input: bool,
+    ) -> ha_operators::fsm::PauseEntryFacts {
+        match st.tasks.get(task_id) {
+            None => ha_operators::fsm::PauseEntryFacts {
+                task_exists: false,
+                archived_or_closed: false,
+                is_terminal_non_stopped: false,
+                status_is_waiting: false,
+                has_unread_input: false,
+            },
+            Some(t) => ha_operators::fsm::PauseEntryFacts {
+                task_exists: true,
+                archived_or_closed: t.archived || t.stage == Some(TaskStage::Closed),
+                is_terminal_non_stopped: t.status.is_terminal() && t.status != TaskStatus::Stopped,
+                status_is_waiting: t.status == TaskStatus::Waiting,
+                has_unread_input,
+            },
+        }
+    }
+
+    /// Reconciles `inference-pause.json` against live task snapshots during boot recovery.
+    /// Clears stale `global_frozen_task_ids` when `global_paused == false`, and prunes missing,
+    /// archived, closed, or terminal-non-stopped task IDs via `PAUSE_ENTRY_DISPOSITION_TABLE`.
+    pub(crate) fn reconcile_pause_state_against_tasks(&self) -> HashSet<String> {
+        let mut st_guard = self.write_state();
+        let st = &mut *st_guard;
+        let mut dirty = false;
+
+        if !st.inference_pause.global_paused && !st.inference_pause.global_frozen_task_ids.is_empty()
+        {
+            st.inference_pause.global_frozen_task_ids.clear();
+            dirty = true;
+        }
+
+        let is_live_frozen = |tasks: &std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>>, tid: &str| {
+            let facts = match tasks.get(tid) {
+                None => ha_operators::fsm::PauseEntryFacts {
+                    task_exists: false,
+                    archived_or_closed: false,
+                    is_terminal_non_stopped: false,
+                    status_is_waiting: false,
+                    has_unread_input: false,
+                },
+                Some(t) => ha_operators::fsm::PauseEntryFacts {
+                    task_exists: true,
+                    archived_or_closed: t.archived || t.stage == Some(TaskStage::Closed),
+                    is_terminal_non_stopped: t.status.is_terminal()
+                        && t.status != TaskStatus::Stopped,
+                    status_is_waiting: t.status == TaskStatus::Waiting,
+                    has_unread_input: false,
+                },
+            };
+            ha_operators::fsm::evaluate_pause_entry_disposition(facts)
+                .map(|d| d != ha_operators::fsm::PauseEntryDisposition::PruneStale)
+                .unwrap_or(false)
+        };
+
+        let tasks_ref = &st.tasks;
+        let before_global = st.inference_pause.global_frozen_task_ids.len();
+        st.inference_pause
+            .global_frozen_task_ids
+            .retain(|tid| is_live_frozen(tasks_ref, tid));
+        if st.inference_pause.global_frozen_task_ids.len() != before_global {
+            dirty = true;
+        }
+        for tids in st.inference_pause.paused_projects.values_mut() {
+            let before = tids.len();
+            tids.retain(|tid| is_live_frozen(tasks_ref, tid));
+            if tids.len() != before {
+                dirty = true;
+            }
+        }
+        for tids in st.inference_pause.paused_agents.values_mut() {
+            let before = tids.len();
+            tids.retain(|tid| is_live_frozen(tasks_ref, tid));
+            if tids.len() != before {
+                dirty = true;
+            }
+        }
+        if dirty {
+            let snap = st.inference_pause.clone();
+            save_inference_pause_state(&self.config.data_root, &snap);
+        }
+        Self::collect_paused_task_ids_in_state(&st)
+    }
+
+    pub(crate) fn resume_candidate_tasks_via_pause_table(
+        self: &Arc<Self>,
+        candidate_ids: Vec<String>,
+    ) -> Vec<String> {
+        let mut resumed_ids = Vec::new();
+        let mut seen = HashSet::new();
+        for tid in candidate_ids {
+            if !seen.insert(tid.clone()) {
+                continue;
+            }
+            let has_unread = self.has_unconsumed_midturn_input(&tid);
+            let disposition = {
+                let st = self.read_state();
+                if st
+                    .tasks
+                    .get(&tid)
+                    .is_some_and(|t| Self::is_task_inference_paused_in_state(&st, t))
+                {
+                    ha_operators::fsm::PauseEntryDisposition::KeepWaitingCleared
+                } else {
+                    let facts = Self::pause_entry_facts_for_task(&st, &tid, has_unread);
+                    ha_operators::fsm::evaluate_pause_entry_disposition(facts)
+                        .unwrap_or(ha_operators::fsm::PauseEntryDisposition::PruneStale)
+                }
+            };
+            match disposition {
+                ha_operators::fsm::PauseEntryDisposition::EnqueueResume
+                | ha_operators::fsm::PauseEntryDisposition::WakeWaitingUnread => {
+                    if self.enqueue_without_drain(&tid).unwrap_or(false) {
+                        resumed_ids.push(tid);
+                    }
+                }
+                ha_operators::fsm::PauseEntryDisposition::PruneStale
+                | ha_operators::fsm::PauseEntryDisposition::KeepWaitingCleared => {}
+            }
+        }
+        self.drain_queue();
+        resumed_ids
     }
 
     /// Pauses inference for an entire project (works whether busy or idle).
@@ -377,23 +554,7 @@ impl KernelRuntime {
     }
 
     fn resume_frozen_tasks_after_unpause(self: &Arc<Self>, frozen_ids: Vec<String>) -> Vec<String> {
-        let mut resumed_ids = Vec::new();
-        for tid in frozen_ids {
-            let can_resume = {
-                let st = self.read_state();
-                st.tasks.get(&tid).is_some_and(|t| {
-                    !t.archived
-                        && t.stage != Some(TaskStage::Closed)
-                        && !Self::is_task_inference_paused_in_state(&st, t)
-                        && (!t.status.is_terminal() || t.status == TaskStatus::Stopped)
-                })
-            };
-            if can_resume && self.enqueue_without_drain(&tid).unwrap_or(false) {
-                resumed_ids.push(tid);
-            }
-        }
-        self.drain_queue();
-        resumed_ids
+        self.resume_candidate_tasks_via_pause_table(frozen_ids)
     }
 
     /// Resumes inference for a paused project and re-enqueues all frozen tasks in-place.
@@ -453,13 +614,28 @@ impl KernelRuntime {
 
     pub fn resume_project(self: &Arc<Self>, project_id: &str) -> Value {
         let pid = ha_types::canonical_project_id(project_id).to_string();
-        let has_paused_subagents = self
-            .read_state()
-            .inference_pause
-            .paused_agents
-            .keys()
-            .any(|ak| ha_types::project_id_from_agent_key(ak) == pid);
-        let current_status = if self.is_project_paused(&pid) || has_paused_subagents {
+        let (has_paused_subagents, has_global_frozen_for_project) = {
+            let st = self.read_state();
+            let sub = st
+                .inference_pause
+                .paused_agents
+                .keys()
+                .any(|ak| ha_types::project_id_from_agent_key(ak) == pid);
+            let global_proj = st
+                .inference_pause
+                .global_frozen_task_ids
+                .iter()
+                .any(|tid| {
+                    st.tasks
+                        .get(tid)
+                        .is_some_and(|t| self.task_belongs_to_project(t, &pid))
+                });
+            (sub, global_proj)
+        };
+        let current_status = if self.is_project_paused(&pid)
+            || has_paused_subagents
+            || has_global_frozen_for_project
+        {
             ha_operators::fsm::PauseStatus::Paused
         } else {
             ha_operators::fsm::PauseStatus::Active
@@ -481,28 +657,57 @@ impl KernelRuntime {
                 "pauseState": updated,
             });
         }
+        let plan = ha_operators::fsm::evaluate_pause_scope_reconcile(
+            ha_operators::fsm::PauseScope::Project,
+            ha_operators::fsm::PauseOp::Resume,
+        )
+        .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Project/Resume");
         let frozen_ids: Vec<String> = {
             let mut st = self.write_state();
-            let mut ids = st
-                .inference_pause
-                .paused_projects
-                .remove(&pid)
-                .unwrap_or_default();
-            let sub_keys: Vec<String> = st
-                .inference_pause
-                .paused_agents
-                .keys()
-                .filter(|ak| ha_types::project_id_from_agent_key(ak) == pid)
-                .cloned()
-                .collect();
-            for sk in sub_keys {
-                if let Some(sub_ids) = st.inference_pause.paused_agents.remove(&sk) {
-                    for tid in sub_ids {
-                        if !ids.contains(&tid) {
-                            ids.push(tid);
+            let mut ids = if plan.clear_scoped_project {
+                st.inference_pause
+                    .paused_projects
+                    .remove(&pid)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if plan.clear_scoped_project_agents {
+                let sub_keys: Vec<String> = st
+                    .inference_pause
+                    .paused_agents
+                    .keys()
+                    .filter(|ak| ha_types::project_id_from_agent_key(ak) == pid)
+                    .cloned()
+                    .collect();
+                for sk in sub_keys {
+                    if let Some(sub_ids) = st.inference_pause.paused_agents.remove(&sk) {
+                        for tid in sub_ids {
+                            if !ids.contains(&tid) {
+                                ids.push(tid);
+                            }
                         }
                     }
                 }
+            }
+            if plan.prune_global_frozen_for_scope {
+                let mut kept = Vec::new();
+                let current_global =
+                    std::mem::take(&mut st.inference_pause.global_frozen_task_ids);
+                for tid in current_global {
+                    let belongs = st
+                        .tasks
+                        .get(&tid)
+                        .is_some_and(|t| self.task_belongs_to_project(t, &pid));
+                    if belongs {
+                        if !ids.contains(&tid) {
+                            ids.push(tid);
+                        }
+                    } else {
+                        kept.push(tid);
+                    }
+                }
+                st.inference_pause.global_frozen_task_ids = kept;
             }
             let snap = st.inference_pause.clone();
             save_inference_pause_state(&self.config.data_root, &snap);
@@ -623,12 +828,22 @@ impl KernelRuntime {
     /// Resumes inference for a paused agent and re-enqueues all frozen tasks in-place.
     pub fn resume_agent(self: &Arc<Self>, agent_key: &str) -> Value {
         let ak = agent_key.trim().to_string();
-        let current_status = if self
-            .read_state()
-            .inference_pause
-            .paused_agents
-            .contains_key(&ak)
-        {
+        let (in_paused_agents, has_global_frozen_for_agent) = {
+            let st = self.read_state();
+            let direct = st.inference_pause.paused_agents.contains_key(&ak);
+            let global_ag = st
+                .inference_pause
+                .global_frozen_task_ids
+                .iter()
+                .any(|tid| {
+                    st.tasks.get(tid).is_some_and(|t| {
+                        t.agent_key.as_deref() == Some(ak.as_str())
+                            || t.current_owner.as_deref() == Some(ak.as_str())
+                    })
+                });
+            (direct, global_ag)
+        };
+        let current_status = if in_paused_agents || has_global_frozen_for_agent {
             ha_operators::fsm::PauseStatus::Paused
         } else {
             ha_operators::fsm::PauseStatus::Active
@@ -649,13 +864,40 @@ impl KernelRuntime {
                 "pauseState": updated,
             });
         }
+        let plan = ha_operators::fsm::evaluate_pause_scope_reconcile(
+            ha_operators::fsm::PauseScope::Agent,
+            ha_operators::fsm::PauseOp::Resume,
+        )
+        .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Agent/Resume");
         let frozen_ids: Vec<String> = {
             let mut st = self.write_state();
-            let mut ids = st
-                .inference_pause
-                .paused_agents
-                .remove(&ak)
-                .unwrap_or_default();
+            let mut ids = if plan.clear_scoped_agent {
+                st.inference_pause
+                    .paused_agents
+                    .remove(&ak)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if plan.prune_global_frozen_for_scope {
+                let mut kept = Vec::new();
+                let current_global =
+                    std::mem::take(&mut st.inference_pause.global_frozen_task_ids);
+                for tid in current_global {
+                    let belongs = st.tasks.get(&tid).is_some_and(|t| {
+                        t.agent_key.as_deref() == Some(ak.as_str())
+                            || t.current_owner.as_deref() == Some(ak.as_str())
+                    });
+                    if belongs {
+                        if !ids.contains(&tid) {
+                            ids.push(tid);
+                        }
+                    } else {
+                        kept.push(tid);
+                    }
+                }
+                st.inference_pause.global_frozen_task_ids = kept;
+            }
             let snap = st.inference_pause.clone();
             save_inference_pause_state(&self.config.data_root, &snap);
             for t in st.tasks.values() {
