@@ -240,3 +240,40 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
         "implicit compiled prompt must contain SSOT marker `Mid-Flight Change Ladder` exactly once"
     );
 }
+
+#[test]
+fn project_agents_md_fits_runtime_budget_and_no_duplicate_skills() {
+    use std::collections::BTreeSet;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("ha-config sits under <repo>/crates/ha-config");
+    let agents_md = std::fs::read_to_string(repo_root.join("AGENTS.md"))
+        .expect("read repo root AGENTS.md");
+    let char_count = agents_md.chars().count();
+    assert!(
+        char_count <= 6_000,
+        "AGENTS.md ({char_count} chars) exceeds lowest runtime agents_md_max_chars=6000; slim or move details into .agents/skills/"
+    );
+
+    let builtin_names: BTreeSet<&str> = ha_config::builtin_skill_entries()
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    let project_skills_dir = repo_root.join(".agents/skills");
+    for entry in std::fs::read_dir(&project_skills_dir).expect("read .agents/skills") {
+        let path = entry.expect("dir entry").path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .expect("utf8 skill dir name");
+        assert!(
+            !builtin_names.contains(name),
+            "project skill `.agents/skills/{name}` duplicates built-in skill `crates/ha-config/skills/{name}`; keep a single owner"
+        );
+    }
+}

@@ -1,6 +1,6 @@
 ---
 name: internal-collaboration-ticket
-description: "HumanAgent Durable Execution collaboration model covering Bug/Feature archives, cross-project Tickets, Task execution lifecycle, Single-Owner Liveness, and Version-Bound ReviewReceipt verification."
+description: "HumanAgent collaboration contract: Bug/Feature, cross-project Tickets, Task lifecycle, Single-Owner Liveness, and ReviewReceipt."
 disable-model-invocation: false
 user-invocable: true
 ---

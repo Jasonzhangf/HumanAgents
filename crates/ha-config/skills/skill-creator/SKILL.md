@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: "Create, rewrite, structure, and validate HumanAgent rules (AGENTS.md) and standard SKILL.md skills with Reframe-First industry terminology (Ubiquitous Language), Progressive Disclosure, Inverted Pyramid layout, SSOT, and Docs-as-Code drift prevention."
+description: "Create and validate AGENTS.md and SKILL.md using Reframe-First terminology, Progressive Disclosure, SSOT, and Docs-as-Code."
 disable-model-invocation: true
 user-invocable: true
 ---
