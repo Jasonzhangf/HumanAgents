@@ -584,11 +584,14 @@ fn blackbox_v2_local_project_hides_workspace_category() {
         "local project Access panel must hide workspace registration/management sections: {inbox_shell}"
     );
     assert!(
-        inbox_shell.contains(r#"data-goto-panel="workspaces">+ Workspace"#),
+        inbox_shell.contains(r#"data-goto-panel="workspaces""#)
+            && inbox_shell.contains(r#"data-icon="act_plus""#),
         "+ Workspace must route to the dedicated global workspace management panel: {inbox_shell}"
     );
     assert!(
-        inbox_shell.contains(r#"data-goto-panel="memory"><span>记忆中心</span>"#),
+        inbox_shell.contains(r#"data-goto-panel="memory""#)
+            && inbox_shell.contains(r#"data-icon="p_memory""#)
+            && inbox_shell.contains(r#"<span>记忆中心</span>"#),
         "project tree must expose per-project Memory Center entry aligned with V1: {inbox_shell}"
     );
 

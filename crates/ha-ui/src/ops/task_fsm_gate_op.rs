@@ -323,13 +323,9 @@ pub fn resolve_live_stream_head_visual(
 pub type BoardLaneId = BoardLane;
 
 fn icon_id_for_key(icon_key: &str) -> IconId {
-    match icon_key {
-        "ceo_home" => IconId::CeoHome,
-        "tool_bash" => IconId::ToolBash,
-        "tool_audit" => IconId::ToolAudit,
-        "panel_design" => IconId::PanelDesign,
-        _ => IconId::ToolSubagent,
-    }
+    crate::icons::lookup_icon_by_key(icon_key)
+        .map(|row| row.id)
+        .unwrap_or(IconId::AgentImplicit)
 }
 
 fn dot_semantic_from_core(dot: TaskSemanticDot) -> DotSemantic {

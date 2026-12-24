@@ -220,11 +220,18 @@ fn render_ceo_active_projects(
         let state_cls = mux::mux2(is_alert, "is-alert", "is-live");
         let expanded_cls = mux::mux2(is_open, " is-expanded", "");
         let dot_cls = mux::mux2(is_alert, "alert", "live");
-        let chevron = mux::mux2(is_open, "收起 ▴", "展开 ▾");
+        let chevron_lbl = mux::mux2(is_open, "收起", "展开");
+        let chevron = render_icon_svg(
+            mux::mux2(is_open, IconId::ActCollapse, IconId::ActExpand),
+            13,
+            DotSemantic::None,
+        );
         let mut badges = mux::mux2_owned(
             p.approval_count > 0,
             format!(
-                r#"<span class="ceo-tile-pill is-alert">{} 待审</span>"#,
+                r#"<span class="ceo-tile-pill is-alert" title="{} 待审">{}{}</span>"#,
+                p.approval_count,
+                render_icon_svg(IconId::PanelInbox, 12, DotSemantic::None),
                 p.approval_count
             ),
             String::new(),
@@ -232,13 +239,14 @@ fn render_ceo_active_projects(
         badges.push_str(&mux::mux2_owned(
             p.running_count > 0,
             format!(
-                r#"<span class="ceo-tile-pill is-live">{} 运行</span>"#,
+                r#"<span class="ceo-tile-pill is-live" title="{} 运行"><span class="dot live" aria-hidden="true"></span>{}</span>"#,
+                p.running_count,
                 p.running_count
             ),
             String::new(),
         ));
         out.push_str(&format!(
-            r#"<button type="button" class="ceo-proj-tile {state_cls}{expanded_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="ceo-tile-head"><span class="dot {dot_cls}"></span><span class="ceo-tile-name">{}</span></span><span class="ceo-tile-summary">{}</span><span class="ceo-tile-foot"><span class="ceo-tile-pills">{badges}</span><span class="ceo-tile-caret">{chevron}</span></span></button>"#,
+            r#"<button type="button" class="ceo-proj-tile {state_cls}{expanded_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="ceo-tile-head"><span class="dot {dot_cls}"></span><span class="ceo-tile-name">{}</span></span><span class="ceo-tile-summary">{}</span><span class="ceo-tile-foot"><span class="ceo-tile-pills">{badges}</span><span class="ceo-tile-caret" title="{chevron_lbl}" aria-label="{chevron_lbl}">{chevron}</span></span></button>"#,
             escape_html(&tile_key),
             escape_html(&p.name),
             escape_html(&p.summary_line),
@@ -407,8 +415,9 @@ fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
         r#"<button type="button" class="text-link" data-goto-panel="overview">看板 ›</button>"#
             .to_string(),
     );
+    let pulse_head_ic = render_icon_svg(IconId::PanelOverview, 15, DotSemantic::None);
     let mut out = format!(
-        r#"<section class="tree-block" aria-label="项目实时态势"><div class="section-head"><span class="section-head-title">项目实时态势</span>{pulse_right}</div>"#
+        r#"<section class="tree-block" aria-label="项目实时态势"><div class="section-head"><span class="section-head-title" style="display:inline-flex;align-items:center;gap:6px;">{pulse_head_ic}<span>项目实时态势</span></span>{pulse_right}</div>"#
     );
     out.push_str(&mux::mux2_lazy(
         active_projects.is_empty(),

@@ -11,7 +11,7 @@
 
 // @chip:circuit-pure
 
-use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::icons::{lookup_icon_by_key, render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_count_pill, render_empty_group_notice,
     render_live_task_tree_html_with_runtime,
@@ -44,6 +44,7 @@ pub struct SpaceChatSessionItemVm {
 pub struct SpaceRoleTreeNodeVm {
     pub key: String,
     pub label: String,
+    pub icon: IconId,
     pub taxonomy_cls: &'static str,
     pub is_active: bool,
     pub edge_cls: &'static str,
@@ -89,6 +90,13 @@ pub struct SpaceIndexViewModel {
     pub total_approvals_count: usize,
     pub memory_pending_count: usize,
     pub online_hosts_count: usize,
+}
+
+fn role_icon_for(role: &str) -> IconId {
+    resolve_role_display_row(role)
+        .and_then(|row| lookup_icon_by_key(row.icon_key))
+        .map(|glyph| glyph.id)
+        .unwrap_or(IconId::AgentImplicit)
 }
 
 fn role_sort_rank(role: &str) -> u8 {
@@ -278,6 +286,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                 roles.push(SpaceRoleTreeNodeVm {
                     key: ag.key.clone(),
                     label: resolve_role_sidebar_label(&ag.role).to_string(),
+                    icon: role_icon_for(&ag.role),
                     taxonomy_cls: resolve_role_taxonomy_css_class(&ag.key),
                     is_active: is_cur_role,
                     edge_cls: role_header.edge_cls,
@@ -413,6 +422,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                     SpaceRoleTreeNodeVm {
                         key: ag.key.clone(),
                         label: resolve_role_sidebar_label(&ag.role).to_string(),
+                        icon: role_icon_for(&ag.role),
                         taxonomy_cls: resolve_role_taxonomy_css_class(&ag.key),
                         is_active: is_cur_role,
                         edge_cls: role_header.edge_cls,
@@ -544,8 +554,9 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         },
         |_| String::new(),
     );
+    let role_ic = render_icon_svg(role.icon, 15, DotSemantic::None);
     out.push_str(&format!(
-        r#"<div class="agent-row-wrap tree-branch {} {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span class="role-label-wrap"><span class="dot {}" aria-hidden="true"></span><span class="role-label-text">{}</span></span>{state_html}</button>{alert_jump_html}</div>"#,
+        r#"<div class="agent-row-wrap tree-branch {} {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span class="role-label-wrap"><span class="role-ic" aria-hidden="true">{role_ic}</span><span class="dot {}" aria-hidden="true"></span><span class="role-label-text">{}</span></span>{state_html}</button>{alert_jump_html}</div>"#,
         role.edge_cls,
         role.taxonomy_cls,
         escape_html(&role.key),
@@ -624,7 +635,12 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
     let pending_badge_html = mux::mux2_lazy(
         proj.pending_approvals > 0,
         proj.pending_approvals,
-        |n| format!(r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="查看待审批">待审批 {n}</button>"#),
+        |n| {
+            let ic = render_icon_svg(IconId::PanelInbox, 12, DotSemantic::None);
+            format!(
+                r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="待审批 {n}" aria-label="待审批 {n}">{ic}<span>{n}</span></button>"#
+            )
+        },
         |_| String::new(),
     );
     let peeks_html = mux::mux2_lazy(
@@ -637,14 +653,17 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
         proj.is_global,
         proj,
         |_| String::new(),
-        |proj| format!(
-            r#"<button type="button" class="proj-menu-btn" data-toggle-fold="{}" data-sidebar-project-menu="{esc_id}" aria-expanded="{}" aria-label="项目操作" title="编辑 / 删除项目">⋯</button>"#,
-            escape_html(&format!("proj_menu:{}", proj.id)),
-            proj.menu_open,
-        ),
+        |proj| {
+            let more_ic = render_icon_svg(IconId::ActMore, 15, DotSemantic::None);
+            format!(
+                r#"<button type="button" class="proj-menu-btn icon-only-btn" data-toggle-fold="{}" data-sidebar-project-menu="{esc_id}" aria-expanded="{}" aria-label="项目操作" title="编辑 / 删除项目">{more_ic}</button>"#,
+                escape_html(&format!("proj_menu:{}", proj.id)),
+                proj.menu_open,
+            )
+        },
     );
     let proj_folder_icon = render_icon_svg(
-        IconId::ActFolder,
+        mux::mux2(proj.is_global, IconId::AgentCeo, IconId::ActFolder),
         15,
         DotSemantic::None,
     );
@@ -682,10 +701,14 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
                 String::new(),
                 proj.orphan_task_tree_html.clone(),
             ));
-            children.push_str(&mux::mux2(
+            let history_ic = render_icon_svg(IconId::PanelHistory, 14, DotSemantic::None);
+            let memory_ic = render_icon_svg(IconId::PanelMemory, 14, DotSemantic::None);
+            children.push_str(&mux::mux2_owned(
                 proj.is_global,
-                r#"<button type="button" class="history-row" data-goto-panel="history"><span>任务历史</span></button><button type="button" class="history-row" data-goto-panel="memory"><span>记忆中心</span></button>"#,
-                "",
+                format!(
+                    r#"<button type="button" class="history-row" data-goto-panel="history"><span class="nav-row-left">{history_ic}<span>任务历史</span></span></button><button type="button" class="history-row" data-goto-panel="memory"><span class="nav-row-left">{memory_ic}<span>记忆中心</span></span></button>"#
+                ),
+                String::new(),
             ));
             children.push_str("</div>");
             children
@@ -697,15 +720,20 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
 }
 
 fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
-    let brake_text = mux::mux2(
+    let brake_title = mux::mux2(
         vm.global_paused,
-        "▶ 恢复全部运行",
-        "■ 长按全部停止",
+        "恢复全部运行",
+        "长按全部停止",
+    );
+    let brake_ic = render_icon_svg(
+        mux::mux2(vm.global_paused, IconId::ActPlay, IconId::ActPause),
+        14,
+        DotSemantic::None,
     );
     let brake_cls = mux::mux2(
         vm.global_paused,
-        "brake-all-btn compact",
-        "brake-all-btn compact hot",
+        "brake-all-btn compact icon-only-btn",
+        "brake-all-btn compact hot icon-only-btn",
     );
     let ap_badge = mux::mux2_lazy(
         vm.total_approvals_count > 0,
@@ -713,11 +741,17 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         |n| format!(r#"<span class="proj-busy-badge waiting">{n}</span>"#),
         |_| String::new(),
     );
+    let acct_ic = render_icon_svg(IconId::SysAccount, 15, DotSemantic::None);
+    let inbox_ic = render_icon_svg(IconId::PanelInbox, 15, DotSemantic::None);
+    let overview_ic = render_icon_svg(IconId::PanelOverview, 15, DotSemantic::None);
+    let stats_ic = render_icon_svg(IconId::PanelStats, 15, DotSemantic::None);
+    let nodes_ic = render_icon_svg(IconId::PanelNodes, 15, DotSemantic::None);
+    let plus_ic = render_icon_svg(IconId::ActPlus, 14, DotSemantic::None);
     let mut out = String::with_capacity(4800);
     out.push_str(r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引">"#);
     out.push_str(r#"<div class="section-head"><span>GLOBAL</span></div><div class="proj-list" id="global-proj-list">"#);
     out.push_str(&format!(
-        r#"<div class="account-entry-card logged-in"><div class="account-entry-info"><span class="acct-dot ok"></span><div class="account-entry-text"><div class="account-entry-title">{}</div><div class="muted" style="font-size:10px;">跨机在线 {}</div></div></div><button type="button" class="subtle-btn" data-route="nav.settings.client" style="white-space:nowrap;">账号</button></div>"#,
+        r#"<div class="account-entry-card logged-in"><div class="account-entry-info"><span class="acct-dot ok"></span><div class="account-entry-text"><div class="account-entry-title">{}</div><div class="muted" style="font-size:10px;">跨机在线 {}</div></div></div><button type="button" class="subtle-btn icon-only-btn" data-route="nav.settings.client" title="账号与连接" aria-label="账号">{acct_ic}</button></div>"#,
         escape_html(&vm.account_pill_label),
         vm.online_hosts_count,
     ));
@@ -727,10 +761,9 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         r#"<span class="pulse-dot"></span>"#,
     );
     out.push_str(&format!(
-        r#"<div class="agent-stop-panel{}"><div class="agent-stop-panel-meta" style="gap:6px;flex-wrap:wrap;"><span class="agent-stop-title">本机 · {pulse_html}活跃推理</span><button type="button" class="{}" data-ui-act="toggle-global-pause" title="暂停或恢复本机全部推理">{}</button></div></div>"#,
+        r#"<div class="agent-stop-panel{}"><div class="agent-stop-panel-meta" style="gap:6px;flex-wrap:wrap;"><span class="agent-stop-title">本机 · {pulse_html}活跃推理</span><button type="button" class="{}" data-ui-act="toggle-global-pause" title="{brake_title}" aria-label="{brake_title}">{brake_ic}</button></div></div>"#,
         mux::mux2(vm.global_paused, " has-live", ""),
         brake_cls,
-        brake_text,
     ));
     let (global_projects, workspace_projects): (Vec<_>, Vec<_>) =
         vm.projects.into_iter().partition(|p| p.is_global);
@@ -738,12 +771,14 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         out.push_str(&emit_project_node_html(proj, vm.online_hosts_count));
     }
     out.push_str(&format!(
-        r#"<div class="proj-node needs-attention" style="margin-top:6px;"><button type="button" class="history-row needs-attention" data-open-drawer="approvals"><span><strong>审批收件箱</strong></span>{ap_badge}</button></div>"#
+        r#"<div class="proj-node needs-attention" style="margin-top:6px;"><button type="button" class="history-row needs-attention" data-open-drawer="approvals" title="审批收件箱" aria-label="审批收件箱"><span class="nav-row-left">{inbox_ic}<span>审批收件箱</span></span>{ap_badge}</button></div>"#
     ));
-    out.push_str(
-        r#"<div class="proj-node" style="margin-top:6px;"><button type="button" class="history-row" data-goto-panel="overview"><span><strong>全局 Dashboard</strong></span></button></div><div class="proj-node" style="margin-top:6px;"><button type="button" class="history-row" data-goto-panel="stats"><span><strong>监控与用量</strong></span></button></div><div class="proj-node" style="margin-top:6px;"><button type="button" class="history-row" data-goto-panel="nodes"><span><strong>远程节点监控</strong></span></button></div>"#,
-    );
-    out.push_str(r#"</div><div class="section-head"><span>WORKSPACES</span><button type="button" class="subtle-btn" data-goto-panel="workspaces">+ Workspace</button></div><div id="workspace-tree" class="ws-tree"><div class="proj-list ws-flat-list">"#);
+    out.push_str(&format!(
+        r#"<div class="proj-node" style="margin-top:4px;"><button type="button" class="history-row" data-goto-panel="overview" title="全局 Dashboard" aria-label="全局 Dashboard"><span class="nav-row-left">{overview_ic}<span>全局 Dashboard</span></span></button></div><div class="proj-node" style="margin-top:4px;"><button type="button" class="history-row" data-goto-panel="stats" title="监控与用量" aria-label="监控与用量"><span class="nav-row-left">{stats_ic}<span>监控与用量</span></span></button></div><div class="proj-node" style="margin-top:4px;"><button type="button" class="history-row" data-goto-panel="nodes" title="远程节点监控" aria-label="远程节点监控"><span class="nav-row-left">{nodes_ic}<span>远程节点监控</span></span></button></div>"#
+    ));
+    out.push_str(&format!(
+        r#"</div><div class="section-head"><span>WORKSPACES</span><button type="button" class="subtle-btn icon-only-btn" data-goto-panel="workspaces" title="添加 Workspace" aria-label="+ Workspace">{plus_ic}</button></div><div id="workspace-tree" class="ws-tree"><div class="proj-list ws-flat-list">"#
+    ));
     out.push_str(&mux::mux2_lazy(
         workspace_projects.is_empty(),
         (&workspace_projects, vm.live_hydrating),

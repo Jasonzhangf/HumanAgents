@@ -404,7 +404,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-interactive",
         always_visible_in_tree: true,
         sort_rank: 0,
-        icon_key: "ceo_home",
+        icon_key: "agent_ceo",
     },
     AgentRoleDisplayRow {
         role_key: "explicit",
@@ -414,7 +414,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-interactive",
         always_visible_in_tree: true,
         sort_rank: 1,
-        icon_key: "tool_subagent",
+        icon_key: "agent_explicit",
     },
     AgentRoleDisplayRow {
         role_key: "tech_master",
@@ -424,7 +424,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: true,
         sort_rank: 2,
-        icon_key: "tool_bash",
+        icon_key: "agent_tech_master",
     },
     AgentRoleDisplayRow {
         role_key: "implicit",
@@ -434,7 +434,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-orchestrator",
         always_visible_in_tree: false,
         sort_rank: 3,
-        icon_key: "tool_subagent",
+        icon_key: "agent_implicit",
     },
     AgentRoleDisplayRow {
         role_key: "worker",
@@ -444,7 +444,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 4,
-        icon_key: "tool_bash",
+        icon_key: "agent_worker",
     },
     AgentRoleDisplayRow {
         role_key: "reviewer",
@@ -454,7 +454,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 5,
-        icon_key: "tool_audit",
+        icon_key: "agent_reviewer",
     },
     AgentRoleDisplayRow {
         role_key: "auditor",
@@ -464,7 +464,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 6,
-        icon_key: "tool_audit",
+        icon_key: "agent_auditor",
     },
     AgentRoleDisplayRow {
         role_key: "design",
@@ -474,7 +474,7 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 7,
-        icon_key: "panel_design",
+        icon_key: "p_design",
     },
 ];
 
@@ -546,7 +546,7 @@ pub fn resolve_task_role_badge(snap: &TaskSnapshot) -> (&'static str, &'static s
         .map(|row| (row.icon_key, row.short_badge));
     from_role
         .or(from_agent)
-        .unwrap_or(("tool_subagent", "任务"))
+        .unwrap_or(("agent_implicit", "任务"))
 }
 
 // ============================================================================

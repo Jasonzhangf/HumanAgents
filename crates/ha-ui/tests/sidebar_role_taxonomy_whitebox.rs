@@ -105,9 +105,17 @@ fn sidebar_role_taxonomy_uses_canonical_interaction_orchestrator_worker_labels()
         "role tree branches must carry table-driven taxonomy classes: {html}"
     );
     assert!(html.contains("role-task-tree"), "role task trees must carry role-task-tree class: {html}");
+    let explicit_row = html
+        .split(r#"data-select-session="proj-route:explicit">"#)
+        .nth(1)
+        .and_then(|rest| rest.split("</button>").next())
+        .unwrap_or("");
     assert!(
-        html.contains(r#"data-select-session="proj-route:explicit"><span class="role-label-wrap"><span class="dot idle" aria-hidden="true"></span><span class="role-label-text">交互</span></span></button>"#),
-        "idle role header must stay quiet without an `空闲` badge: {html}"
+        explicit_row.contains(r#"class="role-ic""#)
+            && explicit_row.contains(r#"data-icon="agent_explicit""#)
+            && explicit_row.contains(r#"<span class="dot idle" aria-hidden="true"></span><span class="role-label-text">交互</span></span>"#)
+            && !explicit_row.contains("空闲"),
+        "idle role header must render its Codex role icon and stay quiet without an `空闲` badge: {explicit_row}"
     );
     assert!(!html.contains(">空闲<"), "sidebar must not emit redundant `空闲` badges: {html}");
     assert!(!html.contains(">交互 Agent<"), "sidebar role headers must not mix `交互 Agent` with `交互` taxonomy: {html}");

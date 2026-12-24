@@ -1586,11 +1586,12 @@ fn render_single_compact_card_button(
         },
     );
     let html = format!(
-        r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {rendered_dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
+        r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" title="{}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {rendered_dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
         role_rule.css_mod,
         visual.state_mod,
         role_rule.css_mod,
-        render_icon_svg(role_rule.icon, 20, visual.dot_sem),
+        escape_html(role_rule.badge_label),
+        render_icon_svg(role_rule.icon, 18, visual.dot_sem),
         role_rule.css_mod,
         escape_html(role_rule.badge_label),
         visual.state_mod,
