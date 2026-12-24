@@ -1810,15 +1810,82 @@ fn render_pending_submission_row(vm: &StreamCanvasViewModel<'_>) -> String {
     )
 }
 
+fn render_task_dock_html(vm: &StreamCanvasViewModel<'_>) -> String {
+    let active_tasks: &[&TaskSnapshot] = mux::mux2(
+        vm.scene == PrimaryScene::CeoOriginHome,
+        vm.ceo_global_active_tasks.as_slice(),
+        vm.project_active_tasks.as_slice(),
+    );
+    let (picked, _overflow) = select_compact_live_task_cards(active_tasks, vm.task_runtime_status);
+    if picked.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(r#"<section class="v2-task-dock" aria-label="任务执行者"><div class="v2-task-dock-icons">"#);
+    let mut popovers = String::new();
+    for task in picked.iter().copied() {
+        let tid = escape_html(&task.task_id);
+        let rt = vm.task_runtime_status.get(&task.task_id).copied();
+        let dot_cls = task_effective_dot_css_class(task, rt);
+        let status_lbl = task_effective_status_short_label(task, rt);
+        let role_rule = resolve_task_cartoon_role_rule(task);
+        let title = escape_html(&compact_single_line(&task.title));
+        let fold_key = format!("task_dock:{}", task.task_id);
+        let is_open = vm.folds.is_open(&fold_key);
+        let open_cls = mux::mux2(is_open, " is-open", "");
+        let is_live = task.status.is_live() || dot_cls.contains("live");
+        let live_cls = mux::mux2(is_live, " is-live", "");
+        let alert_cls = mux::mux2(dot_cls.contains("alert"), " is-alert", "");
+        let aria_expanded = mux::mux2(is_open, "true", "false");
+        let icon = render_icon_svg(role_rule.icon, 24, DotSemantic::None);
+        let popover = mux::mux2_lazy(
+            is_open,
+            (),
+            |_| {
+                let live_html = render_live_stream_block_html(
+                    task,
+                    vm.task_live_telemetry.get(&task.task_id),
+                    vm.task_details.get(&task.task_id),
+                    vm.folds,
+                );
+                format!(
+                    r#"<div class="v2-task-dock-popover" role="dialog" aria-label="任务 {title}"><button type="button" class="v2-task-dock-card-head" data-drill-task="{tid}" title="打开任务详情"><span class="v2-task-dock-pop-icon{live_cls}">{icon}</span><span class="v2-task-dock-card-main"><span class="v2-task-dock-card-title">{title}</span><span class="v2-task-dock-card-sub"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-dock-status"><span class="dot {dot_cls}"></span>{}</span></span></span></button>{live_html}<div class="v2-task-dock-card-foot"><button type="button" class="v2-task-dock-open-btn" data-drill-task="{tid}">打开任务详情 ›</button></div></div>"#,
+                    role_rule.css_mod,
+                    escape_html(role_rule.badge_label),
+                    escape_html(status_lbl),
+                )
+            },
+            |_| String::new(),
+        );
+        out.push_str(&format!(
+            r#"<div class="v2-task-dock-item"><button type="button" class="v2-task-dock-icon{open_cls}{live_cls}{alert_cls}" data-toggle-fold="{}" title="{title} · {}" aria-label="执行者 {}：{title} · {}" aria-expanded="{aria_expanded}">{icon}<span class="v2-task-dock-dot"><span class="dot {dot_cls}" aria-hidden="true"></span></span></button></div>"#,
+            escape_html(&fold_key),
+            escape_html(status_lbl),
+            escape_html(role_rule.badge_label),
+            escape_html(status_lbl),
+        ));
+        popovers.push_str(&popover);
+    }
+    out.push_str("</div>");
+    out.push_str(&popovers);
+    out.push_str("</section>");
+    out
+}
+
 fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
     let active_tasks: &[&TaskSnapshot] = mux::mux2(
         vm.scene == PrimaryScene::CeoOriginHome,
         vm.ceo_global_active_tasks.as_slice(),
         vm.project_active_tasks.as_slice(),
     );
+    let live_rows = render_live_stream_rows_html(
+        active_tasks,
+        vm.task_live_telemetry,
+        vm.task_details,
+        vm.folds,
+    );
     let has_content = vm.pending_submission.is_some()
         || !vm.session_active_intakes.is_empty()
-        || !active_tasks.is_empty();
+        || !live_rows.is_empty();
     mux::mux2_lazy(has_content, (), |_| {
             let mut out = String::from(r#"<section class="v2-live-zone" aria-label="实时运行状态">"#);
             out.push_str(&mux::mux2_lazy(
@@ -1827,25 +1894,7 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
                 |_| render_pending_submission_row(vm),
                 |_| render_intake_rows(vm),
             ));
-            out.push_str(&mux::mux2_lazy(
-                active_tasks.is_empty(),
-                (),
-                |_| String::new(),
-                |_| {
-                    render_compact_task_cards_html(
-                        active_tasks,
-                        vm.task_runtime_status,
-                        vm.task_live_telemetry,
-                        vm.task_details,
-                    )
-                },
-            ));
-            out.push_str(&render_live_stream_rows_html(
-                active_tasks,
-                vm.task_live_telemetry,
-                vm.task_details,
-                vm.folds,
-            ));
+            out.push_str(&live_rows);
             out.push_str("</section>");
             out
         }, |_| String::new())
@@ -1956,7 +2005,7 @@ fn render_drill_detail_sections(
                 r#"{}{}"#,
                 render_sec_label("任务指令", &detail.status_label),
                 format!(
-                    r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:var(--text);line-height:1.6;">{}</div>"#,
+                    r#"<div class="group-box md-prose" style="padding:12px 14px;font-size:13.5px;color:var(--text);line-height:1.6;">{}</div>"#,
                     render_safe_markdown_html(&detail.directive)
                 )
             )
@@ -2046,15 +2095,37 @@ fn render_drill_detail_sections(
         (),
         |_| String::new(),
         |_| {
-            let rows: Vec<PlanarGroupRow> = detail
-                .changed_files
-                .iter()
+            let total = detail.changed_files.len();
+            let fold_key = format!("changed_files:{}", detail.task_id);
+            let is_open = vm.folds.is_open(&fold_key);
+            let visible: Vec<&String> = mux::mux2_lazy(
+                is_open || total <= 10,
+                &detail.changed_files,
+                |all| -> Vec<&String> { all.iter().collect() },
+                |all| -> Vec<&String> { all.iter().take(10).collect() },
+            );
+            let rows: Vec<PlanarGroupRow> = visible
+                .into_iter()
                 .map(|p| PlanarGroupRow::static_kv(p.clone(), "已修改", DotSemantic::Normal))
                 .collect();
+            let more_html = mux::mux2_lazy(
+                total > 10,
+                (),
+                |_| {
+                    let (act_lbl, aria) = mux::mux2(is_open, ("收起变更文件", "true"), ("展开全部", "false"));
+                    format!(
+                        r#"<button type="button" class="v2-changed-files-toggle" data-toggle-fold="{}" aria-expanded="{aria}">{act_lbl} · {total} 个</button>"#,
+                        escape_html(&fold_key),
+                        aria = aria,
+                    )
+                },
+                |_| String::new(),
+            );
             format!(
-                r#"{}{}"#,
-                render_sec_label("变更文件", ""),
-                render_planar_group_box(&rows)
+                r#"{}{}{}"#,
+                render_sec_label("变更文件", &format!("{total} 个")),
+                render_planar_group_box(&rows),
+                more_html
             )
         },
     ));
@@ -2712,6 +2783,7 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
 
 fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(8600);
+    out.push_str(&render_task_dock_html(&vm));
     out.push_str(r#"<div class="session-scroll-host"><div class="session-scroll" id="ha-stream-scroll"><div class="chat-feed" id="chat-feed">"#);
     out.push_str(&render_scene_head(&vm));
 
@@ -2905,13 +2977,24 @@ mod tests {
             .unwrap();
         let proj_html = render_borderless_stream_chip(&store).unwrap();
         assert!(proj_html.contains("看板"));
-        assert!(proj_html.contains("v2-task-mini-grid"));
-        assert!(proj_html.contains("v2-task-mini-card"));
-        assert!(proj_html.contains("v2-task-ticker"));
-        assert!(proj_html.contains("ask.user"));
-        assert!(proj_html.contains("Worker"));
+        assert!(proj_html.contains("v2-task-dock"));
+        assert!(proj_html.contains(r#"data-toggle-fold="task_dock:task-worker-chips""#));
+        assert!(proj_html.contains("v2-task-dock-icon is-live"));
+        assert!(!proj_html.contains("v2-task-mini-grid"));
+        assert!(!proj_html.contains("v2-task-dock-label"));
         assert!(!proj_html.contains("[Worker]"));
         assert!(!proj_html.contains("(explicit)"));
+        assert!(proj_html.contains("v2-live-zone"));
+        assert!(proj_html.contains("v2-live-stream"));
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "task_dock:task-worker-chips".into(),
+            })
+            .unwrap();
+        let dock_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(dock_html.contains("v2-task-dock-popover"));
+        assert!(dock_html.contains("Worker"));
 
         store
             .apply_action(UiV2Action::DrillTask {
