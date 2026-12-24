@@ -521,7 +521,7 @@ try {
     history: /当前作用域暂无已完成任务历史|已完成与已归档任务|请向我确认输出格式/,
     memory: /触发长期记忆全量对账与冲突归并/,
     overview: /当前活跃会话/,
-    stats: /今日 Token 用量与缓存统计/,
+    stats: /立即执行全部 Provider 实时探活/,
     nodes: /远程节点监控/,
     workspaces: /注册新工作空间/,
   };
