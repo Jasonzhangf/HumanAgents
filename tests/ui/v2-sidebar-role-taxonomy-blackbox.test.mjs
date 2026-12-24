@@ -43,7 +43,7 @@ test('shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker 
           cwd: '/root/routecodex',
           projects: [{
             id: 'proj-route',
-            name: 'routecodex 项目',
+            name: 'routecodex',
             cwd: '/root/routecodex',
             agents: [
               { key: 'proj-route:explicit', role: 'explicit', name: '交互 Agent' },
@@ -115,6 +115,10 @@ test('shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker 
     'role headers must carry taxonomy color classes for clear hierarchy',
   );
   assert.ok(html.includes('role-task-tree'), 'role task trees must be marked for hierarchy-specific styling');
+  assert.ok(
+    html.includes('<span class="proj-type-badge">项目</span>'),
+    'workspace project header must carry an explicit 项目 parent badge',
+  );
   assert.ok(!html.includes('>交互 Agent<'), 'role headers must not mix `交互 Agent` into the canonical taxonomy');
   assert.ok(html.includes('>Worker<'), 'worker subtask must retain canonical `Worker` role tag');
 });

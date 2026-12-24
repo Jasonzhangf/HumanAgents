@@ -654,8 +654,13 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
             proj.menu_open,
         ),
     );
+    let proj_type_badge = mux::mux2(
+        proj.is_global || proj.name.trim_end().ends_with("项目"),
+        "",
+        r#"<span class="proj-type-badge">项目</span>"#,
+    );
     html.push_str(&format!(
-        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}{pending_badge_html}{proj_menu_btn}</span></div>{peeks_html}"#,
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span>{proj_type_badge}<span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}{pending_badge_html}{proj_menu_btn}</span></div>{peeks_html}"#,
         escape_html(&fold_key),
         proj.is_expanded,
         proj.dot_cls

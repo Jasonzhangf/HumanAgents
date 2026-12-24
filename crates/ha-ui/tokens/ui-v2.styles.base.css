@@ -1271,3 +1271,88 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
 }
 .ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree > .tree-branch > .node-row:hover .node-title{color:var(--text)}
 .ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree .tree-children .node-title{font-size:12px;color:var(--text-muted)}
+
+/* V2 sidebar parent-child hierarchy v3: project is the parent header band; roles are sub-section labels. */
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list{gap:14px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node{
+  background:color-mix(in srgb,var(--surface-raised) 90%,var(--bg));
+  border:1px solid color-mix(in srgb,var(--edge-strong) 82%,transparent);
+  border-radius:14px;padding:0;gap:0;overflow:hidden;
+  box-shadow:0 1px 0 color-mix(in srgb,var(--bg) 70%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node.selected-proj{
+  border-color:color-mix(in srgb,var(--accent) 56%,transparent);
+  box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row{
+  min-height:50px;padding:10px 10px 10px 7px;border-radius:0;
+  background:color-mix(in srgb,var(--surface-raised) 84%,var(--bg));
+  border:none;border-bottom:1px solid color-mix(in srgb,var(--edge-strong) 58%,transparent);
+  gap:5px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node.selected-proj > .proj-row{
+  background:color-mix(in srgb,var(--accent) 17%,var(--surface-raised));
+  border-bottom-color:color-mix(in srgb,var(--accent) 34%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .proj-row-name{
+  font-size:15px;font-weight:780;color:var(--text);letter-spacing:-0.018em;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .proj-row-name::before{
+  content:none;display:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-type-badge{
+  display:inline-flex;align-items:center;flex-shrink:0;
+  font-size:9px;line-height:1;font-weight:760;letter-spacing:.08em;
+  padding:3px 5px;border-radius:4px;
+  color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 17%,transparent);
+  border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .proj-row-left{gap:7px;min-width:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .caret-btn{
+  width:20px;height:26px;color:var(--text-muted);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-children,
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .ws-peeks{
+  margin:8px 9px 9px 14px;padding:0 0 0 12px;gap:9px;
+  border-left:2px solid color-mix(in srgb,var(--accent) 46%,var(--edge-strong));
+  background:transparent;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node .ws-peeks{
+  padding-top:2px;padding-bottom:2px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap{gap:3px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line{padding:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn{
+  padding:3px 4px 3px 9px;border-radius:0;min-height:24px;
+  font-size:10.5px;line-height:1.3;font-weight:780;letter-spacing:.06em;
+  color:var(--role-color,var(--text-muted));
+  background:transparent;
+  border:none;
+  box-shadow:inset 3px 0 0 var(--role-color,var(--edge-strong));
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn:hover{
+  background:color-mix(in srgb,var(--role-color,var(--accent)) 9%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn.is-active{
+  background:color-mix(in srgb,var(--role-color,var(--accent)) 13%,transparent);
+  border:none;
+  box-shadow:inset 3px 0 0 var(--role-color,var(--accent));
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-wrap{gap:6px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-wrap .dot{
+  width:6px;height:6px;min-width:6px;min-height:6px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-text{
+  color:var(--role-color,var(--text));font-weight:780;font-size:11px;letter-spacing:.05em;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .node-state{font-size:10.5px;font-weight:650}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .sidebar-session-list,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .tree-children.role-task-tree{
+  margin-left:1px;padding-left:12px;margin-top:2px;gap:2px;
+  border-left:1px solid color-mix(in srgb,var(--role-color,var(--edge-strong)) 36%,var(--edge));
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree > .tree-branch > .node-row{padding:4px 6px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree > .tree-branch > .node-row .node-title{
+  font-size:12.5px;color:color-mix(in srgb,var(--text) 90%,transparent);
+}
