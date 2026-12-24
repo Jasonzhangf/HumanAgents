@@ -67,6 +67,9 @@ pub struct SpaceProjectTreeNodeVm {
     pub is_global: bool,
     pub cwd: String,
     pub menu_open: bool,
+    pub running_count: usize,
+    pub pending_approvals: usize,
+    pub peeks_html: String,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +110,75 @@ fn role_has_alert(tasks: &[&TaskSnapshot]) -> bool {
     tasks
         .iter()
         .any(|task| ui_task_needs_human_attention(task))
+}
+
+
+fn short_worker_name(task: &TaskSnapshot) -> String {
+    let raw = task
+        .current_owner
+        .as_deref()
+        .or(task.agent_key.as_deref())
+        .unwrap_or("worker")
+        .trim();
+    let short = raw.rsplit(':').next().unwrap_or(raw).trim();
+    let clean: String = short.chars().filter(|c| !c.is_control()).collect();
+    if clean.is_empty() {
+        "worker".to_string()
+    } else {
+        clean
+    }
+}
+
+fn worker_activity_text(task: &TaskSnapshot) -> String {
+    let raw = task
+        .progress_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task.title.trim());
+    let line = raw.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        return "处理中".to_string();
+    }
+    let mut out: String = line.chars().take(48).collect();
+    if line.chars().count() > 48 {
+        out.push('…');
+    }
+    out
+}
+
+fn build_project_peeks_html(
+    store: &UiV2AppStore,
+    tasks: &[&TaskSnapshot],
+    approvals: &[crate::store::ApprovalInboxItem],
+) -> String {
+    let mut out = String::new();
+    let mut running: Vec<&TaskSnapshot> = tasks
+        .iter()
+        .copied()
+        .filter(|t| store.is_task_actually_working(t))
+        .collect();
+    running.sort_by_key(|t| (t.parent_task_id.is_none(), t.task_id.clone()));
+    for task in running.into_iter().take(2) {
+        let tid = escape_html(&task.task_id);
+        let worker = escape_html(&short_worker_name(task));
+        let action = escape_html(&worker_activity_text(task));
+        out.push_str(&format!(
+            r#"<button type="button" class="ws-peek is-running" data-drill-task="{tid}"><span class="ws-peek-dot" aria-hidden="true"></span><span class="ws-peek-name">{worker}</span><span class="ws-peek-action">{action}</span></button>"#
+        ));
+    }
+    if let Some(item) = approvals.first() {
+        let is_question = item.kind_tag.contains("确认");
+        let cls = mux::mux2(is_question, "is-waiting", "is-approval");
+        let label = mux::mux2(is_question, "待回答", "待审批");
+        let title = escape_html(item.title.trim());
+        let tid = escape_html(&item.id);
+        let title_attr = escape_html(item.reason.trim());
+        out.push_str(&format!(
+            r#"<button type="button" class="ws-peek {cls}" data-open-drawer="approvals" data-approval-id="{tid}" title="{title_attr}"><span class="ws-peek-dot" aria-hidden="true"></span><span class="ws-peek-name">{label}</span><span class="ws-peek-action">{title}</span></button>"#
+        ));
+    }
+    out
 }
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
@@ -158,6 +230,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let global_is_expanded = store
         .folds
         .is_open_or("space_proj:global", true);
+    let global_approvals = store.ceo_scoped_approvals();
+    let global_pending_count = global_approvals.len();
+    let global_peeks_html = build_project_peeks_html(store, &global_active_tasks, &global_approvals);
     let global_has_alert = ceo_dot == DotSemantic::Abnormal
         || pending_cnt > 0
         || role_has_alert(&global_active_tasks);
@@ -243,6 +318,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         is_global: true,
         cwd: String::new(),
         menu_open: false,
+        running_count: global_working_count,
+        pending_approvals: global_pending_count,
+        peeks_html: global_peeks_html,
     });
 
     for proj in &store.projects {
@@ -257,6 +335,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             .filter(|t| store.is_task_actually_working(t))
             .count();
         let has_alert = proj.alert_count > 0 || tasks_alert;
+        let project_approvals = store.approvals_for_project(&proj.id);
+        let pending_approvals = project_approvals.len();
+        let peeks_html = build_project_peeks_html(store, &proj_active_tasks, &project_approvals);
 
         let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
             && store.active_project_id == proj.id;
@@ -378,6 +459,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             is_global: false,
             cwd: proj.cwd.clone(),
             menu_open,
+            running_count: working_count,
+            pending_approvals,
+            peeks_html,
         });
     }
 
@@ -435,20 +519,30 @@ fn emit_chat_sessions_sublist_html(
 
 fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
     let active_cls = mux::mux2(role.is_active, " is-active active", "");
-    let state_html = mux::mux2_lazy(
-        role.status_text.is_empty(),
-        role,
-        |_| String::new(),
-        |role| {
-            format!(
-                r#"<span class="node-state{}">{}</span>"#,
-                role.state_cls,
-                escape_html(&role.status_text)
-            )
-        },
+    let is_alert_state = role.state_cls.contains("is-alert")
+        || role.status_text.contains("待确认")
+        || role.status_text.contains("待审批")
+        || role.status_text.contains("待回答");
+    let state_html = mux::mux2_owned(
+        role.status_text.is_empty() || is_alert_state,
+        String::new(),
+        format!(
+            r#"<span class="node-state{}">{}</span>"#,
+            role.state_cls,
+            escape_html(&role.status_text)
+        ),
+    );
+    let alert_jump_html = mux::mux2_owned(
+        is_alert_state && !role.status_text.is_empty(),
+        format!(
+            r#"<button type="button" class="role-approval-jump node-state{}" data-open-drawer="approvals" title="查看待审批">{}</button>"#,
+            role.state_cls,
+            escape_html(&role.status_text)
+        ),
+        String::new(),
     );
     out.push_str(&format!(
-        r#"<div class="agent-row-wrap tree-branch {}"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>"#,
+        r#"<div class="agent-row-wrap tree-branch {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>{alert_jump_html}</div>"#,
         role.edge_cls,
         escape_html(&role.key),
         escape_html(&role.label),
@@ -480,17 +574,59 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
     let fold_key = format!("space_proj:{}", proj.id);
     let esc_id = escape_html(&proj.id);
     let esc_name = escape_html(&proj.name);
-    let proj_state_html = mux::mux2_lazy(
-        proj.state_text.is_empty(),
+    let stale_waiting_text = proj.pending_approvals == 0
+        && matches!(proj.state_text.as_str(), "待确认" | "待审批" | "待回答");
+    let primary_state_text = mux::mux2_owned(
+        proj.running_count > 0,
+        format!("运行 {}", proj.running_count),
+        mux::mux2_owned(
+            proj.pending_approvals > 0,
+            "待确认".to_string(),
+            mux::mux2_owned(
+                stale_waiting_text,
+                "异常".to_string(),
+                mux::mux2_owned(
+                    proj.state_text.is_empty(),
+                    "空闲".to_string(),
+                    proj.state_text.clone(),
+                ),
+            ),
+        ),
+    );
+    let pending_clickable = proj.pending_approvals > 0 && proj.running_count == 0;
+    let stale_alert_clickable = stale_waiting_text && proj.running_count == 0;
+    let proj_state_html = mux::mux2_owned(
+        pending_clickable,
+        format!(
+            r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-confirm-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="查看待审批">{}</button>"#,
+            proj.state_cls,
+            escape_html(&primary_state_text)
+        ),
+        mux::mux2_owned(
+            stale_alert_clickable,
+            format!(
+                r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-alert-badge" data-goto-panel="history" title="查看任务历史">{}</button>"#,
+                proj.state_cls,
+                escape_html(&primary_state_text)
+            ),
+            format!(
+                r#"<span class="proj-busy-badge node-state{} ws-state-badge">{}</span>"#,
+                proj.state_cls,
+                escape_html(&primary_state_text)
+            ),
+        ),
+    );
+    let pending_badge_html = mux::mux2_lazy(
+        proj.pending_approvals > 0,
+        proj.pending_approvals,
+        |n| format!(r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="查看待审批">待审批 {n}</button>"#),
+        |_| String::new(),
+    );
+    let peeks_html = mux::mux2_lazy(
+        proj.peeks_html.is_empty(),
         proj,
         |_| String::new(),
-        |proj| {
-            format!(
-                r#"<span class="proj-busy-badge waiting node-state{}">{}</span>"#,
-                proj.state_cls,
-                escape_html(&proj.state_text)
-            )
-        },
+        |proj| format!(r#"<div class="ws-peeks">{}</div>"#, proj.peeks_html),
     );
     let proj_menu_btn = mux::mux2_lazy(
         proj.is_global,
@@ -503,7 +639,7 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
         ),
     );
     html.push_str(&format!(
-        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}{proj_menu_btn}</span></div>"#,
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}{pending_badge_html}{proj_menu_btn}</span></div>{peeks_html}"#,
         escape_html(&fold_key),
         proj.is_expanded,
         proj.dot_cls
@@ -688,5 +824,44 @@ mod tests {
         assert!(html.contains(r#"data-goto-panel="history""#));
         assert!(html.contains(r#"data-ui-act="toggle-global-pause""#));
         assert!(!html.to_ascii_lowercase().contains("3b82f6"));
+    }
+
+    #[test]
+    fn pending_confirm_badges_are_clickable_approval_entry_buttons() {
+        let mut store = UiV2AppStore::new(392);
+        store.apply_action(crate::store::UiV2Action::SelectProject { project_id: "humanagent".into() }).unwrap();
+        let html = render_space_index_chip(&store).unwrap();
+        assert!(html.contains(r#"data-open-drawer="approvals""#), "pending badges must open approval inbox");
+        assert!(html.contains(r#"class="ws-pending-badge" data-open-drawer="approvals""#), "pending count badge must be a button");
+        assert!(!html.contains(r#"<span class="ws-pending-badge""#), "pending count badge must not be a dead span");
+        assert!(html.contains("data-drill-task="), "worker peeks/tasks must open task detail");
+    }
+
+    #[test]
+    fn stale_waiting_state_without_approvals_is_rendered_as_clickable_alert() {
+        let vm = SpaceProjectTreeNodeVm {
+            id: "global".into(),
+            name: "全局总控".into(),
+            dot_cls: "alert",
+            state_cls: " is-alert",
+            state_text: "待确认".into(),
+            is_selected: true,
+            is_expanded: true,
+            priority_rank: 0,
+            roles: Vec::new(),
+            orphan_task_tree_html: String::new(),
+            is_global: true,
+            cwd: String::new(),
+            menu_open: false,
+            running_count: 0,
+            pending_approvals: 0,
+            peeks_html: String::new(),
+        };
+        let html = emit_project_node_html(&vm, 0);
+        assert!(!html.contains(">待确认<"), "no pending approvals must not render 待确认: {html}");
+        assert!(html.contains(">异常<"), "stale alert must render 异常: {html}");
+        assert!(html.contains(r#"data-goto-panel="history""#), "stale alert must remain clickable: {html}");
+        assert!(html.contains(r#"class="proj-busy-badge node-state is-alert ws-state-badge ws-alert-badge""#));
+        assert!(!html.contains(r#"data-open-drawer="approvals""#), "no dead approval entry for stale alert: {html}");
     }
 }

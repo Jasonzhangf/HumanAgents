@@ -148,7 +148,7 @@ pub fn render_selected_mcp_pills_bar(selected_names: &[String]) -> String {
                 pills.push_str(&render_chip_btn(&ChipBtn::bop(&label, &op, None, false)));
             }
             format!(
-                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span>{}</span><div style="display:flex;flex-wrap:wrap;gap:6px;">{pills}</div></div>"#,
+                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 9%, transparent);font-size:12px;"><span>{}</span><div style="display:flex;flex-wrap:wrap;gap:6px;">{pills}</div></div>"#,
                 render_dot_label(
                     DotSemantic::Normal,
                     &format!("MCP · {} 项按需启用", selected_names.len()),
@@ -271,7 +271,7 @@ fn emit_mcp_full_servers(req: McpPickerReq<'_>) -> String {
             .filter(|s| !s.is_empty())
             .map(|err| {
                 format!(
-                    r#"<div style="font-size:11.5px;color:#ef4444;margin-top:4px;">{}</div>"#,
+                    r#"<div style="font-size:11.5px;color:var(--status-danger);margin-top:4px;">{}</div>"#,
                     escape_html(err)
                 )
             })
@@ -347,7 +347,7 @@ fn render_mcp_crud_form() -> String {
     render_sec_label(
         "新增 / 更新 MCP 服务 (PUT /api/mcp/servers/{name})",
         "Upsert",
-    ) + r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-mcp-name" class="mono-input" style="margin-top:0;flex:1;" placeholder="服务名 (如 playwright)" autocomplete="off" /><select id="input-mcp-transport" class="mono-input" style="margin-top:0;width:138px;"><option value="stdio" selected>stdio 本地进程</option><option value="streamable_http">Streamable HTTP</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-mcp-target" class="mono-input" style="margin-top:0;flex:1;" placeholder="命令 (如 npx) 或远端 MCP Endpoint" autocomplete="off" /><input type="text" id="input-mcp-args" class="mono-input" style="margin-top:0;flex:1;" placeholder="stdio 参数（空格分隔，HTTP 留空）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="mcp-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 MCP</button></div></div></div>"#
+    ) + r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-mcp-name" class="mono-input" style="margin-top:0;flex:1;" placeholder="服务名 (如 playwright)" autocomplete="off" /><select id="input-mcp-transport" class="mono-input" style="margin-top:0;width:138px;"><option value="stdio" selected>stdio 本地进程</option><option value="streamable_http">Streamable HTTP</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-mcp-target" class="mono-input" style="margin-top:0;flex:1;" placeholder="命令 (如 npx) 或远端 MCP Endpoint" autocomplete="off" /><input type="text" id="input-mcp-args" class="mono-input" style="margin-top:0;flex:1;" placeholder="stdio 参数（空格分隔，HTTP 留空）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="mcp-upsert" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">+ 保存 MCP</button></div></div></div>"#
 }
 
 fn render_mcp_jump_rows() -> String {

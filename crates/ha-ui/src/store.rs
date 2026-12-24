@@ -1349,7 +1349,7 @@ impl UiV2AppStore {
                 ckpt_id: "ckpt-L3-current".to_string(),
                 layer_label: "L3 · 当前提交存档 (Turn #18)".to_string(),
                 summary: "完成 MC01-MC11 与 C1-C7 纯 Rust 声明式组装，WASM < 350KB".to_string(),
-                detail: "所有状态微点严格收敛为 #22c55e 绿常 / #ef4444 红异，0 蓝色点。".to_string(),
+                detail: "所有状态微点严格收敛为 var(--status-success) 绿常 / var(--status-danger) 红异，0 蓝色点。".to_string(),
                 abandoned_branch: false,
                 lesson_note: None,
             },

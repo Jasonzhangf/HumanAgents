@@ -1,6 +1,6 @@
 //! Tier-2 Composite Surface Chip `C3 BorderlessStreamChip` (`O12 UiCircuit2 + MC01 + MC02 + MC05 + MC06 + MC07 + O08 + O10`).
 //!
-//! Renders the pure `#000000` borderless center conversation canvas across all 3 `PrimaryScene`s,
+//! Renders the pure `var(--bg)` borderless center conversation canvas across all 3 `PrimaryScene`s,
 //! including Startup Inference Gate resolution, Older Chat History pagination, Session Fork/Rerun/Stop,
 //! and full Task Detail + Auditor/Stall/Approval actions.
 
@@ -434,7 +434,7 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
         ask.resolved_choice.as_ref(),
         |chosen| {
             format!(
-                r#"<div class="ask-user-box" style="margin-top:10px;padding:11px 13px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.10);">{}<div style="font-size:12.5px;color:#d6d6d6;margin-top:4px;">已确认选择：<strong>{}</strong></div></div>"#,
+                r#"<div class="ask-user-box" style="margin-top:10px;padding:11px 13px;border-radius:12px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 10%, transparent);">{}<div style="font-size:12.5px;color:var(--text);margin-top:4px;">已确认选择：<strong>{}</strong></div></div>"#,
                 render_dot_label(DotSemantic::Normal, "关键决策已拍板", true),
                 escape_html(chosen)
             )
@@ -444,7 +444,7 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
             for opt in &ask.options {
                 let clean = escape_html(opt);
                 opts.push_str(&format!(
-                    r#"<button type="button" class="mini-pill-action" data-ask-turn="{tid}" data-ask-choice="{clean}" style="background:#222222;color:#ffffff;">{clean}</button>"#
+                    r#"<button type="button" class="mini-pill-action" data-ask-turn="{tid}" data-ask-choice="{clean}" style="background:var(--surface-raised);color:var(--text);">{clean}</button>"#
                 ));
             }
             let opts_row = mux::mux2_lazy(
@@ -454,7 +454,7 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
                 |_| format!(r#"<div style="display:flex;flex-wrap:wrap;gap:8px;">{opts}</div>"#),
             );
             format!(
-                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:#161616;border:1px solid rgba(255,255,255,0.16);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-bottom:10px;">{}</div>{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-ask-custom-input="{tid}" placeholder="或输入自定义回复…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-ask-custom-submit="{tid}">发送</button></div></div>"#,
+                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 16%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:var(--text);font-weight:600;margin-bottom:10px;">{}</div>{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-ask-custom-input="{tid}" placeholder="或输入自定义回复…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-ask-custom-submit="{tid}">发送</button></div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "需要您拍板确认 (ask.user)", true),
                 escape_html(&ask.question)
             )
@@ -1633,12 +1633,33 @@ fn render_drill_task_header_block(
     let dot_cls = task_dot_css_class(task);
     let status_lbl = task_status_short_label(task);
     let mut out = format!(
-        r#"<div class="chain-box">{}</div><div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0;"><span class="dot {dot_cls}"></span><span class="role-tag">{}</span><strong style="color:#ffffff;font-size:13.5px;">{}</strong></span><span class="node-state">{}</span></div></div>"#,
+        r#"<div class="chain-box">{}</div><div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0;"><span class="dot {dot_cls}"></span><span class="role-tag">{}</span><strong style="color:var(--text);font-size:13.5px;">{}</strong></span><span class="node-state">{}</span></div></div>"#,
         render_execution_chain_svg(task, &vm.drill_role_label),
         escape_html(&vm.drill_role_label),
         escape_html(&task.title),
         escape_html(status_lbl),
     );
+    if let Some(ap) = task.pending_approval.as_ref() {
+        let kind_lbl = match ap.kind {
+            ha_types::ApprovalKind::Permission => "权限审批",
+            ha_types::ApprovalKind::Feedback => "请示裁决",
+        };
+        out.push_str(&format!(
+            r#"<div class="group-box drill-pending-approval" style="padding:12px 14px;margin-bottom:10px;border-color:color-mix(in srgb, var(--status-waiting) 42%, transparent);"><div style="display:flex;align-items:center;gap:7px;color:var(--status-waiting);font-size:12px;font-weight:650;"><span class="status-dot is-prob" aria-hidden="true"></span><span>{kind_lbl}</span></div><div style="color:var(--text);font-size:13px;line-height:1.6;margin-top:6px;">{}</div><div style="color:var(--text-muted);font-size:11.5px;margin-top:5px;">{}</div></div>"#,
+            escape_html(ap.reason.trim()),
+            escape_html(ap.requested_by.trim()),
+        ));
+    }
+    let detail_has_question = vm
+        .drill_detail
+        .and_then(|d| d.waiting_question.as_ref())
+        .is_some();
+    if let Some(ask) = task.pending_ask.as_ref().filter(|_| !detail_has_question) {
+        out.push_str(&format!(
+            r#"<div class="group-box drill-pending-ask" style="padding:12px 14px;margin-bottom:10px;border-color:color-mix(in srgb, var(--status-info) 42%, transparent);"><div style="display:flex;align-items:center;gap:7px;color:var(--status-info);font-size:12px;font-weight:650;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待回答</span></div><div style="color:var(--text);font-size:13px;line-height:1.6;margin-top:6px;">{}</div></div>"#,
+            escape_html(ask.question.trim()),
+        ));
+    }
     out.push_str(&render_live_turn_block_html(
         task,
         vm.task_live_telemetry.get(&task.task_id),
@@ -1647,7 +1668,7 @@ fn render_drill_task_header_block(
     ));
     for rcpt in &task.review_receipts {
         out.push_str(&format!(
-            r#"<div class="group-box" style="margin-top:10px;padding:12px 14px;"><div style="font-size:12px;color:#a0a0a0;">ReviewReceipt · {}</div><div style="font-size:13.5px;color:#ffffff;margin-top:4px;">{}</div></div>"#,
+            r#"<div class="group-box" style="margin-top:10px;padding:12px 14px;"><div style="font-size:12px;color:var(--text-muted);">ReviewReceipt · {}</div><div style="font-size:13.5px;color:var(--text);margin-top:4px;">{}</div></div>"#,
             escape_html(&rcpt.verdict),
             escape_html(&rcpt.summary)
         ));
@@ -1665,7 +1686,11 @@ fn render_drill_action_buttons(vm: &StreamCanvasViewModel<'_>, tid_raw: &str) ->
     let needs_ap = vm
         .drill_detail
         .is_some_and(|d| d.pending_approval || d.waiting_question.is_some())
-        || vm.drill_task.is_some_and(|t| t.waiting_question.is_some());
+        || vm.drill_task.is_some_and(|t| {
+            t.waiting_question.is_some()
+                || t.pending_ask.is_some()
+                || t.pending_approval.is_some()
+        });
     let mut drill_btns = Vec::with_capacity(5);
     drill_btns.extend(mux::mux2_owned(
         needs_ap,
@@ -1695,7 +1720,7 @@ fn render_drill_detail_sections(
                 r#"{}{}"#,
                 render_sec_label("任务原始指令 (Directive)", &detail.status_label),
                 format!(
-                    r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:#eaeaea;line-height:1.6;">{}</div>"#,
+                    r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:var(--text);line-height:1.6;">{}</div>"#,
                     render_safe_markdown_html(&detail.directive)
                 )
             )
@@ -1705,7 +1730,7 @@ fn render_drill_detail_sections(
         detail.error_text.as_ref(),
         |err| {
             format!(
-                r#"<div class="group-box" style="padding:12px 14px;border-color:rgba(239,68,68,0.4);">{}<div style="font-size:13px;color:#ffffff;margin-top:6px;">{}</div></div>"#,
+                r#"<div class="group-box" style="padding:12px 14px;border-color:color-mix(in srgb, var(--status-danger) 40%, transparent);">{}<div style="font-size:13px;color:var(--text);margin-top:6px;">{}</div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "执行异常详情", true),
                 escape_html(err)
             )
@@ -1774,7 +1799,7 @@ fn render_drill_detail_sections(
                 r#"{}{}"#,
                 render_sec_label("完整执行产出 / 结论 (Output)", "Markdown"),
                 format!(
-                    r#"<div class="group-box md-prose" style="padding:14px 16px;color:#eaeaea;font-size:14px;line-height:1.68;">{}</div>"#,
+                    r#"<div class="group-box md-prose" style="padding:14px 16px;color:var(--text);font-size:14px;line-height:1.68;">{}</div>"#,
                     render_safe_markdown_html(&detail.output_markdown)
                 )
             )
@@ -1850,7 +1875,7 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>) -> String {
                 mux::mux2_owned(
                     vm.drill_task.is_none(),
                     format!(
-                        r#"<div class="group-box" style="padding:14px;color:#a0a0a0;">未找到任务 `{tid_esc}` 的本地快照，可点击右上角刷新同步最新状态。</div>"#
+                        r#"<div class="group-box" style="padding:14px;color:var(--text-muted);">未找到任务 `{tid_esc}` 的本地快照，可点击右上角刷新同步最新状态。</div>"#
                     ),
                     String::new(),
                 )
@@ -2211,7 +2236,7 @@ fn render_turn_block(
                         incoming,
                         |(header, body)| {
                             format!(
-                                r#"<div class="v2-incoming-agent-source" style="font-size:11px;color:#9e9e9e;margin-bottom:4px;">来自 {}</div><div class="md-prose">{}</div>"#,
+                                r#"<div class="v2-incoming-agent-source" style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">来自 {}</div><div class="md-prose">{}</div>"#,
                                 escape_html(header),
                                 render_markdown_with_base(body, vm.daemon_base_url),
                             )
@@ -2527,7 +2552,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         vm.startup_gate_reason,
         |gate_reason| {
             format!(
-                r#"<div class="group-box" style="margin-bottom:14px;padding:12px 14px;border-color:rgba(239,68,68,0.45);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13px;color:#eaeaea;line-height:1.55;margin-bottom:10px;">{}</div><div style="display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="true" style="background:#ffffff;color:#000000;font-weight:650;">继续恢复推理</button><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="false">暂不推理（保持空闲）</button></div></div>"#,
+                r#"<div class="group-box" style="margin-bottom:14px;padding:12px 14px;border-color:color-mix(in srgb, var(--status-danger) 45%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13px;color:var(--text);line-height:1.55;margin-bottom:10px;">{}</div><div style="display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="true" style="background:var(--text);color:var(--bg);font-weight:650;">继续恢复推理</button><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="false">暂不推理（保持空闲）</button></div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "启动推理门禁（重启风暴保护）", true),
                 escape_html(gate_reason)
             )
@@ -2539,7 +2564,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         vm.status_notice,
         |notice| {
             format!(
-                r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:#161616;border:1px solid var(--line-1);">{}</div>"#,
+                r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line-1);">{}</div>"#,
                 render_dot_label(DotSemantic::Normal, notice, true)
             )
         },

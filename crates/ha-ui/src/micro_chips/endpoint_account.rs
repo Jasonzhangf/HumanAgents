@@ -174,10 +174,10 @@ fn emit_endpoint_account_chip(
             escape_html(&host_spec),
             render_icon_svg(kind.icon(), 18, dot),
             mux::mux2(is_active, "650", "500"),
-            mux::mux2(is_active, "#ffffff", "#d6d6d6"),
+            mux::mux2(is_active, "var(--text)", "var(--text)"),
             escape_html(kind.label()),
             escape_html(&host_spec),
-            mux::mux2(is_active, "#ffffff;font-weight:600", "var(--text-3)"),
+            mux::mux2(is_active, "var(--text);font-weight:600", "var(--text-3)"),
             escape_html(right_txt)
         ));
     }
@@ -197,7 +197,7 @@ fn emit_endpoint_account_chip(
     );
 
     out.push_str(&format!(
-        r#"<div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>远端访问令牌（Bearer Token）</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:#d6d6d6;">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:#ffffff;color:#000000;font-weight:650;">保存并探活</button></div></div></div>"#,
+        r#"<div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>远端访问令牌（Bearer Token）</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:var(--text);">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:var(--text);color:var(--bg);font-weight:650;">保存并探活</button></div></div></div>"#,
         escape_html(&conn.active_url),
         mux::mux2(conn.token_masked, "显示明文", "隐藏"),
         escape_html(&conn.display_token())

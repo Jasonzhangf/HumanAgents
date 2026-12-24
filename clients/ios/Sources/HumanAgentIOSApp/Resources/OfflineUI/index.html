@@ -29,6 +29,22 @@
     const SSE_GET_DEBOUNCE_MS = 220;
     const SSE_CHAT_THROTTLE_MS = 120;
     const rootEl = document.getElementById('ha-ui-v2-root');
+    const THEME_KEY = 'ha.theme';
+    const DEBUG_KEY = 'ha.debug';
+    const applyUiTheme = (theme) => {
+      document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+    };
+    const applyDebugMode = (on) => {
+      document.documentElement.dataset.debug = on ? 'on' : 'off';
+    };
+    let initialTheme = 'dark';
+    let initialDebug = false;
+    try {
+      initialTheme = localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+      initialDebug = localStorage.getItem(DEBUG_KEY) === 'on';
+    } catch (_) {}
+    applyUiTheme(initialTheme);
+    applyDebugMode(initialDebug);
     const imgInputEl = document.getElementById('ha-image-file-input');
     const enc = new TextEncoder();
     const dec = new TextDecoder();
@@ -1219,6 +1235,25 @@
       );
       if (!btn) return;
       const ds = btn.dataset;
+
+      if (ds.uiAct === 'toggle-theme') {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        applyUiTheme(next);
+        try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+        return;
+      }
+      if (ds.uiAct === 'toggle-debug') {
+        const next = document.documentElement.dataset.debug !== 'on';
+        applyDebugMode(next);
+        try { localStorage.setItem(DEBUG_KEY, next ? 'on' : 'off'); } catch (_) {}
+        btn.setAttribute('aria-pressed', String(next));
+        return;
+      }
+      if (ds.uiAct === 'dismiss-danger') {
+        const modal = document.getElementById('ha-l3-danger-modal');
+        if (modal) modal.hidden = true;
+        return;
+      }
 
       if (btn.classList.contains('live-del-row') && ds.taskCard && !ds.drillTask && !ds.taskAct) {
         blurDrawerInputOnUserCommit();

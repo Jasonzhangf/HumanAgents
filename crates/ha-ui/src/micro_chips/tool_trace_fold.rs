@@ -140,7 +140,7 @@ fn emit_tool_trace_fold_non_empty(
             (
                 abnormal_cnt > 0,
                 format!(
-                    r#"<span class="tool-mini-chip" style="border-color:rgba(255,255,255,0.18);color:#ffffff;">{}<span>{abnormal_cnt} 待拍板</span></span>"#,
+                    r#"<span class="tool-mini-chip" style="border-color:color-mix(in srgb, var(--text) 18%, transparent);color:var(--text);">{}<span>{abnormal_cnt} 待拍板</span></span>"#,
                     render_icon_svg(IconId::ToolGuard, 14, DotSemantic::Abnormal)
                 ),
             ),
@@ -187,7 +187,7 @@ fn emit_tool_trace_fold_non_empty(
                     })
                     .unwrap_or_default();
                 detail.push_str(&format!(
-                    r#"<div class="tool-trace-row"><span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">{icon_svg}<span>{}</span>{target_html}</span><span style="font-size:11px;color:#a0a0a0;flex-shrink:0;">{status_html}</span></div>"#,
+                    r#"<div class="tool-trace-row"><span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">{icon_svg}<span>{}</span>{target_html}</span><span style="font-size:11px;color:var(--text-muted);flex-shrink:0;">{status_html}</span></div>"#,
                     escape_html(label)
                 ));
             }

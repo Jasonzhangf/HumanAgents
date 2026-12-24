@@ -2,8 +2,8 @@
 
 // @chip:circuit-pure
 //!
-//! Single shared micro-chip rendering `6px` status micro-dots (`#22c55e` green = normal,
-//! `#ef4444` red = abnormal, neutral gray = static, zero blue), monochrome count badges,
+//! Single shared micro-chip rendering `6px` status micro-dots (`var(--status-success)` green = normal,
+//! `var(--status-danger)` red = abnormal, neutral gray = static, zero blue), monochrome count badges,
 //! and whisper status pills across all 7 top-level surface chips.
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
@@ -239,7 +239,7 @@ mod tests {
             Some(("data-action", "nav.settings.client")),
         );
         assert!(pill.contains("data-action=\"nav.settings.client\""));
-        assert!(pill.contains("#22c55e"));
+        assert!(pill.contains("var(--status-success)"));
         assert!(!pill.contains("3b82f6"));
     }
 }

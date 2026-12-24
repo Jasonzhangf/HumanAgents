@@ -175,7 +175,7 @@ fn emit_task_action_card(snap: &TaskSnapshot) -> String {
     let (tid, ttitle) = (escape_html(tid_raw), escape_html(title_raw));
 
     format!(
-        r#"<div class="live-del-row" data-task-card="{tid}"><button type="button" class="task-card-head-btn" data-drill-task="{tid}" style="width:100%;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-size:13px;text-align:left;"><span style="display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1;">{}<span style="min-width:0;"><span class="role-tag" style="margin-right:6px;">{}</span>{ttitle}</span></span><span style="color:#a0a0a0;font-size:11.5px;flex-shrink:0;">{}</span></button><div class="live-del-actions" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{btns}</div></div>"#,
+        r#"<div class="live-del-row" data-task-card="{tid}"><button type="button" class="task-card-head-btn" data-drill-task="{tid}" style="width:100%;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-size:13px;text-align:left;"><span style="display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1;">{}<span style="min-width:0;"><span class="role-tag" style="margin-right:6px;">{}</span>{ttitle}</span></span><span style="color:var(--text-muted);font-size:11.5px;flex-shrink:0;">{}</span></button><div class="live-del-actions" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{btns}</div></div>"#,
         crate::icons::render_icon_svg(role_ic, 15, dot),
         escape_html(role_badge),
         render_dot_label(dot, status_lbl, dot == DotSemantic::None)
@@ -423,38 +423,38 @@ pub fn render_execution_chain_svg(snap: &TaskSnapshot, role_label: &str) -> Stri
         let is_active = idx == 1;
         let fill = mux::mux2(
             is_last && is_attention,
-            "#1c1212",
-            "#161616",
+            "var(--text)",
+            "var(--surface)",
         );
         let stroke = mux::mux2(
             is_attention,
             mux::mux2(
                 is_last || is_active,
-                "#ef4444",
-                "rgba(255,255,255,0.28)",
+                "var(--status-danger)",
+                "color-mix(in srgb, var(--text) 28%, transparent)",
             ),
             mux::mux2(
                 (is_last || is_active) && dot_cls == "live",
-                "#ffffff",
-                "rgba(255,255,255,0.28)",
+                "var(--text)",
+                "color-mix(in srgb, var(--text) 28%, transparent)",
             ),
         );
         let dot_color = mux::mux2(
             is_last && is_attention,
-            "#ef4444",
+            "var(--status-danger)",
             mux::mux2(
                 dot_cls == "live" && idx <= 1,
-                "#22c55e",
+                "var(--status-success)",
                 mux::mux2(
                     is_attention && is_active,
-                    "#ef4444",
-                    "#7a7a7a",
+                    "var(--status-danger)",
+                    "var(--text-muted)",
                 ),
             ),
         );
         let short_lbl = escape_html(&truncate_chars(label, 5));
         svg.push_str(&format!(
-            r##"<rect x="{x}" y="10" width="76" height="34" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="27" r="3" fill="{dot_color}"/><text x="{}" y="31" fill="#e5e5e5" font-size="11" font-family="-apple-system, sans-serif">{short_lbl}</text>"##,
+            r##"<rect x="{x}" y="10" width="76" height="34" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="27" r="3" fill="{dot_color}"/><text x="{}" y="31" fill="var(--text)" font-size="11" font-family="-apple-system, sans-serif">{short_lbl}</text>"##,
             x + 12,
             x + 21
         ));
@@ -470,7 +470,7 @@ pub fn render_execution_chain_svg(snap: &TaskSnapshot, role_label: &str) -> Stri
                     "",
                 );
                 format!(
-                    r#"<line x1="{x1}" y1="27" x2="{}" y2="27" stroke="rgba(255,255,255,0.45)" stroke-width="1.2"{dash}/><path d="M{} 23.5 L{x2} 27 L{} 30.5" stroke="rgba(255,255,255,0.45)" stroke-width="1.2" fill="none"/>"#,
+                    r#"<line x1="{x1}" y1="27" x2="{}" y2="27" stroke="color-mix(in srgb, var(--text) 45%, transparent)" stroke-width="1.2"{dash}/><path d="M{} 23.5 L{x2} 27 L{} 30.5" stroke="color-mix(in srgb, var(--text) 45%, transparent)" stroke-width="1.2" fill="none"/>"#,
                     x2 - 2,
                     x2 - 5,
                     x2 - 5
@@ -641,7 +641,7 @@ mod tests {
         let svg = render_execution_chain_svg(&root, "隐式编排");
         assert!(svg.contains("<svg"));
         assert!(svg.contains(r#"aria-label="任务执行链路图""#));
-        assert!(svg.contains("#22c55e"));
-        assert!(svg.contains("#161616"));
+        assert!(svg.contains("var(--status-success)"));
+        assert!(svg.contains("var(--surface)"));
     }
 }
