@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 function makeFixture(source) {
-  const base = process.env.HA_TMP_ROOT || '/Volumes/extension/tmp/humanagent';
+  const base = process.env.HA_TMP_ROOT || (fs.existsSync('/Volumes/extension') ? '/Volumes/extension/tmp/humanagent' : path.join(process.env.TMPDIR || '/tmp', 'humanagent'));
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, 'orphan-table-test-'));
   fs.mkdirSync(path.join(root, 'crates', 'x', 'src'), { recursive: true });

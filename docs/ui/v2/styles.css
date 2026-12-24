@@ -862,7 +862,7 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar{transition:none !impo
 .ha-ui-v2-shell.v1-replica .node-row > *,.ha-ui-v2-shell.v1-replica .node-main > *{min-width:0;box-sizing:border-box}
 .ha-ui-v2-shell.v1-replica .node-main > span:last-child{display:flex;flex-direction:column;gap:1px;flex:1 1 auto;min-width:0;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .node-main .dot{flex-shrink:0;margin-top:4px}
-.ha-ui-v2-shell.v1-replica .role-tag{flex-shrink:0;max-width:68px;overflow:hidden;text-overflow:ellipsis;padding:0 4px;font-size:9.5px;line-height:1.5}
+.ha-ui-v2-shell.v1-replica .role-tag{flex-shrink:0;max-width:42px;overflow:hidden;text-overflow:ellipsis;padding:0 4px;font-size:9.5px;line-height:1.5}
 .ha-ui-v2-shell.v1-replica .node-title,.ha-ui-v2-shell.v1-replica .node-title.is-sub,.ha-ui-v2-shell.v1-replica .node-title.is-done{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;word-break:break-word;line-height:1.35;font-size:11.5px}
 .ha-ui-v2-shell.v1-replica .node-state{flex-shrink:0;max-width:52px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;padding-top:2px}
 .ha-ui-v2-shell.v1-replica .agent-row > .node-state{max-width:48%}
