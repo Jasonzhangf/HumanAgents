@@ -894,6 +894,25 @@ mod tests {
         let rel2_id = r2["pendingRelease"]["releaseId"].as_str().unwrap().to_string();
         assert_ne!(rel1_id, rel2_id);
 
+        // SSE handshake must announce the staged release so reconnecting/cached clients
+        // immediately learn about a pending OTA even if they missed the one-shot broadcast.
+        let mut sse = client
+            .get(format!("{base}/api/events"))
+            .send()
+            .await
+            .unwrap();
+        let mut sse_buf = String::new();
+        while !sse_buf.contains("daemon.update_ready") {
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), sse.chunk())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        assert!(sse_buf.contains(&rel2_id), "SSE handshake must carry pending release id");
+        drop(sse);
+
         // Old pending directory must be pruned; only latest v2 remains
         let pending_dirs: Vec<String> = fs::read_dir(dir.join("releases").join("pending"))
             .unwrap()
