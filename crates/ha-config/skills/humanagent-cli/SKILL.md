@@ -1,6 +1,6 @@
 ---
 name: humanagent-cli
-description: 全局可用的 HumanAgent CLI（humanagent）消息投递、Bug 建单派发交互 Agent 执行与反馈回收、大文档引用、项目状态查询与历史读取。外部终端、脚本、CI 或第三方 Agent 对接 HumanAgent 时使用。
+description: 全局可用的 HumanAgent CLI（humanagent）：查询/创建 Workspace、投递 Bug 派发交互 Agent 执行与回收反馈、发短指令/大文档引用及查状态历史。外部终端、脚本、CI 或第三方 Agent 对接 HumanAgent 时使用。
 disable-model-invocation: true
 user-invocable: true
 ---
@@ -15,18 +15,48 @@ user-invocable: true
 - 严禁硬编码 `/opt/homebrew/bin/humanagent`、`/Users/.../.humanagent/bin/...` 或去其它沙箱外目录查找二进制。
 - 默认直连本机 daemon `http://127.0.0.1:10086`（自动绕过本机代理）；所有子命令支持 `--json`。
 
-## 外部 Agent 规划 → 投递 Bug 派发交互 Agent 执行 → 回收反馈
+## 标准外部流水线：查询/创建 Workspace → 投递 Bug/任务 → 回收反馈
 
-外部 AI Agent（如 Codex、Antigravity、Claude）完成分析与规划后，推荐通过 Bug 档案 + 自动派发给目标项目的交互 Agent（`<projectId>:explicit`）执行并回收结果：
+当外部 Agent 要向某个项目投递任务，但该项目可能尚未在 HumanAgent 注册时，按以下 3 步执行：
 
-### 1. 一步建单并派发给交互 Agent（推荐）
+### 第 1 步：查询已有 Workspace 与项目
 
-`--dispatch`（别名 `--notify`）会在创建 Bug 档案的同时调用 `dispatch_ticket`，把接单任务投递给目标项目的交互 Agent，由交互 Agent 派给内部隐式 Agent 执行、验收并回写 `resolution`：
+```bash
+# 列出全部 Workspace 及其下属项目、projectId 与交互入口
+humanagent workspaces --json
+humanagent workspace list --cwd /abs/path/to/repo --json
+humanagent workspace list --q my-repo --json
+
+# 查看单个 Workspace 详情（支持 ID、名称或绝对路径 cwd）
+humanagent workspace show my-repo --json
+humanagent workspace show /abs/path/to/repo --json
+```
+
+### 第 2 步：未注册时幂等创建 Workspace
+
+- `--cwd` 必须是绝对路径；同 `cwd` 重复调用 `workspace create` 幂等返回已有 Workspace，不会重复建档。
+- 目录尚不存在时加 `--mkdir`（不加时 Fail-Closed 拒绝）。
+- 在已有 Workspace 下追加子项目使用 `workspace create-project`。
+
+```bash
+# 为已有本地目录创建 Workspace 与主项目（返回 projectId 与 explicitAgentKey）
+humanagent workspace create --cwd /abs/path/to/repo --name my-repo --json
+
+# 目录不存在时自动建目录并注册 Workspace
+humanagent workspace create --cwd /abs/path/to/new-repo --name new-repo --mkdir --json
+
+# 在已有 Workspace 下追加项目
+humanagent workspace create-project /abs/path/to/repo --name sub-project --json
+```
+
+### 第 3 步：投递 Bug 派发交互 Agent 执行并回收反馈
+
+`--project`（或 `-p`）支持 `projectId`、项目名、Workspace 名或绝对路径 `cwd`。
 
 ```bash
 # 一步建单 + 附加分析文档 + 写明反馈要求 + 派发给目标项目交互 Agent
 humanagent bug create \
-  --project routecodex \
+  --project /abs/path/to/repo \
   --title "问题标题" \
   --description "一句话问题与目标摘要" \
   --file /abs/path/to/analysis.md \
@@ -36,31 +66,21 @@ humanagent bug create \
   --dispatch \
   --json
 
-# 别名：humanagent bug report ... --dispatch（完全等价）
-# 短任务可加 --wait --timeout 300 同步轮询反馈
+# 别名：humanagent bug report ... --dispatch（短任务可加 --wait --timeout 300）
+# 两步式：先 bug create（不自动派发），再 bug dispatch <BUG_ID> [<BUG_ID2> ...] --actor external-agent
 ```
 
-### 2. 两步式建单后再派发 / 批量派发
-
-不传 `--dispatch` 时 `bug create` 只入档案，不会自动派发；确认后再显式派发（幂等，重复派发复用同一任务）：
-
-```bash
-humanagent bug create --project routecodex --title "问题标题" --description "复现与根因" --severity p1 --source external-agent
-humanagent bug dispatch BUG-xxxx --actor external-agent --json
-humanagent bug dispatch BUG-0001 BUG-0002 --actor external-agent --json
-```
-
-### 3. 追踪进度与回收反馈
+回收状态与反馈：
 
 ```bash
 # 读取 Bug 完整状态、关联任务 ID、证据、notes 与结案反馈 resolution
 humanagent bug show BUG-xxxx --json
 
 # 查看项目交互 Agent 状态与在途任务
-humanagent status --project routecodex --json
+humanagent status --project /abs/path/to/repo --json
 
 # 读取交互 Agent 最近对话回复
-humanagent history --project routecodex --limit 20 --json
+humanagent history --project /abs/path/to/repo --limit 20 --json
 ```
 
 ## 投递规则：短消息 vs 长文档（`humanagent send`）
@@ -98,6 +118,8 @@ humanagent send --project routecodex --file /abs/path/to/spec.md --json
 
 ```bash
 humanagent projects --json
+humanagent workspaces --json
+humanagent workspace show humanagent --json
 humanagent bug list --project humanagent
 humanagent bug show BUG-proj-787818a8-0001 --json
 humanagent bug dispatch BUG-proj-787818a8-0001 --actor external-agent

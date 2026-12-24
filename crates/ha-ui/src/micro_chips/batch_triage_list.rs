@@ -171,11 +171,11 @@ fn emit_batch_triage_list_rows(
         r#"<div style="padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;min-width:180px;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{force_btn}{reject_btn}</div>"#,
         escape_html(cfg.primary_submit_label)
     );
-    if cfg.submit_before_list {
-        out.push_str(r#"<div class="group-box" style="margin-bottom:8px;">"#);
-        out.push_str(&submit_controls);
-        out.push_str("</div>");
-    }
+    out.push_str(&mux::mux2_owned(
+        cfg.submit_before_list,
+        format!(r#"<div class="group-box" style="margin-bottom:8px;">{submit_controls}</div>"#),
+        String::new(),
+    ));
     out.push_str(r#"<div class="group-box">"#);
     for it in items {
         let checked_attr = mux::mux2(selection.contains(&it.id), " checked", "");
@@ -212,9 +212,11 @@ fn emit_batch_triage_list_rows(
         ));
     }
 
-    if !cfg.submit_before_list {
-        out.push_str(&submit_controls);
-    }
+    out.push_str(&mux::mux2_owned(
+        !cfg.submit_before_list,
+        submit_controls,
+        String::new(),
+    ));
     out.push_str("</div>");
     out
 }

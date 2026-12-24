@@ -548,6 +548,143 @@ async fn blackbox_bug_cli_external_report_dispatch_show_lifecycle() {
 }
 
 #[tokio::test]
+async fn blackbox_workspace_cli_create_list_and_bug_dispatch_flow() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let tmp_root = if std::path::Path::new("/Volumes/extension").is_dir() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir()
+    };
+    fs::create_dir_all(&tmp_root).expect("create temp root dir");
+    let ws_dir = tmp_root.join(format!("ha-ext-ws-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir_str = ws_dir.display().to_string();
+    assert!(!ws_dir.exists(), "temp workspace dir must start absent");
+
+    // 1. Without --mkdir, non-existent cwd must fail closed.
+    let fail_args = vec![
+        "workspace".to_string(),
+        "create".to_string(),
+        "--cwd".to_string(),
+        ws_dir_str.clone(),
+        "--name".to_string(),
+        "external-demo".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    assert!(
+        ha_server::cli_client::run_cli_subcommand("workspace", &fail_args)
+            .await
+            .is_err(),
+        "workspace create without --mkdir must reject missing directory"
+    );
+
+    // 2. With --mkdir, create directory + workspace + initial project.
+    let mut create_args = fail_args.clone();
+    create_args.push("--mkdir".to_string());
+    ha_server::cli_client::run_cli_subcommand("workspace", &create_args)
+        .await
+        .expect("workspace create --mkdir must succeed");
+    assert!(ws_dir.is_dir(), "workspace directory must be created by --mkdir");
+
+    // 3. Repeating workspace create for the same cwd is idempotent (no duplicate workspace).
+    ha_server::cli_client::run_cli_subcommand("workspace", &fail_args)
+        .await
+        .expect("repeated workspace create on existing cwd must be idempotent");
+
+    let client = reqwest::Client::new();
+    let ws_resp: Value = client
+        .get(format!("{base}/api/workspaces"))
+        .send()
+        .await
+        .expect("GET /api/workspaces")
+        .json()
+        .await
+        .expect("parse workspaces json");
+    let matching_ws: Vec<&Value> = ws_resp["workspaces"]
+        .as_array()
+        .expect("workspaces array")
+        .iter()
+        .filter(|w| w["cwd"].as_str() == Some(ws_dir_str.as_str()))
+        .collect();
+    assert_eq!(matching_ws.len(), 1, "idempotent create must not duplicate workspace");
+    let proj_id = matching_ws[0]["projects"][0]["id"]
+        .as_str()
+        .expect("primary project id")
+        .to_string();
+    assert_eq!(matching_ws[0]["projects"][0]["name"].as_str(), Some("external-demo"));
+
+    // 4. `workspaces` and `workspace show` work; missing workspace fails closed.
+    let list_args = vec!["workspaces".to_string(), "--url".to_string(), base.clone(), "--json".to_string()];
+    ha_server::cli_client::run_cli_subcommand("workspaces", &list_args)
+        .await
+        .expect("workspaces list must succeed");
+
+    let show_ok_args = vec![
+        "workspace".to_string(),
+        "show".to_string(),
+        ws_dir_str.clone(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("workspace", &show_ok_args)
+        .await
+        .expect("workspace show by cwd must succeed");
+
+    let show_missing_args = vec![
+        "workspace".to_string(),
+        "show".to_string(),
+        "ws-does-not-exist".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    assert!(
+        ha_server::cli_client::run_cli_subcommand("workspace", &show_missing_args)
+            .await
+            .is_err(),
+        "workspace show must fail closed for unknown workspace"
+    );
+
+    // 5. Pause project and dispatch a bug referencing the workspace by cwd.
+    rt.pause_project(&proj_id).await;
+    let bug_args = vec![
+        "bug".to_string(),
+        "create".to_string(),
+        "--project".to_string(),
+        ws_dir_str.clone(),
+        "--title".to_string(),
+        "CLI workspace handoff".to_string(),
+        "--description".to_string(),
+        "Created workspace then dispatched bug".to_string(),
+        "--feedback".to_string(),
+        "Report root cause".to_string(),
+        "--dispatch".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &bug_args)
+        .await
+        .expect("bug create --dispatch targeting workspace cwd must succeed");
+
+    let bugs = rt.list_bugs(Some(&proj_id), None, true);
+    assert_eq!(bugs.len(), 1);
+    assert_eq!(bugs[0].status, ha_types::BugStatus::InProgress);
+    let tasks = rt.list_tasks(Some(&proj_id));
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(
+        tasks[0].snapshot.agent_key.as_deref(),
+        Some(format!("{proj_id}:explicit").as_str())
+    );
+
+    fs::remove_dir_all(&ws_dir).expect("cleanup temp workspace dir");
+    handle.abort();
+    fs::remove_dir_all(&dir).expect("cleanup temp test dir");
+}
+
+#[tokio::test]
 async fn blackbox_bug_update_cannot_orphan_active_work() {
     let (base, rt, dir, handle) = spawn_test_server().await;
     let client = reqwest::Client::new();

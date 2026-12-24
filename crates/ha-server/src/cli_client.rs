@@ -242,7 +242,16 @@ pub fn extract_external_projects(workspaces_json: &Value) -> Vec<ExternalProject
     out
 }
 
-/// Resolves `--project <id|name|explicitKey>` strictly to a registered project's Explicit/CEO agent.
+fn normalize_cli_cwd(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed == "/" {
+        "/".to_string()
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    }
+}
+
+/// Resolves `--project <id|name|explicitKey|cwd>` strictly to a registered project's Explicit/CEO agent.
 pub fn resolve_project_target(
     projects: &[ExternalProjectInfo],
     raw_target: &str,
@@ -250,6 +259,11 @@ pub fn resolve_project_target(
     ensure_explicit_only_target(raw_target)?;
     let needle = raw_target.trim();
     let lower = needle.to_ascii_lowercase();
+    let norm_cwd = if needle.starts_with('/') {
+        Some(normalize_cli_cwd(needle))
+    } else {
+        None
+    };
     if matches!(lower.as_str(), "ceo" | "global" | "全局") {
         if let Some(p) = projects
             .iter()
@@ -263,6 +277,9 @@ pub fn resolve_project_target(
             || p.explicit_agent_key == needle
             || p.name.eq_ignore_ascii_case(needle)
             || p.workspace.eq_ignore_ascii_case(needle)
+            || norm_cwd
+                .as_deref()
+                .is_some_and(|c| !p.cwd.trim().is_empty() && normalize_cli_cwd(&p.cwd) == c)
     }) {
         return Ok(p.clone());
     }
@@ -1111,12 +1128,418 @@ fn cli_bug_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
     })
 }
 
+pub struct CliWorkspaceOpRouteRow {
+    pub subcommand: &'static str,
+    pub aliases: &'static [&'static str],
+    pub target_endpoint: &'static str,
+    pub handler: for<'a> fn(CliExecCtx<'a>) -> CliFuture<'a>,
+}
+
+fn primary_workspace_project(ws: &Value) -> (Option<String>, Option<String>) {
+    let first = ws
+        .get("projects")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let project_id = first
+        .and_then(|p| p.get("id"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let explicit_key = project_id
+        .as_deref()
+        .map(ha_types::default_explicit_agent_for_project);
+    (project_id, explicit_key)
+}
+
+fn workspace_matches_target(ws: &Value, raw_target: &str) -> bool {
+    let needle = raw_target.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    let id = ws.get("id").and_then(Value::as_str).unwrap_or("");
+    let name = ws.get("name").and_then(Value::as_str).unwrap_or("");
+    let cwd = ws.get("cwd").and_then(Value::as_str).unwrap_or("");
+    if id == needle || name.eq_ignore_ascii_case(needle) {
+        return true;
+    }
+    if needle.starts_with('/') && !cwd.trim().is_empty() && normalize_cli_cwd(cwd) == normalize_cli_cwd(needle) {
+        return true;
+    }
+    if let Some(projects) = ws.get("projects").and_then(Value::as_array) {
+        if projects.iter().any(|p| {
+            let pid = p.get("id").and_then(Value::as_str).unwrap_or("");
+            let pname = p.get("name").and_then(Value::as_str).unwrap_or("");
+            pid == needle || pname.eq_ignore_ascii_case(needle)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_workspace_node(workspaces: &[Value], raw_target: &str) -> Result<Value, String> {
+    let needle = raw_target.trim();
+    if needle.is_empty() {
+        return Err("必须指定 Workspace（id、名称或绝对路径 cwd）。".to_string());
+    }
+    if let Some(found) = workspaces.iter().find(|ws| workspace_matches_target(ws, needle)) {
+        return Ok(found.clone());
+    }
+    let lower = needle.to_ascii_lowercase();
+    let partial: Vec<&Value> = workspaces
+        .iter()
+        .filter(|ws| {
+            let id = ws.get("id").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let name = ws.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let cwd = ws.get("cwd").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            id.contains(&lower) || name.contains(&lower) || cwd.contains(&lower)
+        })
+        .collect();
+    if partial.len() == 1 {
+        return Ok(partial[0].clone());
+    }
+    let available: Vec<String> = workspaces
+        .iter()
+        .map(|ws| {
+            format!(
+                "{} ({} -> {})",
+                ws.get("id").and_then(Value::as_str).unwrap_or("-"),
+                ws.get("name").and_then(Value::as_str).unwrap_or("-"),
+                ws.get("cwd").and_then(Value::as_str).unwrap_or("-"),
+            )
+        })
+        .collect();
+    Err(format!(
+        "未找到匹配的 Workspace「{needle}」。当前可用 Workspace：\n- {}",
+        available.join("\n- ")
+    ))
+}
+
+fn workspace_list_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let val = cli_get_json(ctx.client, &format!("{}/api/workspaces", ctx.base_url), None, "查询 Workspace").await?;
+        let cwd_filter = read_flag(ctx.args, "--cwd").map(|s| normalize_cli_cwd(&s));
+        let query_filter = read_flag(ctx.args, "--q")
+            .or_else(|| read_flag(ctx.args, "--query"))
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let workspaces: Vec<Value> = val
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|ws| {
+                if let Some(ref cf) = cwd_filter {
+                    let ws_cwd = normalize_cli_cwd(ws.get("cwd").and_then(Value::as_str).unwrap_or(""));
+                    if ws_cwd != *cf && !ws_cwd.starts_with(&format!("{cf}/")) {
+                        return false;
+                    }
+                }
+                if let Some(ref qf) = query_filter {
+                    let hay = format!(
+                        "{} {} {} {}",
+                        ws.get("id").and_then(Value::as_str).unwrap_or(""),
+                        ws.get("name").and_then(Value::as_str).unwrap_or(""),
+                        ws.get("cwd").and_then(Value::as_str).unwrap_or(""),
+                        ws.get("projects")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .map(|p| {
+                                        format!(
+                                            "{} {}",
+                                            p.get("id").and_then(Value::as_str).unwrap_or(""),
+                                            p.get("name").and_then(Value::as_str).unwrap_or("")
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .unwrap_or_default()
+                    )
+                    .to_ascii_lowercase();
+                    if !hay.contains(qf) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        if ctx.as_json {
+            print_json(&json!({
+                "ok": true,
+                "daemonUrl": ctx.base_url,
+                "count": workspaces.len(),
+                "workspaces": workspaces,
+            }));
+        } else if workspaces.is_empty() {
+            println!("暂无匹配的 Workspace（daemon: {}）。可用 `humanagent workspace create --cwd /abs/path --name <name>` 创建。", ctx.base_url);
+        } else {
+            println!("已注册 Workspace（共 {} 个）：", workspaces.len());
+            for ws in &workspaces {
+                let machine_suffix = ws
+                    .get("machineId")
+                    .and_then(Value::as_str)
+                    .map(|m| format!(" | 机器: {m}"))
+                    .unwrap_or_default();
+                println!(
+                    "- {} | 名称: {} | 目录: {}{}",
+                    ws.get("id").and_then(Value::as_str).unwrap_or("-"),
+                    ws.get("name").and_then(Value::as_str).unwrap_or("-"),
+                    ws.get("cwd").and_then(Value::as_str).unwrap_or("-"),
+                    machine_suffix,
+                );
+                if let Some(projects) = ws.get("projects").and_then(Value::as_array) {
+                    for p in projects {
+                        let pid = p.get("id").and_then(Value::as_str).unwrap_or("-");
+                        let explicit_key = ha_types::default_explicit_agent_for_project(pid);
+                        let live = p.get("liveTaskCount").and_then(Value::as_u64).unwrap_or(0);
+                        println!(
+                            "    · 项目: {} ({}) | 交互入口: {} | 在途: {}",
+                            p.get("name").and_then(Value::as_str).unwrap_or("-"),
+                            pid,
+                            explicit_key,
+                            live,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn workspace_show_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let target_raw = ctx
+            .args
+            .get(2)
+            .filter(|s| !s.starts_with('-'))
+            .cloned()
+            .or_else(|| read_flag(ctx.args, "--id"))
+            .or_else(|| read_flag(ctx.args, "--cwd"))
+            .or_else(|| read_flag(ctx.args, "--name"))
+            .ok_or_else(|| "用法：humanagent workspace show <ID|NAME|CWD> [--json]".to_string())?;
+        let val = cli_get_json(ctx.client, &format!("{}/api/workspaces", ctx.base_url), None, "查询 Workspace").await?;
+        let workspaces = val.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
+        let ws = resolve_workspace_node(&workspaces, &target_raw)?;
+        let (primary_project_id, explicit_key) = primary_workspace_project(&ws);
+        if ctx.as_json {
+            print_json(&json!({
+                "ok": true,
+                "workspace": ws,
+                "primaryProjectId": primary_project_id,
+                "explicitAgentKey": explicit_key,
+            }));
+        } else {
+            println!(
+                "Workspace: {} ({})\n目录: {}",
+                ws.get("name").and_then(Value::as_str).unwrap_or("-"),
+                ws.get("id").and_then(Value::as_str).unwrap_or("-"),
+                ws.get("cwd").and_then(Value::as_str).unwrap_or("-"),
+            );
+            if let Some(projects) = ws.get("projects").and_then(Value::as_array) {
+                println!("下属项目（{} 个）：", projects.len());
+                for p in projects {
+                    let pid = p.get("id").and_then(Value::as_str).unwrap_or("-");
+                    println!(
+                        "  - {} ({}) | 交互入口: {}",
+                        p.get("name").and_then(Value::as_str).unwrap_or("-"),
+                        pid,
+                        ha_types::default_explicit_agent_for_project(pid),
+                    );
+                }
+            }
+            if let Some(pid) = primary_project_id.as_deref() {
+                println!("投递示例：humanagent bug create --project {pid} --title \"...\" --dispatch");
+            }
+        }
+        Ok(())
+    })
+}
+
+fn workspace_create_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let raw_cwd = read_flag(ctx.args, "--cwd")
+            .or_else(|| ctx.args.get(2).filter(|s| !s.starts_with('-')).cloned())
+            .ok_or_else(|| "必须通过 --cwd 或位置参数指定工作区绝对路径：humanagent workspace create --cwd /abs/path/to/repo [--name NAME] [--mkdir]".to_string())?;
+        let norm_cwd = normalize_cli_cwd(&raw_cwd);
+        if !norm_cwd.starts_with('/') {
+            return Err(format!("工作区路径必须是绝对路径：{norm_cwd}"));
+        }
+        let create_if_missing = has_flag(ctx.args, "--mkdir") || has_flag(ctx.args, "--create-if-missing");
+        if !create_if_missing && !std::path::Path::new(&norm_cwd).is_dir() {
+            return Err(format!("工作区目录不存在或不是目录：{norm_cwd}（如需自动创建目录请加 --mkdir）"));
+        }
+        let default_name = std::path::Path::new(&norm_cwd)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("workspace")
+            .to_string();
+        let ws_name = read_flag(ctx.args, "--name")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_name);
+        let project_name = read_flag(ctx.args, "--project-name")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ws_name.clone());
+        let body = json!({
+            "op": "create",
+            "cwd": norm_cwd,
+            "name": ws_name,
+            "projectName": project_name,
+            "createIfMissing": create_if_missing,
+        });
+        let val = cli_post_json(
+            ctx.client,
+            &format!("{}/api/op/workspace/new", ctx.base_url),
+            &body,
+            None,
+            "创建 Workspace",
+        )
+        .await?;
+        let ws = val.get("workspace").cloned().unwrap_or(Value::Null);
+        let (project_id, explicit_key) = primary_workspace_project(&ws);
+        if ctx.as_json {
+            print_json(&json!({
+                "ok": true,
+                "workspace": ws,
+                "projectId": project_id,
+                "explicitAgentKey": explicit_key,
+            }));
+        } else {
+            println!(
+                "已就绪 Workspace：{} ({})\n目录: {}",
+                ws.get("name").and_then(Value::as_str).unwrap_or("-"),
+                ws.get("id").and_then(Value::as_str).unwrap_or("-"),
+                ws.get("cwd").and_then(Value::as_str).unwrap_or("-"),
+            );
+            if let (Some(pid), Some(ekey)) = (project_id.as_deref(), explicit_key.as_deref()) {
+                println!("主项目: {pid} | 交互入口: {ekey}");
+                println!("投递 Bug：humanagent bug create --project {pid} --title \"...\" --feedback \"...\" --dispatch --json");
+                println!("发短指令：humanagent send {pid} \"...\"");
+            }
+        }
+        Ok(())
+    })
+}
+
+fn workspace_create_project_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let ws_target = ctx
+            .args
+            .get(2)
+            .filter(|s| !s.starts_with('-'))
+            .cloned()
+            .or_else(|| read_flag(ctx.args, "--workspace"))
+            .or_else(|| read_flag(ctx.args, "--id"))
+            .or_else(|| read_flag(ctx.args, "--cwd"))
+            .ok_or_else(|| "用法：humanagent workspace create-project <WS_ID|NAME|CWD> --name <PROJECT_NAME> [--json]".to_string())?;
+        let val = cli_get_json(ctx.client, &format!("{}/api/workspaces", ctx.base_url), None, "查询 Workspace").await?;
+        let workspaces = val.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
+        let ws = resolve_workspace_node(&workspaces, &ws_target)?;
+        let ws_id = ws
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Workspace 响应缺少 id".to_string())?
+            .to_string();
+        let project_name = read_flag(ctx.args, "--name").unwrap_or_default();
+        let mut fields = serde_json::Map::new();
+        fields.insert("name".into(), Value::String(project_name));
+        let (url, body) = build_cli_resource_op_request(ctx.base_url, "workspace", &ws_id, "create_project", fields);
+        let proj = cli_post_json(ctx.client, &url, &body, None, "创建项目").await?;
+        let project_id = proj.get("id").and_then(Value::as_str).map(ToString::to_string);
+        let explicit_key = project_id
+            .as_deref()
+            .map(ha_types::default_explicit_agent_for_project);
+        if ctx.as_json {
+            print_json(&json!({
+                "ok": true,
+                "workspaceId": ws_id,
+                "project": proj,
+                "projectId": project_id,
+                "explicitAgentKey": explicit_key,
+            }));
+        } else {
+            println!(
+                "已在 Workspace {} 创建项目：{} ({}) | 交互入口: {}",
+                ws_id,
+                proj.get("name").and_then(Value::as_str).unwrap_or("-"),
+                project_id.as_deref().unwrap_or("-"),
+                explicit_key.as_deref().unwrap_or("-"),
+            );
+        }
+        Ok(())
+    })
+}
+
+pub static CLI_WORKSPACE_OP_ROUTE_TABLE: &[CliWorkspaceOpRouteRow] = &[
+    CliWorkspaceOpRouteRow {
+        subcommand: "list",
+        aliases: &["ls"],
+        target_endpoint: "GET /api/workspaces",
+        handler: workspace_list_handler,
+    },
+    CliWorkspaceOpRouteRow {
+        subcommand: "show",
+        aliases: &["get", "inspect"],
+        target_endpoint: "GET /api/workspaces",
+        handler: workspace_show_handler,
+    },
+    CliWorkspaceOpRouteRow {
+        subcommand: "create",
+        aliases: &["new", "ensure"],
+        target_endpoint: "POST /api/op/workspace/new",
+        handler: workspace_create_handler,
+    },
+    CliWorkspaceOpRouteRow {
+        subcommand: "create-project",
+        aliases: &["add-project"],
+        target_endpoint: "POST /api/op/workspace/{id}",
+        handler: workspace_create_project_handler,
+    },
+];
+
+pub fn lookup_cli_workspace_route(sub: &str) -> Option<&'static CliWorkspaceOpRouteRow> {
+    appsdk_table_engine::find_rule(CLI_WORKSPACE_OP_ROUTE_TABLE, |r| {
+        r.subcommand == sub || r.aliases.contains(&sub)
+    })
+    .expect("CLI_WORKSPACE_OP_ROUTE_TABLE must be conflict-free")
+}
+
+fn cli_workspace_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
+    Box::pin(async move {
+        let sub = if ctx.cmd == "workspaces" {
+            "list"
+        } else {
+            ctx.args.get(1).map(String::as_str).unwrap_or("list")
+        };
+        let Some(route) = lookup_cli_workspace_route(sub) else {
+            let supported = CLI_WORKSPACE_OP_ROUTE_TABLE
+                .iter()
+                .map(|r| r.subcommand)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            return Err(format!("未知 workspace 子命令：{sub}（支持：{supported}）"));
+        };
+        (route.handler)(ctx).await
+    })
+}
+
 pub static CLI_CLIENT_COMMAND_TABLE: &[CliCommandRouteRow] = &[
     CliCommandRouteRow {
         command: "projects",
         aliases: &[],
         target_endpoint: "GET /api/workspaces",
         handler: cli_projects_handler,
+    },
+    CliCommandRouteRow {
+        command: "workspace",
+        aliases: &["workspaces"],
+        target_endpoint: "CLI_WORKSPACE_OP_ROUTE_TABLE",
+        handler: cli_workspace_dispatch_handler,
     },
     CliCommandRouteRow {
         command: "status",

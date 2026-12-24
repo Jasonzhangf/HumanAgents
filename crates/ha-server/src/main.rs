@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const CLI_USAGE: &str = "Usage: humanagent-rs <serve|acp|compact|doctor|projects|status|send|history|bug <list|create|update|close|reopen>|bugs|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--url URL] [--port N] [--project ID|NAME] [--message TEXT] [--stdin] [--wait] [--timeout SECS] [--limit N] [--json]";
+const CLI_USAGE: &str = "Usage: humanagent-rs <serve|acp|compact|doctor|projects|workspace <list|show|create|create-project>|workspaces|status|send|history|bug <list|show|create|dispatch|update|close|reopen>|bugs|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--url URL] [--port N] [--project ID|NAME|CWD] [--cwd PATH] [--name NAME] [--mkdir] [--message TEXT] [--file PATH] [--feedback TEXT] [--dispatch] [--stdin] [--wait] [--timeout SECS] [--limit N] [--json]";
 
 fn read_arg(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -33,7 +33,7 @@ enum ServerCliAction {
 const SERVER_CLI_COMMAND_TABLE: &[(&[&str], ServerCliAction)] = &[
     (&["--help", "-h", "help"], ServerCliAction::Help),
     (
-        &["projects", "status", "send", "history", "bug", "bugs"],
+        &["projects", "workspace", "workspaces", "status", "send", "history", "bug", "bugs"],
         ServerCliAction::ClientProxy,
     ),
     (&["probe-tcc"], ServerCliAction::ProbeTcc),
