@@ -25,63 +25,6 @@ pub enum DesignOp {
     Delete,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum DesignState {
-    Ready,
-    Running,
-    PausedForHuman,
-    Approved,
-    Failed,
-    Stopped,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DesignStatusStateRow {
-    status: DesignSessionStatus,
-    state: DesignState,
-}
-
-const DESIGN_STATUS_STATE_ROWS: &[DesignStatusStateRow] = &[
-    DesignStatusStateRow {
-        status: DesignSessionStatus::Ready,
-        state: DesignState::Ready,
-    },
-    DesignStatusStateRow {
-        status: DesignSessionStatus::Running,
-        state: DesignState::Running,
-    },
-    DesignStatusStateRow {
-        status: DesignSessionStatus::PausedForHuman,
-        state: DesignState::PausedForHuman,
-    },
-    DesignStatusStateRow {
-        status: DesignSessionStatus::Approved,
-        state: DesignState::Approved,
-    },
-    DesignStatusStateRow {
-        status: DesignSessionStatus::Failed,
-        state: DesignState::Failed,
-    },
-    DesignStatusStateRow {
-        status: DesignSessionStatus::Stopped,
-        state: DesignState::Stopped,
-    },
-];
-
-impl DesignState {
-    fn from_status(status: DesignSessionStatus) -> Self {
-        lut::lookup_unique(DESIGN_STATUS_STATE_ROWS, |row| cmp::eq(row.status, status))
-            .map(|row| row.state)
-            .expect("DESIGN_STATUS_STATE_ROWS covers every DesignSessionStatus")
-    }
-
-    fn into_status(self) -> DesignSessionStatus {
-        lut::lookup_unique(DESIGN_STATUS_STATE_ROWS, |row| cmp::eq(row.state, self))
-            .map(|row| row.status)
-            .expect("DESIGN_STATUS_STATE_ROWS covers every DesignState")
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignRoundOp {
@@ -110,10 +53,10 @@ fn design_guard_approve(has_draft: &bool) -> Result<(), &'static str> {
 }
 
 const fn design_edge(
-    from: DesignState,
+    from: DesignSessionStatus,
     op: DesignOp,
-    to: DesignState,
-) -> OntologyTransitionRule<DesignState, DesignOp, bool> {
+    to: DesignSessionStatus,
+) -> OntologyTransitionRule<DesignSessionStatus, DesignOp, bool> {
     OntologyTransitionRule {
         from,
         op,
@@ -123,9 +66,9 @@ const fn design_edge(
 }
 
 const fn design_approve_edge(
-    from: DesignState,
-    to: DesignState,
-) -> OntologyTransitionRule<DesignState, DesignOp, bool> {
+    from: DesignSessionStatus,
+    to: DesignSessionStatus,
+) -> OntologyTransitionRule<DesignSessionStatus, DesignOp, bool> {
     OntologyTransitionRule {
         from,
         op: DesignOp::Approve,
@@ -134,61 +77,61 @@ const fn design_approve_edge(
     }
 }
 
-const DESIGN_SESSION_TRANSITIONS: &[OntologyTransitionRule<DesignState, DesignOp, bool>] = &[
-    design_edge(DesignState::Ready, DesignOp::Start, DesignState::Running),
+const DESIGN_SESSION_TRANSITIONS: &[OntologyTransitionRule<DesignSessionStatus, DesignOp, bool>] = &[
+    design_edge(DesignSessionStatus::Ready, DesignOp::Start, DesignSessionStatus::Running),
     design_edge(
-        DesignState::Running,
+        DesignSessionStatus::Running,
         DesignOp::Pause,
-        DesignState::PausedForHuman,
+        DesignSessionStatus::PausedForHuman,
     ),
     design_edge(
-        DesignState::PausedForHuman,
+        DesignSessionStatus::PausedForHuman,
         DesignOp::Resume,
-        DesignState::Running,
+        DesignSessionStatus::Running,
     ),
-    design_edge(DesignState::Stopped, DesignOp::Resume, DesignState::Running),
-    design_edge(DesignState::Failed, DesignOp::Resume, DesignState::Running),
+    design_edge(DesignSessionStatus::Stopped, DesignOp::Resume, DesignSessionStatus::Running),
+    design_edge(DesignSessionStatus::Failed, DesignOp::Resume, DesignSessionStatus::Running),
     design_edge(
-        DesignState::PausedForHuman,
+        DesignSessionStatus::PausedForHuman,
         DesignOp::Revise,
-        DesignState::Running,
+        DesignSessionStatus::Running,
     ),
-    design_edge(DesignState::Stopped, DesignOp::Revise, DesignState::Running),
-    design_edge(DesignState::Failed, DesignOp::Revise, DesignState::Running),
+    design_edge(DesignSessionStatus::Stopped, DesignOp::Revise, DesignSessionStatus::Running),
+    design_edge(DesignSessionStatus::Failed, DesignOp::Revise, DesignSessionStatus::Running),
     design_edge(
-        DesignState::Approved,
+        DesignSessionStatus::Approved,
         DesignOp::Revise,
-        DesignState::Running,
+        DesignSessionStatus::Running,
     ),
-    design_approve_edge(DesignState::Ready, DesignState::Approved),
-    design_approve_edge(DesignState::Running, DesignState::Approved),
-    design_approve_edge(DesignState::PausedForHuman, DesignState::Approved),
-    design_approve_edge(DesignState::Stopped, DesignState::Approved),
-    design_approve_edge(DesignState::Failed, DesignState::Approved),
-    design_edge(DesignState::Running, DesignOp::Fail, DesignState::Failed),
-    design_edge(DesignState::Running, DesignOp::Stop, DesignState::Stopped),
+    design_approve_edge(DesignSessionStatus::Ready, DesignSessionStatus::Approved),
+    design_approve_edge(DesignSessionStatus::Running, DesignSessionStatus::Approved),
+    design_approve_edge(DesignSessionStatus::PausedForHuman, DesignSessionStatus::Approved),
+    design_approve_edge(DesignSessionStatus::Stopped, DesignSessionStatus::Approved),
+    design_approve_edge(DesignSessionStatus::Failed, DesignSessionStatus::Approved),
+    design_edge(DesignSessionStatus::Running, DesignOp::Fail, DesignSessionStatus::Failed),
+    design_edge(DesignSessionStatus::Running, DesignOp::Stop, DesignSessionStatus::Stopped),
     design_edge(
-        DesignState::PausedForHuman,
+        DesignSessionStatus::PausedForHuman,
         DesignOp::Stop,
-        DesignState::Stopped,
+        DesignSessionStatus::Stopped,
     ),
-    design_edge(DesignState::Ready, DesignOp::Delete, DesignState::Ready),
+    design_edge(DesignSessionStatus::Ready, DesignOp::Delete, DesignSessionStatus::Ready),
     design_edge(
-        DesignState::PausedForHuman,
+        DesignSessionStatus::PausedForHuman,
         DesignOp::Delete,
-        DesignState::PausedForHuman,
+        DesignSessionStatus::PausedForHuman,
     ),
     design_edge(
-        DesignState::Approved,
+        DesignSessionStatus::Approved,
         DesignOp::Delete,
-        DesignState::Approved,
+        DesignSessionStatus::Approved,
     ),
-    design_edge(DesignState::Stopped, DesignOp::Delete, DesignState::Stopped),
-    design_edge(DesignState::Failed, DesignOp::Delete, DesignState::Failed),
+    design_edge(DesignSessionStatus::Stopped, DesignOp::Delete, DesignSessionStatus::Stopped),
+    design_edge(DesignSessionStatus::Failed, DesignOp::Delete, DesignSessionStatus::Failed),
 ];
 
-fn design_transitions() -> &'static Transitions<'static, DesignState, DesignOp, bool> {
-    static TRANSITIONS: OnceLock<Transitions<'static, DesignState, DesignOp, bool>> =
+fn design_transitions() -> &'static Transitions<'static, DesignSessionStatus, DesignOp, bool> {
+    static TRANSITIONS: OnceLock<Transitions<'static, DesignSessionStatus, DesignOp, bool>> =
         OnceLock::new();
     TRANSITIONS.get_or_init(|| {
         ha_ontology()
@@ -246,12 +189,12 @@ fn design_session_deny_reason(_status: DesignSessionStatus, op: DesignOp) -> &'s
 
 /// Canonical running predicate owned by the DesignSession FSM table.
 pub fn is_design_session_running(status: DesignSessionStatus) -> bool {
-    cmp::eq(DesignState::from_status(status), DesignState::Running)
+    cmp::eq(status, DesignSessionStatus::Running)
 }
 
 /// Participant/model switching is allowed only outside the running state.
 pub fn design_session_allows_participant_update(status: DesignSessionStatus) -> bool {
-    cmp::ne(DesignState::from_status(status), DesignState::Running)
+    cmp::ne(status, DesignSessionStatus::Running)
 }
 
 /// Pure ontology-bound operation-enablement query for `DesignSession`.
@@ -259,7 +202,7 @@ pub fn enabled_design_operations(
     status: DesignSessionStatus,
     has_draft: bool,
 ) -> Vec<EnabledOp<DesignOp>> {
-    let state = DesignState::from_status(status);
+    let state = status;
     let table = design_transitions();
     ALL_DESIGN_OPS
         .iter()
@@ -362,8 +305,8 @@ pub fn evaluate_design_transition(
     has_draft: bool,
 ) -> Result<DesignSessionStatus, String> {
     design_transitions()
-        .transition(DesignState::from_status(status), op, &has_draft)
-        .map(DesignState::into_status)
+        .transition(status, op, &has_draft)
+        
         .map_err(|reason| {
             cmp::eq(reason, "ONTOLOGY_TRANSITION_MISSING")
                 .then(|| design_session_deny_reason(status, op).to_string())
