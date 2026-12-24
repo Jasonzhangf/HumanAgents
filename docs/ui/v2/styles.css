@@ -1641,3 +1641,49 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
 @media (prefers-reduced-motion: reduce){.v2-live-stream-title.is-shimmer,.v2-live-step-svg.is-spinning svg{animation:none}}
 /* Live stream owns the single dynamic status line; avoid duplicating compact-card ticker beneath it. */
 .v2-live-zone:has(.v2-live-stream) [data-live-task-cards="1"] .v2-task-ticker{display:none}
+
+/* V2 sidebar hierarchy v7: unify global project into the same flat file-tree as workspaces; quiet idle/status noise. */
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node,
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node.rail-proj-wrap{
+  background:transparent;border:none;border-radius:0;padding:0;gap:0;overflow:visible;box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node.selected-proj{background:transparent;border:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-row{
+  min-height:34px;padding:4px 6px 4px 4px;border:none;border-radius:7px;background:transparent;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-row:hover,
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node.selected-proj > .proj-row{
+  background:color-mix(in srgb,var(--text) 6%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-row .proj-row-name{
+  font-size:13.5px;font-weight:600;color:color-mix(in srgb,var(--text) 90%,transparent);letter-spacing:0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-row .proj-row-name::before{display:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-children{
+  margin:0;padding:0 0 0 26px;border:none;background:transparent;gap:2px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node .tree-branch.agent-row-wrap{
+  border:none;background:transparent;padding:0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn .node-state,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .role-approval-jump{font-size:10.5px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-text{font-weight:600;font-size:11px;color:color-mix(in srgb,var(--role-color,var(--text)) 58%,var(--text))}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-wrap .dot{opacity:.85}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-create{
+  border:none;background:transparent;color:color-mix(in srgb,var(--text) 46%,transparent);
+  font-size:11px;font-weight:500;padding:3px 6px 3px 24px;min-height:24px;border-radius:5px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-create:hover{
+  background:color-mix(in srgb,var(--text) 5%,transparent);color:color-mix(in srgb,var(--text) 78%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-row{
+  border-radius:6px;padding:4px 6px 4px 24px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-row.v2-sess-btn.is-active{
+  background:color-mix(in srgb,var(--text) 9%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree .tree-branch > .node-row{
+  padding:4px 6px 4px 24px;border-radius:6px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-node .proj-menu-btn{opacity:0;color:color-mix(in srgb,var(--text) 50%,transparent)}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-node:hover .proj-menu-btn{opacity:1}
