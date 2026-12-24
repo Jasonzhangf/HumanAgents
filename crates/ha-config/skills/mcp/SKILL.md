@@ -12,7 +12,7 @@ HumanAgent 通过 Layer-2 冷工具接入 MCP 服务，不在默认 `tools[]` �
 ## 角色边界与启用策略
 
 1. `CEO`、项目交互 Agent 与后台编排不开放 MCP 工具（也不注入 `<enabled-mcp-servers>` 目录）。
-2. 执行 `Worker` 与 `TechMaster` 默认自动启用 HumanAgent（`~/.humanagent/mcp.json`）与工作区（`<workspace>/.mcp.json`）中已启用的全部 MCP 插件（例如 `ha_cua`），并在任务指令中自动附带 `<enabled-mcp-servers>` 列表。
+2. 执行 `Worker` 与 `TechMaster` 默认自动启用 HumanAgent（`~/.humanagent/mcp.json`）与工作区（`<workspace>/.mcp.json`）中已启用的全部 MCP 插件，并在任务指令中自动附带 `<enabled-mcp-servers>` 列表。
 3. 其余允许角色（`reviewer` / `auditor` / `patrol` / `design`）保持显式勾选（opt-in）：仅当用户在输入框下方点击「MCP」显式勾选后，这些插件才可被访问。
 
 ## 使用流程

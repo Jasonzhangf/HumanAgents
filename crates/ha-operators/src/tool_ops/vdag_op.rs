@@ -114,7 +114,7 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("schedule.op", "patrol_silence", "patrol.silence"),
     mux("schedule.op", "patrol_delete", "patrol.delete"),
     mux("schedule.op", "patrol_trigger", "patrol.trigger"),
-    // 11. edge.op — Browser, image gen, file delivery/hub/sync, CUA, lazy MCP, admin & evolution
+    // 11. edge.op — Browser, image gen, file delivery/hub/sync, lazy MCP, admin & evolution
     mux("edge.op", "tool_help", "tool.help"),
     mux("edge.op", "browser_nodes", "browser.nodes"),
     mux("edge.op", "browser_op", "browser.op"),
@@ -123,9 +123,6 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("edge.op", "file_hub", "file.hub"),
     mux("edge.op", "file_sync", "file.sync"),
     mux("edge.op", "image_generate", "image.generate"),
-    mux("edge.op", "cua_op", "cua.op"),
-    mux("edge.op", "cua_batch", "cua.batch"),
-    mux("edge.op", "cua_reset", "cua.reset"),
     mux("edge.op", "mcp_servers", "mcp.list_servers"),
     mux("edge.op", "mcp_tools", "mcp.list_tools"),
     mux("edge.op", "mcp_call", "mcp.call"),
@@ -213,13 +210,8 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
                     &format!("`{}` optional `params` must be a JSON object", call.name),
                 ));
             };
-            // Preserve `cua.op`'s own `params` field when action == "cua_op" and inner `op` is already flat!
-            if target_op == "cua.op" && merged.contains_key("op") {
-                merged.insert("params".to_string(), params_val.clone());
-            } else {
-                for (k, v) in obj {
-                    merged.insert(k.clone(), v.clone());
-                }
+            for (k, v) in obj {
+                merged.insert(k.clone(), v.clone());
             }
         }
     }

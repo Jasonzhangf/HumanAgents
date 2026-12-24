@@ -5,7 +5,6 @@
     "crates/ha-config/src/loader/mod.rs": 2,
     "crates/ha-config/src/mcp.rs": 2,
     "crates/ha-config/src/skills.rs": 1,
-    "crates/ha-cua/src/engine.rs": 2,
     "crates/ha-operators/build.rs": 2,
     "crates/ha-operators/src/chrome_cdp_op.rs": 7,
     "crates/ha-operators/src/code_intel/mod.rs": 2,

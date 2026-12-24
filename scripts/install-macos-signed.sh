@@ -5,7 +5,7 @@ set -euo pipefail
 # for HumanAgent on macOS. Strictly forbids ad-hoc ('-') code signing.
 #
 # Usage:
-#   ./scripts/install-macos-signed.sh [--target all|mac-app|cua|daemon-ota] [--identity <id>] [--keychain <path>]
+#   ./scripts/install-macos-signed.sh [--target all|mac-app|daemon-ota] [--identity <id>] [--keychain <path>]
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib/macos-codesign.sh
@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--target all|mac-app|cua|daemon-ota] [--identity <sha1-or-name>] [--keychain <path>]"
+      echo "Usage: $0 [--target all|mac-app|daemon-ota] [--identity <sha1-or-name>] [--keychain <path>]"
       exit 0
       ;;
     *)
@@ -41,9 +41,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$TARGET" in
-  all|mac-app|cua|daemon-ota) ;;
+  all|mac-app|daemon-ota) ;;
   *)
-    echo "error: invalid --target '$TARGET' (expected: all, mac-app, cua, daemon-ota)" >&2
+    echo "error: invalid --target '$TARGET' (expected: all, mac-app, daemon-ota)" >&2
     exit 1
     ;;
 esac
@@ -75,16 +75,6 @@ if [[ "$TARGET" == "all" || "$TARGET" == "mac-app" ]]; then
     HUMANAGENT_MAC_KEYCHAIN="$KEYCHAIN" \
     "$REPO_ROOT/clients/macos/scripts/install-mac.sh"
   verify_installed_bundle "${HUMANAGENT_MAC_INSTALL_DIR:-/Applications}/HumanAgent.app"
-fi
-
-if [[ "$TARGET" == "all" || "$TARGET" == "cua" ]]; then
-  echo "==> Building, signing, and installing HumanAgent CUA.app"
-  cua_args=(--identity "$SIGN_ID")
-  if [[ -n "$KEYCHAIN" ]]; then
-    cua_args+=(--keychain "$KEYCHAIN")
-  fi
-  "$REPO_ROOT/scripts/build-cua-app.sh" "${cua_args[@]}"
-  verify_installed_bundle "${HA_CUA_HOME:-$HOME/.humanagent/cua}/app/HumanAgent CUA.app"
 fi
 
 if [[ "$TARGET" == "all" || "$TARGET" == "daemon-ota" ]]; then

@@ -34,7 +34,6 @@ pub mod system_metrics;
 pub mod task_archive;
 pub mod tech_master_evolution;
 mod browser_bridge;
-pub mod cua_bridge;
 pub mod tickets;
 mod turn_loop;
 mod workspace;
@@ -231,7 +230,6 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub mcp_manager: Arc<mcp::McpClientManager>,
-    pub cua_bridge: Arc<cua_bridge::CuaBridgeManager>,
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub(crate) plugins: plugins::RuntimePluginRegistry,
     pub(crate) state: RwLock<RuntimeState>,
@@ -352,7 +350,6 @@ impl KernelRuntime {
             config.mcp_sources.clone(),
             client.clone(),
         ));
-        let cua_bridge = Arc::new(cua_bridge::CuaBridgeManager::new(config.data_root.clone()));
         let connection_routes = Arc::new(cluster::transport::ConnectionRouteRuntime::load(
             &config.data_root,
         ));
@@ -361,7 +358,6 @@ impl KernelRuntime {
             store,
             client,
             mcp_manager,
-            cua_bridge,
             connection_routes,
             plugins: plugins::RuntimePluginRegistry::new(),
             state: RwLock::new(RuntimeState {

@@ -879,6 +879,22 @@
         "targetEndpoint": "POST /api/op/bug/new"
       },
       {
+        "aliases": [
+          "get",
+          "inspect"
+        ],
+        "subcommand": "show",
+        "targetEndpoint": "GET /api/bugs"
+      },
+      {
+        "aliases": [
+          "notify",
+          "assign"
+        ],
+        "subcommand": "dispatch",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      },
+      {
         "aliases": [],
         "subcommand": "update",
         "targetEndpoint": "POST /api/op/bug/{id}"
@@ -911,6 +927,13 @@
         "targetEndpoint": "GET /api/workspaces"
       },
       {
+        "aliases": [
+          "workspaces"
+        ],
+        "command": "workspace",
+        "targetEndpoint": "CLI_WORKSPACE_OP_ROUTE_TABLE"
+      },
+      {
         "aliases": [],
         "command": "status",
         "targetEndpoint": "GET /api/chat/history"
@@ -937,10 +960,10 @@
       "acpMethods": 10,
       "events": 79,
       "httpUiOps": 122,
-      "modelTools": 120,
-      "operations": 238,
-      "permissions": 179,
-      "toolDisplay": 122
+      "modelTools": 117,
+      "operations": 235,
+      "permissions": 178,
+      "toolDisplay": 119
     },
     "events": [
       {
@@ -4503,134 +4526,6 @@
       {
         "acp": [],
         "aliases": [],
-        "httpUi": [],
-        "id": "cua.batch",
-        "modelTool": {
-          "backend": "kernel_runtime",
-          "description": "Execute ordered CUA ops in one session with automatic held-input cleanup on failure.",
-          "execClass": "mutating",
-          "exposeToModel": false,
-          "params": {
-            "properties": {
-              "ops": {
-                "description": "Ordered list of {op, params?} calls",
-                "items": {
-                  "properties": {
-                    "op": {
-                      "description": "CUA op name",
-                      "type": "string"
-                    },
-                    "params": {
-                      "description": "Op parameters",
-                      "type": "object"
-                    }
-                  },
-                  "required": [
-                    "op"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "releaseHeldOnError": {
-                "description": "Release held keys/mouse on error (default true)",
-                "type": "boolean"
-              },
-              "stopOnError": {
-                "description": "Stop on first error (default true)",
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "ops"
-            ],
-            "type": "object"
-          },
-          "permission": {
-            "actor": "cua_executors",
-            "additionalActors": [],
-            "guard": "cua_host_app_guard",
-            "source": "crates/ha-config/src/op_contract_table.rs:1"
-          },
-          "requiresActiveCeoNode": false,
-          "roleMask": 4672,
-          "turnExit": "continue"
-        },
-        "surfaces": [
-          "model"
-        ]
-      },
-      {
-        "acp": [],
-        "aliases": [],
-        "httpUi": [],
-        "id": "cua.op",
-        "modelTool": {
-          "backend": "kernel_runtime",
-          "description": "Execute one native macOS Computer Use op (call op=\"help\" for full op table).",
-          "execClass": "mutating",
-          "exposeToModel": false,
-          "params": {
-            "properties": {
-              "op": {
-                "description": "CUA op name (e.g. help, capabilities, list_apps, get_app, list_windows, ax_tree, invoke, click, type_text, press_key, paste, screenshot)",
-                "type": "string"
-              },
-              "params": {
-                "description": "Op parameters object",
-                "type": "object"
-              }
-            },
-            "required": [
-              "op"
-            ],
-            "type": "object"
-          },
-          "permission": {
-            "actor": "cua_executors",
-            "additionalActors": [],
-            "guard": "cua_host_app_guard",
-            "source": "crates/ha-config/src/op_contract_table.rs:1"
-          },
-          "requiresActiveCeoNode": false,
-          "roleMask": 4672,
-          "turnExit": "continue"
-        },
-        "surfaces": [
-          "model"
-        ]
-      },
-      {
-        "acp": [],
-        "aliases": [],
-        "httpUi": [],
-        "id": "cua.reset",
-        "modelTool": {
-          "backend": "kernel_runtime",
-          "description": "Release all held CUA inputs (LIFO) and clear session app/AX bindings.",
-          "execClass": "mutating",
-          "exposeToModel": false,
-          "params": {
-            "properties": {},
-            "type": "object"
-          },
-          "permission": {
-            "actor": "cua_executors",
-            "additionalActors": [],
-            "guard": "cua_host_app_guard",
-            "source": "crates/ha-config/src/op_contract_table.rs:1"
-          },
-          "requiresActiveCeoNode": false,
-          "roleMask": 4672,
-          "turnExit": "continue"
-        },
-        "surfaces": [
-          "model"
-        ]
-      },
-      {
-        "acp": [],
-        "aliases": [],
         "httpUi": [
           {
             "guard": "human_ui_only",
@@ -4933,7 +4828,7 @@
         "id": "edge.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Edge, MCP, CUA & tool_help.",
+          "description": "Edge, MCP & tool_help.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4948,9 +4843,6 @@
                   "file_hub",
                   "file_sync",
                   "image_generate",
-                  "cua_op",
-                  "cua_batch",
-                  "cua_reset",
                   "mcp_servers",
                   "mcp_tools",
                   "mcp_call",
@@ -7689,7 +7581,11 @@
           {
             "guard": "human_ui_only",
             "params": {
-              "properties": {},
+              "properties": {
+                "force": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
             "route": "project.delete",
@@ -13012,13 +12908,6 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
-        "target": "cua.*"
-      },
-      {
-        "actor": "any",
-        "channel": "kernel_tool",
-        "effect": "allow",
-        "guard": "operation_contract_permission",
         "target": "comm.*"
       },
       {
@@ -14388,24 +14277,6 @@
         "fileIoKind": "",
         "label": "生成图片",
         "name": "image.generate",
-        "summaryKind": ""
-      },
-      {
-        "fileIoKind": "",
-        "label": "桌面操作",
-        "name": "cua.op",
-        "summaryKind": ""
-      },
-      {
-        "fileIoKind": "",
-        "label": "批量桌面操作",
-        "name": "cua.batch",
-        "summaryKind": ""
-      },
-      {
-        "fileIoKind": "",
-        "label": "重置桌面状态",
-        "name": "cua.reset",
         "summaryKind": ""
       },
       {
