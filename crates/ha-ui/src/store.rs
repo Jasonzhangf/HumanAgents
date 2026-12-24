@@ -624,6 +624,9 @@ pub enum UiV2Action {
         seq: Option<u64>,
         data_json: String,
     },
+    NoteLiveConnection {
+        ok: bool,
+    },
 }
 
 impl UiV2Action {
@@ -858,6 +861,9 @@ impl UiV2Action {
                 event_name: str_field("event_name"),
                 seq: v.get("seq").and_then(serde_json::Value::as_u64),
                 data_json: str_field("data_json"),
+            }),
+            "note_live_connection" => Ok(Self::NoteLiveConnection {
+                ok: v.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(true),
             }),
             other => Err(format!("未知 UI V2 动作 `{other}`")),
         }
@@ -3517,6 +3523,12 @@ impl UiV2AppStore {
                 data_json,
             } => {
                 live_sync::ingest_sse_event(self, &event_name, seq, &data_json);
+            }
+            UiV2Action::NoteLiveConnection { ok } => {
+                self.conn.last_probe_ok = Some(ok);
+                if ok {
+                    self.auth_issue = None;
+                }
             }
         }
         Ok(patches)

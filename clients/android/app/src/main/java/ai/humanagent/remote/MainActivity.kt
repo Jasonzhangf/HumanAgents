@@ -170,6 +170,21 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                // Web-side endpoint failover may navigate to another LAN/Tailscale origin; keep
+                // the native activeEndpoint/bootstrap in sync so later bridge actions target it.
+                runCatching {
+                    val parsed = android.net.Uri.parse(url)
+                    val explicit = parsed.getQueryParameter("daemon")?.trimEnd('/')
+                    val base = when {
+                        !explicit.isNullOrBlank() && explicit.startsWith("http") -> explicit
+                        parsed.scheme == "http" || parsed.scheme == "https" -> "${parsed.scheme}://${parsed.authority}"
+                        else -> ""
+                    }
+                    if (base.isNotEmpty() && base != activeEndpoint) {
+                        activeEndpoint = base
+                        EndpointStore.saveActive(this@MainActivity, base)
+                    }
+                }
                 if (activeEndpoint.isNotEmpty()) {
                     view?.evaluateJavascript(NativeBridge.bootstrapJs(activeEndpoint), null)
                 }

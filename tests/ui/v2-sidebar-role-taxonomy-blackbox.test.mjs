@@ -105,7 +105,16 @@ test('shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker 
   const html = ingestOut.payload.shellHtml;
   assert.ok(!html.includes('ws-peek-name">implicit<'), 'sidebar peek must not show raw `implicit`');
   assert.ok(html.includes('ws-peek-name">后台编排<'), 'sidebar peek must show canonical `后台编排`');
-  assert.ok(html.includes('<span>交互</span>') && html.includes('<span>后台编排</span>'), 'role headers must use canonical `交互` / `后台编排`');
+  assert.ok(
+    html.includes('<span class="role-label-text">交互</span>')
+      && html.includes('<span class="role-label-text">后台编排</span>'),
+    'role headers must use canonical `交互` / `后台编排`',
+  );
+  assert.ok(
+    html.includes('role-kind-interactive') && html.includes('role-kind-orchestrator'),
+    'role headers must carry taxonomy color classes for clear hierarchy',
+  );
+  assert.ok(html.includes('role-task-tree'), 'role task trees must be marked for hierarchy-specific styling');
   assert.ok(!html.includes('>交互 Agent<'), 'role headers must not mix `交互 Agent` into the canonical taxonomy');
   assert.ok(html.includes('>Worker<'), 'worker subtask must retain canonical `Worker` role tag');
 });

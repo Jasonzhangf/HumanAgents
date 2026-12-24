@@ -43,3 +43,13 @@ test('V2 refresh runtime keeps embedded identity convergence, OTA reconciliation
   assert.match(INDEX, /versionChanged \|\| buildChanged \|\| \(!pendingReady && sawUnavailable\)/);
   assert.ok(!INDEX.includes('!pendingReady && (sawUnavailable || versionChanged || Date.now() - startedAt > 2500)'));
 });
+
+test('V2 live transport watcher reports SSE/health state and fails over to a reachable endpoint', () => {
+  assert.match(INDEX, /const ENDPOINT_CANDIDATES_KEY = 'ha\.daemonCandidates'/);
+  assert.match(INDEX, /function reportLiveConnection\(ok\)/);
+  assert.match(INDEX, /act: 'note_live_connection'/);
+  assert.match(INDEX, /function probeLiveConnectionNow\(/);
+  assert.match(INDEX, /function tryAutoFailoverEndpoint\(/);
+  assert.match(INDEX, /startLiveConnectionWatchdog\(\);/);
+  assert.match(INDEX, /es\.onopen = \(\) => \{/);
+});

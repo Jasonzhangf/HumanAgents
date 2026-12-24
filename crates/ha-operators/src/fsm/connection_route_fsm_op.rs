@@ -821,7 +821,10 @@ pub fn plan_node_routes(
             .iter()
             .position(|k| *k == cand.kind)
             .unwrap_or(priority.len()) as i32;
-        let tier_cost = tier_idx * 1_000;
+        // Tier only breaks ties between routes of comparable health. A proven-healthy
+        // Tailscale/LAN/Relay route must outrank an unprobed preferred tier so a request
+        // never blocks on an unverified UDP hole-punch when a healthy route already exists.
+        let tier_cost = tier_idx * 40;
         let rtt_bonus = health
             .rtt_ms
             .map(|r| (r.min(500) / 5) as i32)
@@ -1057,3 +1060,74 @@ pub fn reassemble_udp_chunks(chunks: &[Option<Vec<u8>>]) -> Option<Vec<u8>> {
     parse_gate::reassemble_chunks(chunks).ok()
 }
 
+
+#[cfg(test)]
+mod route_plan_score_tests {
+    use super::*;
+
+    fn health_record(status: RouteHealthStatus, rtt_ms: Option<u64>) -> RouteHealthRecord {
+        RouteHealthRecord {
+            status,
+            rtt_ms,
+            last_success_ms: None,
+            last_failure_ms: None,
+            cooldown_until_ms: None,
+            consecutive_failures: 0,
+            last_error: None,
+        }
+    }
+
+    fn sample_candidates() -> Vec<PeerRouteCandidate> {
+        vec![
+            PeerRouteCandidate {
+                kind: TransportRouteKind::UdpPunch,
+                endpoint: "udp://coder2".into(),
+                source: "test".into(),
+            },
+            PeerRouteCandidate {
+                kind: TransportRouteKind::Tailscale,
+                endpoint: "http://100.77.236.86:10086".into(),
+                source: "test".into(),
+            },
+            PeerRouteCandidate {
+                kind: TransportRouteKind::Relay,
+                endpoint: "zterm-relay://coder2".into(),
+                source: "test".into(),
+            },
+            PeerRouteCandidate {
+                kind: TransportRouteKind::Lan,
+                endpoint: "http://10.0.136.3:10086".into(),
+                source: "test".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn healthy_tailscale_outranks_unprobed_preferred_udp_tier() {
+        let policy = ConnectionRoutePolicyConfig::default();
+        let mut health = BTreeMap::new();
+        health.insert(TransportRouteKind::UdpPunch, health_record(RouteHealthStatus::Unknown, None));
+        health.insert(TransportRouteKind::Tailscale, health_record(RouteHealthStatus::Healthy, Some(243)));
+        health.insert(TransportRouteKind::Relay, health_record(RouteHealthStatus::Unknown, None));
+        health.insert(TransportRouteKind::Lan, health_record(RouteHealthStatus::Failed, None));
+        let plan = plan_node_routes("coder2", &policy, &sample_candidates(), &health, 1_000).unwrap();
+        let selected = plan.selected.expect("healthy tailscale route must be selected");
+        assert_eq!(selected.kind, TransportRouteKind::Tailscale);
+    }
+
+    #[test]
+    fn healthy_relay_outranks_unprobed_udp_and_proven_udp_upgrades_back() {
+        let policy = ConnectionRoutePolicyConfig::default();
+        let mut health = BTreeMap::new();
+        health.insert(TransportRouteKind::UdpPunch, health_record(RouteHealthStatus::Unknown, None));
+        health.insert(TransportRouteKind::Tailscale, health_record(RouteHealthStatus::Degraded, Some(400)));
+        health.insert(TransportRouteKind::Relay, health_record(RouteHealthStatus::Healthy, Some(60)));
+        health.insert(TransportRouteKind::Lan, health_record(RouteHealthStatus::Failed, None));
+        let plan = plan_node_routes("coder2", &policy, &sample_candidates(), &health, 1_000).unwrap();
+        assert_eq!(plan.selected.unwrap().kind, TransportRouteKind::Relay);
+
+        health.insert(TransportRouteKind::UdpPunch, health_record(RouteHealthStatus::Healthy, Some(25)));
+        let upgraded = plan_node_routes("coder2", &policy, &sample_candidates(), &health, 2_000).unwrap();
+        assert_eq!(upgraded.selected.unwrap().kind, TransportRouteKind::UdpPunch);
+    }
+}
