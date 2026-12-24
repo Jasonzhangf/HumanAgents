@@ -167,6 +167,41 @@ pub(crate) fn hydrate_bugs_ledger(store: &mut UiV2AppStore, val: &Value) {
         });
     }
     store.bugs = bugs;
+    store.auto_dispatch_status = val
+        .get("autoDispatchStatus")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(pid, st)| {
+                    (
+                        pid.clone(),
+                        crate::store::AutoDispatchStatusEntry {
+                            enabled: st.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                            in_progress_count: st
+                                .get("inProgressCount")
+                                .and_then(Value::as_u64)
+                                .and_then(|n| u32::try_from(n).ok())
+                                .unwrap_or(0),
+                            configured_threshold: st
+                                .get("configuredThreshold")
+                                .and_then(Value::as_u64)
+                                .and_then(|n| u32::try_from(n).ok())
+                                .unwrap_or(0),
+                            cooldown_remaining_secs: st
+                                .get("cooldownRemainingSecs")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            label: st
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .unwrap_or("等待刷新")
+                                .to_string(),
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 }
 
 pub(crate) fn hydrate_pending_memories(store: &mut UiV2AppStore, val: &Value) {
