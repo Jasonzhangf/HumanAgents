@@ -56,7 +56,7 @@ public final class IOSWebShellViewController: UIViewController, WKScriptMessageH
 
     public func loadActiveOrOfflineBundle() {
         if !activeEndpoint.isEmpty, let remoteUrl = URL(string: activeEndpoint) {
-            webView.load(URLRequest(url: remoteUrl))
+            webView.load(URLRequest(url: remoteUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
             return
         }
         if let offlineIndex = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "OfflineUI") {

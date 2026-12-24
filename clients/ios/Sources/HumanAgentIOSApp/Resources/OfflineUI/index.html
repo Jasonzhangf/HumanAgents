@@ -2235,7 +2235,67 @@
       if (ev.key === 'Escape' && OTA_CONFIRM_EL && !OTA_CONFIRM_EL.hidden) closeOtaConfirm();
     });
 
+    const UI_BUILD_QUERY_KEY = '_ha_ui';
+    const UI_MANIFEST_URL = new URL('./ui-version.json', import.meta.url);
+    let activeUiBuildId = '';
+    let uiBuildWatcherStarted = false;
+    let uiBuildReloading = false;
+    const uiBuildManifestId = (manifest) => {
+      if (!manifest || typeof manifest !== 'object') return '';
+      if (manifest.buildId) return String(manifest.buildId);
+      try { return JSON.stringify(manifest.bundleAssets || {}); } catch { return ''; }
+    };
+    const fetchUiBuildId = async () => {
+      const res = await fetch(UI_MANIFEST_URL, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
+      if (!res.ok) return '';
+      return uiBuildManifestId(await res.json());
+    };
+    const reloadToUiBuild = (buildId) => {
+      if (uiBuildReloading) return;
+      uiBuildReloading = true;
+      try {
+        const next = new URL(window.location.href);
+        next.searchParams.set(UI_BUILD_QUERY_KEY, buildId || String(Date.now()));
+        window.location.replace(next.toString());
+      } catch {
+        try { window.location.reload(); } catch { window.location.href = window.location.href; }
+      }
+    };
+    const checkUiBuildUpdate = async () => {
+      if (uiBuildReloading) return;
+      let latest = '';
+      try { latest = await fetchUiBuildId(); } catch { return; }
+      if (!latest) return;
+      if (!activeUiBuildId) { activeUiBuildId = latest; return; }
+      if (latest !== activeUiBuildId) reloadToUiBuild(latest);
+    };
+    const startUiBuildWatcher = async () => {
+      if (uiBuildWatcherStarted) return;
+      uiBuildWatcherStarted = true;
+      const urlBuild = String(new URLSearchParams(window.location.search || '').get(UI_BUILD_QUERY_KEY) || '');
+      let latest = '';
+      try { latest = await fetchUiBuildId(); } catch {}
+      if (latest && urlBuild && urlBuild !== latest) {
+        reloadToUiBuild(latest);
+        return;
+      }
+      activeUiBuildId = latest || urlBuild;
+      const isHttpUi = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+      if (isHttpUi && urlBuild) {
+        const styleLink = document.querySelector('link[rel="stylesheet"]');
+        if (styleLink) styleLink.href = `./styles.css?v=${encodeURIComponent(urlBuild)}`;
+      }
+      const checkWhenVisible = () => {
+        if (document.visibilityState === 'visible') void checkUiBuildUpdate();
+      };
+      document.addEventListener('visibilitychange', checkWhenVisible);
+      window.addEventListener('pageshow', checkWhenVisible);
+      window.addEventListener('focus', checkWhenVisible);
+      window.addEventListener('online', checkWhenVisible);
+      window.setInterval(checkWhenVisible, 15000);
+    };
     async function bootUiV2() {
+      await startUiBuildWatcher();
       const params = new URLSearchParams(window.location.search || '');
       const hasExplicitDaemonParam = params.has('daemon');
       if (hasExplicitDaemonParam) {
@@ -2243,6 +2303,9 @@
       }
       const resolvedDaemonBase = await resolveBootDaemonBase(hasExplicitDaemonParam);
       const wasmUrl = new URL('./ha_ui.wasm', import.meta.url);
+      if (activeUiBuildId && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+        wasmUrl.searchParams.set('v', activeUiBuildId);
+      }
       let instance;
       if (WebAssembly.instantiateStreaming) {
         try {
