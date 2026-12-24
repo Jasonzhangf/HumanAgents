@@ -1,6 +1,6 @@
 ---
 name: fsm-operator-architecture
-description: "Design, implement, and debug table-driven FSM operators in HumanAgent with AppSDK Table Engine (PDP / PEP Separation, Functional Core / Imperative Shell, Event Sourcing + CQRS, KV-Cache-Aware Append-Only Context, and Single Finalize Funnel)."
+description: "Table-driven FSM operators on AppSDK Table Engine (PDP/PEP, Functional Core, CQRS, KV-cache safe, single finalize)."
 disable-model-invocation: false
 user-invocable: true
 ---

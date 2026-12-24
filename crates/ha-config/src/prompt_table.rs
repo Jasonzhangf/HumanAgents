@@ -201,7 +201,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Global Control Center CEO",
         compiled_filename: "ceo.md",
-        max_compiled_bytes: 16_000,
+        max_compiled_bytes: 14_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -224,7 +224,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "explicit",
         title: "Project Interaction Agent",
         compiled_filename: "explicit.md",
-        max_compiled_bytes: 16_500,
+        max_compiled_bytes: 14_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -249,7 +249,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Implicit Execution Leader",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 14_000,
+        max_compiled_bytes: 11_700,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -272,7 +272,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "memory",
         title: "Memory Auditor",
         compiled_filename: "memory.md",
-        max_compiled_bytes: 6_500,
+        max_compiled_bytes: 4_700,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -291,7 +291,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "patrol",
         title: "Patrol Sentinel",
         compiled_filename: "patrol.md",
-        max_compiled_bytes: 8_500,
+        max_compiled_bytes: 6_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -312,7 +312,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "auditor",
         title: "Deep Audit Agent",
         compiled_filename: "auditor.md",
-        max_compiled_bytes: 6_000,
+        max_compiled_bytes: 4_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -330,7 +330,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "worker",
         title: "Leaf Execution Worker",
         compiled_filename: "worker.md",
-        max_compiled_bytes: 9_200,
+        max_compiled_bytes: 6_800,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -350,7 +350,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "reviewer",
         title: "Independent Read-Only Reviewer",
         compiled_filename: "reviewer.md",
-        max_compiled_bytes: 7_000,
+        max_compiled_bytes: 5_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -369,7 +369,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "tech_master",
         title: "Technical Master (Crack Anything)",
         compiled_filename: "tech_master.md",
-        max_compiled_bytes: 21_000,
+        max_compiled_bytes: 18_700,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -401,19 +401,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
     },
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SkillRoleVariantRule {
-    pub id: &'static str,
-    pub skill_name: &'static str,
-    pub role_id: &'static str,
-    pub rel_path: &'static str,
-}
-
-/// @table:decisions object=Skill kind=role_variant_routing module=config
-/// Declares role-specific skill document routing (falling back to `"default"` `SKILL.md` when no
-/// role override is registered).
-pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[];
 
 /// Pure table lookup returning the role-scoped `routed_skills` list declared in
 /// `PROMPT_ROLE_COMPOSITION_TABLE`.

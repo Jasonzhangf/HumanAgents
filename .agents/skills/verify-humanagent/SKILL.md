@@ -1,6 +1,8 @@
 ---
 name: verify-humanagent
 description: "Empirical verification skill for HumanAgent (HTTP/SSE API, CLI, and WebUI): isolated launch, read-only health doctor, real user-path driving, persistent proof capture, and safe PID-only cleanup."
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Verify HumanAgent

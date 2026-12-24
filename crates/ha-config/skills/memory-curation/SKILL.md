@@ -1,6 +1,6 @@
 ---
 name: memory-curation
-description: "Offline Episodic-to-Semantic Memory Consolidator (CoALA Cognitive Architecture) for HumanAgent: high-value abstraction admission, Ontology Drift reporting, user preference review, and approval-gated Skill rule evolution."
+description: "CoALA offline episodic-to-semantic memory consolidator: high-value rule admission, Ontology Drift, and approval-gated Skill updates."
 disable-model-invocation: false
 user-invocable: false
 ---

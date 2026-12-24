@@ -22,7 +22,6 @@ use op_contract_table::{
 };
 use prompt_table::{
     PromptToolCategory, PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE,
-    SKILL_ROLE_VARIANT_TABLE,
 };
 
 fn main() {
@@ -62,18 +61,6 @@ fn main() {
         if item_map.insert(item.id, content).is_some() {
             panic!("duplicate prompt item id `{}` in PROMPT_ITEM_TABLE", item.id);
         }
-    }
-
-    for variant in SKILL_ROLE_VARIANT_TABLE {
-        let abs = manifest_dir.join(variant.rel_path);
-        println!("cargo:rerun-if-changed={}", variant.rel_path);
-        assert!(
-            abs.exists(),
-            "skill role variant `{}` ({}) missing at {}",
-            variant.skill_name,
-            variant.role_id,
-            abs.display()
-        );
     }
 
     let mut seen_roles = BTreeSet::new();

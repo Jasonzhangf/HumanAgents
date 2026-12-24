@@ -27,6 +27,7 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
         ("mcp", BUILTIN_SKILL_MCP),
         ("memory-curation", BUILTIN_SKILL_MEMORY_CURATION),
         ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
+        ("patrol-sentinel-scripts", BUILTIN_SKILL_PATROL_SENTINEL_SCRIPTS),
         ("qqbot-channel", BUILTIN_SKILL_QQBOT_CHANNEL),
         ("skill-creator", BUILTIN_SKILL_SKILL_CREATOR),
         ("tech-master-workbench", BUILTIN_SKILL_TECH_MASTER_WORKBENCH),
@@ -86,10 +87,6 @@ pub fn upsert_local_browser_env_section(skill_content: &str, rendered_env_sectio
     format!("{}\n\n{replacement}\n", skill_content.trim_end())
 }
 
-pub fn builtin_skill_variant_content(_rel_path: &str) -> Option<&'static str> {
-    None
-}
-
 pub fn install_builtin_skills(data_root: &Path) {
     let builtin_skills = builtin_skill_entries();
     let write_merged = |path: PathBuf, content: &str| {
@@ -104,18 +101,6 @@ pub fn install_builtin_skills(data_root: &Path) {
         let dir = data_root.join("skills").join(name);
         if fs::create_dir_all(&dir).is_ok() {
             write_merged(dir.join("SKILL.md"), content);
-        }
-    }
-    for variant in crate::prompt_table::SKILL_ROLE_VARIANT_TABLE {
-        let Some(content) = builtin_skill_variant_content(variant.rel_path) else {
-            continue;
-        };
-        let Some(file_name) = Path::new(variant.rel_path).file_name() else {
-            continue;
-        };
-        let dir = data_root.join("skills").join(variant.skill_name);
-        if fs::create_dir_all(&dir).is_ok() {
-            write_merged(dir.join(file_name), content);
         }
     }
 }
@@ -223,6 +208,8 @@ const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tool
 const BUILTIN_SKILL_MCP: &str = include_str!("../skills/mcp/SKILL.md");
 const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curation/SKILL.md");
 const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
+const BUILTIN_SKILL_PATROL_SENTINEL_SCRIPTS: &str =
+    include_str!("../skills/patrol-sentinel-scripts/SKILL.md");
 const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");
 const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
 const BUILTIN_SKILL_TECH_MASTER_WORKBENCH: &str =

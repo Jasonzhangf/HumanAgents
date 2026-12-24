@@ -1,6 +1,6 @@
 ---
 name: internal-tools
-description: "HumanAgent built-in tool catalog using Progressive Disclosure, Sync-to-Async Continuation, Durable Checkpointing, HITL Interrupts, and Invalid Action Masking."
+description: "Built-in tool catalog: Progressive Disclosure, async shell offloading, durable checkpoints, HITL interrupts, and action masking."
 disable-model-invocation: false
 user-invocable: true
 ---
