@@ -1165,3 +1165,49 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
 .ha-top-bar-stack > .ha-l2-question-bar{margin:5px -16px -6px;border-top:1px solid color-mix(in srgb,var(--status-info) 26%,transparent);border-bottom:none;border-radius:0}
 .ha-top-bar-stack > .ha-debug-strip{margin:4px -16px -6px;border-top:1px dashed var(--edge-strong);border-bottom:none}
 @media (max-width:720px){.ha-top-bar-stack > .ha-l2-question-bar,.ha-top-bar-stack > .ha-debug-strip{margin-left:-12px;margin-right:-12px}}
+
+/* Sidebar hierarchy: project -> role section -> sessions / tasks -> child tasks.
+   Keep the tree progression explicit instead of flattening every level to the same indent. */
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-list{gap:8px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-node + .proj-node{padding-top:8px;border-top:1px solid color-mix(in srgb,var(--edge) 72%,transparent)}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-node.expanded > .ws-peeks{display:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-children.tree-children{
+  margin-left:8px;padding-left:14px;margin-top:4px;gap:6px;
+  border-left:1px solid color-mix(in srgb,var(--edge) 85%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-children > .tree-branch.agent-row-wrap{padding:0;min-width:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-children > .tree-branch.agent-row-wrap + .tree-branch.agent-row-wrap{margin-top:6px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap::before,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap::after{display:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line{padding:0 0 2px;gap:4px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn{
+  padding:4px 8px 4px 10px;border-radius:6px;
+  font-size:10.5px;line-height:1.4;font-weight:700;letter-spacing:.04em;
+  color:color-mix(in srgb,var(--text) 72%,transparent);
+  box-shadow:inset 2px 0 0 color-mix(in srgb,var(--text) 26%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn.is-active{
+  background:color-mix(in srgb,var(--accent) 12%,transparent);
+  color:var(--text);
+  box-shadow:inset 2px 0 0 var(--accent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-list{
+  margin:2px 0 2px 4px;padding-left:12px;width:auto;max-width:none;
+  border-left:1px solid color-mix(in srgb,var(--edge) 85%,transparent);
+  display:flex;flex-direction:column;gap:2px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .tree-children,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch .tree-children{
+  margin-left:4px;padding-left:12px;margin-top:4px;gap:3px;
+  border-left:1px solid color-mix(in srgb,var(--edge) 85%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch .tree-children .tree-children{
+  margin-left:8px;padding-left:14px;margin-top:3px;gap:2px;
+  border-left-color:color-mix(in srgb,var(--edge) 78%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch .tree-children > .tree-branch{padding:1px 0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch .tree-children > .tree-branch::before,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch .tree-children > .tree-branch::after{display:none}
+/* The role section header already names the owner; only child tasks keep role chips. */
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .tree-children > .tree-branch > .node-row .role-tag{display:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch .tree-children .role-tag{max-width:64px}
