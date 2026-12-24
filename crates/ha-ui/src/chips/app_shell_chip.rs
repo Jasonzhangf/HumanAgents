@@ -4,9 +4,9 @@
 // @chip:circuit-pure
 //!
 //! Single pure-Rust root shell chip mounted at `/v2/` unifying:
-//! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + Four-Corner
+//! - Mobile / Narrow Window (`< 720px`): Pure `#000000` borderless 1-column canvas + Four-Corner
 //!   floating capsules + damped bottom half/full sheet drawer;
-//! - Medium Desktop (`880px .. 1319px`): Docked left `C2 SpaceIndex` + full-width center `C3/C4`
+//! - Medium Desktop (`720px .. 1319px`): Docked left `C2 SpaceIndex` + full-width center `C3/C4`
 //!   conversation stream + floating right overlay drawer (`is-right-overlay`, zero center squeeze);
 //! - Widescreen Desktop (`>= 1320px`): Docked 3-column (`Left C2` + `Center C3/C4` + `Right C5/C6/C7`).
 
@@ -186,7 +186,6 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         |_| String::new(),
     );
 
-    let v1_href = escape_html(&store.v1_switch_href());
     let ota_btn = mux::mux_opt_lazy(
         store.remote_flags.ota_staged_version.as_deref(),
         |ver| {
@@ -226,7 +225,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         |_| String::new(),
     );
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status"><span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<a class="subtle-btn" href="{v1_href}" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;">V2 切回 V1 ↗</a><button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div></header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status"><span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div></header>"#,
     );
 
     let left_space_html = render_space_index_chip(store)?;
@@ -442,7 +441,7 @@ mod tests {
         );
         assert!(m_html.contains("id=\"btn-tl-spaces\""));
         assert!(m_html.contains("id=\"btn-tr-settings\""));
-        assert!(m_html.contains("切回 V1"));
+        assert!(!m_html.contains("切回 V1") && !m_html.contains("data-switch-ui-v1"));
         assert!(!m_html.contains("CEO · 2"));
         assert!(m_html.contains(">CEO<"));
         assert!(!m_html.to_ascii_lowercase().contains("3b82f6"));
@@ -456,6 +455,17 @@ mod tests {
         assert!(settings_html.contains("is-bottom-open"));
         assert!(settings_html.contains("1. App 端 · 连接与账号"));
         assert!(settings_html.contains("2. 远端 · 服务器与 Provider"));
+
+        // 16:9 tablet (800px): left project sidebar remains docked instead of collapsing to a sheet.
+        mobile
+            .apply_action(UiV2Action::Resize {
+                viewport_width_px: 800,
+            })
+            .unwrap();
+        let tablet_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(tablet_html.contains("is-two-col"));
+        assert!(tablet_html.contains("ha-left-column is-docked"));
+        assert!(!tablet_html.contains("btn-tl-spaces"));
 
         // Medium desktop (960px): 2-col with right overlay so center stream is never crushed
         mobile

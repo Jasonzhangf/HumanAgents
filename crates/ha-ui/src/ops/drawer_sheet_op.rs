@@ -1,9 +1,9 @@
 //! Tier-0 Operator `O09 drawer_sheet_op`: Adaptive Three-Tier Responsive Projection.
 //!
 //! Single declarative responsive projection driving:
-//! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + top bar
+//! - Mobile / Narrow Window (`< 720px`): Pure `#000000` borderless 1-column canvas + top bar
 //!   + half/full bottom sheet drawer on demand;
-//! - Medium Desktop (`880px .. 1319px`): Docked left `C2 SpaceIndex` (`256px`) + full-width center
+//! - Medium Desktop (`720px .. 1319px`): Docked left `C2 SpaceIndex` (`256px`) + full-width center
 //!   stage (`Session` or direct project/global view) + floating right overlay drawer on demand;
 //! - Widescreen Desktop (`>= 1320px`): Clean 2-column default (`264px` left + full center stage),
 //!   expanding to 3-column (`416px` right focused drawer) only when an inspector/picker/settings
@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const DESKTOP_DOCK_BREAKPOINT_PX: u32 = 880;
+pub const DESKTOP_DOCK_BREAKPOINT_PX: u32 = 720;
 pub const DESKTOP_THREE_COL_BREAKPOINT_PX: u32 = 1320;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -184,6 +184,13 @@ mod tests {
         let mp = mobile.project();
         assert!(!mp.left_sheet_overlay_open);
         assert!(mp.bottom_drawer_sheet_open);
+
+        // Compact 16:9 tablet (800px): left sidebar stays docked, not collapsed into a drawer.
+        mobile.viewport_width_px = 800;
+        let tab = mobile.project();
+        assert_eq!(tab.form_factor, ShellFormFactor::DesktopDockedSplit);
+        assert!(tab.left_space_docked);
+        assert!(!tab.show_top_left_trigger);
 
         // Medium desktop (960px): left docked, right drawer overlays without squeezing center chat
         mobile.viewport_width_px = 960;
