@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/pdpep-dead-decision-tables-f09-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1224-ORPHAN-DECISION-TABLES",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s4_execution/dag_sched_op/settlement.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test orphan_decision_tables_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest orphan_dead_node_and_orphan_terminal_tables_are_removed ... FAILED\ntest orphan_delegated_turn_return_tables_are_removed ... FAILED\n\nfailures:\n\n---- orphan_dead_node_and_orphan_terminal_tables_are_removed stdout ----\n\nthread 'orphan_dead_node_and_orphan_terminal_tables_are_removed' (97880668) panicked at crates/ha-operators/tests/orphan_decision_tables_whitebox.rs:18:5:\nassertion failed: !SETTLEMENT.contains(\"pub const DEAD_NODE_DISPOSITION_TABLE\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- orphan_delegated_turn_return_tables_are_removed stdout ----\n\nthread 'orphan_delegated_turn_return_tables_are_removed' (97880669) panicked at crates/ha-operators/tests/orphan_decision_tables_whitebox.rs:10:5:\nassertion failed: !STREAM_FOLD_OP.contains(\"pub const DELEGATED_TURN_RETURN_RECOVERY_TABLE\")\n\n\nfailures:\n    orphan_dead_node_and_orphan_terminal_tables_are_removed\n    orphan_delegated_turn_return_tables_are_removed\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s\n     Running tests/orphan_decision_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/pdp-pep-target/debug/deps/orphan_decision_tables_whitebox-ce7bfa541b39ec59)\nerror: test failed, to rerun pass `-p ha-operators --test orphan_decision_tables_whitebox`\n",
+    "ran_at": "2026-12-24T07:46:42Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test pdp_pep_table_hygiene_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest every_declared_decision_table_has_a_consumer ... FAILED\n\nfailures:\n\n---- every_declared_decision_table_has_a_consumer stdout ----\n\nthread 'every_declared_decision_table_has_a_consumer' (97880809) panicked at crates/ha-runtime/tests/pdp_pep_table_hygiene_blackbox.rs:93:5:\norphan @table:decisions tables without any consumer: {\"DEAD_NODE_DISPOSITION_TABLE (crates/ha-operators/src/subjects/s4_execution/dag_sched_op/settlement.rs)\", \"DELEGATED_CONTRACT_ERROR_MARKER_TABLE (crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs)\", \"DELEGATED_REPAIR_PROMPT_TABLE (crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs)\", \"DELEGATED_TURN_RETURN_RECOVERY_TABLE (crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs)\", \"ORPHAN_TERMINAL_CLEANUP_TABLE (crates/ha-operators/src/subjects/s4_execution/dag_sched_op/settlement.rs)\"}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    every_declared_decision_table_has_a_consumer\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 45.85s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/pdp_pep_table_hygiene_blackbox.rs (/Volumes/extension/tmp/humanagent/pdp-pep-target/debug/deps/pdp_pep_table_hygiene_blackbox-fdd109089028c26e)\nerror: test failed, to rerun pass `-p ha-runtime --test pdp_pep_table_hygiene_blackbox`\n",
+    "ran_at": "2026-12-24T07:47:28Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test orphan_decision_tables_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest orphan_dead_node_and_orphan_terminal_tables_are_removed ... ok\ntest orphan_delegated_turn_return_tables_are_removed ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/orphan_decision_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/pdp-pep-target/debug/deps/orphan_decision_tables_whitebox-ce7bfa541b39ec59)\n",
+    "ran_at": "2026-12-24T07:49:35Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test pdp_pep_table_hygiene_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest every_declared_decision_table_has_a_consumer ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.54s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/pdp_pep_table_hygiene_blackbox.rs (/Volumes/extension/tmp/humanagent/pdp-pep-target/debug/deps/pdp_pep_table_hygiene_blackbox-fdd109089028c26e)\n",
+    "ran_at": "2026-12-24T07:50:25Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 532,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 256,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T07:50:27Z",
+  "bug_bound_at": "2026-12-24T07:47:28Z",
+  "verified_at": "2026-12-24T07:50:27Z"
+}
