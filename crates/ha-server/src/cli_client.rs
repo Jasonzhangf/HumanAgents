@@ -434,30 +434,353 @@ fn bug_list_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
     })
 }
 
+fn collect_bug_dispatch_ids(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 2;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(a, "--url" | "--port" | "--project" | "-p" | "--actor" | "--timeout" | "--id") {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if !a.is_empty() && !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(a)) {
+            out.push(a.to_string());
+        }
+        i += 1;
+    }
+    if let Some(id_flag) = read_flag(args, "--id") {
+        let trimmed = id_flag.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn build_bug_analysis_file_note(file_arg: &str) -> Result<(String, String), String> {
+    let raw_path = std::path::Path::new(file_arg.trim());
+    if !raw_path.is_file() {
+        return Err(format!("分析文档不存在或不是普通文件：{file_arg}"));
+    }
+    let abs_path = std::fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
+    let size_bytes = std::fs::metadata(&abs_path).map(|m| m.len()).unwrap_or(0);
+    let size_label = if size_bytes >= 1024 {
+        format!("{:.1} KB", size_bytes as f64 / 1024.0)
+    } else {
+        format!("{size_bytes} B")
+    };
+    let abs_str = abs_path.display().to_string();
+    let note = format!(
+        "[分析文档] {abs_str}（{size_label}）\n请使用 file.read 读取上述完整分析文档并按要求执行。"
+    );
+    Ok((abs_str, note))
+}
+
+async fn fetch_bug_by_id(
+    client: &reqwest::Client,
+    base_url: &str,
+    bug_id: &str,
+    project_id: Option<&str>,
+) -> Result<Option<Value>, String> {
+    let mut qs = vec![("includeClosed".to_string(), "true".to_string())];
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        qs.push(("projectId".to_string(), pid.to_string()));
+    }
+    let val = cli_get_json(client, &format!("{base_url}/api/bugs"), Some(&qs), "查询 Bug").await?;
+    let found = val
+        .get("bugs")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().find(|b| {
+                b.get("bugId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(bug_id))
+            })
+        })
+        .cloned();
+    Ok(found)
+}
+
+fn bug_show_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let bug_id = ctx
+            .args
+            .get(2)
+            .filter(|s| !s.starts_with('-'))
+            .cloned()
+            .or_else(|| read_flag(ctx.args, "--id"))
+            .ok_or_else(|| "必须指定 Bug ID：humanagent bug show <BUG_ID> [--project ID] [--json]".to_string())?;
+        let project_id = resolve_optional_project_id(ctx.client, ctx.base_url, read_project_flag(ctx.args)).await;
+        let Some(bug) = fetch_bug_by_id(ctx.client, ctx.base_url, &bug_id, project_id.as_deref()).await? else {
+            return Err(format!("未找到 Bug：{bug_id}"));
+        };
+        if ctx.as_json {
+            print_json(&json!({ "ok": true, "bug": bug }));
+        } else {
+            println!(
+                "{} [{} | {} | {} | {}] {}",
+                bug.get("bugId").and_then(Value::as_str).unwrap_or("-"),
+                bug.get("status").and_then(Value::as_str).unwrap_or("-"),
+                bug.get("severity").and_then(Value::as_str).unwrap_or("-"),
+                bug.get("kind").and_then(Value::as_str).unwrap_or("-"),
+                bug.get("projectId").and_then(Value::as_str).unwrap_or("-"),
+                bug.get("title").and_then(Value::as_str).unwrap_or(""),
+            );
+            if let Some(desc) = bug.get("description").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                println!("描述：\n{desc}");
+            }
+            if let Some(tasks) = bug.get("linkedTaskIds").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                let ids: Vec<&str> = tasks.iter().filter_map(Value::as_str).collect();
+                println!("关联任务：{}", ids.join(", "));
+            }
+            if let Some(ev) = bug.get("evidence").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                let items: Vec<&str> = ev.iter().filter_map(Value::as_str).collect();
+                println!("证据：{}", items.join(", "));
+            }
+            if let Some(res) = bug.get("resolution").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                println!("结案反馈：\n{res}");
+            }
+            if let Some(notes) = bug.get("notes").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                println!("记录（{} 条）：", notes.len());
+                for n in notes {
+                    if let Some(s) = n.as_str() {
+                        println!("  - {s}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn bug_dispatch_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let bug_ids = collect_bug_dispatch_ids(ctx.args);
+        if bug_ids.is_empty() {
+            return Err("必须指定至少一个 Bug ID：humanagent bug dispatch <BUG_ID> [<BUG_ID2> ...] [--actor NAME]".to_string());
+        }
+        let actor = read_flag(ctx.args, "--actor").unwrap_or_else(|| "cli".into());
+        let (url, body) = if bug_ids.len() == 1 {
+            let mut fields = serde_json::Map::new();
+            fields.insert("actor".into(), Value::String(actor));
+            build_cli_resource_op_request(ctx.base_url, "bug", &bug_ids[0], "dispatch_ticket", fields)
+        } else {
+            let mut fields = serde_json::Map::new();
+            fields.insert("bugIds".into(), Value::Array(bug_ids.iter().cloned().map(Value::String).collect()));
+            fields.insert("actor".into(), Value::String(actor));
+            build_cli_resource_op_request(ctx.base_url, "bug", "batch", "dispatch_batch", fields)
+        };
+        let val = cli_post_json(ctx.client, &url, &body, None, "派发 Bug").await?;
+        if ctx.as_json {
+            print_json(&val);
+        } else {
+            let count = val.get("dispatchedCount").and_then(Value::as_u64).unwrap_or(0);
+            println!("已派发 {count} 条 Bug 给项目交互 Agent：");
+            if let Some(arr) = val.get("dispatched").and_then(Value::as_array) {
+                for d in arr {
+                    println!(
+                        "  - {} -> explicit={}, taskId={}, reused={}",
+                        d.get("bugId").and_then(Value::as_str).unwrap_or("-"),
+                        d.get("explicitAgent").and_then(Value::as_str).unwrap_or("-"),
+                        d.get("taskId").and_then(Value::as_str).unwrap_or("-"),
+                        d.get("reused").and_then(Value::as_bool).unwrap_or(false),
+                    );
+                }
+            }
+            if let Some(errs) = val.get("errors").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                println!("失败（{} 条）：", errs.len());
+                for e in errs {
+                    println!(
+                        "  - {}: {}",
+                        e.get("bugId").and_then(Value::as_str).unwrap_or("-"),
+                        e.get("error").and_then(Value::as_str).unwrap_or("-"),
+                    );
+                }
+            }
+            if let Some(first_id) = bug_ids.first() {
+                println!("后续追踪与回收反馈：humanagent bug show {first_id} --json");
+            }
+        }
+        Ok(())
+    })
+}
+
 fn bug_create_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
     Box::pin(async move {
-        let project_id = resolve_optional_project_id(ctx.client, ctx.base_url, read_flag(ctx.args, "--project")).await;
+        let project_id = resolve_optional_project_id(ctx.client, ctx.base_url, read_project_flag(ctx.args)).await;
         let title = read_flag(ctx.args, "--title").ok_or_else(|| "必须通过 --title 指定 Bug 标题。".to_string())?;
+        let mut description = read_flag(ctx.args, "--description")
+            .or_else(|| read_flag(ctx.args, "--desc"))
+            .unwrap_or_default();
+        let mut evidence = read_multi_flag(ctx.args, "--evidence");
+        if let Some(file_arg) = read_flag(ctx.args, "--file").or_else(|| read_flag(ctx.args, "-f")) {
+            let (abs_path, file_note) = build_bug_analysis_file_note(&file_arg)?;
+            if !evidence.iter().any(|e| e == &abs_path) {
+                evidence.push(abs_path);
+            }
+            if description.trim().is_empty() {
+                description = file_note;
+            } else {
+                description = format!("{}\n\n{file_note}", description.trim());
+            }
+        }
+        if let Some(feedback) = read_flag(ctx.args, "--feedback").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            let feedback_block = format!("[执行完成反馈要求]\n{feedback}");
+            if description.trim().is_empty() {
+                description = feedback_block;
+            } else {
+                description = format!("{}\n\n{feedback_block}", description.trim());
+            }
+        }
+        let source = read_flag(ctx.args, "--source").unwrap_or_else(|| "cli".into());
         let body = json!({
             "op": "create",
             "projectId": project_id,
             "kind": read_flag(ctx.args, "--kind").unwrap_or_else(|| "bug".into()),
             "title": title,
-            "description": read_flag(ctx.args, "--description").or_else(|| read_flag(ctx.args, "--desc")).unwrap_or_default(),
+            "description": description,
             "severity": read_flag(ctx.args, "--severity").unwrap_or_else(|| "p2".into()),
-            "source": read_flag(ctx.args, "--source").unwrap_or_else(|| "cli".into()),
+            "source": source,
             "tags": read_multi_flag(ctx.args, "--tag"),
-            "evidence": read_multi_flag(ctx.args, "--evidence"),
+            "evidence": evidence,
         });
         let val = cli_post_json(ctx.client, &format!("{}/api/op/bug/new", ctx.base_url), &body, None, "创建 Bug").await?;
-        if ctx.as_json {
-            print_json(&val);
+        let should_dispatch = has_flag(ctx.args, "--dispatch") || has_flag(ctx.args, "--notify");
+        if !should_dispatch {
+            if ctx.as_json {
+                print_json(&val);
+            } else {
+                println!(
+                    "已创建：{} — {}",
+                    val.pointer("/bug/bugId").and_then(Value::as_str).unwrap_or("-"),
+                    val.pointer("/bug/title").and_then(Value::as_str).unwrap_or("")
+                );
+            }
+            return Ok(());
+        }
+
+        let bug_id = val
+            .pointer("/bug/bugId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "创建 Bug 响应缺少 bug.bugId，无法继续派发。".to_string())?
+            .to_string();
+        let created_project_id = val
+            .pointer("/bug/projectId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .or(project_id);
+        let actor = read_flag(ctx.args, "--actor")
+            .or_else(|| read_flag(ctx.args, "--source"))
+            .unwrap_or_else(|| "cli".into());
+        let wait_reply = has_flag(ctx.args, "--wait");
+        let timeout_secs = read_flag(ctx.args, "--timeout")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(180)
+            .clamp(5, 1800);
+
+        let explicit_key_for_wait = if wait_reply {
+            if let Some(pid) = created_project_id.as_deref() {
+                fetch_projects(ctx.client, ctx.base_url)
+                    .await
+                    .ok()
+                    .and_then(|projects| resolve_project_target(&projects, pid).ok())
+                    .map(|p| p.explicit_agent_key)
+            } else {
+                None
+            }
         } else {
+            None
+        };
+        let before_count = if let Some(ref key) = explicit_key_for_wait {
+            fetch_history(ctx.client, ctx.base_url, key)
+                .await
+                .ok()
+                .and_then(|h| h.get("messages").and_then(Value::as_array).map(Vec::len))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut dispatch_fields = serde_json::Map::new();
+        dispatch_fields.insert("actor".into(), Value::String(actor));
+        let (dispatch_url, dispatch_body) =
+            build_cli_resource_op_request(ctx.base_url, "bug", &bug_id, "dispatch_ticket", dispatch_fields);
+        let dispatch_val = cli_post_json(ctx.client, &dispatch_url, &dispatch_body, None, "派发 Bug").await?;
+
+        let mut final_bug: Option<Value> = None;
+        let mut waited_reply: Option<String> = None;
+        if wait_reply {
+            let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+            while Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                if let Ok(Some(b)) = fetch_bug_by_id(ctx.client, ctx.base_url, &bug_id, created_project_id.as_deref()).await {
+                    let st = b.get("status").and_then(Value::as_str).unwrap_or("");
+                    if matches!(st, "resolved" | "closed") {
+                        waited_reply = b
+                            .get("resolution")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                            .filter(|s| !s.trim().is_empty());
+                        final_bug = Some(b);
+                        break;
+                    }
+                    final_bug = Some(b);
+                }
+                if let Some(ref key) = explicit_key_for_wait {
+                    if let Ok(hist) = fetch_history(ctx.client, ctx.base_url, key).await {
+                        if let Some(arr) = hist.get("messages").and_then(Value::as_array) {
+                            if arr.len() > before_count {
+                                if let Some(reply_msg) = arr[before_count..]
+                                    .iter()
+                                    .rev()
+                                    .find(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                                {
+                                    waited_reply = reply_msg.get("content").and_then(Value::as_str).map(ToString::to_string);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if ctx.as_json {
+            print_json(&json!({
+                "ok": dispatch_val.get("ok").and_then(Value::as_bool).unwrap_or(true),
+                "bug": val.get("bug").cloned().unwrap_or(Value::Null),
+                "dispatch": dispatch_val,
+                "finalBug": final_bug,
+                "reply": waited_reply,
+            }));
+        } else {
+            let first = dispatch_val.get("dispatched").and_then(Value::as_array).and_then(|a| a.first());
             println!(
-                "已创建：{} — {}",
-                val.pointer("/bug/bugId").and_then(Value::as_str).unwrap_or("-"),
+                "已创建并投递：{} — {}",
+                bug_id,
                 val.pointer("/bug/title").and_then(Value::as_str).unwrap_or("")
             );
+            if let Some(d) = first {
+                println!(
+                    "已派发给交互 Agent：{}（taskId={}，reused={}）",
+                    d.get("explicitAgent").and_then(Value::as_str).unwrap_or("-"),
+                    d.get("taskId").and_then(Value::as_str).unwrap_or("-"),
+                    d.get("reused").and_then(Value::as_bool).unwrap_or(false),
+                );
+            }
+            if let Some(reply) = waited_reply.as_deref() {
+                println!("\n反馈：\n{reply}");
+            } else if wait_reply {
+                println!("（等待 {timeout_secs}s 内暂未收到最终反馈，可用 `humanagent bug show {bug_id} --json` 继续追踪。）");
+            }
+            println!("查看状态与反馈：humanagent bug show {bug_id} --json");
+            if let Some(pid) = created_project_id.as_deref() {
+                println!("查看项目进度：humanagent status --project {pid}");
+            }
         }
         Ok(())
     })
@@ -555,6 +878,18 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &["report", "new"],
         target_endpoint: "POST /api/op/bug/new",
         handler: bug_create_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "show",
+        aliases: &["get", "inspect"],
+        target_endpoint: "GET /api/bugs",
+        handler: bug_show_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "dispatch",
+        aliases: &["notify", "assign"],
+        target_endpoint: "POST /api/op/bug/{id}",
+        handler: bug_dispatch_handler,
     },
     CliBugOpRouteRow {
         subcommand: "update",
