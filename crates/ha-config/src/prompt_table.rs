@@ -187,6 +187,7 @@ pub struct PromptRoleSpec {
     pub role_id: &'static str,
     pub title: &'static str,
     pub compiled_filename: &'static str,
+    pub max_compiled_bytes: usize,
     pub tool_categories: &'static [PromptToolCategory],
     pub item_ids: &'static [&'static str],
     pub routed_skills: &'static [&'static str],
@@ -200,6 +201,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Global Control Center CEO",
         compiled_filename: "ceo.md",
+        max_compiled_bytes: 16_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -222,6 +224,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "explicit",
         title: "Project Interaction Agent",
         compiled_filename: "explicit.md",
+        max_compiled_bytes: 16_500,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -246,6 +249,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Implicit Execution Leader",
         compiled_filename: "implicit.md",
+        max_compiled_bytes: 14_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -268,6 +272,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "memory",
         title: "Memory Auditor",
         compiled_filename: "memory.md",
+        max_compiled_bytes: 6_500,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -286,6 +291,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "patrol",
         title: "Patrol Sentinel",
         compiled_filename: "patrol.md",
+        max_compiled_bytes: 8_500,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -306,6 +312,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "auditor",
         title: "Deep Audit Agent",
         compiled_filename: "auditor.md",
+        max_compiled_bytes: 6_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -323,6 +330,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "worker",
         title: "Leaf Execution Worker",
         compiled_filename: "worker.md",
+        max_compiled_bytes: 9_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -342,6 +350,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "reviewer",
         title: "Independent Read-Only Reviewer",
         compiled_filename: "reviewer.md",
+        max_compiled_bytes: 7_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -360,6 +369,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "tech_master",
         title: "Technical Master (Crack Anything)",
         compiled_filename: "tech_master.md",
+        max_compiled_bytes: 21_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
