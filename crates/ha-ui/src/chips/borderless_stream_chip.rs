@@ -2060,6 +2060,52 @@ fn split_incoming_agent_message(raw: &str) -> Option<(&str, &str)> {
     (!header.is_empty()).then(|| (header, rest[close + 1..].trim_start()))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ConclusionOutcomeVisualRule {
+    pub outcome: &'static str,
+    pub cls_suffix: &'static str,
+    pub stamp: &'static str,
+    pub footer: &'static str,
+}
+
+// @table:decisions object=UiV2ConclusionOutcome kind=conclusion_outcome_visual module=borderless_stream_chip
+pub const CONCLUSION_OUTCOME_VISUAL_TABLE: &[ConclusionOutcomeVisualRule] = &[
+    ConclusionOutcomeVisualRule {
+        outcome: "succeeded",
+        cls_suffix: " is-succeeded",
+        stamp: "✓ 任务已完成 · 正式结案",
+        footer: "— ✓ 本轮任务已正式结案 —",
+    },
+    ConclusionOutcomeVisualRule {
+        outcome: "failed",
+        cls_suffix: " is-failed",
+        stamp: "✕ 任务执行失败 · 已结束",
+        footer: "— ✕ 本轮任务因异常结束 —",
+    },
+    ConclusionOutcomeVisualRule {
+        outcome: "blocked",
+        cls_suffix: " is-blocked",
+        stamp: "⚠ 任务受阻 · 等待处理",
+        footer: "— ⚠ 本轮任务当前受阻 —",
+    },
+    ConclusionOutcomeVisualRule {
+        outcome: "stopped",
+        cls_suffix: " is-stopped",
+        stamp: "■ 任务已停止 · 已结束",
+        footer: "— ■ 本轮任务已停止 —",
+    },
+];
+
+pub fn resolve_conclusion_outcome_visual(outcome: &str) -> &'static ConclusionOutcomeVisualRule {
+    let normalized = outcome.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(CONCLUSION_OUTCOME_VISUAL_TABLE, |r| {
+        r.outcome == normalized.as_str()
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&CONCLUSION_OUTCOME_VISUAL_TABLE[0])
+}
+
 fn render_turn_block(
     vm: &StreamCanvasViewModel<'_>,
     turn: &ConversationTurnEntry,
@@ -2214,13 +2260,33 @@ fn render_turn_block(
         },
         |_| {},
     );
+    let conclusion_meta = turn
+        .conclusion_outcome
+        .as_deref()
+        .map(resolve_conclusion_outcome_visual);
     mux::mux2_lazy(
         has_assistant || has_traces || has_deliverables || (has_pending && !pending_on_user),
         &mut rendered,
         |buf| {
+            let article_cls = mux::mux2_lazy(
+                conclusion_meta.is_some(),
+                (),
+                |_| {
+                    format!(
+                        "stream-turn-block msg assistant msg-task-conclusion{} msg-side-left{}",
+                        conclusion_meta.map(|m| m.cls_suffix).unwrap_or(""),
+                        ui_rule.block_cls
+                    )
+                },
+                |_| {
+                    format!(
+                        "stream-turn-block msg assistant is-plain-assistant msg-side-left{}",
+                        ui_rule.block_cls
+                    )
+                },
+            );
             buf.push_str(&format!(
-                r#"<article class="stream-turn-block msg assistant msg-task-conclusion is-succeeded msg-side-left{}" data-turn-id="{tid}">"#,
-                ui_rule.block_cls,
+                r#"<article class="{article_cls}" data-turn-id="{tid}">"#
             ));
             let fold_key = format!("trace:{}", turn.turn_id);
             buf.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
@@ -2231,10 +2297,25 @@ fn render_turn_block(
                 |_| {
                     let agent_lbl = escape_html(&vm.header_title);
                     let ts_lbl = escape_html(&turn.timestamp_label);
-                    format!(
-                        r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">✓ 任务已完成 · 正式结案</span></div></div><div class="md-body">{}</div><div class="task-conclusion-footer">— ✓ 本轮任务已正式结案 —</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
-                        render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url),
-                        render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
+                    let copy_icon = render_icon_svg(IconId::ActCopy, 15, DotSemantic::None);
+                    let md = render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url);
+                    mux::mux2_lazy(
+                        conclusion_meta.is_some(),
+                        (),
+                        |_| {
+                            let meta = conclusion_meta
+                                .unwrap_or(&CONCLUSION_OUTCOME_VISUAL_TABLE[0]);
+                            format!(
+                                r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div><div class="md-body">{md}</div><div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
+                                stamp = meta.stamp,
+                                footer = meta.footer,
+                            )
+                        },
+                        |_| {
+                            format!(
+                                r#"<div class="md-body">{md}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#
+                            )
+                        },
                     )
                 },
             ));
@@ -2583,5 +2664,46 @@ mod tests {
         assert!(drill_html.contains("ReviewReceipt"));
         assert!(drill_html.contains("返回上一会话"));
         assert!(!drill_html.contains("3b82f6"));
+    }
+
+    #[test]
+    fn assistant_progress_messages_render_plain_without_conclusion_banner() {
+        let mut store = UiV2AppStore::new(392);
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "humanagent".into(),
+            })
+            .unwrap();
+        let key = store.active_session_slot_key();
+        let mut turns = store.session_turns.get(&key).cloned().unwrap_or_default();
+        turns.push(ConversationTurnEntry {
+            turn_id: "live-seq-1571".into(),
+            seq: Some(1571),
+            user_prompt: String::new(),
+            timestamp_label: "12-24 06:54".into(),
+            tool_traces: Vec::new(),
+            assistant_markdown: "构建与烟测都通过了，但执行方还没完成安装与真实验收。".into(),
+            deliverables: Vec::new(),
+            pending_ask: None,
+            conclusion_outcome: None,
+        });
+        turns.push(ConversationTurnEntry {
+            turn_id: "live-seq-1580".into(),
+            seq: Some(1580),
+            user_prompt: String::new(),
+            timestamp_label: "12-24 07:01".into(),
+            tool_traces: Vec::new(),
+            assistant_markdown: "本轮任务已停止。".into(),
+            deliverables: Vec::new(),
+            pending_ask: None,
+            conclusion_outcome: Some("stopped".into()),
+        });
+        store.session_turns.insert(key, turns);
+
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("is-plain-assistant"));
+        assert!(html.contains("■ 任务已停止 · 已结束"));
+        assert!(!html.contains("✓ 任务已完成 · 正式结案"));
+        assert!(!html.contains("— ✓ 本轮任务已正式结案 —"));
     }
 }

@@ -1,4 +1,4 @@
-## Tool Discipline: Workspace Write, Async Shell & Safety
-- **Workspace & Ownership**: Edit, build, and test strictly inside the bound workspace. `writeScope` marks responsibility and overlap boundaries; reread files after handoff and release created resources on exit.
-- **Hard Destructive Redlines**: Refuse `diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, and `tmux kill-server`.
-- **Async Shell Offloading (`exec_command` / `remote.exec`)**: Commands `<= 5s` return inline; longer commands auto-detach as `ManagedExecJob` returning `jobId` (batch same-phase checks together). Once detached, yield immediately via `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")` instead of polling `exec.status` or `sleep`. On timeout wakeup, inspect `exec.status(jobId)`.
+## Tool Discipline: Workspace Write Scope, Sync-to-Async Offloading & Safety
+- **Scoped Write Ownership**: Edit, build, and test strictly inside the bound workspace. `writeScope` defines single-author responsibility and conflict boundaries; re-read files after handoff and clean up created resources on exit.
+- **Hard Host-Safety Redlines**: Refuse `diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, and `tmux kill-server`.
+- **Sync-to-Async Job Offloading (`exec_command` / `remote.exec`)**: Commands `<= 5s` return inline; longer commands offload cleanly as a durable `ManagedExecJob` returning `jobId` (batch same-phase checks together). Once offloaded, yield your execution slot immediately via `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")` instead of polling `exec.status` or `sleep`. On wakeup, inspect `exec.status(jobId)`.

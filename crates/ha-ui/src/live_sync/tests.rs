@@ -195,3 +195,21 @@
             .unwrap();
         assert!(!body.contains("agentMode"), "{body}");
     }
+
+    #[test]
+    fn chat_progress_reply_stays_plain_while_task_conclusion_carries_outcome() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_1"), None);
+        store.pending_http_effects.clear();
+        ingest_http_response(
+            &mut store,
+            "chat:global:ceo",
+            200,
+            "application/json",
+            r#"{"messages":[{"seq":1571,"kind":"chat.message","data":{"role":"assistant","content":"构建与烟测都通过了，但执行方还没完成安装与真实验收。","taskId":"task-e581ba90"}},{"seq":1580,"kind":"chat.message","data":{"role":"assistant","content":"本轮任务已按 stopped 结束。","taskId":"task-e581ba90","isTaskConclusion":true,"taskOutcome":"stopped"}}],"hasMoreBefore":false}"#,
+        );
+        let turns = &store.ceo_turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].conclusion_outcome, None);
+        assert_eq!(turns[1].conclusion_outcome.as_deref(), Some("stopped"));
+    }
