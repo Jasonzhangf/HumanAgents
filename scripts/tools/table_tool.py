@@ -1594,6 +1594,80 @@ def scan_code_bypasses(root: Path, tables: Dict[str, List[Dict[str, str]]]) -> L
     return warnings
 
 
+DECISION_TABLE_DECL_RE = re.compile(
+    r"^\s*(?:pub(?:\s*\([^)]*\))?\s+|export\s+)?(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*fn\b)\s*(?::|=)"
+)
+
+
+def scan_orphan_decision_tables(root: Path) -> List[Dict[str, str]]:
+    """
+    Fitness function for `@table:decisions` declarations: every declared decision
+    table must have at least one production consumer (outside comments, imports,
+    re-exports and `#[cfg(test)]` blocks). Orphan tables are reported as errors so
+    `audit --check-code --strict` fails before dead PDP declarations accumulate.
+    """
+    declarations: List[Tuple[str, str, int]] = []
+    prod_sources: Dict[str, str] = {}
+    for fp in iter_code_files(root):
+        rel = fp.relative_to(root).as_posix()
+        if is_test_file_path(rel):
+            continue
+        try:
+            text = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lines = text.splitlines()
+        if fp.suffix == ".rs":
+            for idx, line in enumerate(lines):
+                if line.strip() == "#[cfg(test)]":
+                    lines = lines[:idx]
+                    break
+        prod_sources[rel] = "\n".join(lines)
+        for idx, line in enumerate(lines):
+            if "@table:decisions" not in line:
+                continue
+            for j in range(idx + 1, min(idx + 26, len(lines))):
+                m = DECISION_TABLE_DECL_RE.match(lines[j])
+                if m:
+                    declarations.append((m.group(1), rel, j + 1))
+                    break
+
+    errors: List[Dict[str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
+    for name, rel, line_no in declarations:
+        if (rel, name) in seen:
+            continue
+        seen.add((rel, name))
+        token_re = re.compile(r"\b" + re.escape(name) + r"\b")
+        consumers = 0
+        for srel, text in prod_sources.items():
+            for idx, line in enumerate(text.splitlines(), 1):
+                if not token_re.search(line):
+                    continue
+                if srel == rel and idx == line_no:
+                    continue
+                stripped = line.strip()
+                if (
+                    stripped.startswith("//")
+                    or stripped.startswith("*")
+                    or stripped.startswith("#!")
+                    or stripped.startswith("use ")
+                    or stripped.startswith("pub use ")
+                    or re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", stripped)
+                ):
+                    continue
+                consumers += 1
+        if consumers == 0:
+            errors.append(
+                {
+                    "code": "ORPHAN_DECISION_TABLE",
+                    "target": f"{rel}:{line_no}",
+                    "detail": f"decision table '{name}' has no production consumer; remove it or wire a PEP consumer",
+                }
+            )
+    return errors
+
+
 def run_audit(
     tables: Dict[str, List[Dict[str, str]]],
     statuses: Sequence[Dict[str, Any]],
@@ -1820,6 +1894,7 @@ def run_audit(
     # 6) Optional reverse code compliance scan (`--check-code`)
     if check_code and root is not None:
         warnings.extend(scan_code_bypasses(root, tables))
+        errors.extend(scan_orphan_decision_tables(root))
 
     return {"errors": errors, "warnings": warnings}
 
