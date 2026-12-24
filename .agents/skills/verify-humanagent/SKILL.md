@@ -78,4 +78,4 @@ Executable script: [scripts/verify-humanagent.sh](scripts/verify-humanagent.sh) 
 - `doctor --run-dir DIR`: read-only liveness, `/api/health`, `/api/workspaces`, and writability check.
 - `drive --run-dir DIR --evidence-dir EDIR`: execute public HTTP + CLI user paths and write proof artifacts + `manifest.json`.
 - `cleanup --run-dir DIR [--evidence-dir EDIR]`: terminate recorded PID only, remove `DIR`, assert PID exited and proof survives.
-- `self-proof [--bin PATH]`: run `launch -> doctor -> drive -> cleanup` end-to-end with failure trap cleanup.
+- `self-proof [--bin PATH]`: run `launch -> doctor -> drive -> cleanup` end-to-end with failure trap cleanup (also wired as `pnpm run verify:self-proof`).

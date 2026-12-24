@@ -3,7 +3,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
-EXT_TMP_ROOT="/Volumes/extension/tmp/humanagent"
+if [[ -n "${HA_TMP_ROOT:-}" ]]; then
+  EXT_TMP_ROOT="$HA_TMP_ROOT"
+elif [[ -d "/Volumes/extension" ]]; then
+  EXT_TMP_ROOT="/Volumes/extension/tmp/humanagent"
+else
+  EXT_TMP_ROOT="${HOME}/.cache/humanagent-verify"
+fi
 ORIG_HOME="${HOME}"
 
 die() {

@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -37,29 +35,8 @@ const DEAD_SYMBOLS = {
   ],
 };
 
-test('F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed', () => {
-  const defaultBin = path.join(os.homedir(), '.local', 'bin', 'chip-netlist');
-  const bundledBin = path.join(ROOT, 'scripts', 'tools', 'chip-netlist.py');
-  const netlistBin =
-    process.env.CHIP_NETLIST_BIN ||
-    (fs.existsSync(defaultBin) ? defaultBin : fs.existsSync(bundledBin) ? bundledBin : 'chip-netlist');
-
-  const res = spawnSync(
-    netlistBin,
-    ['build', '--root', ROOT, '--strict', '--require-registry', '--enforce-reuse'],
-    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
-  );
-  assert.equal(
-    res.status,
-    0,
-    `chip-netlist strict registry/reuse audit failed (exit ${res.status}): ${res.stderr || res.stdout}`,
-  );
-
-  const netlist = JSON.parse(res.stdout);
-  assert.deepEqual(netlist.topology_errors, []);
-  assert.deepEqual(netlist.registry_errors, []);
-  assert.deepEqual(netlist.reuse_errors, []);
-
+// Netlist strict/registry/reuse/zero-branch enforcement is owned by chip-netlist-strict.test.mjs.
+test('F1: dead wrappers and legacy role meta table remain removed from covered files', () => {
   for (const relPath of COVERED) {
     const source = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
     for (const needle of DEAD_SYMBOLS[relPath]) {

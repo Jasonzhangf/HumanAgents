@@ -28,7 +28,21 @@ dest_dir = (
     else pathlib.Path.home() / ".local" / "share" / "appsdk" / "chips" / "sealed"
 )
 
-with tempfile.TemporaryDirectory(prefix="appsdk-sealed-chips-") as tmp:
+def _resolve_temp_parent() -> str | None:
+    override = os.environ.get("HA_TMP_ROOT", "").strip()
+    if override:
+        p = pathlib.Path(override)
+        p.mkdir(parents=True, exist_ok=True)
+        return str(p)
+    ext_mount = pathlib.Path("/Volumes/extension")
+    if ext_mount.is_dir():
+        p = ext_mount / "tmp" / "humanagent"
+        p.mkdir(parents=True, exist_ok=True)
+        return str(p)
+    return None
+
+
+with tempfile.TemporaryDirectory(prefix="appsdk-sealed-chips-", dir=_resolve_temp_parent()) as tmp:
     repo_dir = pathlib.Path(tmp) / "appsdk"
     repo_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)

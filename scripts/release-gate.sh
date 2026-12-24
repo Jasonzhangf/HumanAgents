@@ -50,7 +50,7 @@ fail() {
 # ---------------------------------------------------------
 # 1. 架构边界与消融扫描（零残留红线）
 # ---------------------------------------------------------
-step "1/4 检查架构边界（CompositeChip<()>、硬编码 Shell 与跨端 cfg 分支）"
+step "1/5 检查架构边界（CompositeChip<()>、硬编码 Shell 与跨端 cfg 分支）"
 
 if command -v rg >/dev/null 2>&1; then
   if rg -n "CompositeChip<\(\)>" crates/*/src/ 2>/dev/null; then
@@ -82,9 +82,25 @@ fi
 pass "架构边界检查通过（无 CompositeChip<()> 空壳、无硬编码 Shell）"
 
 # ---------------------------------------------------------
-# 2. 双端编译检查（本地 + Windows 交叉编译）
+# 2. 统一治理门禁（质量 / 网表文档 / 冻结芯片 / 表驱动 / AppSDK）
 # ---------------------------------------------------------
-step "2/4 执行双端编译检查"
+step "2/5 执行统一治理门禁"
+
+pnpm run test:quality || fail "pnpm run test:quality 未通过"
+pnpm run test:chip-docs-drift || fail "pnpm run test:chip-docs-drift 未通过"
+node scripts/chip-freeze-gate.mjs || fail "chip-freeze-gate 未通过"
+python3 scripts/tools/table_tool.py audit --root . --live --check-code --strict || fail "table_tool 严格审计未通过"
+if command -v appsdk >/dev/null 2>&1; then
+  appsdk verify . || fail "appsdk verify . 失败"
+else
+  warn "未检测到 appsdk CLI，跳过 appsdk verify ."
+fi
+pass "统一治理门禁通过"
+
+# ---------------------------------------------------------
+# 3. 双端编译检查（本地 + Windows 交叉编译）
+# ---------------------------------------------------------
+step "3/5 执行双端编译检查"
 
 cargo check --workspace || fail "本地 cargo check --workspace 失败"
 pass "本地工作区编译通过"
@@ -104,23 +120,31 @@ else
 fi
 
 # ---------------------------------------------------------
-# 3. 前端与契约门禁 (pnpm run test:gates)
+# 4. 契约与 UI 语法门禁 (pnpm run test:gates && test:ui:syntax)
 # ---------------------------------------------------------
-step "3/4 运行 pnpm run test:gates"
+step "4/5 运行 pnpm run test:gates && pnpm run test:ui:syntax"
 
 if [ -f "package.json" ] && grep -q '"test:gates"' package.json; then
   pnpm run test:gates || fail "pnpm run test:gates 未通过"
-  pass "test:gates 通过"
+  pnpm run test:ui:syntax || fail "pnpm run test:ui:syntax 未通过"
+  pass "test:gates 与 test:ui:syntax 通过"
 else
   fail "未在 package.json 中找到 test:gates 脚本"
 fi
 
 # ---------------------------------------------------------
-# 4. Rust 全工作区测试 (cargo test --workspace)
+# 5. Rust 全工作区测试 (cargo test --workspace)
 # ---------------------------------------------------------
-step "4/4 运行 cargo test --workspace"
+step "5/5 运行 cargo test --workspace"
 
-echo "当前 TMPDIR=${TMPDIR:-<默认>}"
+if [ -d "/Volumes/extension" ] && [ -f "scripts/lib/tmp-root.sh" ]; then
+  # shellcheck source=scripts/lib/tmp-root.sh
+  source "scripts/lib/tmp-root.sh"
+  RESOLVED_HA_TMP="$(ha_tmp_root)" || fail "无法校验扩展盘临时根目录"
+  echo "当前 HA_TMP_ROOT=${RESOLVED_HA_TMP}"
+else
+  echo "当前 TMPDIR=${TMPDIR:-<默认>}"
+fi
 cargo test --workspace || fail "cargo test --workspace 存在失败用例"
 pass "cargo test --workspace 全部通过"
 
