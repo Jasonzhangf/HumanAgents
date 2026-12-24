@@ -80,6 +80,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G2]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G4]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G6]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G7]"));
 
     let srv_build = fs::read_to_string(crates_dir.join("ha-server/build.rs"))
         .expect("ha-server/build.rs must exist");
@@ -465,4 +466,65 @@ mod tests {
 "#,
     );
     server_build::check_crate_dir(&tmp_srv.path).expect("server valid code must pass");
+}
+
+#[test]
+fn runtime_gate_rejects_g7_handwritten_wait_and_managed_exec_policy() {
+    let tmp_neg = TempCrateDir::new("rt_g7_neg");
+    tmp_neg.write_file(
+        "src/patrol_timer_runtime/watchdog/deadline_guard.rs",
+        r#"
+pub fn check() {
+    let _a = Self::collect_live_descendant_ids_in_state(st, tid);
+    let _b = st.managed_exec_jobs.values();
+    let _c = DeadlineGuardKind::OrphanedWait;
+    let _d = DeadlineGuardKind::InternalApprovalWait;
+    let _e = DeadlineGuardKind::RootInternalApprovalWait;
+}
+"#,
+    );
+    tmp_neg.write_file(
+        "src/projection.rs",
+        "pub fn pending(j: &Job) -> bool { j.running || !j.delivered }\n",
+    );
+    tmp_neg.write_file(
+        "src/managed_exec/delivery.rs",
+        "pub fn done(job: &mut Job) { job.delivered = false; }\n",
+    );
+    tmp_neg.write_file(
+        "src/managed_exec/ops.rs",
+        "pub fn cancel(job_mut: &mut Job) { job_mut.delivered = false; }\n",
+    );
+    let err = runtime_build::check_crate_dir(&tmp_neg.path).expect_err("G7 must reject all violations");
+    let joined = err.join("\n");
+    assert!(joined.contains("deadline_guard.rs"), "missing G7a:\n{joined}");
+    assert!(joined.contains("collect_live_descendant_ids_in_state("), "missing G7a descendant:\n{joined}");
+    assert!(joined.contains(".managed_exec_jobs"), "missing G7a exec:\n{joined}");
+    assert!(joined.contains("DeadlineGuardKind::OrphanedWait"), "missing G7a OrphanedWait:\n{joined}");
+    assert!(joined.contains("DeadlineGuardKind::InternalApprovalWait"), "missing G7a InternalApprovalWait:\n{joined}");
+    assert!(joined.contains("DeadlineGuardKind::RootInternalApprovalWait"), "missing G7a RootInternalApprovalWait:\n{joined}");
+    assert!(joined.contains("projection.rs"), "missing G7b:\n{joined}");
+    assert!(joined.contains("delivery.rs"), "missing G7c delivery:\n{joined}");
+    assert!(joined.contains("ops.rs"), "missing G7c ops:\n{joined}");
+    assert_eq!(err.len(), 8, "expected 8 G7 violations, got:\n{joined}");
+
+    let tmp_pos = TempCrateDir::new("rt_g7_pos");
+    tmp_pos.write_file(
+        "src/patrol_timer_runtime/watchdog/deadline_guard.rs",
+        r#"
+pub fn check() {
+    let counts = Self::inflight_wait_counts_in_state(&st, &ticket_idx, &tid);
+    let action = evaluate_unresolved_wait_guard(facts, elapsed >= limit);
+}
+"#,
+    );
+    tmp_pos.write_file(
+        "src/projection.rs",
+        "pub fn pending(j: &Job) -> bool { Self::is_managed_exec_pending(j) }\n",
+    );
+    tmp_pos.write_file(
+        "src/managed_exec/delivery.rs",
+        "pub fn done(job: &mut Job, s: ManagedExecStatus) { job.delivered = evaluate_managed_exec_status_policy(s).map(|p| p.initial_delivered_on_enter).unwrap_or(false); }\n",
+    );
+    runtime_build::check_crate_dir(&tmp_pos.path).expect("PDP-delegated G7 code must pass");
 }

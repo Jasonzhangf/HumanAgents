@@ -2,7 +2,8 @@ use std::sync::Arc;
 use super::*;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::fsm::{
-    evaluate_deadline_guard, DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind,
+    evaluate_deadline_guard, evaluate_unresolved_wait_guard, DeadlineGuardAction,
+    DeadlineGuardFacts, DeadlineGuardKind, UnresolvedWaitFacts,
 };
 use ha_operators::runtime_policy_tables::human_timeout_escalation_stage_rule;
 use ha_operators::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
@@ -345,34 +346,17 @@ impl KernelRuntime {
         let limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_TURN_HARD_TIMEOUT_SECS",
         );
-        let candidates: Vec<(TaskSnapshot, DeadlineGuardAction, i64)> = {
+        let ticket_idx = self.load_ticket_ledger_index();
+        let candidates: Vec<(
+            TaskSnapshot,
+            DeadlineGuardAction,
+            i64,
+            crate::review_gate::InflightWaitCounts,
+        )> = {
             let st = self.read_state();
             let mut out = Vec::new();
             for snap in st.tasks.values() {
-                if snap.archived
-                    || snap.is_design_member()
-                    || snap.stage == Some(TaskStage::Closed)
-                    || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                    || Self::is_task_inference_paused_in_state(&st, snap)
-                {
-                    continue;
-                }
                 let approval_opt = snap.pending_approval.as_ref();
-                let human_approval = approval_opt.is_some_and(|a| a.requires_human);
-                let waiting_user =
-                    snap.stage == Some(TaskStage::WaitingUser) || snap.pending_ask.is_some();
-                if human_approval || waiting_user {
-                    continue;
-                }
-                if !Self::collect_live_descendant_ids_in_state(&st, &snap.task_id).is_empty() {
-                    continue;
-                }
-                let has_running_exec = st.managed_exec_jobs.values().any(|job| {
-                    job.task_id == snap.task_id && job.status == ha_types::ManagedExecStatus::Running
-                });
-                if has_running_exec {
-                    continue;
-                }
                 let anchor_raw = approval_opt
                     .map(|a| a.created_at.as_str())
                     .unwrap_or(snap.updated_at.as_str());
@@ -383,33 +367,46 @@ impl KernelRuntime {
                     .signed_duration_since(anchor.with_timezone(&chrono::Utc))
                     .num_seconds()
                     .max(0) as u64;
-                let is_user_root_internal_approval = approval_opt.is_some()
-                    && snap.parent_task_id.is_none()
-                    && snap.creator_id.as_deref() == Some("user");
-                let kind = if is_user_root_internal_approval {
-                    DeadlineGuardKind::RootInternalApprovalWait
-                } else if approval_opt.is_some() {
-                    DeadlineGuardKind::InternalApprovalWait
-                } else {
-                    DeadlineGuardKind::OrphanedWait
+                let wait_counts =
+                    Self::inflight_wait_counts_in_state(&st, &ticket_idx, &snap.task_id);
+                let facts = UnresolvedWaitFacts {
+                    is_waiting_or_blocked: matches!(
+                        snap.status,
+                        TaskStatus::Waiting | TaskStatus::Blocked
+                    ),
+                    is_active_or_scheduled: st.active.contains(&snap.task_id)
+                        || st.queue.iter().any(|id| id == &snap.task_id)
+                        || st.pending_requeue.contains(&snap.task_id)
+                        || st.pending_coalesced_wakes.contains_key(&snap.task_id),
+                    is_paused_or_closed_or_design: snap.archived
+                        || snap.is_design_member()
+                        || snap.stage == Some(TaskStage::Closed)
+                        || Self::is_task_inference_paused_in_state(&st, snap),
+                    is_human_wait: approval_opt.is_some_and(|a| a.requires_human)
+                        || snap.stage == Some(TaskStage::WaitingUser)
+                        || snap.pending_ask.is_some(),
+                    has_internal_approval: approval_opt.is_some(),
+                    is_user_root: snap.parent_task_id.is_none()
+                        && snap.creator_id.as_deref() == Some("user"),
+                    has_live_descendants: wait_counts.live_descendants > 0,
+                    has_live_delegated_peers: wait_counts.live_delegated_peers > 0,
+                    has_live_outgoing_tickets: wait_counts.live_outgoing_tickets > 0,
+                    has_pending_timers: wait_counts.pending_timers > 0,
+                    has_pending_managed_execs: wait_counts.pending_managed_execs > 0,
                 };
-                let action = evaluate_deadline_guard(DeadlineGuardFacts {
-                    kind,
-                    threshold_reached: elapsed >= limit,
-                    escalation_stage: 0,
-                });
+                let action = evaluate_unresolved_wait_guard(facts, elapsed >= limit);
                 if matches!(
                     action,
                     DeadlineGuardAction::FailInternalApprovalTimeout
                         | DeadlineGuardAction::EscalateInternalApprovalToHuman
                         | DeadlineGuardAction::FailOrphanedWaitTimeout
                 ) {
-                    out.push((snap.as_ref().clone(), action, elapsed as i64));
+                    out.push((snap.as_ref().clone(), action, elapsed as i64, wait_counts));
                 }
             }
             out
         };
-        for (snap, action, elapsed) in candidates {
+        for (snap, action, elapsed, wait_counts) in candidates {
             let tid = snap.task_id.clone();
             if action == DeadlineGuardAction::EscalateInternalApprovalToHuman {
                 let Some(mut ap) = snap.pending_approval.clone() else {
@@ -487,7 +484,12 @@ impl KernelRuntime {
                 ),
                 _ => (
                     format!(
-                        "任务处于等待/阻塞状态超过 {limit} 秒且不存在可等待的审批、提问、子任务或后台命令（实际 {elapsed} 秒），已确定性失败收口。"
+                        "任务处于等待/阻塞状态超过 {limit} 秒且不存在可等待的审批、提问、子任务、委托任务、外发工单、定时器或后台命令（实际 {elapsed} 秒；检查计数：descendants={}, delegatedPeers={}, outgoingTickets={}, timers={}, managedExecs={}），已确定性失败收口。",
+                        wait_counts.live_descendants,
+                        wait_counts.live_delegated_peers,
+                        wait_counts.live_outgoing_tickets,
+                        wait_counts.pending_timers,
+                        wait_counts.pending_managed_execs,
                     ),
                     "orphaned_wait_timeout",
                 ),

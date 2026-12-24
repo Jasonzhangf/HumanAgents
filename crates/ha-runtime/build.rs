@@ -117,6 +117,43 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     ));
                 }
             }
+
+            // G7a: deadline_guard must delegate wait-target collection & classification to PDP tables
+            if rel == "patrol_timer_runtime/watchdog/deadline_guard.rs" {
+                for forbidden in [
+                    "collect_live_descendant_ids_in_state(",
+                    ".managed_exec_jobs",
+                    "DeadlineGuardKind::OrphanedWait",
+                    "DeadlineGuardKind::InternalApprovalWait",
+                    "DeadlineGuardKind::RootInternalApprovalWait",
+                ] {
+                    if line.contains(forbidden) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G7]: src/{}:{}: handwritten wait-target check `{}` is forbidden in deadline_guard; use inflight_wait_counts_in_state + evaluate_unresolved_wait_guard.",
+                            rel, line_no, forbidden
+                        ));
+                    }
+                }
+            }
+
+            // G7b: single-owner ManagedExec pending check via evaluate_managed_exec_is_pending
+            if line.contains("|| !j.delivered") || line.contains("|| !job.delivered") {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G7]: src/{}:{}: handwritten `|| !delivered` managed-exec pending check is forbidden; use KernelRuntime::is_managed_exec_pending (evaluate_managed_exec_is_pending).",
+                    rel, line_no
+                ));
+            }
+
+            // G7c: delivery/cancel paths must obtain initial_delivered_on_enter from MANAGED_EXEC_STATUS_POLICY_TABLE
+            if (rel == "managed_exec/delivery.rs" || rel == "managed_exec/ops.rs")
+                && (line.contains("job.delivered = false")
+                    || line.contains("job_mut.delivered = false"))
+            {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G7]: src/{}:{}: literal `delivered = false` is forbidden; use evaluate_managed_exec_status_policy(status).initial_delivered_on_enter.",
+                    rel, line_no
+                ));
+            }
         }
     }
 

@@ -7,6 +7,7 @@ Task and approval lifecycle lets a user inspect active and historical tasks, obs
 - `hitl-interrupt-and-inbox` transitions `[ask]` / `[block]` tasks into `waiting` / `blocked` with `pendingApproval` and surfaces them in `GET /api/approvals/inbox`.
 - `approval-resolution-and-journal` resolves pending decisions via `POST /api/op/task/{id}` (`op: "approve"` or `op: "reject"`), drives the task to `succeeded` or `failed`, and records `task.waiting` + `task.approval_resolved` in `GET /api/tasks/{id}/journal`.
 - `guarded-terminal-resume` refuses `POST /api/op/task/{id}` (`op: "resume"`) on terminal `closed` tasks with HTTP `400` and zero `task.resumed` journal side effects.
+- `delegated-wait-deadline-parity` keeps waiting shared `:explicit` main sessions alive when waiting on live delegated `:implicit` Leads, cross-project outgoing Tickets, pending timers, or non-cancelled pending `ManagedExecJob` records via `UNRESOLVED_WAIT_ADMISSION_TABLE`, and settles cancelled `ManagedExecJob` records immediately via `MANAGED_EXEC_STATUS_POLICY_TABLE` without trapping leaf workers in `Waiting` (locked by compile-time gate `[G7]` in `crates/ha-runtime/build.rs`).
 
 ## How to get to it (user POV)
 
@@ -23,6 +24,7 @@ Preconditions:
 - **Trigger HITL interrupt.** `verify-humanagent.sh drive` creates an `[ask]` task on `<proj_id>:explicit`, waits for `status` in `waiting`/`blocked`, and captures `approvals_pre_crash.json` and `approvals_inbox.json` confirming `<hitl_tid>` is listed for human decision.
 - **Resolve approval and verify audit trail.** `drive` posts `{"op":"approve","decision":"approve","actor":"human","note":"JSON 持久化归档格式"}` to `/api/op/task/<hitl_tid>` (`hitl_approve_response.json`, HTTP `200`), waits for `succeeded`, and verifies `task.created`, `task.waiting`, and `task.approval_resolved` in `hitl_task_journal.json`. `pnpm run e2e:ui:v2` additionally drives both inline custom approval and `[data-task-act="reject"]` rejection in a real browser.
 - **Verify guarded resume refusal.** `drive` posts `{"op":"resume"}` against the closed `<hitl_tid>` (`reject_terminal_resume.json`) and asserts HTTP `400`.
+- **Verify delegated wait deadline parity & exec cancel settlement.** Run `cargo test -p ha-operators --test wait_guard_and_managed_exec_policy_whitebox` (exhaustive truth-table verification of `UNRESOLVED_WAIT_ADMISSION_TABLE`, `MANAGED_EXEC_STATUS_POLICY_TABLE`, and `MANAGED_EXEC_PENDING_TABLE`) and `cargo test -p ha-runtime --test deadline_guard_wait_parity_blackbox --test compile_gate_contract` (verifies waiting `:explicit` -> `:implicit` Lead, outgoing Ticket, and pending timer survive `enforce_deterministic_deadlines_at(now + 2400s)`, genuine orphaned wait still closes with `delegatedPeers=0` diagnostic counts, `exec.cancel` frees `turn.end` immediately, and `[G7]` rejects handwritten wait/pending/delivered branches at compile time).
 
 ## Gotchas
 

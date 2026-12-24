@@ -937,10 +937,7 @@ fn compute_task_available_ops(
         true,
         has_live_children,
         false,
-        st.managed_exec_jobs.values().any(|j| {
-            j.task_id == snap.task_id
-                && (j.status == ha_types::ManagedExecStatus::Running || !j.delivered)
-        }),
+        crate::KernelRuntime::has_pending_managed_exec_in_state(&st, &snap.task_id),
         Some(holder_policy.base_role),
         Some(ApprovalChannel::Agent),
         engineering_delivery_blocked_reason,

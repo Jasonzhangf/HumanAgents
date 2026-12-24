@@ -49,7 +49,7 @@ pub struct DeadlineGuardRule {
     pub rationale: &'static str,
 }
 
-/// @table:decisions object=DeadlineGuard module=lifecycle-deadline
+// @table:decisions object=DeadlineGuard module=lifecycle-deadline
 /// Exact finite policy for deterministic deadlines. No rescue/re-enqueue row exists.
 pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
     DeadlineGuardRule {
@@ -179,5 +179,287 @@ pub fn evaluate_deadline_guard(facts: DeadlineGuardFacts) -> DeadlineGuardAction
     .and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.action)
     .unwrap_or(DeadlineGuardAction::KeepWaiting)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnresolvedWaitFacts {
+    pub is_waiting_or_blocked: bool,
+    pub is_active_or_scheduled: bool,
+    pub is_paused_or_closed_or_design: bool,
+    pub is_human_wait: bool,
+    pub has_internal_approval: bool,
+    pub is_user_root: bool,
+    pub has_live_descendants: bool,
+    pub has_live_delegated_peers: bool,
+    pub has_live_outgoing_tickets: bool,
+    pub has_pending_timers: bool,
+    pub has_pending_managed_execs: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedWaitDisposition {
+    SkipNotEligible,
+    SkipProtectedByWaitTarget,
+    Evaluate(DeadlineGuardKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnresolvedWaitAdmissionRule {
+    pub is_waiting_or_blocked: Option<bool>,
+    pub is_active_or_scheduled: Option<bool>,
+    pub is_paused_or_closed_or_design: Option<bool>,
+    pub is_human_wait: Option<bool>,
+    pub has_internal_approval: Option<bool>,
+    pub is_user_root: Option<bool>,
+    pub has_live_descendants: Option<bool>,
+    pub has_live_delegated_peers: Option<bool>,
+    pub has_live_outgoing_tickets: Option<bool>,
+    pub has_pending_timers: Option<bool>,
+    pub has_pending_managed_execs: Option<bool>,
+    pub disposition: UnresolvedWaitDisposition,
+    pub rationale: &'static str,
+}
+
+// @table:decisions object=DeadlineGuard module=unresolved-wait-admission
+/// Single ordered admission table classifying unresolved `Waiting`/`Blocked` tasks.
+/// Runtime callers supply raw facts only and must not re-encode wait-target rules inline.
+pub const UNRESOLVED_WAIT_ADMISSION_TABLE: &[UnresolvedWaitAdmissionRule] = &[
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: Some(false),
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: None,
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipNotEligible,
+        rationale: "非 Waiting/Blocked 状态不进入未决等待超时判定",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: Some(true),
+        is_human_wait: None,
+        has_internal_approval: None,
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipNotEligible,
+        rationale: "已暂停、已关闭或设计成员任务不进入未决等待超时判定",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: Some(true),
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: None,
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipNotEligible,
+        rationale: "仍在 active/queue/pending_requeue/pending_coalesced_wakes 中的任务跳过超时判定",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: Some(true),
+        has_internal_approval: None,
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipNotEligible,
+        rationale: "等待人类审批或提问由两阶段人类等待超时策略接管",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: None,
+        is_user_root: None,
+        has_live_descendants: Some(true),
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
+        rationale: "存在活跃直属子任务，保护任务不触发未决等待超时",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: None,
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: Some(true),
+        disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
+        rationale: "存在运行中或待回投的非取消托管命令，保护任务不触发未决等待超时",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: Some(false),
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: Some(true),
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
+        rationale: "共享主会话存在活跃委托后台任务，保护其不触发孤儿等待超时",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: Some(false),
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: Some(true),
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
+        rationale: "存在活跃跨项目外发工单，保护任务不触发孤儿等待超时",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: Some(false),
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: Some(true),
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
+        rationale: "存在挂起定时器，保护任务不触发孤儿等待超时",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: Some(true),
+        is_user_root: Some(true),
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::Evaluate(
+            DeadlineGuardKind::RootInternalApprovalWait,
+        ),
+        rationale: "用户根任务内部协调等待超时时升级至人类审批收件箱",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: Some(true),
+        is_user_root: Some(false),
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::InternalApprovalWait),
+        rationale: "非根任务内部审批等待超时时确定性失败收口",
+    },
+    UnresolvedWaitAdmissionRule {
+        is_waiting_or_blocked: None,
+        is_active_or_scheduled: None,
+        is_paused_or_closed_or_design: None,
+        is_human_wait: None,
+        has_internal_approval: Some(false),
+        is_user_root: None,
+        has_live_descendants: None,
+        has_live_delegated_peers: None,
+        has_live_outgoing_tickets: None,
+        has_pending_timers: None,
+        has_pending_managed_execs: None,
+        disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::OrphanedWait),
+        rationale: "无任何有效等待对象的孤儿等待进入超时判定",
+    },
+];
+
+pub fn evaluate_unresolved_wait_disposition(
+    facts: UnresolvedWaitFacts,
+) -> UnresolvedWaitDisposition {
+    appsdk_table_engine::decide(
+        &(UNRESOLVED_WAIT_ADMISSION_TABLE).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let rule = *__r;
+            matches(rule.is_waiting_or_blocked, facts.is_waiting_or_blocked)
+                && matches(rule.is_active_or_scheduled, facts.is_active_or_scheduled)
+                && matches(
+                    rule.is_paused_or_closed_or_design,
+                    facts.is_paused_or_closed_or_design,
+                )
+                && matches(rule.is_human_wait, facts.is_human_wait)
+                && matches(rule.has_internal_approval, facts.has_internal_approval)
+                && matches(rule.is_user_root, facts.is_user_root)
+                && matches(rule.has_live_descendants, facts.has_live_descendants)
+                && matches(
+                    rule.has_live_delegated_peers,
+                    facts.has_live_delegated_peers,
+                )
+                && matches(
+                    rule.has_live_outgoing_tickets,
+                    facts.has_live_outgoing_tickets,
+                )
+                && matches(rule.has_pending_timers, facts.has_pending_timers)
+                && matches(
+                    rule.has_pending_managed_execs,
+                    facts.has_pending_managed_execs,
+                )
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
+    .map(|rule| rule.disposition)
+    .unwrap_or(UnresolvedWaitDisposition::SkipNotEligible)
+}
+
+pub fn evaluate_unresolved_wait_guard(
+    facts: UnresolvedWaitFacts,
+    threshold_reached: bool,
+) -> DeadlineGuardAction {
+    match evaluate_unresolved_wait_disposition(facts) {
+        UnresolvedWaitDisposition::SkipNotEligible
+        | UnresolvedWaitDisposition::SkipProtectedByWaitTarget => DeadlineGuardAction::KeepWaiting,
+        UnresolvedWaitDisposition::Evaluate(kind) => evaluate_deadline_guard(DeadlineGuardFacts {
+            kind,
+            threshold_reached,
+            escalation_stage: 0,
+        }),
+    }
 }
 
