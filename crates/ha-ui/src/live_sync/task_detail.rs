@@ -647,34 +647,18 @@ pub(crate) fn hydrate_chat_history(
             else {
                 return;
             };
-            let mut merged_last = false;
-            when(role == "assistant", || {
-                on_some(
-                    turns.last_mut().filter(|t| t.assistant_markdown.is_empty()),
-                    |last| {
-                        last.assistant_markdown = content.to_string();
-                        last.deliverables = deliverables.clone();
-                        merged_last = true;
-                    },
-                );
-            });
-            when(role == "assistant" && merged_last, || {});
-            when(!(role == "assistant" && merged_last), || {
-                turns.push(ConversationTurnEntry {
-                    turn_id: format!("live-seq-{seq}"),
-                    seq: (seq > 0).then_some(seq),
-                    user_prompt: mux2_lazy(role == "system", || "系统事件通知".to_string(), || format!("Agent 主动汇报 ({agent_key})")),
-                    timestamp_label: ts_label.clone(),
-                    tool_traces: vec![ToolTraceItem {
-                        tool_name: "user.reply".to_string(),
-                        target_summary: agent_key.to_string(),
-                        dot: DotSemantic::Normal,
-                        status_text: "已送达".to_string(),
-                    }],
-                    assistant_markdown: content.to_string(),
-                    deliverables,
-                    pending_ask: None,
-                });
+            // Every assistant / human-audience system message is its own chronological stream
+            // entry. Never fabricate a "user" bubble (e.g. "Agent 主动汇报") for consecutive
+            // assistant progress reports; this matches V1 message-by-message timeline order.
+            turns.push(ConversationTurnEntry {
+                turn_id: format!("live-seq-{seq}"),
+                seq: (seq > 0).then_some(seq),
+                user_prompt: String::new(),
+                timestamp_label: ts_label.clone(),
+                tool_traces: Vec::new(),
+                assistant_markdown: content.to_string(),
+                deliverables,
+                pending_ask: None,
             });
         });
     }
@@ -765,17 +749,19 @@ pub(crate) fn hydrate_chat_history(
                 mux_opt_lazy(s.strip_prefix("[附图 "), |rest| { rest.split_once("] ").map(|(_, tail)| tail).unwrap_or(s) }, || { s })
             }
             let pend_clean = strip_img_prefix(pend.text.trim()).trim();
-            let matched_turn = turns.iter().rev().take(3).find(|t| {
+            let matched_idx = turns.iter().rposition(|t| {
                 let tc = strip_img_prefix(t.user_prompt.trim()).trim();
-                tc == pend_clean
+                !tc.is_empty() && tc == pend_clean
             });
-            let matched_completed = matched_turn.is_some_and(|mt| {
-                !mt.assistant_markdown.trim().is_empty() || mt.pending_ask.is_some()
+            let matched_completed = matched_idx.is_some_and(|idx| {
+                turns[idx + 1..]
+                    .iter()
+                    .any(|t| !t.assistant_markdown.trim().is_empty() || t.pending_ask.is_some())
             });
             when(matched_completed, || {
                 store.pending_submission = None;
             });
-            when(matched_turn.is_none(), || {
+            when(matched_idx.is_none(), || {
                 let preserved = store
                     .session_turns
                     .get(&slot_key)

@@ -35,6 +35,7 @@ use crate::micro_chips::{
 use crate::ops::{
     build_raw_media_url, build_task_tree_nodes, classify_task_timeline_bucket, escape_html,
     is_task_currently_active, project_task_board_lane, render_safe_markdown_html,
+    task_status_short_label, ui_task_needs_human_attention,
     ui_l0_dom_projection, ui_l0_view_guard, BoardLaneId, DrawerKind, PrimaryScene,
     TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
     UI_V2_CHIP_POLICY_TABLE,
@@ -43,7 +44,7 @@ use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::mux;
 use crate::store::UiV2AppStore;
-use ha_types::{SubagentRole, TaskSnapshot, TaskStatus};
+use ha_types::TaskSnapshot;
 use std::collections::BTreeMap;
 
 const ALL_PANEL_TABS: &[TabOption<'static>] = &[
@@ -826,43 +827,156 @@ fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
     )
 }
 
-fn render_graph_panel(scoped_tasks: &[&TaskSnapshot]) -> String {
-    let worker_cnt = scoped_tasks
-        .iter()
-        .filter(|t| t.subagent_role == Some(SubagentRole::Worker))
-        .count();
-    let rev_cnt = scoped_tasks
-        .iter()
-        .filter(|t| t.subagent_role == Some(SubagentRole::Reviewer))
-        .count();
-    let aud_cnt = scoped_tasks
-        .iter()
-        .filter(|t| t.subagent_role == Some(SubagentRole::Auditor))
-        .count();
-    let rev_alert = scoped_tasks.iter().any(|t| {
-        t.subagent_role == Some(SubagentRole::Reviewer)
-            && (t.status == TaskStatus::ReadyForReview
-                || t.status == TaskStatus::Failed
-                || t.status == TaskStatus::Blocked)
-    });
-    let rev_fill = mux::mux2(rev_alert, "#ef4444", "#22c55e");
-
-    let mut out = format!(
-        r##"<div class="settings-sec-label"><span>Agent 委派拓扑与状态脉冲</span><span>DAG ({})</span></div><div class="group-box" style="padding:14px;"><svg viewBox="0 0 340 132" width="100%" height="132" fill="none" aria-label="Agent 调用拓扑图"><rect x="8" y="44" width="94" height="44" rx="10" fill="#1e1e1e" stroke="#ffffff" stroke-width="1.4"/><circle cx="22" cy="66" r="3.5" fill="#22c55e"/><text x="32" y="63" fill="#ffffff" font-size="11" font-weight="600">Explicit</text><text x="32" y="77" fill="#9e9e9e" font-size="9.5">交互主控</text><path d="M102 58 L138 32 M102 74 L138 100" stroke="#7a7a7a" stroke-width="1.4"/><rect x="138" y="10" width="96" height="42" rx="10" fill="#181818" stroke="#9e9e9e" stroke-width="1.2"/><circle cx="152" cy="31" r="3.5" fill="#22c55e"/><text x="162" y="28" fill="#ffffff" font-size="10.5">Worker ({worker_cnt})</text><text x="162" y="42" fill="#9e9e9e" font-size="9">执行编队</text><rect x="138" y="80" width="96" height="42" rx="10" fill="#181818" stroke="#ffffff" stroke-width="1.3"/><circle cx="152" cy="101" r="3.5" fill="{rev_fill}"/><text x="162" y="98" fill="#ffffff" font-size="10.5">Reviewer ({rev_cnt})</text><text x="162" y="112" fill="#d6d6d6" font-size="9">独立门禁</text><path d="M234 31 L262 64 M234 101 L262 68" stroke="#7a7a7a" stroke-width="1.3"/><rect x="262" y="45" width="70" height="42" rx="10" fill="#161616" stroke="#7a7a7a" stroke-width="1.2"/><circle cx="275" cy="66" r="3.5" fill="#22c55e"/><text x="284" y="64" fill="#ffffff" font-size="10">Auditor ({aud_cnt})</text><text x="284" y="77" fill="#9e9e9e" font-size="8.8">独立槽位</text></svg></div>"##,
-        scoped_tasks.len()
+fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
+    let mut out = render_sec_label(
+        &format!("真实任务依赖拓扑（parentTaskId 调用链 · {} 节点）", scoped_tasks.len()),
+        "DAG",
     );
-    out.push_str(&mux::mux2_lazy(
-        scoped_tasks.is_empty(),
-        (),
-        |_| render_empty_group_notice("当前作用域暂无委派任务节点"),
-        |_| {
-            let mut cards = String::new();
-            for snap in scoped_tasks {
-                cards.push_str(&render_task_action_card(snap));
+    if scoped_tasks.is_empty() {
+        out.push_str(&render_empty_group_notice("当前作用域暂无委派任务节点"));
+        return out;
+    }
+
+    let mut ordered: Vec<&TaskSnapshot> = scoped_tasks.to_vec();
+    ordered.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.task_id.cmp(&b.task_id))
+    });
+    let total_nodes = ordered.len();
+    let max_nodes = 64usize;
+    let truncated = total_nodes > max_nodes;
+    ordered.truncate(max_nodes);
+
+    let ids: std::collections::BTreeMap<&str, &TaskSnapshot> = ordered
+        .iter()
+        .map(|t| (t.task_id.as_str(), *t))
+        .collect();
+    let mut depth: std::collections::BTreeMap<&str, usize> = ordered
+        .iter()
+        .map(|t| (t.task_id.as_str(), 0usize))
+        .collect();
+    for _ in 0..ordered.len().min(32) {
+        let mut changed = false;
+        for t in &ordered {
+            let tid = t.task_id.as_str();
+            if let Some(pid) = t
+                .parent_task_id
+                .as_deref()
+                .filter(|p| ids.contains_key(*p))
+            {
+                if let Some(pd) = depth.get(pid).copied() {
+                    let next = pd.saturating_add(1).min(12);
+                    if let Some(cur) = depth.get_mut(tid) {
+                        if next > *cur {
+                            *cur = next;
+                            changed = true;
+                        }
+                    }
+                }
             }
-            cards
-        },
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut columns: std::collections::BTreeMap<usize, Vec<&TaskSnapshot>> =
+        std::collections::BTreeMap::new();
+    for t in &ordered {
+        let d = depth.get(t.task_id.as_str()).copied().unwrap_or(0);
+        columns.entry(d).or_default().push(*t);
+    }
+    let max_depth = columns.keys().copied().max().unwrap_or(0);
+    let max_rows = columns.values().map(Vec::len).max().unwrap_or(1);
+    let node_w = 166i32;
+    let node_h = 46i32;
+    let col_gap = 202i32;
+    let row_gap = 68i32;
+    let canvas_w = (max_depth as i32 + 1) * col_gap + 20;
+    let canvas_h = max_rows as i32 * row_gap + 28;
+
+    let mut pos: std::collections::BTreeMap<&str, (i32, i32)> =
+        std::collections::BTreeMap::new();
+    for (col, tasks_col) in &columns {
+        for (row, t) in tasks_col.iter().enumerate() {
+            let x = 12 + (*col as i32) * col_gap;
+            let y = 14 + (row as i32) * row_gap;
+            pos.insert(t.task_id.as_str(), (x, y));
+        }
+    }
+
+    let mut edges = String::new();
+    for t in &ordered {
+        if let (Some(pid), Some((cx, cy))) = (
+            t.parent_task_id.as_deref().filter(|p| ids.contains_key(*p)),
+            pos.get(t.task_id.as_str()).copied(),
+        ) {
+            if let Some((px, py)) = pos.get(pid).copied() {
+                let x1 = px + node_w;
+                let y1 = py + node_h / 2;
+                let x2 = cx;
+                let y2 = cy + node_h / 2;
+                let mid = (x1 + x2) / 2;
+                edges.push_str(&format!(
+                    r##"<path d="M {x1} {y1} C {mid} {y1}, {mid} {y2}, {x2} {y2}" stroke="#7a7a7a" stroke-width="1.3" fill="none"/>"##
+                ));
+            }
+        }
+    }
+
+    let mut nodes = String::new();
+    for t in &ordered {
+        let Some((x, y)) = pos.get(t.task_id.as_str()).copied() else {
+            continue;
+        };
+        let dot_fill = mux::priority_mux(
+            [
+                (ui_task_needs_human_attention(t), "#ef4444"),
+                (is_task_currently_active(t), "#22c55e"),
+            ],
+            "#7a7a7a",
+        );
+        let stroke = mux::mux2(ui_task_needs_human_attention(t), "#ef4444", "#565656");
+        let role = t
+            .agent_key
+            .as_deref()
+            .map(|ak| store.role_display_for_agent(ak))
+            .unwrap_or_else(|| "任务".to_string());
+        let status = task_status_short_label(t);
+        let raw_title = t.title.trim();
+        let title: String = raw_title.chars().take(16).collect();
+        let ellipsis = mux::mux2(raw_title.chars().count() > 16, "…", "");
+        let meta = format!("{role} · {status}");
+        nodes.push_str(&format!(
+            r##"<g data-drill-task="{}" style="cursor:pointer;"><rect x="{x}" y="{y}" width="{node_w}" height="{node_h}" rx="10" fill="#181818" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="{}" r="3.5" fill="{dot_fill}"/><text x="{}" y="{}" fill="#ffffff" font-size="10.5" font-weight="600">{}{}</text><text x="{}" y="{}" fill="#9e9e9e" font-size="9">{}</text></g>"##,
+            escape_html(&t.task_id),
+            x + 12,
+            y + 16,
+            x + 22,
+            y + 19,
+            escape_html(&title),
+            ellipsis,
+            x + 12,
+            y + 35,
+            escape_html(&meta),
+        ));
+    }
+
+    out.push_str(&format!(
+        r##"<div class="group-box" style="padding:12px;overflow-x:auto;"><svg viewBox="0 0 {canvas_w} {canvas_h}" width="100%" height="{canvas_h}" style="min-width:340px;max-height:520px;" fill="none" aria-label="真实任务依赖拓扑图">{edges}{nodes}</svg></div>"##
     ));
+    if truncated {
+        out.push_str(&render_empty_group_notice(&format!(
+            "仅展示前 {max_nodes} 个任务节点（共 {total_nodes} 个），可按项目作用域筛选查看"
+        )));
+    }
+    out.push_str(&render_sec_label("任务节点明细（点击节点或任务卡进入执行详情）", "Tasks"));
+    let mut cards = String::new();
+    for snap in &ordered {
+        cards.push_str(&render_task_action_card(snap));
+    }
+    out.push_str(&cards);
     out
 }
 
@@ -1843,7 +1957,7 @@ fn render_history_panel_input(input: PanelInput<'_>) -> String {
     render_history_panel(input.0, input.1)
 }
 fn render_graph_panel_input(input: PanelInput<'_>) -> String {
-    render_graph_panel(input.1)
+    render_graph_panel(input.0, input.1)
 }
 fn render_design_panel_input(input: PanelInput<'_>) -> String {
     render_design_panel(input.0)

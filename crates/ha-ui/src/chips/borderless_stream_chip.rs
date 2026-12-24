@@ -2049,6 +2049,21 @@ pub fn resolve_v2_message_transition(
     .unwrap_or(&V2_MESSAGE_TRANSITION_TABLE[12])
 }
 
+/// Parses V1-compatible `[来自 sender · subject] body` inter-agent envelopes so the V2
+/// timeline renders other Agent messages with an explicit source header instead of a raw
+/// user prompt.
+fn split_incoming_agent_message(raw: &str) -> Option<(&str, &str)> {
+    let src = raw.trim_start();
+    let rest = src.strip_prefix("[来自 ")?;
+    let close = rest.find(']')?;
+    let header = rest[..close].trim();
+    if header.is_empty() {
+        return None;
+    }
+    let body = rest[close + 1..].trim_start();
+    Some((header, body))
+}
+
 fn render_turn_block(
     vm: &StreamCanvasViewModel<'_>,
     turn: &ConversationTurnEntry,
@@ -2058,6 +2073,9 @@ fn render_turn_block(
     let is_editing = vm.editing_turn_id == Some(turn.turn_id.as_str());
     let is_selected = vm.selected_turn_id == Some(turn.turn_id.as_str());
     let more_open = vm.more_menu_turn_id == Some(turn.turn_id.as_str());
+    let user_prompt_text = turn.user_prompt.trim();
+    let has_user_prompt = !user_prompt_text.is_empty();
+    let incoming = split_incoming_agent_message(user_prompt_text);
     let ui_rule = resolve_v2_message_interaction(is_editing, is_selected, turn.seq.is_some(), more_open);
     let vis_cls = mux::mux2(ui_rule.show_action_bar, " is-visible", "");
     let time_html = mux::mux2_lazy(
@@ -2077,7 +2095,7 @@ fn render_turn_block(
         String::new,
     );
     let edit_icon_btn = mux::mux2_lazy(
-        ui_rule.show_edit_btn,
+        ui_rule.show_edit_btn && incoming.is_none(),
         (),
         |_| {
             format!(
@@ -2109,53 +2127,72 @@ fn render_turn_block(
     );
     let more_active_cls = mux::mux2(ui_rule.show_more_menu, " is-active", "");
     let user_zone = mux::mux2_lazy(
-        ui_rule.show_edit_card,
+        !has_user_prompt,
         (),
+        |_| String::new(),
         |_| {
-            let draft_esc = escape_html(vm.editing_turn_draft);
-            let disabled_attr = mux::mux2(vm.editing_turn_draft.trim().is_empty(), " disabled", "");
-            format!(
-                r#"<div class="user-bubble-row is-editing"><div class="v2-msg-edit-card"><textarea class="v2-msg-edit-input" data-edit-input-turn="{tid}" rows="2" aria-label="修改消息">{draft_esc}</textarea><div class="v2-msg-edit-actions"><button type="button" class="v2-msg-edit-cancel" data-cancel-edit-turn="{tid}">取消</button><button type="button" class="v2-msg-edit-send" data-submit-edit-turn="{tid}"{disabled_attr}>发送</button></div></div></div>"#
-            )
-        },
-        |_| {
-            let copy_user_svg = render_icon_svg(IconId::ActCopy, 15, DotSemantic::None);
-            let more_svg = render_icon_svg(IconId::ActMore, 15, DotSemantic::None);
-            let user_imgs_html = mux::mux_opt_lazy(
-                vm.turn_user_images.get(&turn.turn_id),
-                |imgs| {
-                    let mut buf = String::from(r#"<div class="user-turn-images-row">"#);
-                    for p in imgs {
-                        buf.push_str(&render_inline_image_card_html(
-                            vm.daemon_base_url,
-                            p,
-                            Some("用户附图"),
-                        ));
-                    }
-                    buf.push_str("</div>");
-                    buf
+            let bubble_cls = mux::mux2(incoming.is_some(), "user-bubble is-from-agent", "user-bubble");
+            mux::mux2_lazy(
+                ui_rule.show_edit_card && incoming.is_none(),
+                (),
+                |_| {
+                    let draft_esc = escape_html(vm.editing_turn_draft);
+                    let disabled_attr = mux::mux2(vm.editing_turn_draft.trim().is_empty(), " disabled", "");
+                    format!(
+                        r#"<div class="user-bubble-row is-editing"><div class="v2-msg-edit-card"><textarea class="v2-msg-edit-input" data-edit-input-turn="{tid}" rows="2" aria-label="修改消息">{draft_esc}</textarea><div class="v2-msg-edit-actions"><button type="button" class="v2-msg-edit-cancel" data-cancel-edit-turn="{tid}">取消</button><button type="button" class="v2-msg-edit-send" data-submit-edit-turn="{tid}"{disabled_attr}>发送</button></div></div></div>"#
+                    )
                 },
-                String::new,
-            );
-            format!(
-                r#"<div class="user-bubble-row">{user_imgs_html}<div class="user-bubble" data-select-turn="{tid}">{}</div><div class="v2-msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#,
-                escape_html(&turn.user_prompt),
+                |_| {
+                    let copy_user_svg = render_icon_svg(IconId::ActCopy, 15, DotSemantic::None);
+                    let more_svg = render_icon_svg(IconId::ActMore, 15, DotSemantic::None);
+                    let user_imgs_html = mux::mux_opt_lazy(
+                        vm.turn_user_images.get(&turn.turn_id),
+                        |imgs| {
+                            let mut buf = String::from(r#"<div class="user-turn-images-row">"#);
+                            for p in imgs {
+                                buf.push_str(&render_inline_image_card_html(
+                                    vm.daemon_base_url,
+                                    p,
+                                    Some("用户附图"),
+                                ));
+                            }
+                            buf.push_str("</div>");
+                            buf
+                        },
+                        String::new,
+                    );
+                    let body_html = mux::mux_opt_lazy(
+                        incoming,
+                        |(header, body)| {
+                            format!(
+                                r#"<div class="v2-incoming-agent-source" style="font-size:11px;color:#9e9e9e;margin-bottom:4px;">来自 {}</div><div class="md-prose">{}</div>"#,
+                                escape_html(header),
+                                render_markdown_with_base(body, vm.daemon_base_url),
+                            )
+                        },
+                        || format!(r#"<div class="md-prose">{}</div>"#, escape_html(user_prompt_text)),
+                    );
+                    format!(
+                        r#"<div class="user-bubble-row">{user_imgs_html}<div class="{bubble_cls}" data-select-turn="{tid}">{body_html}</div><div class="v2-msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#
+                    )
+                },
             )
         },
     );
+    let article_cls = mux::mux2(!has_user_prompt, " is-assistant-only", ui_rule.block_cls);
     let mut out = format!(
-        r#"<article class="stream-turn-block{}" data-turn-id="{tid}">{user_zone}"#,
-        ui_rule.block_cls,
+        r#"<article class="stream-turn-block{article_cls}" data-turn-id="{tid}">{user_zone}"#,
     );
     let fold_key = format!("trace:{}", turn.turn_id);
     out.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
+    let assistant_margin = mux::mux2(has_user_prompt, "margin-top:10px;", "margin-top:0;");
     out.push_str(&mux::mux2_lazy(
         turn.assistant_markdown.trim().is_empty(),
         (),
         |_| String::new(),
         |_| {
             format!(
-                r#"<div class="ai-borderless-prose md-prose" style="margin-top:10px;color:#eaeaea;font-size:14px;line-height:1.65;">{}</div><div class="v2-msg-action-bar is-assistant{vis_cls}"><button type="button" class="v2-msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
+                r#"<div class="ai-borderless-prose md-prose" style="{assistant_margin}color:#eaeaea;font-size:14px;line-height:1.65;">{}</div><div class="v2-msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
                 render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url),
                 render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
             )

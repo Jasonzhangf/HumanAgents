@@ -85,7 +85,10 @@
             "application/json",
             r#"{"messages":[{"seq":10,"kind":"chat.message","data":{"role":"user","content":"报一下状态"}},{"seq":11,"kind":"chat.message","data":{"role":"assistant","content":"全部节点绿灯运行中"}}],"hasMoreBefore":true,"contextBudget":{"usedTokens":18400,"windowTokens":262144}}"#,
         );
-        assert_eq!(store.ceo_turns.len(), 1);
+        assert_eq!(store.ceo_turns.len(), 2);
+        assert_eq!(store.ceo_turns[0].user_prompt, "报一下状态");
+        assert_eq!(store.ceo_turns[1].user_prompt, "");
+        assert_eq!(store.ceo_turns[1].assistant_markdown, "全部节点绿灯运行中");
         assert_eq!(store.chat_oldest_seq.get("global:ceo"), Some(&10));
         assert_eq!(store.chat_has_more.get("global:ceo"), Some(&true));
 
@@ -96,8 +99,9 @@
             "application/json",
             r#"{"messages":[{"seq":4,"kind":"chat.message","data":{"role":"user","content":"早期对话"}},{"seq":5,"kind":"chat.message","data":{"role":"assistant","content":"早期回复"}}],"hasMoreBefore":false}"#,
         );
-        assert_eq!(store.ceo_turns.len(), 2);
+        assert_eq!(store.ceo_turns.len(), 4);
         assert_eq!(store.ceo_turns[0].user_prompt, "早期对话");
+        assert_eq!(store.ceo_turns[2].user_prompt, "报一下状态");
 
         ingest_http_response(
             &mut store,
