@@ -268,10 +268,3 @@ pub fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
-/// Removes `dir` recursively when it exists; returns `Ok(())` if already absent.
-pub fn remove_dir_if_exists(dir: &Path) -> std::io::Result<()> {
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)?;
-    }
-    Ok(())
-}

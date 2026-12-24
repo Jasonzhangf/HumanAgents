@@ -230,20 +230,10 @@ struct CachedStaticAsset {
     bytes: axum::body::Bytes,
 }
 
-#[derive(Clone)]
-struct CachedBundleCheck {
-    checked_at: std::time::Instant,
-    ui_root: PathBuf,
-    manifest_stamp: Option<(u64, u128)>,
-    app_js_stamp: Option<(u64, u128)>,
-    result: UiBundleCheck,
-}
-
 /// AppState-owned static asset & bundle integrity cache (zero process-global static state).
 #[derive(Default)]
 pub struct UiStaticCache {
     assets: std::sync::RwLock<std::collections::HashMap<PathBuf, CachedStaticAsset>>,
-    bundle_check: std::sync::RwLock<Option<CachedBundleCheck>>,
 }
 
 fn local_file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
@@ -261,37 +251,6 @@ fn local_file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
 }
 
 impl UiStaticCache {
-    pub fn verify_ui_bundle_cached(&self, ui_root: &std::path::Path) -> UiBundleCheck {
-        const BUNDLE_VERIFY_TTL: std::time::Duration = std::time::Duration::from_secs(3);
-        let manifest_stamp = local_file_stamp(&ui_root.join("ui-version.json"));
-        let app_js_stamp = local_file_stamp(&ui_root.join("app.js"));
-        {
-            let guard = self.bundle_check.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref cached) = *guard {
-                if cached.ui_root == ui_root
-                    && cached.manifest_stamp == manifest_stamp
-                    && cached.app_js_stamp == app_js_stamp
-                    && cached.result.ok
-                    && cached.checked_at.elapsed() < BUNDLE_VERIFY_TTL
-                {
-                    return cached.result.clone();
-                }
-            }
-        }
-        let check = verify_ui_bundle(ui_root);
-        if check.ok {
-            let mut guard = self.bundle_check.write().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(CachedBundleCheck {
-                checked_at: std::time::Instant::now(),
-                ui_root: ui_root.to_path_buf(),
-                manifest_stamp,
-                app_js_stamp,
-                result: check.clone(),
-            });
-        }
-        check
-    }
-
     pub fn serve_static_cached(
         &self,
         ui_root: &std::path::Path,
