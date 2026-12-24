@@ -90,6 +90,9 @@ pub struct ConversationTurnEntry {
     pub assistant_markdown: String,
     pub deliverables: Vec<PresentItem>,
     pub pending_ask: Option<AskUserCard>,
+    /// `Some(outcome)` only for real task-conclusion chat records (`isTaskConclusion=true`);
+    /// plain progress/assistant replies keep `None` so they never render conclusion chrome.
+    pub conclusion_outcome: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1274,6 +1277,7 @@ impl UiV2AppStore {
                 status_col_idx: Some(2),
             }],
             pending_ask: None,
+            conclusion_outcome: None,
         }];
 
         let ha_turns = vec![ConversationTurnEntry {
@@ -1297,6 +1301,7 @@ impl UiV2AppStore {
                 options: vec!["同步四端离线首屏包".to_string(), "继续在 /v2/ 并行灰度验证".to_string()],
                 resolved_choice: None,
             }),
+            conclusion_outcome: None,
         }];
 
         let mut project_turns = BTreeMap::new();
@@ -3087,6 +3092,7 @@ impl UiV2AppStore {
                     assistant_markdown: String::new(),
                     deliverables: Vec::new(),
                     pending_ask: None,
+                    conclusion_outcome: None,
                 };
                 self.session_turns
                     .entry(slot_key)

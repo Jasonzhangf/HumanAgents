@@ -629,6 +629,7 @@ pub(crate) fn hydrate_chat_history(
                 assistant_markdown: String::new(),
                 deliverables: Vec::new(),
                 pending_ask: None,
+                conclusion_outcome: None,
             });
         });
         when(is_assistant_msg, || {
@@ -650,6 +651,24 @@ pub(crate) fn hydrate_chat_history(
             // Every assistant / human-audience system message is its own chronological stream
             // entry. Never fabricate a "user" bubble (e.g. "Agent 主动汇报") for consecutive
             // assistant progress reports; this matches V1 message-by-message timeline order.
+            // Only real task-conclusion records (isTaskConclusion=true, written by task.close)
+            // carry conclusion chrome; ordinary progress replies stay plain assistant prose.
+            let conclusion_outcome = mux2_lazy(
+                data.get("isTaskConclusion")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                || {
+                    Some(
+                        data.get("taskOutcome")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("succeeded")
+                            .to_string(),
+                    )
+                },
+                || None,
+            );
             turns.push(ConversationTurnEntry {
                 turn_id: format!("live-seq-{seq}"),
                 seq: (seq > 0).then_some(seq),
@@ -659,6 +678,7 @@ pub(crate) fn hydrate_chat_history(
                 assistant_markdown: content.to_string(),
                 deliverables,
                 pending_ask: None,
+                conclusion_outcome,
             });
         });
     }
@@ -738,6 +758,7 @@ pub(crate) fn hydrate_chat_history(
                         assistant_markdown: String::new(),
                         deliverables: Vec::new(),
                         pending_ask: card_opt.take(),
+                        conclusion_outcome: None,
                     });
                 });
             });
@@ -786,6 +807,7 @@ pub(crate) fn hydrate_chat_history(
                         assistant_markdown: String::new(),
                         deliverables: Vec::new(),
                         pending_ask: None,
+                        conclusion_outcome: None,
                     });
                 turns.push(preserved);
             });
