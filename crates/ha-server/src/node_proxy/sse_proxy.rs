@@ -1,4 +1,4 @@
-use super::http_proxy::proxy_http_client;
+use super::http_proxy::{fetch_remote_ui_bundle_to, origin_base_from_url, proxy_http_client};
 use super::remote_mgmt::{
     default_true, post_daemon_upgrade, post_node_upgrade, DaemonUpgradeBody, PushNodeUpgradeBody,
 };
@@ -681,7 +681,7 @@ async fn get_daemon_update_check(State(st): State<AppState>) -> Json<Value> {
     let policy = crate::daemon::detect_platform_update_policy();
     let releases = crate::daemon::list_daemon_releases(st.runtime.data_root());
     let current_version = releases
-        .get("currentReleaseId")
+        .get("currentVersion")
         .and_then(|v| v.as_str())
         .map(ToString::to_string)
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
@@ -779,9 +779,39 @@ pub async fn post_daemon_update_pull(
     Json(body): Json<ClientPullUpdateBody>,
 ) -> Response {
     let policy = crate::daemon::detect_platform_update_policy();
+    let releases = crate::daemon::list_daemon_releases(st.runtime.data_root());
+    let current_version = releases
+        .get("currentVersion")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_string();
+    let has_download_url = body
+        .download_url
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let has_explicit_version = body
+        .version
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let check = if has_download_url && has_explicit_version {
+        json!({})
+    } else {
+        get_daemon_update_check(State(st.clone())).await.0
+    };
+    let available_version = check
+        .get("availableVersion")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let target_version = body.version.clone().or(available_version);
     let decision = ha_operators::ota_op::evaluate_ota_decision(
-        env!("CARGO_PKG_VERSION"),
-        body.version.as_deref(),
+        &current_version,
+        target_version.as_deref(),
         ha_operators::ota_op::UpdateTriggerMode::ClientPull,
         body.force,
         &policy,
@@ -809,7 +839,6 @@ pub async fn post_daemon_update_pull(
     {
         u.to_string()
     } else {
-        let check = get_daemon_update_check(State(st.clone())).await.0;
         let Some(u) = check.get("downloadUrl").and_then(|v| v.as_str()) else {
             return crate::routes::api_error(StatusCode::BAD_REQUEST, "no matching release artifact downloadUrl found; provide `downloadUrl` explicitly",);
         };
@@ -817,26 +846,46 @@ pub async fn post_daemon_update_pull(
     };
 
     if !body.restart {
-        return post_daemon_update_stage(
+        let ui_temp = st.runtime.data_root().join("releases").join(format!(
+            "pull-ui-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        let ui_dir = match origin_base_from_url(&resolved_url) {
+            Some(base) => match fetch_remote_ui_bundle_to(&base, &ui_temp).await {
+                Ok(true) => Some(ui_temp.display().to_string()),
+                Ok(false) => None,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&ui_temp);
+                    return crate::routes::api_error(
+                        StatusCode::BAD_GATEWAY,
+                        format!("failed to fetch matching UI bundle: {err}"),
+                    );
+                }
+            },
+            None => None,
+        };
+        let resp = post_daemon_update_stage(
             State(st),
             Json(StageUpdateBody {
                 binary_path: None,
                 download_url: Some(resolved_url),
-                ui_dir: None,
-                version: body.version,
+                ui_dir,
+                version: target_version,
                 notes: None,
                 source: Some("manual_pull".into()),
                 published_at: None,
             }),
         )
         .await;
+        let _ = std::fs::remove_dir_all(&ui_temp);
+        return resp;
     }
 
     post_daemon_upgrade(
         State(st),
         Json(DaemonUpgradeBody {
             download_url: resolved_url,
-            version: body.version,
+            version: target_version,
             restart: body.restart,
             force: body.force,
             auto_permissions: body.auto_permissions,
@@ -998,10 +1047,31 @@ pub async fn run_wifi_ota_auto_download_once(
     if std::fs::write(&tmp_bin, &bytes).is_err() {
         return None;
     }
+    let ui_temp = runtime.data_root().join("releases").join(format!(
+        "wifi-ui-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    let ui_dir = match origin_base_from_url(&best.download_url) {
+        Some(base) => match fetch_remote_ui_bundle_to(&base, &ui_temp).await {
+            Ok(true) => Some(ui_temp.display().to_string()),
+            Ok(false) => None,
+            Err(err) => {
+                eprintln!("[ha-server][sse_proxy] wifi ota ui bundle skipped: {err}");
+                let _ = std::fs::remove_dir_all(&ui_temp);
+                if let Err(rm_err) = std::fs::remove_file(&tmp_bin) {
+                    if rm_err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("[ha-server][sse_proxy] remove temp wifi ota binary failed: {rm_err}");
+                    }
+                }
+                return None;
+            }
+        },
+        None => None,
+    };
     let staged = crate::daemon::stage_pending_release(
         runtime.data_root(),
         &tmp_bin,
-        None,
+        ui_dir.as_deref().map(std::path::Path::new),
         Some(&best.version),
         best.notes.as_deref(),
         "wifi_auto_download",
@@ -1012,6 +1082,7 @@ pub async fn run_wifi_ota_auto_download_once(
             eprintln!("[ha-server][sse_proxy] remove temp wifi ota binary failed: {err}");
         }
     }
+    let _ = std::fs::remove_dir_all(&ui_temp);
     if let Ok(entry) = staged {
         runtime.broadcast_update(
             "daemon.update_ready",

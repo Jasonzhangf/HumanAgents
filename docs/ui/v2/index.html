@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="ha-ui-build-id" content="375fb6cb84d5d4d9" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2187,6 +2188,8 @@
       }
       const before = await (otaBeforeStatusPromise || Promise.resolve(null)).catch(() => null);
       const beforeVersion = String(before?.currentVersion || before?.version || '').trim();
+      let beforeBuild = '';
+      try { beforeBuild = await fetchUiBuildId(); } catch {}
       closeOtaConfirm();
       setOtaToast('正在提交重启更新，页面会在新版本启动后自动刷新…');
       dispatchAction({ act: 'toggle_remote_flag', flag: 'apply_ota' });
@@ -2210,9 +2213,12 @@
         const current = String(status?.currentVersion || status?.version || '').trim();
         const pendingReady = Boolean(status?.pendingUpdateReady);
         const versionChanged = Boolean(current && beforeVersion && current !== beforeVersion);
-        const restartLikelyDone = !pendingReady && (sawUnavailable || versionChanged || Date.now() - startedAt > 2500);
+        let liveBuild = '';
+        try { liveBuild = await fetchUiBuildId(); } catch {}
+        const buildChanged = Boolean(liveBuild && beforeBuild && liveBuild !== beforeBuild);
+        const restartLikelyDone = versionChanged || buildChanged || (!pendingReady && sawUnavailable);
         if (restartLikelyDone) {
-          try { window.location.reload(); } catch { window.location.href = window.location.href; }
+          reloadToUiBuild(liveBuild || `ota-${Date.now()}`);
           return;
         }
         otaRestartWatchTimer = setTimeout(poll, 1200);
@@ -2236,6 +2242,8 @@
     });
 
     const UI_BUILD_QUERY_KEY = '_ha_ui';
+    const UI_BUILD_META_NAME = 'ha-ui-build-id';
+    const UI_RELOAD_GUARD_KEY = 'ha.ui.reloadBuild';
     const UI_MANIFEST_URL = new URL('./ui-version.json', import.meta.url);
     let activeUiBuildId = '';
     let uiBuildWatcherStarted = false;
@@ -2244,6 +2252,16 @@
       if (!manifest || typeof manifest !== 'object') return '';
       if (manifest.buildId) return String(manifest.buildId);
       try { return JSON.stringify(manifest.bundleAssets || {}); } catch { return ''; }
+    };
+    const embeddedUiBuildId = () => {
+      const raw = String(document.querySelector(`meta[name="${UI_BUILD_META_NAME}"]`)?.getAttribute('content') || '').trim();
+      return raw && raw !== '__HA_UI_BUILD_ID__' ? raw : '';
+    };
+    const readUiReloadGuard = () => {
+      try { return String(sessionStorage.getItem(UI_RELOAD_GUARD_KEY) || ''); } catch { return ''; }
+    };
+    const writeUiReloadGuard = (buildId) => {
+      try { sessionStorage.setItem(UI_RELOAD_GUARD_KEY, buildId || ''); } catch {}
     };
     const fetchUiBuildId = async () => {
       const res = await fetch(UI_MANIFEST_URL, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
@@ -2266,6 +2284,18 @@
       let latest = '';
       try { latest = await fetchUiBuildId(); } catch { return; }
       if (!latest) return;
+      const embedded = embeddedUiBuildId();
+      if (embedded) {
+        if (embedded === latest) {
+          activeUiBuildId = latest;
+          if (readUiReloadGuard() === latest) writeUiReloadGuard('');
+          return;
+        }
+        if (readUiReloadGuard() === latest) return;
+        writeUiReloadGuard(latest);
+        reloadToUiBuild(latest);
+        return;
+      }
       if (!activeUiBuildId) { activeUiBuildId = latest; return; }
       if (latest !== activeUiBuildId) reloadToUiBuild(latest);
     };
@@ -2273,17 +2303,27 @@
       if (uiBuildWatcherStarted) return;
       uiBuildWatcherStarted = true;
       const urlBuild = String(new URLSearchParams(window.location.search || '').get(UI_BUILD_QUERY_KEY) || '');
+      const embedded = embeddedUiBuildId();
+      const isHttpUi = window.location.protocol === 'http:' || window.location.protocol === 'https:';
       let latest = '';
       try { latest = await fetchUiBuildId(); } catch {}
-      if (latest && urlBuild && urlBuild !== latest) {
-        reloadToUiBuild(latest);
-        return;
+      if (isHttpUi && latest) {
+        const staleEmbedded = Boolean(embedded && embedded !== latest);
+        const unversionedDocument = !embedded;
+        if (staleEmbedded || (unversionedDocument && urlBuild !== latest)) {
+          if (readUiReloadGuard() !== latest) {
+            writeUiReloadGuard(latest);
+            reloadToUiBuild(latest);
+            return;
+          }
+        } else if (embedded === latest) {
+          writeUiReloadGuard('');
+        }
       }
-      activeUiBuildId = latest || urlBuild;
-      const isHttpUi = window.location.protocol === 'http:' || window.location.protocol === 'https:';
-      if (isHttpUi && urlBuild) {
+      activeUiBuildId = embedded || latest || urlBuild;
+      if (isHttpUi && activeUiBuildId) {
         const styleLink = document.querySelector('link[rel="stylesheet"]');
-        if (styleLink) styleLink.href = `./styles.css?v=${encodeURIComponent(urlBuild)}`;
+        if (styleLink) styleLink.href = `./styles.css?v=${encodeURIComponent(activeUiBuildId)}`;
       }
       const checkWhenVisible = () => {
         if (document.visibilityState === 'visible') void checkUiBuildUpdate();
@@ -2294,6 +2334,47 @@
       window.addEventListener('online', checkWhenVisible);
       window.setInterval(checkWhenVisible, 15000);
     };
+    let lastOtaStatusPollKey = '';
+    let otaStatusWatcherStarted = false;
+    const otaStatusPollKey = (status) => {
+      const pending = status && status.pendingRelease;
+      return JSON.stringify({
+        currentVersion: status?.currentVersion || '',
+        currentReleaseId: status?.currentReleaseId || '',
+        pendingUpdateReady: Boolean(status?.pendingUpdateReady),
+        pendingReleaseId: pending?.releaseId || '',
+        pendingVersion: pending?.version || '',
+      });
+    };
+    async function pollOtaStatusOnce(forceDispatch = false) {
+      if (!wasmExports) return;
+      if (!forceDispatch && document.visibilityState === 'hidden') return;
+      try {
+        const status = await fetchOtaStatusRaw();
+        const key = otaStatusPollKey(status);
+        if (!forceDispatch && key === lastOtaStatusPollKey) return;
+        lastOtaStatusPollKey = key;
+        dispatchAction({
+          act: 'ingest_http_response',
+          tag: 'ota_status',
+          status_code: 200,
+          content_type: 'application/json',
+          body: JSON.stringify(status || {}),
+        }, true);
+      } catch {}
+    }
+    function startOtaStatusWatcher() {
+      if (otaStatusWatcherStarted) return;
+      otaStatusWatcherStarted = true;
+      const pollWhenVisible = () => {
+        if (document.visibilityState === 'visible') void pollOtaStatusOnce(false);
+      };
+      document.addEventListener('visibilitychange', pollWhenVisible);
+      window.addEventListener('focus', pollWhenVisible);
+      window.addEventListener('online', pollWhenVisible);
+      window.setInterval(pollWhenVisible, 10000);
+      void pollOtaStatusOnce(true);
+    }
     async function bootUiV2() {
       await startUiBuildWatcher();
       const params = new URLSearchParams(window.location.search || '');
@@ -2329,6 +2410,7 @@
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });
       processWasmResponse(bootRes, false);
+      startOtaStatusWatcher();
       const initAgent = String(params.get('agent') || '').trim();
       const initProj = String(params.get('project') || '').trim();
       if (initAgent) {

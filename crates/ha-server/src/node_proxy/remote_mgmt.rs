@@ -1,4 +1,4 @@
-use super::http_proxy::proxy_http_client;
+use super::http_proxy::{fetch_remote_ui_bundle_to, origin_base_from_url, proxy_http_client};
 use crate::AppState;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
@@ -36,6 +36,26 @@ pub async fn post_daemon_upgrade(
     let url = body.download_url.trim();
     if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
         return crate::routes::api_error(StatusCode::BAD_REQUEST, "valid http(s) downloadUrl is required");
+    }
+    let data_root = st.runtime.data_root().to_path_buf();
+    let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+    let ui_temp = data_root.join("releases").join(format!(
+        "upgrade-ui-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    let mut ui_bundle_ready = false;
+    if let Some(base) = origin_base_from_url(url) {
+        match fetch_remote_ui_bundle_to(&base, &ui_temp).await {
+            Ok(true) => ui_bundle_ready = true,
+            Ok(false) => {}
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&ui_temp);
+                return crate::routes::api_error(
+                    StatusCode::BAD_GATEWAY,
+                    format!("failed to fetch matching UI bundle: {err}"),
+                );
+            }
+        }
     }
     let bytes = match proxy_http_client()
         .get(url)
@@ -98,6 +118,20 @@ pub async fn post_daemon_upgrade(
             eprintln!("[ha-server][remote_mgmt] remove_file failed: {err}");
         }
     }
+    let mut ui_synced = false;
+    if ui_bundle_ready && staged.is_ok() {
+        match crate::daemon::sync_ui_root_from_dir(&ui_root, &ui_temp) {
+            Ok(v) => ui_synced = v,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&ui_temp);
+                return crate::routes::api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to activate UI bundle: {err}"),
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&ui_temp);
     match staged {
         Ok(val) => {
             let auto_perm = if body.auto_permissions {
@@ -106,8 +140,6 @@ pub async fn post_daemon_upgrade(
                 json!({ "ok": true, "autoReconciled": false })
             };
             if body.restart {
-                let data_root = st.runtime.data_root().to_path_buf();
-                let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
                 let port = st.runtime.gateway_port();
                 let can_rb = val
                     .get("canRollback")
@@ -137,6 +169,7 @@ pub async fn post_daemon_upgrade(
             }
             Json(json!({
                 "ok": true,
+                "uiSynced": ui_synced,
                 "restartScheduled": body.restart,
                 "triggerMode": body.trigger_mode.unwrap_or_else(|| if body.force { "remote_force".into() } else { "client_pull".into() }),
                 "autoPermissions": auto_perm,

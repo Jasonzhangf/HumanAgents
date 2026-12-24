@@ -18,6 +18,19 @@ import process from 'node:process';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const UI_V2_DIR = path.join(ROOT, 'docs', 'ui', 'v2');
 const CORE_ASSETS = ['index.html', 'styles.css', 'ha_ui.wasm'];
+const UI_BUILD_PLACEHOLDER = '__HA_UI_BUILD_ID__';
+const UI_BUILD_META_RE = /<meta\s+name=["']ha-ui-build-id["']\s+content=["'][^"']*["']\s*\/?>/i;
+
+export function normalizeIndexForBuildHash(raw) {
+  if (!UI_BUILD_META_RE.test(raw)) return raw;
+  return raw.replace(UI_BUILD_META_RE, `<meta name="ha-ui-build-id" content="${UI_BUILD_PLACEHOLDER}" />`);
+}
+
+export function injectIndexBuildId(raw, buildId) {
+  const tag = `<meta name="ha-ui-build-id" content="${buildId}" />`;
+  if (UI_BUILD_META_RE.test(raw)) return raw.replace(UI_BUILD_META_RE, tag);
+  return raw.replace(/(<meta\s+charset=["'][^"']+["']\s*\/?>)/i, `$1\n  ${tag}`);
+}
 
 function statAsset(filePath) {
   return {
@@ -66,7 +79,17 @@ export function computeWasmUiBundleReport(rootDir = ROOT) {
   for (const rel of CORE_ASSETS) {
     hash.update(rel);
     hash.update('\0');
-    hash.update(fs.readFileSync(path.join(uiDir, rel)));
+    const raw = fs.readFileSync(path.join(uiDir, rel));
+    if (rel === 'index.html') {
+      const normalized = normalizeIndexForBuildHash(raw.toString('utf8'));
+      const meta = normalized.match(new RegExp(`<meta name="ha-ui-build-id" content="([^"]+)" />`));
+      if (!meta || meta[1] !== UI_BUILD_PLACEHOLDER) {
+        throw new Error('docs/ui/v2/index.html must declare <meta name="ha-ui-build-id" content="__HA_UI_BUILD_ID__" /> placeholder');
+      }
+      hash.update(normalized);
+    } else {
+      hash.update(raw);
+    }
   }
   return {
     uiVersion: versionMeta.uiVersion,
@@ -96,17 +119,21 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     syncBundleToDirectory(target, ROOT);
     console.log(JSON.stringify({ ok: true, syncedTo: target, ...report }, null, 2));
   } else if (args.includes('--write-manifest')) {
+    const indexHtmlPath = path.join(UI_V2_DIR, 'index.html');
     const versionPath = path.join(UI_V2_DIR, 'ui-version.json');
     const current = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+    const rawIndex = fs.readFileSync(indexHtmlPath, 'utf8');
+    fs.writeFileSync(indexHtmlPath, injectIndexBuildId(rawIndex, report.buildId), 'utf8');
+    const updatedReport = computeWasmUiBundleReport(ROOT);
     const next = {
       uiVersion: current.uiVersion || '2.0.0-wasm',
       apiVersion: current.apiVersion || '1.1.0',
       compatibleApiRange: current.compatibleApiRange || '>=1.0.0 <2.0.0',
-      buildId: report.buildId,
-      bundleAssets: report.assets,
+      buildId: updatedReport.buildId,
+      bundleAssets: updatedReport.assets,
     };
     fs.writeFileSync(versionPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-    console.log(JSON.stringify({ ok: true, updated: 'docs/ui/v2/ui-version.json', ...report }, null, 2));
+    console.log(JSON.stringify({ ok: true, updated: 'docs/ui/v2/ui-version.json', ...updatedReport }, null, 2));
   } else {
     console.log(JSON.stringify({ ok: true, mode: 'check', ...report }, null, 2));
   }
