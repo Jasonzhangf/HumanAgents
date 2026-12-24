@@ -107,15 +107,11 @@ fn render_top_view_tabs_bar(active_tab: &str) -> String {
         &[
             ("overview", "Overview"),
             ("board", "Board"),
-            ("members", "Members"),
             ("graph", "Graph"),
         ],
         &[
             ("design", "Design"),
             ("bugs", "Bugs"),
-            ("tickets", "Tickets"),
-            ("patrol", "Patrol"),
-            ("browser", "Browser"),
         ],
         &[
             ("history", "History"),

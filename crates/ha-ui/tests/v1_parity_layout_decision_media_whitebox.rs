@@ -400,10 +400,9 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         "left sidebar must not waste bottom-left area with duplicate stacked footers: {c2}"
     );
 
-    // 2. Top 2-Row Toolbar: direct view tabs (`Session`, `Overview`, `Board`, `Members`, `Graph`, `Design`, `Bugs`, `Tickets`, `Patrol`, `Browser`).
+    // 2. Top 2-Row Toolbar: pruned direct view tabs (Members/Patrol/Browser/Tickets removed).
     for tab_label in [
-        "Session", "Overview", "Board", "Members", "Graph", "Design", "Bugs", "Tickets", "Patrol",
-        "Browser", "切回 V1",
+        "Session", "Overview", "Board", "Graph", "Design", "Bugs", "切回 V1",
     ] {
         assert!(
             shell.contains(tab_label),

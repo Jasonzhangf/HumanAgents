@@ -884,16 +884,7 @@ fn render_design_panel(store: &UiV2AppStore) -> String {
     out.push_str(&mux::mux2_lazy(
         store.design_sessions.is_empty(),
         (),
-        |_| {
-            mux::mux2_lazy(
-                store.live_sync_enabled,
-                (),
-                |_| render_empty_group_notice("当前项目暂无多模型协同设计会话 · 在上方输入设计目标即可一键拉起会审"),
-                |_| {
-                    r#"<div class="group-box"><div class="group-item is-static" style="flex-direction:column;align-items:flex-start;gap:4px;"><strong style="color:#ffffff;">[Opus 架构师]</strong><span style="font-size:12.5px;color:#d6d6d6;">先冻结 O01~O12 共享基础算子，再抽 MC01~MC10 共享小芯片，禁止大芯片直接拼原生 HTML 或越过 O03 调接口。</span></div></div>"#.to_string()
-                },
-            )
-        },
+        |_| render_empty_group_notice("当前项目暂无多模型协同设计会话 · 在上方输入设计目标即可一键拉起会审"),
         |_| {
             let mut cards = String::new();
             for d in &store.design_sessions {
