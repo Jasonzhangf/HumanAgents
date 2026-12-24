@@ -397,7 +397,7 @@ pub async fn get_acp_events(
                 None
             }
             Ok(frame) => {
-                let _ = last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst);
+                last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst);
                 acp_frame_notification(&frame, filter.as_deref()).map(|notif| {
                     Ok(Event::default()
                         .event("acp")

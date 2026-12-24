@@ -82,6 +82,7 @@ pub enum SwarmSendTaskAction {
 /// Cross-project callers can address only the target project's Explicit entry point.
 pub fn validate_swarm_send_task_scope(
     caller_holder: &str,
+    caller_is_subagent: bool,
     target: &TaskSnapshot,
 ) -> Result<(), String> {
     let caller = parse_canonical_agent_key(caller_holder)
@@ -98,12 +99,14 @@ pub fn validate_swarm_send_task_scope(
             .project_id
             .as_deref()
             .is_some_and(|p| canonical_project_id(p) != caller.project_id);
-    let route = crate::fsm::evaluate_comm_send_route_with_caller(
-        cross_project,
-        caller.role,
-        receiver.role,
-        false,
-    );
+    let route = crate::fsm::evaluate_comm_send_route(crate::fsm::CommSendRouteFacts {
+        is_cross_project: cross_project,
+        caller_role: caller.role,
+        target_role: receiver.role,
+        auto_fix: false,
+        caller_is_subagent,
+        caller_project_is_global: caller.is_global,
+    });
     let ceo_denied = route.disposition
         == crate::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo;
     let Some(()) = (!ceo_denied).then_some(()) else {
@@ -142,12 +145,13 @@ pub fn validate_swarm_send_task_scope(
 pub fn evaluate_swarm_send_task_admission(
     caller_holder: &str,
     caller_task_id: &str,
+    caller_is_subagent: bool,
     target_snap: &TaskSnapshot,
     delivery_mode: Option<&str>,
     has_non_empty_message: bool,
     wake: bool,
 ) -> Result<SwarmSendTaskAction, String> {
-    validate_swarm_send_task_scope(caller_holder, target_snap)?;
+    validate_swarm_send_task_scope(caller_holder, caller_is_subagent, target_snap)?;
     let caller_role = ConsoleAgentRole::from_agent_key(caller_holder);
     let caller_can_force = lookup_role_scope_and_tool(resolve_role_profile_id(
         caller_role,

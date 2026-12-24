@@ -172,7 +172,9 @@ impl KernelRuntime {
                     );
                     self.dispatch_table_driven_outcome_notification(&failed);
                     self.notify_dag_reevaluation(&tid, "task_hard_timeout");
-                    let _ = self.wake_dependency_dependents(&tid);
+                    if let Err(err) = self.wake_dependency_dependents(&tid) {
+                        eprintln!("[ha-runtime][wake] wake_dependency_dependents(tid={tid}) failed: {err}");
+                    }
                     if let Some(pid) = failed.parent_task_id.as_deref() {
                         self.flush_parent_coalesced_wake_if_last_child(pid);
                     }
@@ -315,7 +317,9 @@ impl KernelRuntime {
                     );
                     self.dispatch_table_driven_outcome_notification(&closed);
                     self.notify_dag_reevaluation(&tid, "review_acceptance_timeout");
-                    let _ = self.wake_dependency_dependents(&tid);
+                    if let Err(err) = self.wake_dependency_dependents(&tid) {
+                        eprintln!("[ha-runtime][wake] wake_dependency_dependents(tid={tid}) failed: {err}");
+                    }
                     if let Some(pid) = closed.parent_task_id.as_deref() {
                         self.flush_parent_coalesced_wake_if_last_child(pid);
                     }
@@ -543,7 +547,9 @@ impl KernelRuntime {
                     );
                     self.dispatch_table_driven_outcome_notification(&closed);
                     self.notify_dag_reevaluation(&tid, reason);
-                    let _ = self.wake_dependency_dependents(&tid);
+                    if let Err(err) = self.wake_dependency_dependents(&tid) {
+                        eprintln!("[ha-runtime][wake] wake_dependency_dependents(tid={tid}) failed: {err}");
+                    }
                     if let Some(pid) = closed.parent_task_id.as_deref() {
                         self.flush_parent_coalesced_wake_if_last_child(pid);
                     }

@@ -46,8 +46,8 @@ fn loopback_http_get_json(port: u16, path: &str, connect_timeout: std::time::Dur
     use std::time::Instant;
     let addr: SocketAddr = ("127.0.0.1", port).to_socket_addrs().ok()?.next()?;
     let mut stream = TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
-    let _ = stream.set_read_timeout(Some(total_timeout));
-    let _ = stream.set_write_timeout(Some(total_timeout));
+    stream.set_read_timeout(Some(total_timeout)).ok()?;
+    stream.set_write_timeout(Some(total_timeout)).ok()?;
     let started = Instant::now();
     let req = format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"

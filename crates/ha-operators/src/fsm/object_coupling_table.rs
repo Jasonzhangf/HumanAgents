@@ -30,6 +30,8 @@ pub struct CommSendRouteRule {
     pub is_cross_project: Option<bool>,
     pub target_is_ceo: Option<bool>,
     pub caller_can_submit_to_ceo: Option<bool>,
+    pub caller_is_subagent: Option<bool>,
+    pub caller_project_is_global: Option<bool>,
     pub target_external_inbound_allowed: Option<bool>,
     pub target_is_control_plane: Option<bool>,
     pub auto_fix: Option<bool>,
@@ -38,12 +40,53 @@ pub struct CommSendRouteRule {
     pub error_code: Option<super::error_catalog::AgentErrorCode>,
 }
 
+/// Facts collected by the runtime PEP and passed into `evaluate_comm_send_route`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommSendRouteFacts {
+    pub is_cross_project: bool,
+    pub caller_role: ConsoleAgentRole,
+    pub target_role: ConsoleAgentRole,
+    pub auto_fix: bool,
+    pub caller_is_subagent: bool,
+    pub caller_project_is_global: bool,
+}
+
 /// @table:decisions module=cross_object_lifecycle object=CommSendRoute
 pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
+    // CEO escalation boundary: a non-global-project caller that is a subagent, or whose role
+    // cannot submit to CEO, must go through its own project Explicit and never address global:ceo.
+    CommSendRouteRule {
+        is_cross_project: None,
+        target_is_ceo: Some(true),
+        caller_can_submit_to_ceo: Some(false),
+        caller_is_subagent: None,
+        caller_project_is_global: Some(false),
+        target_external_inbound_allowed: None,
+        target_is_control_plane: None,
+        auto_fix: None,
+        disposition: CommSendTargetDisposition::DenyNonExplicitToCeo,
+        coalesce_single_runtime: false,
+        error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
+    },
+    CommSendRouteRule {
+        is_cross_project: None,
+        target_is_ceo: Some(true),
+        caller_can_submit_to_ceo: None,
+        caller_is_subagent: Some(true),
+        caller_project_is_global: Some(false),
+        target_external_inbound_allowed: None,
+        target_is_control_plane: None,
+        auto_fix: None,
+        disposition: CommSendTargetDisposition::DenyNonExplicitToCeo,
+        coalesce_single_runtime: false,
+        error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
+    },
     CommSendRouteRule {
         is_cross_project: Some(true),
         target_is_ceo: Some(true),
         caller_can_submit_to_ceo: Some(false),
+        caller_is_subagent: None,
+        caller_project_is_global: None,
         target_external_inbound_allowed: None,
         target_is_control_plane: None,
         auto_fix: None,
@@ -55,6 +98,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         is_cross_project: Some(true),
         target_is_ceo: None,
         caller_can_submit_to_ceo: None,
+        caller_is_subagent: None,
+        caller_project_is_global: None,
         target_external_inbound_allowed: Some(false),
         target_is_control_plane: None,
         auto_fix: None,
@@ -66,6 +111,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         is_cross_project: Some(true),
         target_is_ceo: None,
         caller_can_submit_to_ceo: None,
+        caller_is_subagent: None,
+        caller_project_is_global: None,
         target_external_inbound_allowed: Some(true),
         target_is_control_plane: None,
         auto_fix: None,
@@ -80,6 +127,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         is_cross_project: Some(false),
         target_is_ceo: None,
         caller_can_submit_to_ceo: None,
+        caller_is_subagent: None,
+        caller_project_is_global: None,
         target_external_inbound_allowed: None,
         target_is_control_plane: Some(true),
         auto_fix: None,
@@ -91,6 +140,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         is_cross_project: None,
         target_is_ceo: None,
         caller_can_submit_to_ceo: None,
+        caller_is_subagent: None,
+        caller_project_is_global: None,
         target_external_inbound_allowed: None,
         target_is_control_plane: None,
         auto_fix: None,
@@ -100,12 +151,15 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     },
 ];
 
-pub fn evaluate_comm_send_route_with_caller(
-    is_cross_project: bool,
-    caller_role: ConsoleAgentRole,
-    target_role: ConsoleAgentRole,
-    auto_fix: bool,
-) -> &'static CommSendRouteRule {
+pub fn evaluate_comm_send_route(facts: CommSendRouteFacts) -> &'static CommSendRouteRule {
+    let CommSendRouteFacts {
+        is_cross_project,
+        caller_role,
+        target_role,
+        auto_fix,
+        caller_is_subagent,
+        caller_project_is_global,
+    } = facts;
     let target_policy = lookup_role_policy(target_role, None, false);
     let target_is_ceo = target_role == ConsoleAgentRole::Ceo;
     let caller_can_submit_to_ceo =
@@ -116,6 +170,10 @@ pub fn evaluate_comm_send_route_with_caller(
                 && r.target_is_ceo.is_none_or(|v| v == target_is_ceo)
                 && r.caller_can_submit_to_ceo
                     .is_none_or(|v| v == caller_can_submit_to_ceo)
+                && r.caller_is_subagent
+                    .is_none_or(|v| v == caller_is_subagent)
+                && r.caller_project_is_global
+                    .is_none_or(|v| v == caller_project_is_global)
                 && r.target_external_inbound_allowed
                     .is_none_or(|v| v == target_policy.external_inbound_allowed)
                 && r.target_is_control_plane

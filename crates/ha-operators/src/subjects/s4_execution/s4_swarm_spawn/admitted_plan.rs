@@ -162,6 +162,7 @@ pub(super) fn build_admitted_swarm_spawn_plan(
         evaluate_swarm_send_task_admission(
             ctx.holder,
             ctx.caller_task_id,
+            ctx.caller_snap.policy_subagent_role().is_some(),
             target_snap,
             Some("steer"),
             !effective_directive.trim().is_empty(),

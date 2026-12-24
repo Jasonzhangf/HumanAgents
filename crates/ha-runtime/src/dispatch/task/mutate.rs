@@ -720,7 +720,11 @@ pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             )
         })?
         .snapshot;
-    ha_operators::fsm::validate_swarm_send_task_scope(ctx.holder, &target_snap)?;
+    ha_operators::fsm::validate_swarm_send_task_scope(
+        ctx.holder,
+        ctx.snap.policy_subagent_role().is_some(),
+        &target_snap,
+    )?;
 
     let has_replace_deps = ctx.call.arguments.contains_key("dependsOn");
     let replace_deps_vec = if has_replace_deps {
@@ -874,7 +878,11 @@ pub(super) fn op_swarm_stop(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 )
             })?
             .snapshot;
-        ha_operators::fsm::validate_swarm_send_task_scope(ctx.holder, &target_snap)?;
+        ha_operators::fsm::validate_swarm_send_task_scope(
+            ctx.holder,
+            ctx.snap.policy_subagent_role().is_some(),
+            &target_snap,
+        )?;
 
         let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.snap.policy_subagent_role(), ctx.task_id, &target_snap);
         let action = evaluate_swarm_stop_admission(SwarmStopAdmissionFacts {

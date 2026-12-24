@@ -111,7 +111,7 @@ pub async fn sse_events(
                     None
                 }
                 Ok(frame) => {
-                    let _ = last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst);
+                    last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst);
                     Some(stream::iter(
                         sse_data_chunks("update", Some(frame.seq), frame.json_bytes)
                             .into_iter()

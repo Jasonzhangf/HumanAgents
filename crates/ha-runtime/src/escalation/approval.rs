@@ -565,7 +565,9 @@ impl KernelRuntime {
                 self.notify_dag_reevaluation(task_id, "approval_rejected");
                 self.dispatch_table_driven_outcome_notification(&closed_for_notify);
                 self.ensure_ready_for_review_continuation(&closed_for_notify);
-                let _ = self.wake_dependency_dependents(task_id);
+                if let Err(err) = self.wake_dependency_dependents(task_id) {
+                    eprintln!("[ha-runtime][wake] wake_dependency_dependents(tid={task_id}) failed: {err}");
+                }
                 if let Some(pid) = closed_for_notify.parent_task_id.as_deref() {
                     self.flush_parent_coalesced_wake_if_last_child(pid);
                 }
@@ -625,7 +627,9 @@ impl KernelRuntime {
                     }
                     self.broadcast_update("task.updated", payload);
                     self.notify_dag_reevaluation(task_id, "approval_approved");
-                    let _ = self.wake_dependency_dependents(task_id);
+                    if let Err(err) = self.wake_dependency_dependents(task_id) {
+                    eprintln!("[ha-runtime][wake] wake_dependency_dependents(tid={task_id}) failed: {err}");
+                }
                     if let Some(pid) = closed.parent_task_id.as_deref() {
                         self.flush_parent_coalesced_wake_if_last_child(pid);
                     }

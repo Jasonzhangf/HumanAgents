@@ -5,6 +5,15 @@ use ha_operators::tool_action_tables::{
 };
 use serde_json::json;
 
+fn patrol_singleton_denied(can_manage_global_workspace: bool) -> bool {
+    ha_operators::patrol_op::evaluate_patrol_scope_admission(
+        ha_operators::patrol_op::PatrolScopeAdmissionFacts {
+            can_manage_global_workspace,
+            requested_non_caller_project: None,
+        },
+    ) == ha_operators::patrol_op::PatrolScopeAdmissionDecision::DenyGlobalPatrolSingleton
+}
+
 pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let route = resolve_timer_schedule_action(ctx.args.trimmed("action"))?;
     let required_arg = if route.required_arg_aliases.is_empty() {
@@ -41,14 +50,25 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                 let caller_policy =
                     ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
                 let requested_pid = ctx.args.trimmed("projectId");
-                if !caller_policy.can_manage_global_workspace {
-                    if let Some(req_pid) = requested_pid.filter(|p| *p != caller_pid) {
+                let requested_non_caller = Some(requested_pid.is_some_and(|p| p != caller_pid));
+                match ha_operators::patrol_op::evaluate_patrol_scope_admission(
+                    ha_operators::patrol_op::PatrolScopeAdmissionFacts {
+                        can_manage_global_workspace: caller_policy.can_manage_global_workspace,
+                        requested_non_caller_project: requested_non_caller,
+                    },
+                ) {
+                    ha_operators::patrol_op::PatrolScopeAdmissionDecision::Allow => {}
+                    ha_operators::patrol_op::PatrolScopeAdmissionDecision::DenyCrossProjectTimer => {
+                        let req_pid = requested_pid.unwrap_or_default();
                         return err_outcome(
                             AgentErrorCode::CrossProjectAccessDenied,
                             &format!(
                                 "单项目定时任务隔离：当前 Agent 仅能在本项目（{caller_pid}）下创建周期定时任务，禁止跨项目指定 `{req_pid}`。"
                             ),
                         );
+                    }
+                    ha_operators::patrol_op::PatrolScopeAdmissionDecision::DenyGlobalPatrolSingleton => {
+                        unreachable!("timer.schedule never requests the global patrol singleton")
                     }
                 }
                 let target_pid = requested_pid.unwrap_or(caller_pid).to_string();
@@ -133,7 +153,7 @@ pub(super) fn op_patrol_unsubscribe(ctx: &KernelToolCtx<'_>) -> Result<String, S
 
 pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
-    if !caller_policy.can_manage_global_workspace {
+    if patrol_singleton_denied(caller_policy.can_manage_global_workspace) {
         return err_outcome(
             AgentErrorCode::CrossProjectAccessDenied,
             "巡检任务为全局持久化单例（global:patrol），禁止单个项目自行开启独立巡检任务。单项目的周期/定时业务请改用 `timer.schedule(scheduleKind=\"interval\"|\"daily\", title=..., reason=...)`；若确需纳入全局巡检（如跨机/资源/签到聚合巡检），请通过 `swarm.send(toAgentKey=\"global:ceo\", ...)` 交由全局 CEO 统一配置。",
@@ -278,7 +298,7 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
         playbook_content: ctx.args.str("playbookContent").map(String::from),
     };
     if let Some(ref mode) = reclassify_as {
-        if !caller_policy.can_manage_global_workspace {
+        if patrol_singleton_denied(caller_policy.can_manage_global_workspace) {
             return err_outcome(
                 AgentErrorCode::CrossProjectAccessDenied,
                 "仅全局 CEO (`global:ceo`) 可对历史项目级巡检任务执行归口分流（`reclassifyAs`）。",
@@ -299,7 +319,7 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
 
 pub(super) fn op_patrol_delete(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
-    if !caller_policy.can_manage_global_workspace {
+    if patrol_singleton_denied(caller_policy.can_manage_global_workspace) {
         return err_outcome(
             AgentErrorCode::CrossProjectAccessDenied,
             "持久化全局巡检仅允许全局 CEO (`global:ceo`) 或控制台删除。",
