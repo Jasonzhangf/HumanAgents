@@ -14,7 +14,7 @@ use crate::micro_chips::{
     render_sec_label_raw, render_sec_label_spaced, PlanarGroupRow,
 };
 use crate::ops::{
-    ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
+    ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
@@ -23,12 +23,10 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::UiV2AppStore;
 
 pub struct CeoPulseViewModel<'a> {
-    pub scene: PrimaryScene,
     pub section_heading: String,
     pub empty_ok_message: String,
     pub pulse_dot: DotSemantic,
     pub approvals: Vec<crate::store::ApprovalInboxItem>,
-    pub other_project_rows: Vec<PlanarGroupRow>,
     pub daemon_base_url: &'a str,
     pub approval_audit_advice:
         &'a std::collections::BTreeMap<String, crate::store::ApprovalAuditAdvice>,
@@ -43,74 +41,18 @@ pub struct CeoPulseViewModel<'a> {
 }
 
 fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, String> {
-    let approvals = store.active_scene_approvals();
-
-    let other_project_rows = mux::mux2_lazy(
-        store.scene == PrimaryScene::CeoOriginHome,
-        store,
-        |store| {
-            let mut by_proj: std::collections::BTreeMap<String, (String, usize)> =
-                std::collections::BTreeMap::new();
-            for it in store.non_ceo_project_approvals() {
-                let pname = mux::mux2_owned(
-                    !it.project_name.trim().is_empty(),
-                    it.project_name.clone(),
-                    store.project_display_name(Some(&it.project_id), None),
-                );
-                let entry = by_proj.entry(it.project_id.clone()).or_insert((pname, 0));
-                entry.1 = entry.1.saturating_add(1);
-            }
-            by_proj
-                .into_iter()
-                .map(|(pid, (pname, cnt))| {
-                    PlanarGroupRow::interactive(
-                        Some((IconId::ToolAudit, DotSemantic::Abnormal)),
-                        pname,
-                        Some(format!("{cnt} 项归属原项目待审批")),
-                        "前往原项目处理 ›",
-                        "data-select-project",
-                        pid,
-                    )
-                })
-                .collect()
-        },
-        |_| Vec::new(),
-    );
-
-    let (section_heading, empty_ok_message) = mux::mux2_lazy(
-        store.scene == PrimaryScene::ProjectExplicitSession,
-        store,
-        |store| {
-            let pname = store.project_display_name(Some(&store.active_project_id), None);
-            (
-                format!("当前项目待人工审批（{pname}）"),
-                "当前项目暂无待人工裁决事项".to_string(),
-            )
-        },
-        |_| {
-            (
-                "待人工裁决".to_string(),
-                "当前暂无待人工裁决事项".to_string(),
-            )
-        },
-    );
+    let approvals = store.synthesized_and_inbox_approvals();
     let pulse_dot = mux::mux2(
         !approvals.is_empty(),
         DotSemantic::Abnormal,
-        mux::mux2(
-            store.scene == PrimaryScene::ProjectExplicitSession,
-            DotSemantic::Normal,
-            store.ceo_pulse_dot(),
-        ),
+        store.ceo_pulse_dot(),
     );
 
     Ok(CeoPulseViewModel {
-        scene: store.scene,
-        section_heading,
-        empty_ok_message,
+        section_heading: "待人工裁决（全部项目）".to_string(),
+        empty_ok_message: "当前暂无待人工裁决事项".to_string(),
         pulse_dot,
         approvals,
-        other_project_rows,
         daemon_base_url: &store.conn.active_url,
         approval_audit_advice: &store.approval_audit_advice,
         approval_extra_meta: &store.approval_extra_meta,
@@ -166,6 +108,7 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
                     &crate::ops::ApprovalCardView {
                         task_id: &ap.id,
                         ticket_id: &ap.ticket_id,
+                        project_label: Some(ap.project_name.as_str()),
                         kind_tag: &ap.kind_tag,
                         reviewer_hint: &ap.reviewer_hint,
                         title: &ap.title,
@@ -181,21 +124,6 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
             cards.push_str("</div>");
             cards
         },
-    ));
-
-    out.push_str(&mux::mux2_lazy(
-        vm.scene == PrimaryScene::CeoOriginHome && !vm.other_project_rows.is_empty(),
-        &vm.other_project_rows,
-        |rows| {
-            let mut section = render_sec_label_spaced(
-                "其他项目待审批（归属原项目）",
-                "只读投影",
-                14,
-            );
-            section.push_str(&render_planar_group_box(rows));
-            section
-        },
-        |_| String::new(),
     ));
 
     let used_tenths = u64::from(vm.context_used_tokens) / 100;
@@ -291,9 +219,10 @@ mod tests {
     fn renders_full_approval_cards_and_omits_right_side_checkpoint_tree() {
         let mut store = UiV2AppStore::new(392);
         let ceo_html = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(ceo_html.contains("其他项目待审批（归属原项目）"));
-        assert!(ceo_html.contains("HumanAgent"));
-        assert!(!ceo_html.contains("TKT-204"));
+        assert!(ceo_html.contains("待人工裁决（全部项目）"));
+        assert!(ceo_html.contains("TKT-204"));
+        assert!(ceo_html.contains("项目 · HumanAgent"));
+        assert!(ceo_html.contains("允许 Worker 写入 clients/shared-bridge 离线引导资源"));
         assert!(!ceo_html.contains("纵向三层 Checkpoint"));
 
         store
@@ -374,9 +303,10 @@ mod tests {
         let ceo_shell = crate::chips::render_app_shell_chip(&store).unwrap();
         assert!(!ceo_shell.contains("CEO · 1"));
         let ceo_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(ceo_drawer.contains("当前暂无待人工裁决事项"));
-        assert!(ceo_drawer.contains("其他项目待审批（归属原项目）"));
-        assert!(ceo_drawer.contains("ZTerm 跨机终端"));
+        assert!(ceo_drawer.contains("待人工裁决（全部项目）"));
+        assert!(ceo_drawer.contains("项目 · ZTerm 跨机终端"));
+        assert!(ceo_drawer.contains("ZTerm 申请访问本机目录"));
+        assert!(ceo_drawer.contains("需要读取构建产物"));
 
         // Inside `zterm` project: top bar shows `待审批 · 1`, inline card renders in stream!
         store
@@ -394,7 +324,8 @@ mod tests {
 
         // Drawer inside `zterm` shows current project's approval directly.
         let proj_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(proj_drawer.contains("当前项目待人工审批（ZTerm 跨机终端）"));
+        assert!(proj_drawer.contains("待人工裁决（全部项目）"));
+        assert!(proj_drawer.contains("项目 · ZTerm 跨机终端"));
         assert!(proj_drawer.contains("TKT-901"));
         assert!(proj_drawer.contains("data-inline-approval-task=\"t-zterm-ap-1\""));
         assert!(proj_drawer.contains("需要读取构建产物"));

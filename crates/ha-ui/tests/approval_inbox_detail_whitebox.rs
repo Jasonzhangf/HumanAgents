@@ -218,3 +218,229 @@ fn blackbox_project_approval_stays_scoped_to_project_and_is_actionable_in_place(
         );
     }
 }
+#[test]
+fn whitebox_approval_inbox_lists_other_scopes_when_active_project_has_zero_pending() {
+    let boot = dispatch(json!({
+        "cmd": "boot",
+        "viewport_width_px": 1440,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+    let snapshot = json!({
+        "workspaces": [
+            {
+                "id": "ws-alpha",
+                "name": "核心底座",
+                "cwd": "/Volumes/extension/code/humanagent",
+                "projects": [
+                    {
+                        "id": "proj-alpha",
+                        "name": "NovelMobile",
+                        "cwd": "/Volumes/extension/code/novelmobile",
+                        "agents": [
+                            { "key": "proj-alpha:explicit", "role": "explicit", "name": "交互 Agent" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": snapshot.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-alpha" }
+    }));
+    let runtime_payload = json!({
+        "tasks": [
+            {
+                "taskId": "task-ceo-approval",
+                "projectId": "global",
+                "agentKey": "global:ceo",
+                "title": "确认全局总控任务处置方式",
+                "status": "blocked",
+                "stage": "in_progress",
+                "waitingQuestion": "请核验并决定是否放行",
+                "pendingAsk": {
+                    "question": "请核验并决定是否放行",
+                    "multiSelect": false,
+                    "askedBy": "global:ceo",
+                    "options": [
+                        { "label": "核验后批准放行" }
+                    ]
+                },
+                "pendingApproval": {
+                    "approvalId": "apr-ceo-1",
+                    "kind": "feedback",
+                    "reason": "请核验并决定是否放行",
+                    "requestedBy": "global:ceo",
+                    "originInitiator": "global:ceo",
+                    "currentApprover": "global:ceo",
+                    "escalationChain": ["global:ceo", "human"],
+                    "requiresHuman": true,
+                    "createdAt": "2026-12-23T12:00:00Z"
+                }
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": runtime_payload.to_string()
+        }
+    }));
+
+    let opened = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "approvals" },
+        "include_shell_html": true
+    }));
+    assert_eq!(opened["ok"], true);
+    let shell = opened["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        shell.contains("待审批 · 1"),
+        "top bar pending count must match the visible approval inbox item: {shell}"
+    );
+    let drawer = render_surface_html("c5");
+    assert!(
+        drawer.contains("data-inline-approval-task=\"task-ceo-approval\"")
+            && drawer.contains("请核验并决定是否放行")
+            && drawer.contains("data-task-act=\"approve\" data-tid=\"task-ceo-approval\""),
+        "approval inbox opened from a project with 0 local approvals must still show pending approvals from other scopes: {drawer}"
+    );
+    assert!(
+        !drawer.contains("0 待审 · 全绿"),
+        "global approval inbox must not show an empty zero state while the top bar says 1 pending: {drawer}"
+    );
+}
+
+#[test]
+fn blackbox_global_approval_inbox_shows_cross_project_cards_with_scope_label() {
+    let boot = dispatch(json!({
+        "cmd": "boot",
+        "viewport_width_px": 1440,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+    let snapshot = json!({
+        "workspaces": [
+            {
+                "id": "ws-alpha",
+                "name": "核心底座",
+                "cwd": "/Volumes/extension/code/humanagent",
+                "projects": [
+                    {
+                        "id": "proj-alpha",
+                        "name": "Alpha",
+                        "cwd": "/Volumes/extension/code/alpha",
+                        "agents": [
+                            { "key": "proj-alpha:explicit", "role": "explicit", "name": "交互 Agent" }
+                        ]
+                    },
+                    {
+                        "id": "proj-beta",
+                        "name": "Beta",
+                        "cwd": "/Volumes/extension/code/beta",
+                        "agents": [
+                            { "key": "proj-beta:explicit", "role": "explicit", "name": "交互 Agent" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": snapshot.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-alpha" }
+    }));
+    let runtime_payload = json!({
+        "tasks": [
+            {
+                "taskId": "task-beta-approval",
+                "projectId": "proj-beta",
+                "agentKey": "proj-beta:explicit",
+                "title": "Beta 项目确认发布方案",
+                "status": "blocked",
+                "stage": "in_progress",
+                "waitingQuestion": "请确认 Beta 是否执行发布",
+                "pendingAsk": {
+                    "question": "请确认 Beta 是否执行发布",
+                    "multiSelect": false,
+                    "askedBy": "proj-beta:explicit",
+                    "options": [
+                        { "label": "批准 Beta 发布" }
+                    ]
+                },
+                "pendingApproval": {
+                    "approvalId": "apr-beta-1",
+                    "kind": "feedback",
+                    "reason": "请确认 Beta 是否执行发布",
+                    "requestedBy": "proj-beta:explicit",
+                    "originInitiator": "proj-beta:explicit",
+                    "currentApprover": "human",
+                    "escalationChain": ["proj-beta:explicit", "human"],
+                    "requiresHuman": true,
+                    "createdAt": "2026-12-23T12:10:00Z"
+                }
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": runtime_payload.to_string()
+        }
+    }));
+
+    let opened = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "approvals" },
+        "include_shell_html": true
+    }));
+    assert_eq!(opened["ok"], true);
+    let shell = opened["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        shell.contains("待审批 · 1"),
+        "top bar badge must reflect the cross-project pending approval count: {shell}"
+    );
+    let drawer = render_surface_html("c5");
+    for required in [
+        "data-inline-approval-task=\"task-beta-approval\"",
+        "Beta 项目确认发布方案",
+        "请确认 Beta 是否执行发布",
+        "Beta",
+        "批准 Beta 发布",
+        "data-task-act=\"approve\" data-tid=\"task-beta-approval\"",
+    ] {
+        assert!(
+            drawer.contains(required),
+            "cross-project approval inbox must render the beta approval card with its project scope; missing `{required}` in: {drawer}"
+        );
+    }
+}

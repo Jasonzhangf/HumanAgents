@@ -54,13 +54,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
             (kind == DrawerKind::McpPicker, |_| "按需 MCP 工具选择"),
             (kind == DrawerKind::AllowedPaths, |_| "免审批工作目录管理"),
             (kind == DrawerKind::ContextLayers, |_| "上下文窗口预算与压缩"),
-            (kind == DrawerKind::CeoPulseApprovals, |(_, scene)| {
-                mux::mux2(
-                    scene == PrimaryScene::ProjectExplicitSession,
-                    "当前项目待审批",
-                    "待审批收件箱",
-                )
-            }),
+            (kind == DrawerKind::CeoPulseApprovals, |_| "待审批收件箱"),
             (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
             (kind == DrawerKind::HtmlPreview, |_| "HTML 沙箱预览"),
             (kind == DrawerKind::MarkdownPreview, |_| "文档在线阅读"),
@@ -178,19 +172,10 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         },
     );
 
-    let ceo_pending_cnt = store.ceo_pending_approval_count();
-    let proj_pending_cnt = store.active_project_pending_approval_count();
-    let (ceo_dot, ceo_label) = mux::priority_mux_owned(
-        [
-            (
-                store.scene == PrimaryScene::ProjectExplicitSession && proj_pending_cnt > 0,
-                (DotSemantic::Abnormal, format!("待审批 · {proj_pending_cnt}")),
-            ),
-            (
-                ceo_pending_cnt > 0,
-                (DotSemantic::Abnormal, format!("待审批 · {ceo_pending_cnt}")),
-            ),
-        ],
+    let total_pending_cnt = store.total_projected_approval_count();
+    let (ceo_dot, ceo_label) = mux::mux2_owned(
+        total_pending_cnt > 0,
+        (DotSemantic::Abnormal, format!("待审批 · {total_pending_cnt}")),
         (store.ceo_pulse_dot(), "CEO".to_string()),
     );
     let voice_dot = mux::mux2(

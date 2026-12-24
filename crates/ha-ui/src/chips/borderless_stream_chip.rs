@@ -2227,6 +2227,7 @@ fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
                     &crate::ops::ApprovalCardView {
                         task_id: &ap.id,
                         ticket_id: &ap.ticket_id,
+                        project_label: Some(ap.project_name.as_str()),
                         kind_tag: &ap.kind_tag,
                         reviewer_hint: &ap.reviewer_hint,
                         title: &ap.title,

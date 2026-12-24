@@ -323,6 +323,7 @@ pub struct ApprovalAuditView<'a> {
 pub struct ApprovalCardView<'a> {
     pub task_id: &'a str,
     pub ticket_id: &'a str,
+    pub project_label: Option<&'a str>,
     pub kind_tag: &'a str,
     pub reviewer_hint: &'a str,
     pub title: &'a str,
@@ -370,6 +371,16 @@ pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
     let tag_esc = escape_html(view.kind_tag);
     let hint_esc = escape_html(view.reviewer_hint);
     let title_esc = escape_html(view.title);
+    let project_html = mux::mux_opt_lazy(
+        view.project_label,
+        |p| {
+            format!(
+                r#"<span class="kind-micro-tag" style="margin-right:5px;">项目 · {}</span>"#,
+                escape_html(p)
+            )
+        },
+        String::new,
+    );
     let reason_text = mux::mux2(
         view.reason.trim().is_empty(),
         view.title,
@@ -482,7 +493,7 @@ pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
         )
     }, String::new);
     format!(
-        r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{docs_row}{audit_box}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="chip-btn" data-bop="task:{tid_esc}:approval_audit" title="召唤独立 Reviewer 审计此项申请"><span>独立审计</span></button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
+        r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{project_html}<span>{ticket_esc}</span></span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{docs_row}{audit_box}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="chip-btn" data-bop="task:{tid_esc}:approval_audit" title="召唤独立 Reviewer 审计此项申请"><span>独立审计</span></button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
     )
 }
 

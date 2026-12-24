@@ -2154,12 +2154,6 @@ impl UiV2AppStore {
             .collect()
     }
 
-    pub fn non_ceo_project_approvals(&self) -> Vec<ApprovalInboxItem> {
-        self.synthesized_and_inbox_approvals()
-            .into_iter()
-            .filter(|it| !ha_types::is_global_project(&it.project_id))
-            .collect()
-    }
 
     pub fn total_projected_approval_count(&self) -> usize {
         self.synthesized_and_inbox_approvals().len()
@@ -2216,9 +2210,6 @@ impl UiV2AppStore {
         self.ceo_scoped_approvals().len()
     }
 
-    pub fn active_project_pending_approval_count(&self) -> usize {
-        self.approvals_for_project(&self.active_project_id).len()
-    }
 
     fn is_task_ceo_or_global_scoped(t: &TaskSnapshot) -> bool {
         let non_global_actor_proj = [t.agent_key.as_deref(), t.current_owner.as_deref()]
