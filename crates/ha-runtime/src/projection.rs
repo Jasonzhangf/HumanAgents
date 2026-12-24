@@ -1549,21 +1549,30 @@ impl KernelRuntime {
     ) {
         let resolved_sid = self.resolve_task_session_id(Some(task_id));
         let sid_norm = ha_types::normalize_session_id(resolved_sid.as_deref());
-        let history = self.read_chat_history_for_session(Some(agent_key), Some(&sid_norm));
-        let Some((record, mut broadcast_payload)) =
-            plan_task_conclusion_chat_append(content, agent_key, task_id, meta, &history)
-        else {
-            return;
+        let mut broadcast_payload = {
+            // Serialize read -> dedupe -> append so concurrent deadline_guard and finalize_turn
+            // paths cannot both pass dedupe and emit duplicate conclusion cards.
+            let _guard = self
+                .conclusion_chat_append_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let history = self.read_chat_history_for_session(Some(agent_key), Some(&sid_norm));
+            let Some((record, payload)) =
+                plan_task_conclusion_chat_append(content, agent_key, task_id, meta, &history)
+            else {
+                return;
+            };
+            if let Err(err) = self.store.append(
+                &self.chat_path_for_session(Some(agent_key), Some(&sid_norm)),
+                "chat.message",
+                record,
+            ) {
+                eprintln!(
+                    "[ha-runtime][projection] failed to append task conclusion chat.message for {agent_key}/{task_id}: {err}"
+                );
+            }
+            payload
         };
-        if let Err(err) = self.store.append(
-            &self.chat_path_for_session(Some(agent_key), Some(&sid_norm)),
-            "chat.message",
-            record,
-        ) {
-            eprintln!(
-                "[ha-runtime][projection] failed to append task conclusion chat.message for {agent_key}/{task_id}: {err}"
-            );
-        }
         self.touch_session_on_message(agent_key, &sid_norm, "assistant", content);
         if let Some(obj) = broadcast_payload.as_object_mut() {
             obj.insert("sessionId".into(), Value::String(sid_norm));

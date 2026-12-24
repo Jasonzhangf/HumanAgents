@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0164",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "agents/skills/verify-humanagent/features/durable-recovery-and-compaction.md",
+    "appsdk/bug-ledger-ids.json",
+    "appsdk/chip-change-receipt-active-turn-timeout-and-conclusion-race-20261224.json",
+    "appsdk/project.json",
+    "crates/ha-config/src/env_tuning_table.rs",
+    "crates/ha-operators/src/fsm/deadline_guard_op.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/tests/active_turn_timeout_policy_whitebox.rs",
+    "crates/ha-runtime/build.rs",
+    "crates/ha-runtime/src/lib.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/deadline_guard.rs",
+    "crates/ha-runtime/src/projection.rs",
+    "crates/ha-runtime/tests/active_turn_timeout_and_conclusion_race_blackbox.rs",
+    "crates/ha-runtime/tests/compile_gate_contract.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test active_turn_timeout_policy_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-operators)\nerror[E0432]: unresolved imports `ha_operators::fsm::evaluate_active_turn_timeout`, `ha_operators::fsm::ActiveTurnTimeoutDisposition`, `ha_operators::fsm::ActiveTurnTimeoutFacts`, `ha_operators::fsm::ACTIVE_TURN_TIMEOUT_POLICY_TABLE`\n --> crates/ha-operators/tests/active_turn_timeout_policy_whitebox.rs:5:5\n  |\n5 |     evaluate_active_turn_timeout, ActiveTurnTimeoutDisposition, ActiveTurnTimeoutFacts,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^ no `ActiveTurnTimeoutFacts` in `fsm`\n  |     |                             |\n  |     |                             no `ActiveTurnTimeoutDisposition` in `fsm`\n  |     no `evaluate_active_turn_timeout` in `fsm`\n6 |     ACTIVE_TURN_TIMEOUT_POLICY_TABLE,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `ACTIVE_TURN_TIMEOUT_POLICY_TABLE` in `fsm`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"active_turn_timeout_policy_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-24T16:09:50Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test active_turn_timeout_and_conclusion_race_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "ked at crates/ha-runtime/tests/active_turn_timeout_and_conclusion_race_blackbox.rs:108:5:\nassertion `left == right` failed: diagnose_task_anomalies_readonly must expose turnAbsoluteMaxSecs=14400: {\"activeCount\":0,\"deadlineGuard\":{\"humanWaitFirstTimeoutSecs\":300,\"humanWaitSecondTimeoutSecs\":300,\"readyForReviewTimeoutSecs\":1800,\"turnHardTimeoutSecs\":1800},\"inactiveRunning\":[{\"taskId\":\"task-457b8be6\",\"updatedAt\":\"2026-12-24T16:09:57.701Z\"}],\"liveCount\":1,\"readonly\":true,\"readyForReview\":[],\"waiting\":[]}\n  left: None\n right: Some(14400)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- concurrent_task_conclusion_chat_appends_only_once stdout ----\n\nthread 'concurrent_task_conclusion_chat_appends_only_once' (108641619) panicked at crates/ha-runtime/tests/active_turn_timeout_and_conclusion_race_blackbox.rs:158:5:\nassertion `left == right` failed: concurrent conclusion writes must append strictly 1 card, got 8\n  left: 8\n right: 1\n\n\nfailures:\n    concurrent_task_conclusion_chat_appends_only_once\n    diagnose_exposes_inactivity_and_absolute_turn_timeout_knobs\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "warning: methods `live_delegated_peer_ids` and `count_active_subagents` are never used\n    --> crates/ha-runtime/src/review_gate.rs:1459:19\n     |\n 105 | impl KernelRuntime {\n     | ------------------ methods in this implementation\n...\n1459 |     pub(crate) fn live_delegated_peer_ids(&self, session_task_id: &str...\n     |                   ^^^^^^^^^^^^^^^^^^^^^^^\n...\n1464 |     pub(crate) fn count_active_subagents(&self, task_id: &str) -> usize {\n     |                   ^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.70s\n     Running tests/active_turn_timeout_and_conclusion_race_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/active_turn_timeout_and_conclusion_race_blackbox-0666341d7d6b8774)\nerror: test failed, to rerun pass `-p ha-runtime --test active_turn_timeout_and_conclusion_race_blackbox`\n",
+    "ran_at": "2026-12-24T16:09:57Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test active_turn_timeout_policy_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest active_turn_timeout_table_is_complete_and_inactivity_first ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-types)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-operators)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-config)\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 29.35s\n     Running tests/active_turn_timeout_policy_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/active_turn_timeout_policy_whitebox-6b53ebc176e63ee8)\n",
+    "ran_at": "2026-12-24T16:22:04Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test active_turn_timeout_and_conclusion_race_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest diagnose_exposes_inactivity_and_absolute_turn_timeout_knobs ... ok\ntest concurrent_task_conclusion_chat_appends_only_once ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-active-turn-timeout-and-conclusion-race-20261224/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.73s\n     Running tests/active_turn_timeout_and_conclusion_race_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/active_turn_timeout_and_conclusion_race_blackbox-0666341d7d6b8774)\n",
+    "ran_at": "2026-12-24T16:22:40Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 537,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 158,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 260,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T16:22:43Z",
+  "bug_bound_at": "2026-12-24T16:09:57Z",
+  "verified_at": "2026-12-24T16:22:43Z"
+}

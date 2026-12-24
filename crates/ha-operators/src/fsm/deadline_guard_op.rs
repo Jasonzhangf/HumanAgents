@@ -463,3 +463,73 @@ pub fn evaluate_unresolved_wait_guard(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveTurnTimeoutDisposition {
+    KeepRunning,
+    FailInactivityTimeout,
+    FailAbsoluteTurnCeiling,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveTurnTimeoutFacts {
+    pub inactivity_elapsed_secs: u64,
+    pub inactivity_limit_secs: u64,
+    pub total_elapsed_secs: u64,
+    pub absolute_limit_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveTurnTimeoutRule {
+    pub inactivity_reached: Option<bool>,
+    pub absolute_reached: Option<bool>,
+    pub disposition: ActiveTurnTimeoutDisposition,
+    pub rationale: &'static str,
+}
+
+/// Ordered active-turn timeout policy: ongoing real progress keeps long turns alive until
+/// either inactivity reaches `inactivity_limit_secs` (default 1800s) or total turn runtime
+/// hits `absolute_limit_secs` (default 14400s / 4h).
+// @table:decisions object=ActiveTurnTimeoutPolicy module=deadline_guard_op
+pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: &[ActiveTurnTimeoutRule] = &[
+    ActiveTurnTimeoutRule {
+        inactivity_reached: Some(true),
+        absolute_reached: None,
+        disposition: ActiveTurnTimeoutDisposition::FailInactivityTimeout,
+        rationale: "运行轮次连续无真实进展超过静默超时上限，确定性失败释放槽位",
+    },
+    ActiveTurnTimeoutRule {
+        inactivity_reached: Some(false),
+        absolute_reached: Some(true),
+        disposition: ActiveTurnTimeoutDisposition::FailAbsoluteTurnCeiling,
+        rationale: "运行轮次虽有零星进展但达到绝对兜底时长上限，确定性失败收口",
+    },
+    ActiveTurnTimeoutRule {
+        inactivity_reached: Some(false),
+        absolute_reached: Some(false),
+        disposition: ActiveTurnTimeoutDisposition::KeepRunning,
+        rationale: "运行轮次仍在持续产出真实进展且未达绝对上限，保持运行",
+    },
+];
+
+pub fn evaluate_active_turn_timeout(
+    facts: ActiveTurnTimeoutFacts,
+) -> ActiveTurnTimeoutDisposition {
+    let inactivity_reached = facts.inactivity_elapsed_secs >= facts.inactivity_limit_secs;
+    let absolute_reached = facts.total_elapsed_secs >= facts.absolute_limit_secs;
+    appsdk_table_engine::decide(
+        &ACTIVE_TURN_TIMEOUT_POLICY_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let rule = *__r;
+            matches(rule.inactivity_reached, inactivity_reached)
+                && matches(rule.absolute_reached, absolute_reached)
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map(|rule| rule.disposition)
+    .expect("ACTIVE_TURN_TIMEOUT_POLICY_TABLE is total")
+}
+

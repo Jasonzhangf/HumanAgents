@@ -2,7 +2,8 @@ use std::sync::Arc;
 use super::*;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::fsm::{
-    evaluate_deadline_guard, evaluate_unresolved_wait_guard, DeadlineGuardAction,
+    evaluate_active_turn_timeout, evaluate_deadline_guard, evaluate_unresolved_wait_guard,
+    ActiveTurnTimeoutDisposition, ActiveTurnTimeoutFacts, DeadlineGuardAction,
     DeadlineGuardFacts, DeadlineGuardKind, UnresolvedWaitFacts,
 };
 
@@ -77,6 +78,7 @@ impl KernelRuntime {
             "waiting": waiting,
             "deadlineGuard": {
                 "turnHardTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_TURN_HARD_TIMEOUT_SECS"),
+                "turnAbsoluteMaxSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_TURN_ABSOLUTE_MAX_SECS"),
                 "readyForReviewTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_READY_FOR_REVIEW_TIMEOUT_SECS"),
                 "humanWaitFirstTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_HUMAN_WAIT_CEO_TIMEOUT_SECS"),
                 "humanWaitSecondTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS"),
@@ -89,10 +91,27 @@ impl KernelRuntime {
         now: chrono::DateTime<chrono::Utc>,
         acted: &mut Vec<String>,
     ) {
-        let limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
+        let inactivity_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_TURN_HARD_TIMEOUT_SECS",
         );
-        let candidates: Vec<(String, u64, u64)> = {
+        let absolute_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_TURN_ABSOLUTE_MAX_SECS",
+        );
+        // Snapshot `last_activity_at` before taking `write_state()` to keep lock ordering acyclic.
+        let last_progress_by_task: HashMap<String, chrono::DateTime<chrono::Utc>> = {
+            let stats_map = self.task_live_stats.read().unwrap_or_else(|e| e.into_inner());
+            stats_map
+                .iter()
+                .filter_map(|(tid, ls)| {
+                    let raw = ls.last_activity_at.as_deref()?;
+                    let dt = chrono::DateTime::parse_from_rfc3339(raw)
+                        .ok()?
+                        .with_timezone(&chrono::Utc);
+                    Some((tid.clone(), dt))
+                })
+                .collect()
+        };
+        let candidates: Vec<(String, u64, ActiveTurnTimeoutDisposition, u64, u64)> = {
             let mut st = self.write_state();
             let active_ids: Vec<String> = st.active.iter().cloned().collect();
             let mut jobs = Vec::new();
@@ -113,25 +132,41 @@ impl KernelRuntime {
                     .entry(tid.clone())
                     .or_insert(now)
                     .to_owned();
-                let elapsed = now
+                let effective_anchor = last_progress_by_task
+                    .get(&tid)
+                    .copied()
+                    .filter(|ts| *ts >= started)
+                    .unwrap_or(started);
+                let idle_elapsed = now
+                    .signed_duration_since(effective_anchor)
+                    .num_seconds()
+                    .max(0) as u64;
+                let total_elapsed = now
                     .signed_duration_since(started)
                     .num_seconds()
                     .max(0) as u64;
-                let action = evaluate_deadline_guard(DeadlineGuardFacts {
-                    kind: DeadlineGuardKind::ActiveTurn,
-                    threshold_reached: elapsed >= limit,
-                    escalation_stage: 0,
+                let disposition = evaluate_active_turn_timeout(ActiveTurnTimeoutFacts {
+                    inactivity_elapsed_secs: idle_elapsed,
+                    inactivity_limit_secs: inactivity_limit,
+                    total_elapsed_secs: total_elapsed,
+                    absolute_limit_secs: absolute_limit,
                 });
-                if action == DeadlineGuardAction::FailActiveTurnHardTimeout {
-                    jobs.push((tid, epoch, elapsed));
+                if disposition != ActiveTurnTimeoutDisposition::KeepRunning {
+                    jobs.push((tid, epoch, disposition, idle_elapsed, total_elapsed));
                 }
             }
             jobs
         };
-        for (tid, epoch, elapsed) in candidates {
-            let message = format!(
-                "任务运行轮次超过硬超时上限 {limit} 秒（实际 {elapsed} 秒），已确定性失败并释放运行槽位；不会后台重试或伪造成功。"
-            );
+        for (tid, epoch, disposition, idle_elapsed, total_elapsed) in candidates {
+            let message = match disposition {
+                ActiveTurnTimeoutDisposition::FailInactivityTimeout => format!(
+                    "任务连续无真实进展超过静默超时上限 {inactivity_limit} 秒（实际静默 {idle_elapsed} 秒，本轮总耗时 {total_elapsed} 秒），已确定性失败并释放运行槽位；不会后台重试或伪造成功。"
+                ),
+                ActiveTurnTimeoutDisposition::FailAbsoluteTurnCeiling => format!(
+                    "任务运行轮次超过绝对时长上限 {absolute_limit} 秒（实际总耗时 {total_elapsed} 秒，距上次进展 {idle_elapsed} 秒），已确定性失败并释放运行槽位；不会后台重试或伪造成功。"
+                ),
+                ActiveTurnTimeoutDisposition::KeepRunning => continue,
+            };
             let data = BTreeMap::from([
                 ("code".into(), Value::String("turn_hard_timeout".into())),
                 ("message".into(), Value::String(message.clone())),
@@ -896,5 +931,103 @@ mod human_approval_qq_tests {
         assert!(text.contains("回复：批准 task-f813461f 或 拒绝 task-f813461f"));
         assert!(text.contains("无需经过 CEO"));
         assert!(!text.contains("global:ceo"));
+    }
+}
+
+#[cfg(test)]
+mod active_turn_timeout_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{agent_key_for_project, ConsoleAgentRole};
+    use std::path::PathBuf;
+
+    fn make_running(label: &str) -> (PathBuf, Arc<KernelRuntime>, String) {
+        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "active_turn_ut_{label}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let created_ws =
+            rt.create_workspace_with_machine("UT", ws.to_str().unwrap(), None, None);
+        let proj_id = created_ws.projects[0].id.clone();
+        let explicit = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Active turn timeout unit".into(),
+                    directive: "work".into(),
+                    agent_key: Some(explicit.clone()),
+                    project_id: Some(proj_id),
+                    workspace_cwd: Some(ws.to_str().unwrap().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create")
+            .snapshot;
+        let data = BTreeMap::from([("owner".into(), json!(explicit))]);
+        rt.store
+            .append(&rt.store.journal_path(&task.task_id), "task.started", data)
+            .expect("start");
+        let snap = rt.store.rebuild_task_snapshot(&task.task_id).expect("snap");
+        rt.cache_task_snapshot(&task.task_id, snap);
+        (dir, rt, task.task_id)
+    }
+
+    #[test]
+    fn active_turn_inactivity_keeps_alive_and_enforces_silence_and_4h_ceiling() {
+        let now = chrono::Utc::now();
+        let started_1807 = now - chrono::Duration::seconds(1_807);
+        let progress_10 = (now - chrono::Duration::seconds(10))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        // 1. Progress 10s ago past old 1800s wall-clock limit -> keep running.
+        let (d1, rt1, tid1) = make_running("keep");
+        {
+            let mut st = rt1.write_state();
+            st.active.insert(tid1.clone());
+            st.active_started_at.insert(tid1.clone(), started_1807);
+        }
+        rt1.record_task_real_progress(&tid1, "tool.result", Some(true), &progress_10, None);
+        assert!(rt1.enforce_deterministic_deadlines_at(now).is_empty());
+        assert_eq!(rt1.get_task(&tid1).unwrap().snapshot.status, TaskStatus::Running);
+        let _ = std::fs::remove_dir_all(&d1);
+
+        // 2. True silence 1807s -> fail inactivity timeout.
+        let (d2, rt2, tid2) = make_running("silence");
+        {
+            let mut st = rt2.write_state();
+            st.active.insert(tid2.clone());
+            st.active_started_at.insert(tid2.clone(), started_1807);
+        }
+        assert_eq!(rt2.enforce_deterministic_deadlines_at(now), vec![tid2.clone()]);
+        let s2 = rt2.get_task(&tid2).unwrap().snapshot;
+        assert_eq!(s2.status, TaskStatus::Failed);
+        assert!(s2.error.unwrap().message.contains("静默超时上限 1800"));
+        let _ = std::fs::remove_dir_all(&d2);
+
+        // 3. Ongoing progress at 14405s (4h+) -> fail absolute ceiling.
+        let (d3, rt3, tid3) = make_running("abs");
+        {
+            let mut st = rt3.write_state();
+            st.active.insert(tid3.clone());
+            st.active_started_at
+                .insert(tid3.clone(), now - chrono::Duration::seconds(14_405));
+        }
+        rt3.record_task_real_progress(&tid3, "tool.result", Some(true), &progress_10, None);
+        assert_eq!(rt3.enforce_deterministic_deadlines_at(now), vec![tid3.clone()]);
+        let s3 = rt3.get_task(&tid3).unwrap().snapshot;
+        assert_eq!(s3.status, TaskStatus::Failed);
+        assert!(s3.error.unwrap().message.contains("14400"));
+        let _ = std::fs::remove_dir_all(&d3);
     }
 }

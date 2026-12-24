@@ -1417,58 +1417,62 @@ fn render_task_dock_html(vm: &StreamCanvasViewModel<'_>) -> String {
         vm.project_active_tasks.as_slice(),
     );
     let (picked, _overflow) = select_compact_live_task_cards(active_tasks, vm.task_runtime_status);
-    if picked.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from(r#"<section class="v2-task-dock" aria-label="任务执行者"><div class="v2-task-dock-icons">"#);
-    let mut popovers = String::new();
-    for task in picked.iter().copied() {
-        let tid = escape_html(&task.task_id);
-        let rt = vm.task_runtime_status.get(&task.task_id).copied();
-        let dot_cls = task_effective_dot_css_class(task, rt);
-        let status_lbl = task_effective_status_short_label(task, rt);
-        let role_rule = resolve_task_cartoon_role_rule(task);
-        let title = escape_html(&compact_single_line(&task.title));
-        let fold_key = format!("task_dock:{}", task.task_id);
-        let is_open = vm.folds.is_open(&fold_key);
-        let open_cls = mux::mux2(is_open, " is-open", "");
-        let is_live = task.status.is_live() || dot_cls.contains("live");
-        let live_cls = mux::mux2(is_live, " is-live", "");
-        let alert_cls = mux::mux2(dot_cls.contains("alert"), " is-alert", "");
-        let aria_expanded = mux::mux2(is_open, "true", "false");
-        let icon = render_icon_svg(role_rule.icon, 24, DotSemantic::None);
-        let popover = mux::mux2_lazy(
-            is_open,
-            (),
-            |_| {
-                let live_html = render_live_stream_block_html(
-                    task,
-                    vm.task_live_telemetry.get(&task.task_id),
-                    vm.task_details.get(&task.task_id),
-                    vm.folds,
+    mux::mux2_lazy(
+        picked.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let mut out = String::from(r#"<section class="v2-task-dock" aria-label="任务执行者"><div class="v2-task-dock-icons">"#);
+            let mut popovers = String::new();
+            for task in picked.iter().copied() {
+                let tid = escape_html(&task.task_id);
+                let rt = vm.task_runtime_status.get(&task.task_id).copied();
+                let dot_cls = task_effective_dot_css_class(task, rt);
+                let status_lbl = task_effective_status_short_label(task, rt);
+                let role_rule = resolve_task_cartoon_role_rule(task);
+                let title = escape_html(&compact_single_line(&task.title));
+                let fold_key = format!("task_dock:{}", task.task_id);
+                let is_open = vm.folds.is_open(&fold_key);
+                let open_cls = mux::mux2(is_open, " is-open", "");
+                let is_live = task.status.is_live() || dot_cls.contains("live");
+                let live_cls = mux::mux2(is_live, " is-live", "");
+                let alert_cls = mux::mux2(dot_cls.contains("alert"), " is-alert", "");
+                let aria_expanded = mux::mux2(is_open, "true", "false");
+                let icon = render_icon_svg(role_rule.icon, 24, DotSemantic::None);
+                let popover = mux::mux2_lazy(
+                    is_open,
+                    (),
+                    |_| {
+                        let live_html = render_live_stream_block_html(
+                            task,
+                            vm.task_live_telemetry.get(&task.task_id),
+                            vm.task_details.get(&task.task_id),
+                            vm.folds,
+                        );
+                        format!(
+                            r#"<div class="v2-task-dock-popover" role="dialog" aria-label="任务 {title}"><button type="button" class="v2-task-dock-card-head" data-drill-task="{tid}" title="打开任务详情"><span class="v2-task-dock-pop-icon{live_cls}">{icon}</span><span class="v2-task-dock-card-main"><span class="v2-task-dock-card-title">{title}</span><span class="v2-task-dock-card-sub"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-dock-status"><span class="dot {dot_cls}"></span>{}</span></span></span></button>{live_html}<div class="v2-task-dock-card-foot"><button type="button" class="v2-task-dock-open-btn" data-drill-task="{tid}">打开任务详情 ›</button></div></div>"#,
+                            role_rule.css_mod,
+                            escape_html(role_rule.badge_label),
+                            escape_html(status_lbl),
+                        )
+                    },
+                    |_| String::new(),
                 );
-                format!(
-                    r#"<div class="v2-task-dock-popover" role="dialog" aria-label="任务 {title}"><button type="button" class="v2-task-dock-card-head" data-drill-task="{tid}" title="打开任务详情"><span class="v2-task-dock-pop-icon{live_cls}">{icon}</span><span class="v2-task-dock-card-main"><span class="v2-task-dock-card-title">{title}</span><span class="v2-task-dock-card-sub"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-dock-status"><span class="dot {dot_cls}"></span>{}</span></span></span></button>{live_html}<div class="v2-task-dock-card-foot"><button type="button" class="v2-task-dock-open-btn" data-drill-task="{tid}">打开任务详情 ›</button></div></div>"#,
-                    role_rule.css_mod,
+                out.push_str(&format!(
+                    r#"<div class="v2-task-dock-item"><button type="button" class="v2-task-dock-icon{open_cls}{live_cls}{alert_cls}" data-toggle-fold="{}" title="{title} · {}" aria-label="执行者 {}：{title} · {}" aria-expanded="{aria_expanded}">{icon}<span class="v2-task-dock-dot"><span class="dot {dot_cls}" aria-hidden="true"></span></span></button></div>"#,
+                    escape_html(&fold_key),
+                    escape_html(status_lbl),
                     escape_html(role_rule.badge_label),
                     escape_html(status_lbl),
-                )
-            },
-            |_| String::new(),
-        );
-        out.push_str(&format!(
-            r#"<div class="v2-task-dock-item"><button type="button" class="v2-task-dock-icon{open_cls}{live_cls}{alert_cls}" data-toggle-fold="{}" title="{title} · {}" aria-label="执行者 {}：{title} · {}" aria-expanded="{aria_expanded}">{icon}<span class="v2-task-dock-dot"><span class="dot {dot_cls}" aria-hidden="true"></span></span></button></div>"#,
-            escape_html(&fold_key),
-            escape_html(status_lbl),
-            escape_html(role_rule.badge_label),
-            escape_html(status_lbl),
-        ));
-        popovers.push_str(&popover);
-    }
-    out.push_str("</div>");
-    out.push_str(&popovers);
-    out.push_str("</section>");
-    out
+                ));
+                popovers.push_str(&popover);
+            }
+            out.push_str("</div>");
+            out.push_str(&popovers);
+            out.push_str("</section>");
+            out
+        },
+    )
 }
 
 fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {

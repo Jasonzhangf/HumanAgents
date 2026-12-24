@@ -126,6 +126,7 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     "DeadlineGuardKind::OrphanedWait",
                     "DeadlineGuardKind::InternalApprovalWait",
                     "DeadlineGuardKind::RootInternalApprovalWait",
+                    "DeadlineGuardKind::ActiveTurn",
                 ] {
                     if line.contains(forbidden) {
                         violations.push(format!(
