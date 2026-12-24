@@ -175,6 +175,26 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     ));
                 }
             }
+
+            // G9a: `<turn-telemetry>` tail injection into LLM context is disabled.
+            if rel.starts_with("turn_loop/") {
+                for pat in ["build_turn_telemetry_tail_message", "\"<turn-telemetry>\""] {
+                    if line.contains(pat) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G9]: src/{}:{}: `<turn-telemetry>` context injection `{}` is forbidden.",
+                            rel, line_no, pat
+                        ));
+                    }
+                }
+            }
+
+            // G9b: zero-subscriber SSE relay drops are normal and must not spam stderr.
+            if rel == "projection.rs" && line.contains("[sse] relay broadcast dropped") {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G9]: src/{}:{}: zero-subscriber SSE broadcast drop stderr log is forbidden; guard with receiver_count() > 0.",
+                    rel, line_no
+                ));
+            }
         }
     }
 

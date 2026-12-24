@@ -175,12 +175,10 @@ impl KernelRuntime {
             drop(self.scan_completed_task_for_memory(task_id));
         }
         if let Some(snap) = final_snap_for_notify {
-            if snap.stage == Some(ha_types::TaskStage::Closed)
-                || matches!(
-                    snap.status,
-                    ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview
-                )
-            {
+            if ha_operators::fsm::should_complete_claimed_inbox_on_turn_finalize(
+                snap.status,
+                snap.stage == Some(ha_types::TaskStage::Closed),
+            ) {
                 if let Err(err) = self.complete_inbox_items_claimed_by(&snap.task_id) {
                     eprintln!(
                         "[finalize] auto complete claimed inbox items failed task={}: {err}",

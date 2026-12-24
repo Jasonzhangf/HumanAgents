@@ -754,6 +754,8 @@ impl KernelRuntime {
                 wh.items.len()
             ));
             for (idx, item) in wh.items.iter().enumerate() {
+                let (ref_task_id, ref_ticket_id) =
+                    ha_operators::fsm::extract_inbox_ref_ids_from_dedupe_key(Some(&item.dedupe_key));
                 if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                     target_agent_key: wh.holder.clone(),
                     project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
@@ -763,8 +765,8 @@ impl KernelRuntime {
                     summary: item.summary.clone(),
                     source: "boot-authority-recovery".into(),
                     dedupe_key: Some(item.dedupe_key.clone()),
-                    ref_task_id: None,
-                    ref_ticket_id: None,
+                    ref_task_id: ref_task_id.map(str::to_string),
+                    ref_ticket_id: ref_ticket_id.map(str::to_string),
                 }) {
                     eprintln!(
                         "[ha-runtime][boot] failed to enqueue boot recovery inbox item for {} ({}): {err}",

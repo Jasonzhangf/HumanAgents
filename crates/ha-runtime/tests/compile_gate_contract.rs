@@ -82,6 +82,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G6]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G7]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G8]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G9]"));
 
     let srv_build = fs::read_to_string(crates_dir.join("ha-server/build.rs"))
         .expect("ha-server/build.rs must exist");
@@ -566,6 +567,42 @@ pub fn bad() {
         "pub fn wake() { let req = S4TimerWakeRequest { is_task_bound: true, target_task_active: false, ..Default::default() }; let _i = Self::refresh_agent_idle_since_in_state(&mut st, ak, None); }\n",
     );
     runtime_build::check_crate_dir(&tmp_pos.path).expect("compliant G8 code must pass");
+}
+
+#[test]
+fn runtime_gate_rejects_g9_turn_telemetry_injection_and_sse_drop_spam() {
+    let tmp_neg = TempCrateDir::new("rt_g9_neg");
+    tmp_neg.write_file(
+        "src/turn_loop/stream/http_sse.rs",
+        r#"
+pub fn bad() {
+    let _a = build_turn_telemetry_tail_message(&snap);
+    let _b = "<turn-telemetry>";
+}
+"#,
+    );
+    tmp_neg.write_file(
+        "src/projection.rs",
+        "pub fn send() { eprintln!(\"[sse] relay broadcast dropped (no active receivers)\"); }\n",
+    );
+    let err = runtime_build::check_crate_dir(&tmp_neg.path).expect_err("G9 must reject violations");
+    let joined = err.join("\n");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G9]"), "missing G9:\n{joined}");
+    assert!(joined.contains("build_turn_telemetry_tail_message"), "missing G9a builder:\n{joined}");
+    assert!(joined.contains("<turn-telemetry>"), "missing G9a marker:\n{joined}");
+    assert!(joined.contains("projection.rs"), "missing G9b:\n{joined}");
+    assert_eq!(err.len(), 3, "expected 3 G9 violations, got:\n{joined}");
+
+    let tmp_pos = TempCrateDir::new("rt_g9_pos");
+    tmp_pos.write_file(
+        "src/turn_loop/stream/http_sse.rs",
+        "pub fn good() { req.messages.extend(reminder); }\n",
+    );
+    tmp_pos.write_file(
+        "src/projection.rs",
+        "pub fn send() { if tx.receiver_count() > 0 { drop(tx.send(frame)); } }\n",
+    );
+    runtime_build::check_crate_dir(&tmp_pos.path).expect("compliant G9 code must pass");
 }
 
 #[test]

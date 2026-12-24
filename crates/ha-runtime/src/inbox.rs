@@ -96,76 +96,112 @@ pub(crate) fn trim_terminal_inbox_items(items: &mut Vec<AgentInboxItem>) -> bool
     items.len() != before_len
 }
 
+fn is_inbox_item_ttl_expired(it: &AgentInboxItem, now_ts: i64) -> bool {
+    let ts_raw = if !it.updated_at.trim().is_empty() {
+        it.updated_at.as_str()
+    } else {
+        it.created_at.as_str()
+    };
+    chrono::DateTime::parse_from_rfc3339(ts_raw)
+        .map(|dt| now_ts.saturating_sub(dt.timestamp()) > ha_operators::fsm::INBOX_ZOMBIE_TTL_SECS)
+        .unwrap_or(false)
+}
+
 /// Single-owner InboxItem boot rehydration transition helper (`crates/ha-runtime/src/inbox.rs`):
-/// auto-completes items whose referenced task/ticket reached terminal state, releases orphaned
-/// `Claimed` items back to `Queued`, and trims excess historical terminal items.
+/// delegates disposition strictly to `ha_operators::fsm::INBOX_RECONCILE_TABLE` (handling legacy
+/// `dedupe_key` references, unconsumable subagent slots, TTL-expired zombies, and orphan claims),
+/// then trims excess historical terminal items.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rehydrate_boot_inbox_items(
     items: &mut Vec<AgentInboxItem>,
     terminal_task_ids: &HashSet<String>,
     terminal_ticket_ids: &HashSet<String>,
+    active_ticket_ids: &HashSet<String>,
     live_or_resuming_task_ids: &HashSet<String>,
     resuming_task_ids: &HashSet<String>,
     paused_ids: &HashSet<String>,
     now: &str,
 ) -> (usize, usize, bool) {
+    let now_ts = chrono::DateTime::parse_from_rfc3339(now)
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|_| chrono::Utc::now().timestamp());
     let mut inbox_auto_completed = 0usize;
     let mut inbox_requeued_orphan_claims = 0usize;
     let mut dirty = false;
     for it in items.iter_mut() {
-        if !ha_operators::fsm::is_inbox_active(it.status) {
-            continue;
-        }
-        let ref_task_terminal = it
-            .ref_task_id
-            .as_deref()
-            .map(|tid| terminal_task_ids.contains(tid))
-            .unwrap_or(false);
-        let ref_ticket_terminal = it
-            .ref_ticket_id
-            .as_deref()
-            .map(|tkt| terminal_ticket_ids.contains(tkt))
-            .unwrap_or(false);
-        if ref_task_terminal || ref_ticket_terminal {
-            if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
-                it.status,
-                ha_operators::fsm::InboxOp::Complete,
-            ) {
-                it.status = next_st;
-                it.updated_at = now.to_string();
-                inbox_auto_completed += 1;
-                dirty = true;
+        let (dedupe_task, dedupe_ticket) =
+            ha_operators::fsm::extract_inbox_ref_ids_from_dedupe_key(it.dedupe_key.as_deref());
+        let eff_ref_task = it.ref_task_id.as_deref().or(dedupe_task);
+        let eff_ref_ticket = it.ref_ticket_id.as_deref().or(dedupe_ticket);
+        let ref_task_terminal_or_missing = eff_ref_task.is_some_and(|tid| {
+            terminal_task_ids.contains(tid)
+                || (!live_or_resuming_task_ids.contains(tid)
+                    && !resuming_task_ids.contains(tid)
+                    && !paused_ids.contains(tid))
+        });
+        let ref_ticket_terminal_or_missing = eff_ref_ticket
+            .is_some_and(|tkt| terminal_ticket_ids.contains(tkt) || !active_ticket_ids.contains(tkt));
+        let claimer_alive = it.claimed_by_task_id.as_deref().is_some_and(|cid| {
+            live_or_resuming_task_ids.contains(cid)
+                || resuming_task_ids.contains(cid)
+                || paused_ids.contains(cid)
+        });
+        let ref_task_alive = eff_ref_task.is_some_and(|tid| {
+            live_or_resuming_task_ids.contains(tid)
+                || resuming_task_ids.contains(tid)
+                || paused_ids.contains(tid)
+        });
+        let action = ha_operators::fsm::evaluate_inbox_reconcile(
+            ha_operators::fsm::InboxReconcileFacts {
+                is_active: ha_operators::fsm::is_inbox_active(it.status),
+                is_claimed: it.status == InboxItemStatus::Claimed,
+                target_is_consumable_slot: ha_operators::fsm::is_inbox_target_slot_consumable(
+                    &it.target_agent_key,
+                ),
+                ref_entity_terminal_or_missing: ref_task_terminal_or_missing
+                    || ref_ticket_terminal_or_missing,
+                claimer_is_alive: claimer_alive || ref_task_alive,
+                item_exceeded_ttl: is_inbox_item_ttl_expired(it, now_ts),
+            },
+        );
+        match action {
+            ha_operators::fsm::InboxReconcileAction::Keep => {}
+            ha_operators::fsm::InboxReconcileAction::Complete => {
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Complete,
+                ) {
+                    it.status = next_st;
+                    it.updated_at = now.to_string();
+                    inbox_auto_completed += 1;
+                    dirty = true;
+                }
             }
-            continue;
-        }
-        let claimer_alive = it
-            .claimed_by_task_id
-            .as_deref()
-            .map(|cid| {
-                live_or_resuming_task_ids.contains(cid)
-                    || resuming_task_ids.contains(cid)
-                    || paused_ids.contains(cid)
-            })
-            .unwrap_or(false);
-        let ref_task_alive = it
-            .ref_task_id
-            .as_deref()
-            .map(|tid| {
-                live_or_resuming_task_ids.contains(tid)
-                    || resuming_task_ids.contains(tid)
-                    || paused_ids.contains(tid)
-            })
-            .unwrap_or(false);
-        if ha_operators::fsm::should_reclaim_stale_claimed(it.status, claimer_alive || ref_task_alive) {
-            if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
-                it.status,
-                ha_operators::fsm::InboxOp::Release,
-            ) {
-                it.status = next_st;
-                it.claimed_by_task_id = None;
-                it.claimed_at = None;
-                it.updated_at = now.to_string();
-                inbox_requeued_orphan_claims += 1;
-                dirty = true;
+            ha_operators::fsm::InboxReconcileAction::Dismiss => {
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Dismiss,
+                ) {
+                    it.status = next_st;
+                    it.claimed_by_task_id = None;
+                    it.claimed_at = None;
+                    it.updated_at = now.to_string();
+                    inbox_auto_completed += 1;
+                    dirty = true;
+                }
+            }
+            ha_operators::fsm::InboxReconcileAction::ReleaseToQueued => {
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Release,
+                ) {
+                    it.status = next_st;
+                    it.claimed_by_task_id = None;
+                    it.claimed_at = None;
+                    it.updated_at = now.to_string();
+                    inbox_requeued_orphan_claims += 1;
+                    dirty = true;
+                }
             }
         }
     }
@@ -587,73 +623,97 @@ impl KernelRuntime {
         Ok(updated)
     }
 
-    /// Boot/reconcile sweep via `InboxFSM`: releases any `Claimed` inbox item whose claiming task
-    /// is no longer live back to `Queued` so items never become permanent zombies after restarts.
+    /// Boot/reconcile sweep via `INBOX_RECONCILE_TABLE` + `InboxFSM`: completes terminal/missing
+    /// references, dismisses unconsumable slots and TTL-expired zombies, and releases orphaned
+    /// `Claimed` items back to `Queued`.
     pub fn reclaim_stale_claimed_inbox_items(&self) -> usize {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let reclaimed_ids = {
+        let ticket_idx = self.load_ticket_ledger_index();
+        let active_ticket_ids: HashSet<String> = ticket_idx
+            .all
+            .iter()
+            .filter(|t| !ha_operators::fsm::is_ticket_terminal(t.status))
+            .map(|t| t.ticket_id.clone())
+            .collect();
+        let terminal_ticket_ids: HashSet<String> = ticket_idx
+            .all
+            .iter()
+            .filter(|t| ha_operators::fsm::is_ticket_terminal(t.status))
+            .map(|t| t.ticket_id.clone())
+            .collect();
+        let empty_set = HashSet::new();
+        let (reclaimed_ids, changed_count) = {
             let _inbox_guard = self
                 .inbox_write_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let (mut next_inbox, live_ids) = {
+            let (mut next_inbox, live_ids, terminal_task_ids, paused_ids) = {
                 let st = self.read_state();
-                let live_ids: std::collections::HashSet<String> = st
-                    .tasks
-                    .values()
-                    .filter(|t| {
-                        !t.archived
-                            && t.stage != Some(ha_types::TaskStage::Closed)
-                            && matches!(
-                                t.status,
-                                ha_types::TaskStatus::Running
-                                    | ha_types::TaskStatus::Queued
-                                    | ha_types::TaskStatus::Waiting
-                                    | ha_types::TaskStatus::Blocked
-                            )
-                    })
-                    .map(|t| t.task_id.clone())
-                    .chain(st.active.iter().cloned())
-                    .chain(st.queue.iter().cloned())
-                    .collect();
-                (st.agent_inbox.clone(), live_ids)
-            };
-
-            let mut reclaimed_ids = Vec::new();
-            for it in &mut next_inbox {
-                let claiming_live = it
-                    .claimed_by_task_id
-                    .as_deref()
-                    .map(|tid| live_ids.contains(tid))
-                    .unwrap_or(false);
-                if ha_operators::fsm::should_reclaim_stale_claimed(it.status, claiming_live) {
-                    if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
-                        it.status,
-                        ha_operators::fsm::InboxOp::Release,
+                let mut live_ids: HashSet<String> = HashSet::new();
+                let mut terminal_task_ids: HashSet<String> = HashSet::new();
+                for t in st.tasks.values() {
+                    if t.archived
+                        || t.stage == Some(ha_types::TaskStage::Closed)
+                        || t.status.is_terminal()
+                    {
+                        terminal_task_ids.insert(t.task_id.clone());
+                    } else if matches!(
+                        t.status,
+                        ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Waiting
+                            | ha_types::TaskStatus::Blocked
                     ) {
-                        it.status = next_st;
-                        it.claimed_by_task_id = None;
-                        it.claimed_at = None;
-                        it.updated_at = now.clone();
-                        reclaimed_ids.push(it.id.clone());
+                        live_ids.insert(t.task_id.clone());
                     }
                 }
-            }
-            if reclaimed_ids.is_empty() {
+                live_ids.extend(st.active.iter().cloned());
+                live_ids.extend(st.queue.iter().cloned());
+                let paused_ids = Self::collect_paused_task_ids_in_state(&st);
+                (st.agent_inbox.clone(), live_ids, terminal_task_ids, paused_ids)
+            };
+
+            let before_statuses: Vec<(String, InboxItemStatus)> = next_inbox
+                .iter()
+                .map(|it| (it.id.clone(), it.status))
+                .collect();
+            let (auto_done, requeued, dirty) = rehydrate_boot_inbox_items(
+                &mut next_inbox,
+                &terminal_task_ids,
+                &terminal_ticket_ids,
+                &active_ticket_ids,
+                &live_ids,
+                &empty_set,
+                &paused_ids,
+                &now,
+            );
+            if !dirty {
                 return 0;
             }
             if let Err(err) = try_save_agent_inbox(&self.config.data_root, &next_inbox) {
                 eprintln!("[ha-runtime] reclaim_stale_claimed_inbox_items persist failed: {err}");
                 return 0;
             }
+            let changed_ids: Vec<String> = next_inbox
+                .iter()
+                .filter(|it| {
+                    before_statuses
+                        .iter()
+                        .find(|(id, _)| id == &it.id)
+                        .is_some_and(|(_, prev)| *prev != it.status)
+                })
+                .map(|it| it.id.clone())
+                .collect();
             self.write_state().agent_inbox = next_inbox;
-            reclaimed_ids
+            (changed_ids, auto_done + requeued)
         };
-        self.broadcast_update(
-            "inbox.updated",
-            json!({ "action": "reclaimed_stale", "ids": reclaimed_ids }),
-        );
-        reclaimed_ids.len()
+        if !reclaimed_ids.is_empty() {
+            self.broadcast_update(
+                "inbox.updated",
+                json!({ "action": "reconciled", "ids": reclaimed_ids }),
+            );
+        }
+        changed_count
     }
 
     pub(crate) fn confirm_inbox_notices(

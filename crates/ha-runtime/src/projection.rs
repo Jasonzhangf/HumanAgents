@@ -444,8 +444,8 @@ impl KernelRuntime {
             }
         };
         ring.push(frame.clone());
-        if let Err(err) = self.relay_handles.event_tx.send(frame) {
-            eprintln!("[sse] relay broadcast dropped (no active receivers): {err}");
+        if self.relay_handles.event_tx.receiver_count() > 0 {
+            drop(self.relay_handles.event_tx.send(frame));
         }
     }
 

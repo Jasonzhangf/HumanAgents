@@ -134,8 +134,12 @@ pub use error_fsm_op::{
     DESIGN_MAX_RETRY_ATTEMPTS, HTTP_SEND_ERROR_CLASS_TABLE, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
-    evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,
-    should_reclaim_stale_claimed, InboxOp,
+    evaluate_inbox_reconcile, evaluate_inbox_transition, extract_inbox_ref_ids_from_dedupe_key,
+    is_inbox_active, is_inbox_target_slot_consumable, is_inbox_terminal,
+    should_complete_claimed_inbox_on_turn_finalize, should_reclaim_stale_claimed,
+    InboxConsumableRoleRule, InboxFinalizeSettleRule, InboxOp, InboxReconcileAction,
+    InboxReconcileFacts, InboxReconcileRule, INBOX_CONSUMABLE_ROLE_TABLE,
+    INBOX_FINALIZE_SETTLE_TABLE, INBOX_RECONCILE_TABLE, INBOX_ZOMBIE_TTL_SECS,
 };
 pub use managed_exec_fsm_op::{
     evaluate_exec_job_access, evaluate_exec_status_poll, evaluate_exec_timeout_source,

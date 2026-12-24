@@ -58,7 +58,7 @@ impl KernelRuntime {
         let mut turn_tool_trace: Vec<String> = Vec::new();
         let mut tool_progress = Vec::new();
         let mut committed = TurnStepCounters { used_failover, ..Default::default() };
-        let turn_started_at = std::time::Instant::now();
+        let _turn_started_at = std::time::Instant::now();
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
         let mut prompt: Option<TransientPrompt> = initial_prompt;
@@ -254,19 +254,9 @@ impl KernelRuntime {
                     }
                     StreamStepRoute::PrepareAndCompact => {
                         turn.transition(TurnOp::CompactContext)?;
-                        let step_index = turn.request_index();
-                        let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                        let existing_telemetry = messages
-                            .last()
-                            .filter(|m| m.content.starts_with("<turn-telemetry>"))
-                            .cloned();
-                        let mut base_messages = messages.clone();
-                        if existing_telemetry.is_some() {
-                            base_messages.pop();
-                        }
                         let mut req = ModelRequest {
                             endpoint: endpoint.clone(),
-                            messages: base_messages,
+                            messages: messages.clone(),
                             tools: tools.clone(),
                             stream: true,
                             cache_key: cache_key.clone(),
@@ -285,47 +275,6 @@ impl KernelRuntime {
                                     pending_rotation = None;
                                     req.messages.extend(layout.resume_message().cloned());
                                     req.messages.extend(reminder);
-                                    let policy_subagent_role = snap.policy_subagent_role();
-                                    let role_class = ha_operators::context_op::TelemetryRoleClass::from_role(
-                                        role,
-                                        policy_subagent_role,
-                                    );
-                                    let role_label = policy_subagent_role
-                                        .map(|r| match r {
-                                            ha_types::SubagentRole::Worker => "worker",
-                                            ha_types::SubagentRole::Reviewer => "reviewer",
-                                            ha_types::SubagentRole::Auditor => "auditor",
-                                            ha_types::SubagentRole::TechMaster => "tech_master",
-                                        })
-                                        .unwrap_or(match role {
-                                            ConsoleAgentRole::Ceo => "ceo",
-                                            ConsoleAgentRole::Explicit => "explicit",
-                                            ConsoleAgentRole::Implicit => "implicit",
-                                            ConsoleAgentRole::Memory => "memory",
-                                            ConsoleAgentRole::Patrol => "patrol",
-                                            ConsoleAgentRole::Auditor => "auditor",
-                                            ConsoleAgentRole::TechMaster => "tech_master",
-                                        });
-                                    let telemetry_msg = existing_telemetry.unwrap_or_else(|| {
-                                        ha_operators::context_op::build_turn_telemetry_tail_message(
-                                            &ha_operators::context_op::TurnTelemetrySnapshot {
-                                                turn_count: snap.turn_count,
-                                                step_index,
-                                                tool_calls_used: turn_tool_calls_used,
-                                                turn_elapsed_secs: turn_started_at.elapsed().as_secs(),
-                                                active_subagents: self.count_active_subagents(task_id),
-                                                role_class,
-                                                role_label,
-                                                now_iso: &step_iso,
-                                            },
-                                        )
-                                    });
-                                    if messages.last().map_or(true, |m| {
-                                        !m.content.starts_with("<turn-telemetry>")
-                                    }) {
-                                        messages.push(telemetry_msg.clone());
-                                    }
-                                    req.messages.push(telemetry_msg);
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
                                     pending_rotation = Some(rot);

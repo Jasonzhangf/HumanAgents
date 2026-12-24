@@ -169,6 +169,7 @@ impl KernelRuntime {
                     &mut st.agent_inbox,
                     &terminal_task_ids,
                     &terminal_ticket_ids,
+                    &active_ticket_ids,
                     &live_or_resuming_task_ids,
                     resuming_task_ids,
                     &paused_ids,
