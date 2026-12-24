@@ -22,6 +22,7 @@ use op_contract_table::{
 };
 use prompt_table::{
     PromptToolCategory, PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE,
+    STANDALONE_PROMPT_TABLE,
 };
 
 fn main() {
@@ -61,6 +62,37 @@ fn main() {
         if item_map.insert(item.id, content).is_some() {
             panic!("duplicate prompt item id `{}` in PROMPT_ITEM_TABLE", item.id);
         }
+    }
+
+    let mut seen_standalone = BTreeSet::new();
+    for spec in STANDALONE_PROMPT_TABLE {
+        assert!(
+            seen_standalone.insert(spec.id),
+            "duplicate standalone prompt id `{}` in STANDALONE_PROMPT_TABLE",
+            spec.id
+        );
+        let abs = manifest_dir.join(spec.rel_path);
+        println!("cargo:rerun-if-changed={}", spec.rel_path);
+        let content = fs::read_to_string(&abs).unwrap_or_else(|err| {
+            panic!(
+                "standalone prompt `{}` missing at {}: {err}",
+                spec.id,
+                abs.display()
+            )
+        });
+        assert!(
+            !content.trim().is_empty(),
+            "standalone prompt `{}` at {} must not be empty",
+            spec.id,
+            abs.display()
+        );
+        assert!(
+            content.len() <= spec.max_bytes,
+            "standalone prompt `{}` ({} bytes) exceeds max_bytes={} in STANDALONE_PROMPT_TABLE",
+            spec.id,
+            content.len(),
+            spec.max_bytes
+        );
     }
 
     let mut seen_roles = BTreeSet::new();
