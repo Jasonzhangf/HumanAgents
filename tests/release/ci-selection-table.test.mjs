@@ -156,6 +156,12 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
     'scripts/run-ci.mjs', '--full', '--platform', 'linux', '--dry-run',
   ], { encoding: 'utf8' });
   assert.match(linuxFullOut, /verify:self-proof/);
+  assert.match(linuxFullOut, /verify:mutation/, 'full CI must run the resident compile-gate mutation task');
+
+  const buildGatePlan = planAffectedCi(['crates/ha-operators/build.rs'], { projectRoot: process.cwd() }).map(
+    (step) => step.name,
+  );
+  assert.ok(buildGatePlan.includes('verify:mutation'), `build.rs change must run mutation self-check: ${buildGatePlan}`);
 
   const docsOnlyOut = runDry('README.md');
   assert.match(docsOnlyOut, /no affected CI modules detected; skipping\./);
