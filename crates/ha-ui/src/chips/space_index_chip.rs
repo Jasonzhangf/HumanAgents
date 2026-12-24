@@ -542,7 +542,7 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         || role.status_text.contains("待审批")
         || role.status_text.contains("待回答");
     let state_html = mux::mux2_owned(
-        role.status_text.is_empty() || is_alert_state,
+        role.status_text.is_empty() || is_alert_state || role.status_text == "空闲",
         String::new(),
         format!(
             r#"<span class="node-state{}">{}</span>"#,
@@ -612,6 +612,9 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
     let pending_clickable = proj.pending_approvals > 0 && proj.running_count == 0;
     let stale_alert_clickable = stale_waiting_text && proj.running_count == 0;
     let proj_state_html = mux::mux2_owned(
+        primary_state_text == "空闲",
+        String::new(),
+        mux::mux2_owned(
         pending_clickable,
         format!(
             r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-confirm-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="查看待审批">{}</button>"#,
@@ -631,6 +634,7 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
                 escape_html(&primary_state_text)
             ),
         ),
+    ),
     );
     let pending_badge_html = mux::mux2_lazy(
         proj.pending_approvals > 0,
