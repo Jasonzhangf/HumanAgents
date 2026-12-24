@@ -1639,27 +1639,38 @@ fn render_drill_task_header_block(
         escape_html(&task.title),
         escape_html(status_lbl),
     );
-    if let Some(ap) = task.pending_approval.as_ref() {
-        let kind_lbl = match ap.kind {
-            ha_types::ApprovalKind::Permission => "权限审批",
-            ha_types::ApprovalKind::Feedback => "请示裁决",
-        };
-        out.push_str(&format!(
-            r#"<div class="group-box drill-pending-approval" style="padding:12px 14px;margin-bottom:10px;border-color:color-mix(in srgb, var(--status-waiting) 42%, transparent);"><div style="display:flex;align-items:center;gap:7px;color:var(--status-waiting);font-size:12px;font-weight:650;"><span class="status-dot is-prob" aria-hidden="true"></span><span>{kind_lbl}</span></div><div style="color:var(--text);font-size:13px;line-height:1.6;margin-top:6px;">{}</div><div style="color:var(--text-muted);font-size:11.5px;margin-top:5px;">{}</div></div>"#,
-            escape_html(ap.reason.trim()),
-            escape_html(ap.requested_by.trim()),
-        ));
-    }
+    let approval_html = mux::mux_opt_lazy(
+        task.pending_approval.as_ref(),
+        |ap| {
+            let kind_lbl = mux::mux2(
+                ap.kind == ha_types::ApprovalKind::Permission,
+                "权限审批",
+                "请示裁决",
+            );
+            format!(
+                r#"<div class="group-box drill-pending-approval" style="padding:12px 14px;margin-bottom:10px;border-color:color-mix(in srgb, var(--status-waiting) 42%, transparent);"><div style="display:flex;align-items:center;gap:7px;color:var(--status-waiting);font-size:12px;font-weight:650;"><span class="status-dot is-prob" aria-hidden="true"></span><span>{kind_lbl}</span></div><div style="color:var(--text);font-size:13px;line-height:1.6;margin-top:6px;">{}</div><div style="color:var(--text-muted);font-size:11.5px;margin-top:5px;">{}</div></div>"#,
+                escape_html(ap.reason.trim()),
+                escape_html(ap.requested_by.trim()),
+            )
+        },
+        String::new,
+    );
+    out.push_str(&approval_html);
     let detail_has_question = vm
         .drill_detail
         .and_then(|d| d.waiting_question.as_ref())
         .is_some();
-    if let Some(ask) = task.pending_ask.as_ref().filter(|_| !detail_has_question) {
-        out.push_str(&format!(
-            r#"<div class="group-box drill-pending-ask" style="padding:12px 14px;margin-bottom:10px;border-color:color-mix(in srgb, var(--status-info) 42%, transparent);"><div style="display:flex;align-items:center;gap:7px;color:var(--status-info);font-size:12px;font-weight:650;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待回答</span></div><div style="color:var(--text);font-size:13px;line-height:1.6;margin-top:6px;">{}</div></div>"#,
-            escape_html(ask.question.trim()),
-        ));
-    }
+    let ask_html = mux::mux_opt_lazy(
+        task.pending_ask.as_ref().filter(|_| !detail_has_question),
+        |ask| {
+            format!(
+                r#"<div class="group-box drill-pending-ask" style="padding:12px 14px;margin-bottom:10px;border-color:color-mix(in srgb, var(--status-info) 42%, transparent);"><div style="display:flex;align-items:center;gap:7px;color:var(--status-info);font-size:12px;font-weight:650;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待回答</span></div><div style="color:var(--text);font-size:13px;line-height:1.6;margin-top:6px;">{}</div></div>"#,
+                escape_html(ask.question.trim()),
+            )
+        },
+        String::new,
+    );
+    out.push_str(&ask_html);
     out.push_str(&render_live_turn_block_html(
         task,
         vm.task_live_telemetry.get(&task.task_id),
