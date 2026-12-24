@@ -76,46 +76,34 @@ function pickBestReceipt(candidates, { requireVerifiedAndOverlap = false } = {})
 
 export function discoverCommittedReceipt(root, { range = '', stamped = false, files = [] } = {}) {
   const scratch = resolve(root, '.ha-scratch', 'chip-change-receipt.json');
-  if (existsSync(scratch)) return scratch;
+  // CI range checks must bind evidence to the candidate diff; local scratch is
+  // only a convenience for unstaged/stamped or explicit --files runs.
+  if (!range && existsSync(scratch)) return scratch;
   const appsdkDir = resolve(root, '.appsdk');
   if (!existsSync(appsdkDir)) return '';
 
   const touchedFiles = collectTouchedFiles(root, { range, stamped, files });
   const touchedSet = new Set(touchedFiles);
-
-  if (range || stamped || files.length === 0) {
-    const diffCandidates = touchedFiles
-      .filter((rel) => /^\.appsdk\/chip-change-receipt.*\.json$/.test(rel))
-      .map((rel) => resolve(root, rel))
-      .filter((abs) => existsSync(abs))
-      .map((abs) => scoreReceiptForFiles(abs, touchedSet))
-      .filter(Boolean);
-    const diffPick = pickBestReceipt(diffCandidates);
-    if (diffPick) return diffPick;
-  }
-
-  const canonical = resolve(appsdkDir, 'chip-change-receipt.json');
-  if (existsSync(canonical) && touchedSet.size > 0) {
-    const scored = scoreReceiptForFiles(canonical, touchedSet);
-    if (scored && scored.overlap > 0) return canonical;
-  }
-
   if (touchedSet.size === 0) return '';
 
-  const historicalCandidates = readdirSync(appsdkDir)
-    .filter((name) => /^chip-change-receipt-.*\.json$/.test(name))
-    .map((name) => resolve(appsdkDir, name))
+  // Only receipts that are themselves part of this candidate change are valid.
+  // Historical committed receipts are never reused for a later candidate.
+  const diffCandidates = touchedFiles
+    .filter((rel) => /^\.appsdk\/chip-change-receipt.*\.json$/.test(rel))
+    .map((rel) => resolve(root, rel))
+    .filter((abs) => existsSync(abs))
     .map((abs) => scoreReceiptForFiles(abs, touchedSet))
     .filter(Boolean);
-  return pickBestReceipt(historicalCandidates, { requireVerifiedAndOverlap: true });
+  return pickBestReceipt(diffCandidates, { requireVerifiedAndOverlap: true });
 }
 
-export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', files = [], message = '', messageFile = '', receipt = '' } = {}) {
+export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', files = [], message = '', messageFile = '', receipt = '', runLive = true } = {}) {
   const args = ['check', '--root', root];
   if (range) args.push('--range', range);
   else if (files.length > 0) args.push('--files', ...files);
   else if (stamped) args.push('--staged');
   args.push('--require-registry', '--enforce-reuse', '--enforce-zero-branch');
+  if (runLive) args.push('--run-live');
   if (message) args.push('--commit-msg', message);
   if (messageFile) args.push('--commit-msg-file', messageFile);
   const resolvedReceipt =
@@ -124,6 +112,13 @@ export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', 
     discoverCommittedReceipt(root, { range, stamped, files });
   if (resolvedReceipt && existsSync(resolvedReceipt)) args.push('--receipt', resolvedReceipt);
   return args;
+}
+
+export function candidateCommitMessage(root, range) {
+  if (!range) return '';
+  const res = spawnSync('git', ['log', '--format=%B', range], { cwd: root, encoding: 'utf8' });
+  if (res.status !== 0) return '';
+  return res.stdout || '';
 }
 
 export function runChipChangeGate(opts = {}) {
@@ -136,7 +131,7 @@ export function runChipChangeGate(opts = {}) {
 }
 
 function parseCliArgs(argv) {
-  const opts = { stamped: false, base: null, files: [], message: '', messageFile: '' };
+  const opts = { stamped: false, base: null, files: [], message: '', messageFile: '', receipt: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--staged') opts.stamped = true;
@@ -147,6 +142,8 @@ function parseCliArgs(argv) {
     else if (a === '--message') opts.message = argv[++i] ?? '';
     else if (a.startsWith('--message=')) opts.message = a.slice(10);
     else if (a === '--message-file') opts.messageFile = argv[++i] ?? '';
+    else if (a === '--receipt') opts.receipt = argv[++i] ?? '';
+    else if (a.startsWith('--receipt=')) opts.receipt = a.slice(10);
     else throw new Error(`Unknown argument: ${a}`);
   }
   return opts;
@@ -156,12 +153,14 @@ const isMainModule = Boolean(process.argv[1]) && import.meta.url === pathToFileU
 if (isMainModule) {
   try {
     const o = parseCliArgs(process.argv.slice(2));
+    const range = o.base ? `${o.base}...HEAD` : '';
     const res = runChipChangeGate({
       stamped: o.stamped,
-      range: o.base ? `${o.base}...HEAD` : '',
+      range,
       files: o.files,
-      message: o.message,
+      message: o.message || candidateCommitMessage(REPO_ROOT, range),
       messageFile: o.messageFile,
+      receipt: o.receipt,
     });
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);

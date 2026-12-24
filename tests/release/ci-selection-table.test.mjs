@@ -20,6 +20,7 @@ test('changing a CI declaration changes the real selector plan', () => {
     assert.equal(names[3], 'chipDocsDrift');
     assert.equal(names[4], 'chipFreezeGate');
     assert.equal(names[5], 'test:gates');
+    assert.equal(names[6], 'verify:self-proof');
     runtimeRule.plan = ['ha-runtime'];
     assert.deepEqual(
       planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name),
