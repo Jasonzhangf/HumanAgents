@@ -1305,9 +1305,10 @@ fn render_bugs_panel(store: &UiV2AppStore) -> String {
     let cfg = BatchTriageConfig {
         domain_key: "bugs",
         empty_ok_message: "当前账本无待修缺陷",
-        primary_submit_label: "批量派发给空闲 Worker 自动修复",
+        primary_submit_label: "批量派发给项目交互 Agent",
         secondary_reject_label: None,
         top_n_shortcut_label: Some("按 P0→P3 选中前 5 项待派发"),
+        submit_before_list: true,
     };
     out.push_str(&render_batch_triage_list(&cfg, &store.bug_selection, &rows));
 
@@ -1700,7 +1701,7 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
         (),
         |_| String::new(),
         |_| {
-            let mut ws_out = render_sec_label("工作空间与项目 CRUD（新建 / 重命名 / 目录修改 / 移除）", "Workspaces");
+            let mut ws_out = render_sec_label("已注册工作空间管理与项目 CRUD（新建 / 重命名 / 目录修改 / 移除）", "Workspaces");
             for ws in &store.workspaces {
                 let wid = escape_html(&ws.id);
                 let ws_name_esc = escape_html(&ws.name);
@@ -1716,11 +1717,7 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
                         || (p.workspace_id.is_empty() && p.workspace_group == ws.name)
                 }) {
                     let pid = escape_html(&p.id);
-                    let p_name = pipeline_runtime::operators::mux::mux2(
-                        p.raw_name.trim().is_empty(),
-                        p.name.as_str(),
-                        p.raw_name.as_str(),
-                    );
+                    let p_name = if p.raw_name.trim().is_empty() { &p.name } else { &p.raw_name };
                     let p_name_esc = escape_html(p_name);
                     let p_cwd_esc = escape_html(&p.cwd);
                     proj_rows.push_str(&format!(
@@ -1787,6 +1784,7 @@ fn render_memory_panel(store: &UiV2AppStore) -> String {
         primary_submit_label: "批准晋升选中记忆",
         secondary_reject_label: Some("驳回"),
         top_n_shortcut_label: None,
+        submit_before_list: false,
     };
     let mut out = render_batch_triage_list(&cfg, &store.memory_selection, &rows);
 

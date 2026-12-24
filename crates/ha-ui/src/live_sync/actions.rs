@@ -283,11 +283,13 @@ pub fn on_workspace_created(store: &mut UiV2AppStore, name: &str, cwd: &str) {
 
 pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, cwd: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
-        .into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(k, v)| format!("\"{k}\":{}", q(v)))
-        .collect();
+    let mut fields = Vec::new();
+    if !name.trim().is_empty() {
+        fields.push(format!("\"name\":{}", q(name.trim())));
+    }
+    if !cwd.trim().is_empty() {
+        fields.push(format!("\"cwd\":{}", q(cwd.trim())));
+    }
     push_op_json(
         store,
         &format!("op:workspace.update:{ws_id}"),
@@ -300,11 +302,13 @@ pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, c
 
 pub fn on_project_updated(store: &mut UiV2AppStore, project_id: &str, name: &str, cwd: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
-        .into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(k, v)| format!("\"{k}\":{}", q(v)))
-        .collect();
+    let mut fields = Vec::new();
+    if !name.trim().is_empty() {
+        fields.push(format!("\"name\":{}", q(name.trim())));
+    }
+    if !cwd.trim().is_empty() {
+        fields.push(format!("\"cwd\":{}", q(cwd.trim())));
+    }
     push_op_json(
         store,
         &format!("op:project.update:{project_id}"),
@@ -693,6 +697,22 @@ pub fn ingest_http_response(
         || push_get_effect(store, "workspaces", "api/workspaces"),
     );
     when(tag.starts_with("op:bug."), || {
+        when(tag == "op:bug.dispatch_batch", || {
+            let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let dispatched = val.get("dispatchedCount").and_then(Value::as_u64).unwrap_or(0);
+            let errors = val.get("errors").and_then(Value::as_array);
+            let err_count = errors.map(Vec::len).unwrap_or(0);
+            let first_err = errors
+                .and_then(|arr| arr.first())
+                .and_then(|e| e.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("未知错误");
+            store.remote_flags.status_notice = Some(if ok {
+                format!("已向项目交互 Agent 投递 {dispatched} 项 Bug")
+            } else {
+                format!("批量派发未生效：{err_count} 项失败（{first_err}）")
+            });
+        });
         push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
         push_get_effect(
             store,

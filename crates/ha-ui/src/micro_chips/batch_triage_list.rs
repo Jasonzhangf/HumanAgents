@@ -91,6 +91,8 @@ pub struct BatchTriageConfig<'a> {
     pub primary_submit_label: &'a str,
     pub secondary_reject_label: Option<&'a str>,
     pub top_n_shortcut_label: Option<&'a str>,
+    /// When true, render the primary/reject action bar above the item list.
+    pub submit_before_list: bool,
 }
 
 /// Renders a multi-checkbox triage card group synchronized with `BatchSelection`.
@@ -145,6 +147,24 @@ fn emit_batch_triage_list_rows(
         )
     }));
 
+    let reject_btn = cfg
+        .secondary_reject_label
+        .map(|rej| {
+            format!(
+                r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:#a0a0a0;">{}</button>"#,
+                escape_html(rej)
+            )
+        })
+        .unwrap_or_default();
+    let submit_controls = format!(
+        r#"<div style="padding:10px 14px;display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{reject_btn}</div>"#,
+        escape_html(cfg.primary_submit_label)
+    );
+    if cfg.submit_before_list {
+        out.push_str(r#"<div class="group-box" style="margin-bottom:8px;">"#);
+        out.push_str(&submit_controls);
+        out.push_str("</div>");
+    }
     out.push_str(r#"<div class="group-box">"#);
     for it in items {
         let checked_attr = mux::mux2(selection.contains(&it.id), " checked", "");
@@ -181,19 +201,10 @@ fn emit_batch_triage_list_rows(
         ));
     }
 
-    let reject_btn = cfg
-        .secondary_reject_label
-        .map(|rej| {
-            format!(
-                r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:#a0a0a0;">{}</button>"#,
-                escape_html(rej)
-            )
-        })
-        .unwrap_or_default();
-    out.push_str(&format!(
-        r#"<div style="padding:10px 14px;display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{reject_btn}</div></div>"#,
-        escape_html(cfg.primary_submit_label)
-    ));
+    if !cfg.submit_before_list {
+        out.push_str(&submit_controls);
+    }
+    out.push_str("</div>");
     out
 }
 
@@ -209,6 +220,7 @@ mod tests {
             primary_submit_label: "一次性批准选中项",
             secondary_reject_label: Some("驳回"),
             top_n_shortcut_label: Some("选中前 5 项"),
+            submit_before_list: false,
         };
         let mut sel = BatchSelection::new();
         assert!(render_batch_triage_list(&cfg, &sel, &[]).contains("所有待审事项已清零"));

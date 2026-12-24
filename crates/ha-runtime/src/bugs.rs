@@ -549,6 +549,11 @@ impl KernelRuntime {
         actor: &str,
         to_implicit: bool,
     ) -> Result<Value, KernelError> {
+        if self.is_restarting_freeze() {
+            return Err(KernelError::Invalid(
+                "守护进程正在重启更新，暂不能派发 Bug；请稍后重试".to_string(),
+            ));
+        }
         let unique_ids = Self::normalize_unique_bug_ids(bug_ids)?;
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
@@ -1646,6 +1651,22 @@ pub fn dispatch_bug_via_chip(
         }
         if task.snapshot.status == TaskStatus::Created {
             rt.enqueue_created_task_verified(task_ref.as_str(), &explicit)?;
+        } else if task.snapshot.status == TaskStatus::Queued {
+            // Re-dispatch of an already queued bug task must still actively wake the
+            // explicit Agent queue (never leave it parked after a daemon freeze/restart).
+            let queued_in_queue = {
+                let st = rt.read_state();
+                st.queue.iter().any(|id| id == &task.snapshot.task_id)
+            };
+            if !queued_in_queue {
+                let mut st = rt.write_state();
+                if !st.active.contains(&task.snapshot.task_id)
+                    && st.tasks.contains_key(&task.snapshot.task_id)
+                {
+                    st.queue.push_back(task.snapshot.task_id.clone());
+                }
+            }
+            rt.drain_queue();
         }
         Ok(json!({
             "bugId": bug_ref,

@@ -2636,15 +2636,15 @@ impl UiV2AppStore {
                 }
                 "bugs" => {
                     let picked = self.bug_selection.selected_ids();
-                    live_sync::on_triage_submitted(self, "bugs", &picked, approve);
-                    for b in &mut self.bugs {
-                        if picked.contains(&b.id) && approve {
-                            b.dispatched = true;
-                        }
+                    if picked.is_empty() {
+                        self.remote_flags.status_notice =
+                            Some("请先勾选要派发的 Bug".to_string());
+                    } else {
+                        live_sync::on_triage_submitted(self, "bugs", &picked, approve);
+                        self.bug_selection.clear();
+                        self.remote_flags.status_notice =
+                            Some(format!("正在向项目交互 Agent 派发 {} 项 Bug...", picked.len()));
                     }
-                    self.bug_selection.clear();
-                    self.remote_flags.status_notice =
-                        Some(format!("已批量派发 {} 项高优缺陷给空闲 Worker", picked.len()));
                 }
                 "memory" => {
                     let picked = self.memory_selection.selected_ids();
@@ -3705,7 +3705,13 @@ mod tests {
                 approve: true,
             })
             .unwrap();
-        assert!(store.bugs.iter().all(|b| b.dispatched));
+        assert_eq!(store.bug_selection.len(), 0);
+        assert!(store.bugs.iter().all(|b| !b.dispatched));
+        assert!(store
+            .remote_flags
+            .status_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("正在向项目交互 Agent 派发")));
 
         store
             .apply_action(UiV2Action::SubmitTriage {
