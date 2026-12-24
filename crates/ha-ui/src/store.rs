@@ -2498,7 +2498,7 @@ impl UiV2AppStore {
                 let key = panel_tab.trim().to_ascii_lowercase();
                 let norm = match key.as_str() {
                     "" | "session" | "chat" => "session".to_string(),
-                    "dashboard" | "global_dashboard" => "overview".to_string(),
+                    "dashboard" | "global_dashboard" | "board" => "overview".to_string(),
                     "usage" => "stats".to_string(),
                     "remote_monitor" | "nodes" => "nodes".to_string(),
                     other => other.to_string(),

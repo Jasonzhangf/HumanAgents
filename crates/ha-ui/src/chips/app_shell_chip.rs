@@ -104,7 +104,6 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
 fn render_top_view_tabs_bar(active_tab: &str) -> String {
     const PRIMARY: &[(&str, &str)] = &[
         ("overview", "Overview"),
-        ("board", "Board"),
         ("graph", "Graph"),
     ];
     const SECONDARY: &[(&str, &str)] = &[
@@ -112,9 +111,6 @@ fn render_top_view_tabs_bar(active_tab: &str) -> String {
         ("bugs", "Bugs"),
         ("history", "History"),
         ("memory", "Memory"),
-        ("stats", "Stats"),
-        ("nodes", "Nodes"),
-        ("inbox", "Access"),
     ];
     let session_cls = mux::mux2(active_tab == "session", "tool-tab session-nav-tab active", "tool-tab session-nav-tab");
     let mut bar = format!(
