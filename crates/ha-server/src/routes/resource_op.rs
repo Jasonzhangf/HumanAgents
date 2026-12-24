@@ -1968,8 +1968,12 @@ mod tests {
     use super::*;
 
     fn test_temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("ha-inbound-test-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = base.join(format!("ha-inbound-test-{tag}-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("create test temp dir");
         dir
     }

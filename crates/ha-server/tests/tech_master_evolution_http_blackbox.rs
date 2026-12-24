@@ -9,7 +9,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::task::JoinHandle<()>) {
-    let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
     std::fs::create_dir_all(&base).unwrap();
     let dir = base.join(format!("ha-tm-evo-http-{}", uuid::Uuid::new_v4().simple()));
     let ui_dir = dir.join("ui");
