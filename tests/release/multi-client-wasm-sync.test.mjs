@@ -705,7 +705,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   // 2. Space Index
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   assert.ok(c2.includes('data-toggle-fold="space_proj:proj-43ed7fd5"'), 'Space Index must provide collapsible project toggle');
-  assert.ok(c2.includes('交互 Agent') && c2.includes('技术大师'), 'Space Index must display readable roles');
+  assert.ok(c2.includes('>交互<') && c2.includes('技术大师'), 'Space Index must display canonical readable roles');
   assert.ok(c2.includes('修复 omniai 路由 403 抖动') && c2.includes('tree-branch'), 'Space Index must nest active task tree under live project');
   assert.ok(c2.includes('data-goto-panel="history"'), 'Space Index must link to history panel');
   assert.ok(!c2.includes('当前项目角色会话直达') && !c2.includes('(global:ceo)'), 'Space Index must remove old direct-session heading and raw CEO key');
@@ -719,7 +719,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   const projC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   const projC4 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c4' }).payload.html;
   assert.ok(projC3.includes('router-network'), 'Project Session must show router-network');
-  for (const role of ['交互 Agent', '技术大师', '后台编排']) {
+  for (const role of ['交互', '技术大师', '后台编排']) {
     assert.ok(projC3.includes(role) || projSel.payload.shellHtml.includes(role), `Project Session must show role ${role}`);
   }
   assert.ok(!stripHtmlTags(projC3).includes('proj-43ed7fd5:explicit') && !stripHtmlTags(projSel.payload.shellHtml).includes('proj-43ed7fd5:explicit'), 'Project Session visible text must not leak proj-43ed7fd5:explicit');
