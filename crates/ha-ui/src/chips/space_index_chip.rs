@@ -65,6 +65,8 @@ pub struct SpaceProjectTreeNodeVm {
     pub roles: Vec<SpaceRoleTreeNodeVm>,
     pub orphan_task_tree_html: String,
     pub is_global: bool,
+    pub cwd: String,
+    pub menu_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -239,6 +241,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         roles: global_roles,
         orphan_task_tree_html: String::new(),
         is_global: true,
+        cwd: String::new(),
+        menu_open: false,
     });
 
     for proj in &store.projects {
@@ -359,6 +363,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             },
         );
 
+        let menu_open = store.folds.is_open_or(&format!("proj_menu:{}", proj.id), false);
         projects.push(SpaceProjectTreeNodeVm {
             id: proj.id.clone(),
             name: proj.name.clone(),
@@ -371,6 +376,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             roles,
             orphan_task_tree_html,
             is_global: false,
+            cwd: proj.cwd.clone(),
+            menu_open,
         });
     }
 
@@ -485,12 +492,38 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
             )
         },
     );
+    let proj_menu_btn = mux::mux2_lazy(
+        proj.is_global,
+        proj,
+        |_| String::new(),
+        |proj| format!(
+            r#"<button type="button" class="proj-menu-btn" data-toggle-fold="{}" data-sidebar-project-menu="{esc_id}" aria-expanded="{}" aria-label="项目操作" title="编辑 / 删除项目">⋯</button>"#,
+            escape_html(&format!("proj_menu:{}", proj.id)),
+            proj.menu_open,
+        ),
+    );
     html.push_str(&format!(
-        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}</span></div>"#,
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}{proj_menu_btn}</span></div>"#,
         escape_html(&fold_key),
         proj.is_expanded,
         proj.dot_cls
     ));
+    let menu_html = mux::mux2_lazy(
+        proj.is_global || !proj.menu_open,
+        proj,
+        |_| String::new(),
+        |proj| {
+            let esc_cwd = escape_html(&proj.cwd);
+            let confirm = escape_html(&format!(
+                "确定删除项目「{}」？关联运行中的任务会被停止，此操作不可撤销。",
+                proj.name
+            ));
+            format!(
+                r#"<div class="proj-action-menu" data-project-menu="{esc_id}"><label><span>项目名称</span><input type="text" data-proj-field="name" value="{esc_name}" placeholder="项目名称"></label><label><span>工作目录</span><input type="text" data-proj-field="cwd" value="{esc_cwd}" placeholder="/path/to/project"></label><div class="proj-action-buttons"><button type="button" class="subtle-btn" data-bop-form="sidebar-proj-update:{esc_id}">保存</button><button type="button" class="proj-delete-btn" data-bop="project:{esc_id}:delete" data-bop-arg1="force" data-bop-confirm="{confirm}">删除</button></div></div>"#
+            )
+        },
+    );
+    html.push_str(&menu_html);
     html.push_str(&mux::mux2_lazy(
         proj.is_expanded,
         proj,
