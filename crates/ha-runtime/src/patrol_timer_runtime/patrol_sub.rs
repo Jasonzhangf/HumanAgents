@@ -40,10 +40,8 @@ impl KernelRuntime {
                 .pending_timers
                 .values()
                 .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
-            let waiting_on_managed_exec = st.managed_exec_jobs.values().any(|job| {
-                job.task_id == t.task_id
-                    && (job.status == ha_types::ManagedExecStatus::Running || !job.delivered)
-            });
+            let waiting_on_managed_exec =
+                Self::has_pending_managed_exec_in_state(&st, &t.task_id);
             if waiting_on_timer || waiting_on_managed_exec {
                 return false;
             }

@@ -74,6 +74,29 @@ use ha_operators::subjects::s5_turn_settlement::{
 };
 use pipeline_runtime::ontology::CompositeChip;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct InflightWaitCounts {
+    pub(crate) live_descendants: usize,
+    pub(crate) live_delegated_peers: usize,
+    pub(crate) live_outgoing_tickets: usize,
+    pub(crate) pending_timers: usize,
+    pub(crate) pending_managed_execs: usize,
+}
+
+impl InflightWaitCounts {
+    pub(crate) fn has_live_delegation_work(self) -> bool {
+        self.live_descendants > 0
+            || self.live_delegated_peers > 0
+            || self.live_outgoing_tickets > 0
+    }
+
+    pub(crate) fn has_any(self) -> bool {
+        self.has_live_delegation_work()
+            || self.pending_timers > 0
+            || self.pending_managed_execs > 0
+    }
+}
+
 pub(crate) enum TurnFailureAuthority<'a> {
     Running(&'a TaskSnapshot),
     Checkpoint(&'a TaskSnapshot),
@@ -1382,8 +1405,10 @@ impl KernelRuntime {
         ids
     }
 
-    pub(crate) fn live_delegated_peer_ids(&self, session_task_id: &str) -> Vec<String> {
-        let st = self.read_state();
+    pub(crate) fn live_delegated_peer_ids_in_state(
+        st: &crate::RuntimeState,
+        session_task_id: &str,
+    ) -> Vec<String> {
         let Some(session) = st.tasks.get(session_task_id) else {
             return Vec::new();
         };
@@ -1396,6 +1421,46 @@ impl KernelRuntime {
         )
     }
 
+    pub(crate) fn live_outgoing_ticket_count_in_state(
+        st: &crate::RuntimeState,
+        ticket_idx: &crate::tickets::TicketLedgerIndex,
+        from_task_id: &str,
+    ) -> usize {
+        ticket_idx
+            .live_outgoing_by_from_task
+            .get(from_task_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| ticket_idx.all.get(i))
+            .filter(|t| Self::is_outgoing_ticket_still_live_in_state(st, t))
+            .count()
+    }
+
+    pub(crate) fn inflight_wait_counts_in_state(
+        st: &crate::RuntimeState,
+        ticket_idx: &crate::tickets::TicketLedgerIndex,
+        task_id: &str,
+    ) -> InflightWaitCounts {
+        InflightWaitCounts {
+            live_descendants: Self::collect_live_descendant_ids_in_state(st, task_id).len(),
+            live_delegated_peers: Self::live_delegated_peer_ids_in_state(st, task_id).len(),
+            live_outgoing_tickets: Self::live_outgoing_ticket_count_in_state(
+                st, ticket_idx, task_id,
+            ),
+            pending_timers: st
+                .pending_timers
+                .values()
+                .filter(|tmr| tmr.task_id.as_deref() == Some(task_id))
+                .count(),
+            pending_managed_execs: Self::pending_managed_exec_count_in_state(st, task_id),
+        }
+    }
+
+    pub(crate) fn live_delegated_peer_ids(&self, session_task_id: &str) -> Vec<String> {
+        let st = self.read_state();
+        Self::live_delegated_peer_ids_in_state(&st, session_task_id)
+    }
+
     pub(crate) fn count_active_subagents(&self, task_id: &str) -> usize {
         let mut ids: std::collections::HashSet<String> =
             self.live_child_ids(task_id).into_iter().collect();
@@ -1405,15 +1470,15 @@ impl KernelRuntime {
     }
 
     pub(crate) fn has_live_delegation_work(&self, task_id: &str) -> bool {
-        self.has_live_children(task_id)
-            || !self.live_delegated_peer_ids(task_id).is_empty()
-            || !self.live_outgoing_ticket_ids(task_id).is_empty()
+        let ticket_idx = self.load_ticket_ledger_index();
+        let st = self.read_state();
+        Self::inflight_wait_counts_in_state(&st, &ticket_idx, task_id).has_live_delegation_work()
     }
 
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
-        self.has_live_delegation_work(task_id)
-            || self.has_pending_timer(task_id)
-            || self.has_pending_managed_exec(task_id)
+        let ticket_idx = self.load_ticket_ledger_index();
+        let st = self.read_state();
+        Self::inflight_wait_counts_in_state(&st, &ticket_idx, task_id).has_any()
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {

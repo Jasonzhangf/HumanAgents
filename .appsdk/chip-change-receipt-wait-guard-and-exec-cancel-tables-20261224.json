@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-orphaned-wait-guard-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0156",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/deadline_guard_op.rs",
+    "crates/ha-operators/src/fsm/managed_exec_fsm_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test wait_guard_and_managed_exec_policy_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "solved_wait_admission_table_and_evaluator ... FAILED\ntest managed_exec_fsm_declares_status_and_pending_policy_tables ... FAILED\n\nfailures:\n\n---- deadline_guard_declares_unresolved_wait_admission_table_and_evaluator stdout ----\n\nthread 'deadline_guard_declares_unresolved_wait_admission_table_and_evaluator' (102719585) panicked at crates/ha-operators/tests/wait_guard_and_managed_exec_policy_whitebox.rs:15:5:\ndeadline_guard_op.rs must declare @table:decisions object=DeadlineGuard module=unresolved-wait-admission\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- managed_exec_fsm_declares_status_and_pending_policy_tables stdout ----\n\nthread 'managed_exec_fsm_declares_status_and_pending_policy_tables' (102719586) panicked at crates/ha-operators/tests/wait_guard_and_managed_exec_policy_whitebox.rs:43:5:\nmanaged_exec_fsm_op.rs must declare @table:decisions object=ManagedExecJob module=managed-exec-status-policy\n\n\nfailures:\n    deadline_guard_declares_unresolved_wait_admission_table_and_evaluator\n    managed_exec_fsm_declares_status_and_pending_policy_tables\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/wait_guard_and_managed_exec_policy_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/wait_guard_and_managed_exec_policy_whitebox-631d8956b6e200d9)\nerror: test failed, to rerun pass `-p ha-operators --test wait_guard_and_managed_exec_policy_whitebox`\n",
+    "ran_at": "2026-12-24T11:14:32Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test deadline_guard_wait_parity_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "ropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n\nthread 'explicit_waiting_on_live_delegated_implicit_lead_not_killed_after_1800s' (102720523) panicked at crates/ha-runtime/tests/deadline_guard_wait_parity_blackbox.rs:173:5:\nexplicit main task waiting on live delegated implicit Lead must NOT be killed by deadline_guard: acted=[\"task-85e6592b\"]\n\n\nfailures:\n    exec_cancel_does_not_force_worker_into_orphaned_wait_on_turn_end\n    explicit_waiting_on_live_delegated_implicit_lead_not_killed_after_1800s\n    waiting_task_with_live_outgoing_ticket_not_killed_after_1800s\n    waiting_task_with_pending_timer_not_killed_after_1800s\n\ntest result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-orphaned-wait-guard-20261224/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.28s\n     Running tests/deadline_guard_wait_parity_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/deadline_guard_wait_parity_blackbox-f386f39ecccb0239)\nerror: test failed, to rerun pass `-p ha-runtime --test deadline_guard_wait_parity_blackbox`\n",
+    "ran_at": "2026-12-24T11:14:36Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test wait_guard_and_managed_exec_policy_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest managed_exec_status_and_pending_policy_truth_table_exhaustive ... ok\ntest deadline_guard_declares_unresolved_wait_admission_table_and_evaluator ... ok\ntest unresolved_wait_admission_table_covers_every_rule_and_protection ... ok\ntest managed_exec_fsm_declares_status_and_pending_policy_tables ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-orphaned-wait-guard-20261224/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.49s\n     Running tests/wait_guard_and_managed_exec_policy_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/wait_guard_and_managed_exec_policy_whitebox-631d8956b6e200d9)\n",
+    "ran_at": "2026-12-24T11:17:27Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test deadline_guard_wait_parity_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest waiting_task_with_pending_timer_not_killed_after_1800s ... ok\ntest waiting_task_with_live_outgoing_ticket_not_killed_after_1800s ... ok\ntest exec_cancel_does_not_force_worker_into_orphaned_wait_on_turn_end ... ok\ntest explicit_waiting_on_live_delegated_implicit_lead_not_killed_after_1800s ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-orphaned-wait-guard-20261224/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.70s\n     Running tests/deadline_guard_wait_parity_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/deadline_guard_wait_parity_blackbox-f386f39ecccb0239)\n",
+    "ran_at": "2026-12-24T11:17:33Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 533,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 257,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T11:17:35Z",
+  "bug_bound_at": "2026-12-24T11:14:36Z",
+  "verified_at": "2026-12-24T11:17:35Z"
+}

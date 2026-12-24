@@ -174,6 +174,138 @@ pub fn evaluate_managed_exec_transition(
     })
 }
 
+/// Declarative per-status policy controlling whether a status is running, whether it enters
+/// already-delivered, and whether it requires a delivery wakeup back to the owning task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedExecStatusPolicy {
+    pub is_running: bool,
+    pub initial_delivered_on_enter: bool,
+    pub requires_delivery_wakeup: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedExecStatusPolicyRule {
+    pub status: ManagedExecStatus,
+    pub policy: ManagedExecStatusPolicy,
+}
+
+// @table:decisions object=ManagedExecJob module=managed-exec-status-policy
+pub const MANAGED_EXEC_STATUS_POLICY_TABLE: &[ManagedExecStatusPolicyRule] = &[
+    ManagedExecStatusPolicyRule {
+        status: ManagedExecStatus::Running,
+        policy: ManagedExecStatusPolicy {
+            is_running: true,
+            initial_delivered_on_enter: false,
+            requires_delivery_wakeup: false,
+        },
+    },
+    ManagedExecStatusPolicyRule {
+        status: ManagedExecStatus::Succeeded,
+        policy: ManagedExecStatusPolicy {
+            is_running: false,
+            initial_delivered_on_enter: false,
+            requires_delivery_wakeup: true,
+        },
+    },
+    ManagedExecStatusPolicyRule {
+        status: ManagedExecStatus::Failed,
+        policy: ManagedExecStatusPolicy {
+            is_running: false,
+            initial_delivered_on_enter: false,
+            requires_delivery_wakeup: true,
+        },
+    },
+    ManagedExecStatusPolicyRule {
+        status: ManagedExecStatus::TimedOut,
+        policy: ManagedExecStatusPolicy {
+            is_running: false,
+            initial_delivered_on_enter: false,
+            requires_delivery_wakeup: true,
+        },
+    },
+    ManagedExecStatusPolicyRule {
+        status: ManagedExecStatus::Cancelled,
+        policy: ManagedExecStatusPolicy {
+            is_running: false,
+            initial_delivered_on_enter: true,
+            requires_delivery_wakeup: false,
+        },
+    },
+    ManagedExecStatusPolicyRule {
+        status: ManagedExecStatus::InterruptedByRestart,
+        policy: ManagedExecStatusPolicy {
+            is_running: false,
+            initial_delivered_on_enter: false,
+            requires_delivery_wakeup: true,
+        },
+    },
+];
+
+/// Evaluates lifecycle policy flags for a `ManagedExecStatus` via `MANAGED_EXEC_STATUS_POLICY_TABLE`.
+pub fn evaluate_managed_exec_status_policy(
+    status: ManagedExecStatus,
+) -> Result<ManagedExecStatusPolicy, String> {
+    appsdk_table_engine::find_rule(MANAGED_EXEC_STATUS_POLICY_TABLE, |r| r.status == status)
+        .map_err(|e| e.to_string())?
+        .map(|r| r.policy)
+        .ok_or_else(|| format!("MANAGED_EXEC_STATUS_POLICY_TABLE missing rule for {status:?}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedExecPendingRule {
+    pub is_running: Option<bool>,
+    pub requires_delivery_wakeup: Option<bool>,
+    pub delivered: Option<bool>,
+    pub is_pending: bool,
+}
+
+// @table:decisions object=ManagedExecJob module=managed-exec-pending
+pub const MANAGED_EXEC_PENDING_TABLE: &[ManagedExecPendingRule] = &[
+    ManagedExecPendingRule {
+        is_running: Some(true),
+        requires_delivery_wakeup: None,
+        delivered: None,
+        is_pending: true,
+    },
+    ManagedExecPendingRule {
+        is_running: Some(false),
+        requires_delivery_wakeup: Some(false),
+        delivered: None,
+        is_pending: false,
+    },
+    ManagedExecPendingRule {
+        is_running: Some(false),
+        requires_delivery_wakeup: Some(true),
+        delivered: Some(false),
+        is_pending: true,
+    },
+    ManagedExecPendingRule {
+        is_running: Some(false),
+        requires_delivery_wakeup: Some(true),
+        delivered: Some(true),
+        is_pending: false,
+    },
+];
+
+/// Single-source-of-truth pending check for `ManagedExecJob` via `MANAGED_EXEC_PENDING_TABLE`.
+pub fn evaluate_managed_exec_is_pending(
+    status: ManagedExecStatus,
+    delivered: bool,
+) -> Result<bool, String> {
+    let policy = evaluate_managed_exec_status_policy(status)?;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(MANAGED_EXEC_PENDING_TABLE, |r| {
+        m(r.is_running, policy.is_running)
+            && m(r.requires_delivery_wakeup, policy.requires_delivery_wakeup)
+            && m(r.delivered, delivered)
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.is_pending)
+    .ok_or_else(|| {
+        format!("MANAGED_EXEC_PENDING_TABLE missing rule for status={status:?} delivered={delivered}")
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ManagedExecDeliveryFacts {
     pub task_terminal_or_archived: bool,

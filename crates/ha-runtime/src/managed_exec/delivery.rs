@@ -31,7 +31,9 @@ impl KernelRuntime {
             job.output_preview = output_preview;
             job.error = error;
             job.file_changes_recorded = file_changes_recorded;
-            job.delivered = false;
+            job.delivered = ha_operators::fsm::evaluate_managed_exec_status_policy(next_status)
+                .map(|p| p.initial_delivered_on_enter)
+                .unwrap_or(false);
             Some(tid)
         };
         let Some(task_id) = task_id_opt else {
@@ -93,7 +95,7 @@ impl KernelRuntime {
                 .count();
             let wait_all_policy = st.managed_exec_jobs.values().any(|j| {
                 j.task_id == task_id
-                    && (j.status == ManagedExecStatus::Running || !j.delivered)
+                    && Self::is_managed_exec_pending(j)
                     && j.wake_policy == ManagedExecWakePolicy::All
             });
             let active = st.active.contains(task_id);
@@ -201,12 +203,25 @@ impl KernelRuntime {
                 let still_live_batch = {
                     let st = self.read_state();
                     batch_ids.iter().any(|jid| {
-                        st.managed_exec_jobs
-                            .get(jid)
-                            .is_some_and(|j| !j.delivered && j.status != ManagedExecStatus::Cancelled)
+                        st.managed_exec_jobs.get(jid).is_some_and(|j| {
+                            !j.delivered
+                                && ha_operators::fsm::evaluate_managed_exec_status_policy(j.status)
+                                    .is_ok_and(|p| p.requires_delivery_wakeup)
+                        })
                     })
                 };
                 if !still_live_batch {
+                    let mut st = self.write_state();
+                    for jid in &batch_ids {
+                        if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
+                            let no_wakeup =
+                                ha_operators::fsm::evaluate_managed_exec_status_policy(j.status)
+                                    .is_ok_and(|p| !p.requires_delivery_wakeup);
+                            if no_wakeup {
+                                j.delivered = true;
+                            }
+                        }
+                    }
                     DeliveryCommitPlan::Dropped
                 } else {
 

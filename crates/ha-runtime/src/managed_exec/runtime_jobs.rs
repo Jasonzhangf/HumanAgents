@@ -32,13 +32,13 @@ impl KernelRuntime {
             let mut active_or_pending: Vec<ManagedExecJobRecord> = st
                 .managed_exec_jobs
                 .values()
-                .filter(|j| !j.status.is_terminal() || !j.delivered)
+                .filter(|j| Self::is_managed_exec_pending(j))
                 .cloned()
                 .collect();
             let mut settled: Vec<ManagedExecJobRecord> = st
                 .managed_exec_jobs
                 .values()
-                .filter(|j| j.status.is_terminal() && j.delivered)
+                .filter(|j| !Self::is_managed_exec_pending(j))
                 .cloned()
                 .collect();
             settled.sort_by(|a, b| b.started_at.cmp(&a.started_at));
@@ -52,19 +52,38 @@ impl KernelRuntime {
         }
     }
 
-    pub fn has_pending_managed_exec(&self, task_id: &str) -> bool {
-        self.read_state().managed_exec_jobs.values().any(|j| {
-            j.task_id == task_id && (j.status == ManagedExecStatus::Running || !j.delivered)
-        })
+    pub(crate) fn is_managed_exec_pending(job: &ha_types::ManagedExecJobRecord) -> bool {
+        ha_operators::fsm::evaluate_managed_exec_is_pending(job.status, job.delivered)
+            .unwrap_or(false)
     }
 
+    pub(crate) fn pending_managed_exec_count_in_state(
+        st: &RuntimeState,
+        task_id: &str,
+    ) -> usize {
+        st.managed_exec_jobs
+            .values()
+            .filter(|j| j.task_id == task_id && Self::is_managed_exec_pending(j))
+            .count()
+    }
+
+    pub(crate) fn has_pending_managed_exec_in_state(
+        st: &RuntimeState,
+        task_id: &str,
+    ) -> bool {
+        Self::pending_managed_exec_count_in_state(st, task_id) > 0
+    }
+
+    pub fn has_pending_managed_exec(&self, task_id: &str) -> bool {
+        Self::has_pending_managed_exec_in_state(&self.read_state(), task_id)
+    }
 
     pub(crate) fn pending_managed_exec_task_counts_in_state(
         st: &RuntimeState,
     ) -> BTreeMap<String, usize> {
         let mut counts = BTreeMap::new();
         for job in st.managed_exec_jobs.values() {
-            if job.status == ManagedExecStatus::Running || !job.delivered {
+            if Self::is_managed_exec_pending(job) {
                 *counts.entry(job.task_id.clone()).or_insert(0) += 1;
             }
         }
@@ -85,9 +104,7 @@ impl KernelRuntime {
         let matching_ids: Vec<String> = st
             .managed_exec_jobs
             .iter()
-            .filter(|(_, j)| {
-                j.task_id == task_id && (j.status == ManagedExecStatus::Running || !j.delivered)
-            })
+            .filter(|(_, j)| j.task_id == task_id && Self::is_managed_exec_pending(j))
             .map(|(id, _)| id.clone())
             .collect();
         for jid in matching_ids {
@@ -106,7 +123,11 @@ impl KernelRuntime {
                     job.finished_at = Some(now_str.clone());
                     job.error = Some(reason.to_string());
                 }
-                job.delivered = true;
+                job.delivered = ha_operators::fsm::evaluate_managed_exec_status_policy(
+                    ManagedExecStatus::Cancelled,
+                )
+                .map(|p| p.initial_delivered_on_enter)
+                .unwrap_or(true);
                 changed = true;
             }
         }

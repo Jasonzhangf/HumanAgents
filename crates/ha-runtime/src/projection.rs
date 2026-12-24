@@ -981,7 +981,7 @@ impl KernelRuntime {
             .filter_map(|tmr| tmr.task_id.as_deref())
             .collect();
         for job in st.managed_exec_jobs.values() {
-            if job.status == ha_types::ManagedExecStatus::Running || !job.delivered {
+            if Self::is_managed_exec_pending(job) {
                 timer_task_ids.insert(job.task_id.as_str());
             }
         }

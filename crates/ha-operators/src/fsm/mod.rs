@@ -102,8 +102,10 @@ pub use design_fsm_op::{
     DesignOp, DesignRoundOp,
 };
 pub use deadline_guard_op::{
-    evaluate_deadline_guard, DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind,
-    DeadlineGuardRule, DEADLINE_GUARD_TABLE,
+    evaluate_deadline_guard, evaluate_unresolved_wait_disposition, evaluate_unresolved_wait_guard,
+    DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind, DeadlineGuardRule,
+    UnresolvedWaitAdmissionRule, UnresolvedWaitDisposition, UnresolvedWaitFacts,
+    DEADLINE_GUARD_TABLE, UNRESOLVED_WAIT_ADMISSION_TABLE,
 };
 pub use dispatch_policy_op::{
     build_collab_delivery_event_id, dispatch_next_action_hint, evaluate_dispatch_kind_admission,
@@ -138,6 +140,7 @@ pub use inbox_fsm_op::{
 pub use managed_exec_fsm_op::{
     evaluate_exec_job_access, evaluate_exec_status_poll, evaluate_exec_timeout_source,
     evaluate_exec_timeout_update, evaluate_exec_wait_mode, evaluate_managed_exec_delivery,
+    evaluate_managed_exec_is_pending, evaluate_managed_exec_status_policy,
     evaluate_managed_exec_transition, evaluate_turn_end_managed_exec_gate,
     format_managed_exec_batch_notice, managed_exec_status_zh,
     parse_managed_exec_wake_policy, resolve_exec_total_timeout_ms,
@@ -145,8 +148,10 @@ pub use managed_exec_fsm_op::{
     ExecJobAccessFacts, ExecStatusPollAction, ExecStatusPollFacts, ExecTimeoutSource,
     ExecTimeoutSourceFacts, ExecTimeoutUpdateAction, ExecTimeoutUpdateFacts, ExecWaitMode,
     ExecWaitModeFacts, ManagedExecDeliveryAction, ManagedExecDeliveryFacts,
+    ManagedExecPendingRule, ManagedExecStatusPolicy, ManagedExecStatusPolicyRule,
     TurnEndManagedExecGateAction, TurnEndManagedExecGateFacts, DEFAULT_EXEC_SYNC_GRACE_MS,
     DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS, DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+    MANAGED_EXEC_PENDING_TABLE, MANAGED_EXEC_STATUS_POLICY_TABLE,
     MAX_MANAGED_EXEC_TIMEOUT_SECS, MIN_MANAGED_EXEC_TIMEOUT_SECS,
 };
 pub use memory_approval_fsm_op::{

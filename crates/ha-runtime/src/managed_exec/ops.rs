@@ -191,8 +191,8 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         )
     })?;
     let reason = ctx.args.str_or("reason", "caller cancelled via exec.cancel");
-    let abort_tx = {
-        let st = ctx.rt.write_state();
+    let (task_id, abort_tx) = {
+        let mut st = ctx.rt.write_state();
         let Some(job) = st.managed_exec_jobs.get(jid) else {
             return Err(ha_operators::fsm::format_agent_error(
                 AgentErrorCode::InvalidInput,
@@ -216,34 +216,53 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
             }
         }
         if job.status.is_terminal() {
+            let status = job.status;
             return ok_json(json!({
                 "ok": true,
                 "jobId": jid,
-                "status": job.status,
+                "status": status,
                 "alreadyTerminal": true,
             }));
         }
-        st.managed_exec_abort_txs.get(jid).cloned()
+        let task_id = job.task_id.clone();
+        let abort_tx = st.managed_exec_abort_txs.remove(jid);
+        st.managed_exec_timeout_txs.remove(jid);
+        if let Some(job_mut) = st.managed_exec_jobs.get_mut(jid) {
+            if evaluate_managed_exec_transition(job_mut.status, ManagedExecStatus::Cancelled)
+                .is_ok()
+            {
+                job_mut.status = ManagedExecStatus::Cancelled;
+                job_mut.finished_at = Some(chrono::Utc::now().to_rfc3339());
+                job_mut.error = Some(reason.to_string());
+                job_mut.delivered = ha_operators::fsm::evaluate_managed_exec_status_policy(
+                    ManagedExecStatus::Cancelled,
+                )
+                .map(|p| p.initial_delivered_on_enter)
+                .unwrap_or(true);
+            }
+        }
+        (task_id, abort_tx)
     };
     if let Some(tx) = abort_tx {
         if let Err(_err) = tx.send(true) {
             // receiver already dropped
         }
-    } else {
-        ctx.rt.complete_managed_exec_job(
-            jid,
-            ManagedExecStatus::Cancelled,
-            None,
-            0,
-            None,
-            Some(reason.to_string()),
-            0,
-        );
     }
+    ctx.rt.save_managed_exec_jobs();
+    ctx.rt.bump_tasks_version();
+    ctx.rt.broadcast_update(
+        "task.updated",
+        json!({
+            "taskId": task_id,
+            "managedExecCompleted": jid,
+            "status": ManagedExecStatus::Cancelled,
+        }),
+    );
     ok_json(json!({
         "ok": true,
         "jobId": jid,
         "cancelling": true,
+        "status": ManagedExecStatus::Cancelled,
         "reason": reason,
     }))
 }
