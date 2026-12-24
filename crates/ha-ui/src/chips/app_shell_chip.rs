@@ -232,16 +232,19 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let fresh_html = format!(
         r#"<span class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" title="全局数据新鲜度"><span class="fresh-dot" aria-hidden="true"></span><span>{fresh_label}</span></span>"#
     );
-    let workspace_focus_html = if store.scene == PrimaryScene::ProjectExplicitSession {
-        let name = store.project_display_name(Some(&store.active_project_id), None);
-        format!(
-            r#"<span class="ha-workspace-focus" id="ha-workspace-focus" data-workspace-id="{}">{}</span>"#,
-            escape_html(&store.active_project_id),
-            escape_html(&name)
-        )
-    } else {
-        String::new()
-    };
+    let workspace_focus_html = mux::mux2_lazy(
+        store.scene == PrimaryScene::ProjectExplicitSession,
+        (),
+        |_| {
+            let name = store.project_display_name(Some(&store.active_project_id), None);
+            format!(
+                r#"<span class="ha-workspace-focus" id="ha-workspace-focus" data-workspace-id="{}">{}</span>"#,
+                escape_html(&store.active_project_id),
+                escape_html(&name)
+            )
+        },
+        |_| String::new(),
+    );
     let pending_items = store.synthesized_and_inbox_approvals();
     let l2_bar_html = pending_items
         .iter()

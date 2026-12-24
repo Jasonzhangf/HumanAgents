@@ -19,7 +19,7 @@ use crate::micro_chips::{
 use crate::ops::{
     build_task_tree_nodes, escape_html, is_role_always_visible, is_task_currently_active,
     resolve_role_display_label, resolve_role_display_row, resolve_space_project_header_state,
-    resolve_space_role_header_state, ui_l0_dom_projection, ui_l0_view_guard,
+    resolve_space_role_header_state, resolve_task_role_badge, ui_l0_dom_projection, ui_l0_view_guard,
     ui_task_needs_human_attention, PrimaryScene, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
@@ -86,18 +86,18 @@ pub struct SpaceIndexViewModel {
 }
 
 fn friendly_role_label(ag: &AgentSessionEntry) -> String {
-    mux::mux_opt_lazy(
+    let full = resolve_role_display_label(&ag.role).to_string();
+    let trimmed = ag.role.trim();
+    let role_key = trimmed
+        .rsplit_once(':')
+        .map_or(trimmed, |(_, role_part)| role_part.trim())
+        .to_ascii_lowercase();
+    let canonical = mux::mux_opt_lazy(
         resolve_role_display_row(&ag.role),
-        |row| row.display_label.to_string(),
-        || {
-            let name = ag.name.trim();
-            mux::mux2_owned(
-                !name.is_empty(),
-                name.to_string(),
-                resolve_role_display_label(&ag.role).to_string(),
-            )
-        },
-    )
+        |row| row.short_badge.to_string(),
+        || full.clone(),
+    );
+    mux::mux2_owned(role_key == "ceo", full, canonical)
 }
 
 fn role_sort_rank(role: &str) -> u8 {
@@ -113,22 +113,6 @@ fn role_has_alert(tasks: &[&TaskSnapshot]) -> bool {
 }
 
 
-fn short_worker_name(task: &TaskSnapshot) -> String {
-    let raw = task
-        .current_owner
-        .as_deref()
-        .or(task.agent_key.as_deref())
-        .unwrap_or("worker")
-        .trim();
-    let short = raw.rsplit(':').next().unwrap_or(raw).trim();
-    let clean: String = short.chars().filter(|c| !c.is_control()).collect();
-    if clean.is_empty() {
-        "worker".to_string()
-    } else {
-        clean
-    }
-}
-
 fn worker_activity_text(task: &TaskSnapshot) -> String {
     let raw = task
         .progress_note
@@ -137,14 +121,17 @@ fn worker_activity_text(task: &TaskSnapshot) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(task.title.trim());
     let line = raw.lines().next().unwrap_or("").trim();
-    if line.is_empty() {
-        return "处理中".to_string();
-    }
-    let mut out: String = line.chars().take(48).collect();
-    if line.chars().count() > 48 {
-        out.push('…');
-    }
-    out
+    let base: String = line.chars().take(48).collect();
+    let with_ellipsis = mux::mux2_owned(
+        line.chars().count() > 48,
+        format!("{base}…"),
+        base.clone(),
+    );
+    mux::mux2_owned(
+        with_ellipsis.is_empty(),
+        "处理中".to_string(),
+        with_ellipsis,
+    )
 }
 
 fn build_project_peeks_html(
@@ -161,23 +148,29 @@ fn build_project_peeks_html(
     running.sort_by_key(|t| (t.parent_task_id.is_none(), t.task_id.clone()));
     for task in running.into_iter().take(2) {
         let tid = escape_html(&task.task_id);
-        let worker = escape_html(&short_worker_name(task));
+        let (_, role_badge) = resolve_task_role_badge(task);
+        let worker = escape_html(role_badge);
         let action = escape_html(&worker_activity_text(task));
         out.push_str(&format!(
             r#"<button type="button" class="ws-peek is-running" data-drill-task="{tid}"><span class="ws-peek-dot" aria-hidden="true"></span><span class="ws-peek-name">{worker}</span><span class="ws-peek-action">{action}</span></button>"#
         ));
     }
-    if let Some(item) = approvals.first() {
-        let is_question = item.kind_tag.contains("确认");
-        let cls = mux::mux2(is_question, "is-waiting", "is-approval");
-        let label = mux::mux2(is_question, "待回答", "待审批");
-        let title = escape_html(item.title.trim());
-        let tid = escape_html(&item.id);
-        let title_attr = escape_html(item.reason.trim());
-        out.push_str(&format!(
-            r#"<button type="button" class="ws-peek {cls}" data-open-drawer="approvals" data-approval-id="{tid}" title="{title_attr}"><span class="ws-peek-dot" aria-hidden="true"></span><span class="ws-peek-name">{label}</span><span class="ws-peek-action">{title}</span></button>"#
-        ));
-    }
+    let approval_html = mux::mux_opt_lazy(
+        approvals.first(),
+        |item| {
+            let is_question = item.kind_tag.contains("确认");
+            let cls = mux::mux2(is_question, "is-waiting", "is-approval");
+            let label = mux::mux2(is_question, "待回答", "待审批");
+            let title = escape_html(item.title.trim());
+            let tid = escape_html(&item.id);
+            let title_attr = escape_html(item.reason.trim());
+            format!(
+                r#"<button type="button" class="ws-peek {cls}" data-open-drawer="approvals" data-approval-id="{tid}" title="{title_attr}"><span class="ws-peek-dot" aria-hidden="true"></span><span class="ws-peek-name">{label}</span><span class="ws-peek-action">{title}</span></button>"#
+            )
+        },
+        String::new,
+    );
+    out.push_str(&approval_html);
     out
 }
 
