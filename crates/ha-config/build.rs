@@ -130,6 +130,13 @@ fn main() {
             role.routed_skills.join(",")
         ));
         let compiled_md = parts.join("\n\n") + "\n";
+        assert!(
+            compiled_md.len() <= role.max_compiled_bytes,
+            "compiled prompt `{}` ({} bytes) exceeds max_compiled_bytes={} in PROMPT_ROLE_COMPOSITION_TABLE; deduplicate or move long-tail workflows into on-demand skills",
+            role.compiled_filename,
+            compiled_md.len(),
+            role.max_compiled_bytes
+        );
         write_if_changed(&compiled_dir.join(role.compiled_filename), &compiled_md);
     }
 }

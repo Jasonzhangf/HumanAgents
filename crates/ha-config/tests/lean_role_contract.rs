@@ -186,3 +186,57 @@ fn builtin_prompts_enforce_core_first_and_no_defensive_programming() {
         "role_reviewer.md must forbid rejecting core deliveries over missing defensive guards"
     );
 }
+
+#[test]
+fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
+    use ha_types::{ConsoleAgentRole, SubagentRole};
+
+    for role_spec in ha_config::PROMPT_ROLE_COMPOSITION_TABLE {
+        let (role, sub) = match role_spec.role_id {
+            "ceo" => (ConsoleAgentRole::Ceo, None),
+            "explicit" => (ConsoleAgentRole::Explicit, None),
+            "implicit" => (ConsoleAgentRole::Implicit, None),
+            "memory" => (ConsoleAgentRole::Memory, None),
+            "patrol" => (ConsoleAgentRole::Patrol, None),
+            "auditor" => (ConsoleAgentRole::Auditor, None),
+            "worker" => (ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+            "reviewer" => (ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+            "tech_master" => (ConsoleAgentRole::TechMaster, None),
+            other => panic!("unmapped role_id `{other}` in prompt budget contract test"),
+        };
+        let prompt = ha_config::prompt_profile(role, sub).prompt;
+        assert!(
+            prompt.len() <= role_spec.max_compiled_bytes,
+            "compiled prompt `{}` ({} bytes) exceeds max_compiled_bytes={}",
+            role_spec.compiled_filename,
+            prompt.len(),
+            role_spec.max_compiled_bytes
+        );
+    }
+
+    for (label, role) in [
+        ("explicit", ConsoleAgentRole::Explicit),
+        ("ceo", ConsoleAgentRole::Ceo),
+    ] {
+        let prompt = ha_config::prompt_profile(role, None).prompt;
+        for marker in [
+            "Mandatory Closeout Summary (结束总结",
+            "python3 -m http.server",
+            "Mid-Flight Change Ladder",
+            "4-Way",
+        ] {
+            assert_eq!(
+                prompt.matches(marker).count(),
+                1,
+                "{label} compiled prompt must contain SSOT marker `{marker}` exactly once"
+            );
+        }
+    }
+
+    let implicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
+    assert_eq!(
+        implicit_prompt.matches("Mid-Flight Change Ladder").count(),
+        1,
+        "implicit compiled prompt must contain SSOT marker `Mid-Flight Change Ladder` exactly once"
+    );
+}
