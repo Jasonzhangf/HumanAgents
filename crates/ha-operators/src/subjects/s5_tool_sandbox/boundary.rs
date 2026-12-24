@@ -8,6 +8,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
     ctx: &ToolSandboxContext,
     attributed: CapabilityAttributedTool,
 ) -> Result<BoundaryClearedTool, String> {
+    let sandbox_mode_policy = crate::fsm::lookup_sandbox_mode_policy(ctx.sandbox.mode);
     'out: {
         let CapabilityAttributedTool::Rejected(rej) = attributed else {
             let CapabilityAttributedTool::CodeIntel { cli_args } = attributed else {
@@ -24,9 +25,13 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                                 return Err("unreachable capability attributed tool variant".into());
                             };
                             let is_readonly_mode = ctx.sandbox.mode == SandboxMode::ReadOnly;
-                            let safety_hit = detect_dangerous_shell_command_with_config(
-                                &command,
-                                &ctx.sandbox.safety_guard,
+                            let safety_hit = mux::mux2_owned(
+                                sandbox_mode_policy.dangerous_command_blocked,
+                                detect_dangerous_shell_command_with_config(
+                                    &command,
+                                    &ctx.sandbox.safety_guard,
+                                ),
+                                None,
                             );
                             let decision =
                                 evaluate_shell_refusal_precedence(ShellRefusalPrecedenceFacts {
@@ -76,12 +81,12 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                                     RejectionOutcome::Denied(READONLY_REFUSAL.to_string()),
                                 ));
                             };
-                            let mode_policy =
-                                crate::fsm::lookup_sandbox_mode_policy(ctx.sandbox.mode);
+                            let mode_policy = sandbox_mode_policy;
                             let seatbelt_decision =
                                 evaluate_os_seatbelt_enforcement(OsSeatbeltEnforcementFacts {
-                                    is_unrestricted_mode: ctx.sandbox.mode
-                                        == SandboxMode::Unrestricted,
+                                    is_unrestricted_mode: logic::not(
+                                        mode_policy.dangerous_command_blocked,
+                                    ),
                                     has_restricted_write_dirs: !ctx
                                         .sandbox
                                         .restricted_write_dirs
@@ -169,10 +174,14 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                                 RejectionOutcome::Denied(e),
                             ));
                         };
-                        let danger = detect_dangerous_file_write_with_workspace(
-                            &resolved_path,
-                            &ctx.workspace_root,
-                            &ctx.sandbox.safety_guard,
+                        let danger = mux::mux2_owned(
+                            sandbox_mode_policy.dangerous_command_blocked,
+                            detect_dangerous_file_write_with_workspace(
+                                &resolved_path,
+                                &ctx.workspace_root,
+                                &ctx.sandbox.safety_guard,
+                            ),
+                            None,
                         );
                         let Some(reason) = danger else {
                             break 'out Ok(BoundaryClearedTool::EditFile {
@@ -196,10 +205,14 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                         };
                         break 'out Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Denied(e)));
                     };
-                    let danger = detect_dangerous_file_write_with_workspace(
-                        &resolved_path,
-                        &ctx.workspace_root,
-                        &ctx.sandbox.safety_guard,
+                    let danger = mux::mux2_owned(
+                        sandbox_mode_policy.dangerous_command_blocked,
+                        detect_dangerous_file_write_with_workspace(
+                            &resolved_path,
+                            &ctx.workspace_root,
+                            &ctx.sandbox.safety_guard,
+                        ),
+                        None,
                     );
                     let Some(reason) = danger else {
                         break 'out Ok(BoundaryClearedTool::WriteFile {

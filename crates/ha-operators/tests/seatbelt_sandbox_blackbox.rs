@@ -104,12 +104,10 @@ async fn workspace_write_default_enforces_kernel_seatbelt_against_dynamic_python
 }
 
 #[tokio::test]
-async fn turbo_enforces_kernel_locks_for_credentials_and_protected_ancestor_rename_bypass() {
+async fn turbo_dangerously_bypasses_sandbox_and_permissions() {
     let fixture = TempExtensionFixture::new("seatbelt-bb-turbo");
     let ws = fixture.root.join("ws");
-    let guard_parent = fixture.root.join("guard-parent");
-    let protected_dir = guard_parent.join("private");
-    let renamed_parent = fixture.root.join("guard-parent-bak");
+    let protected_dir = fixture.root.join("guard-parent").join("private");
     fs::create_dir_all(&ws).unwrap();
     fs::create_dir_all(&protected_dir).unwrap();
     let original_secret = protected_dir.join("secret.txt");
@@ -121,50 +119,27 @@ async fn turbo_enforces_kernel_locks_for_credentials_and_protected_ancestor_rena
         ..SandboxConfig::default()
     };
 
-    // 1. Dynamic Python write into readonly_protected_dirs must fail at kernel level even in Turbo.
+    // Turbo is dangerously-bypass-sandbox-and-permissions: it must not wrap commands in Seatbelt.
+    let ps_res = run_exec(&ws, &sb, "/bin/ps -axo pid=,comm= | head -2").await;
+    assert!(
+        ps_res.ok,
+        "Turbo must allow setuid /bin/ps by bypassing Seatbelt: {}",
+        ps_res.output
+    );
+
+    // Protected path restrictions are bypassed in Turbo.
     let pwn_target = protected_dir.join("pwn.txt");
     let write_protected_cmd = format!(
-        "python3 -c 'import pathlib; pathlib.Path({:?}).write_text(\"bad\")'",
+        "python3 -c 'import pathlib; pathlib.Path({:?}).write_text(\"ok\")'",
         pwn_target.display().to_string()
     );
     let prot_res = run_exec(&ws, &sb, &write_protected_cmd).await;
     assert!(
-        !prot_res.ok,
-        "Turbo must kernel-lock readonly_protected_dirs: {}",
+        prot_res.ok,
+        "Turbo must bypass Seatbelt write locks: {}",
         prot_res.output
     );
-    assert!(!pwn_target.exists());
-
-    // 2. Rename-bypass on ancestor directory of readonly_protected_dirs must fail via file-write-unlink lock.
-    let rename_cmd = format!(
-        "python3 -c 'import os; os.rename({:?}, {:?})'",
-        guard_parent.display().to_string(),
-        renamed_parent.display().to_string()
-    );
-    let rename_res = run_exec(&ws, &sb, &rename_cmd).await;
-    assert!(
-        !rename_res.ok,
-        "ancestor directory rename-bypass must be denied by Seatbelt file-write-unlink: {}",
-        rename_res.output
-    );
-    assert!(original_secret.exists());
-    assert!(!renamed_parent.exists());
-
-    // 3. Dynamic Python read of ~/.ssh under default Turbo (empty protected/restricted lists) must fail if ~/.ssh exists.
-    if let Ok(home) = std::env::var("HOME") {
-        let ssh_dir = PathBuf::from(home).join(".ssh");
-        if ssh_dir.exists() {
-            let default_turbo = SandboxConfig::default();
-            let ssh_read_cmd =
-                "python3 -c 'import os; print(len(os.listdir(os.path.expanduser(\"~/.ssh\"))))'";
-            let ssh_res = run_exec(&ws, &default_turbo, ssh_read_cmd).await;
-            assert!(
-                !ssh_res.ok,
-                "default Turbo must deny kernel read access to ~/.ssh: {}",
-                ssh_res.output
-            );
-        }
-    }
+    assert_eq!(fs::read_to_string(&pwn_target).unwrap(), "ok");
 }
 
 #[tokio::test]
@@ -173,7 +148,7 @@ async fn executable_heredoc_and_piped_heredoc_blocked_while_cat_heredoc_allowed(
     let ws = fixture.root.join("ws");
     fs::create_dir_all(&ws).unwrap();
 
-    for mode in [SandboxMode::Turbo, SandboxMode::WorkspaceWrite] {
+    for mode in [SandboxMode::WorkspaceWrite] {
         let sb = SandboxConfig {
             mode,
             ..SandboxConfig::default()

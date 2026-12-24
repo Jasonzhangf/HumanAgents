@@ -59,7 +59,7 @@ fn assemble_effective_sandbox(
 ) -> Result<AssembledSandboxContext, String> {
     let mut effective_sandbox = *req.base_sandbox;
     // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
-    // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
+    // without overriding `SandboxMode` (Turbo itself is the explicit dangerously-bypass mode).
     let honor_unrestricted = logic::and(
         policy.honor_unrestricted_workspace_prompt_exempt,
         resolve_effective_role_sandbox_unrestricted_for_project(
