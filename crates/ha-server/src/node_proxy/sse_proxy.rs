@@ -1333,25 +1333,31 @@ pub async fn apply_daemon_update_restart(st: AppState, body: Value) -> Response 
                 .into_response();
         }
     };
-    let freeze = st
-        .runtime
-        .freeze_for_graceful_restart("ota_apply_restart", 1200)
-        .await;
-    st.runtime.broadcast_update(
-        "daemon.restarting",
-        json!({
-            "reason": "ota_apply_restart",
-            "applied": applied.get("applied").cloned().unwrap_or(Value::Null),
-            "freeze": freeze,
-        }),
-    );
-    let restart = crate::daemon::trigger_daemon_self_restart();
+    // Detach graceful freeze + restart from the HTTP request: a client abort or page
+    // navigation during the grace window must never cancel the already-applied release's
+    // restart (otherwise files switch but the old process keeps serving forever).
+    let restart_st = st.clone();
+    let applied_for_log = applied.get("applied").cloned().unwrap_or(Value::Null);
+    tokio::spawn(async move {
+        let freeze = restart_st
+            .runtime
+            .freeze_for_graceful_restart("ota_apply_restart", 1200)
+            .await;
+        restart_st.runtime.broadcast_update(
+            "daemon.restarting",
+            json!({
+                "reason": "ota_apply_restart",
+                "applied": applied_for_log,
+                "freeze": freeze,
+            }),
+        );
+        let _ = crate::daemon::trigger_daemon_self_restart();
+    });
     Json(json!({
         "ok": true,
         "restarting": true,
+        "restartScheduled": true,
         "applied": applied,
-        "freeze": freeze,
-        "restart": restart,
     }))
     .into_response()
 }
