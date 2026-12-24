@@ -217,7 +217,7 @@ fn drill_jump_btn(ak: Option<&str>, lbl: Option<&str>) -> String {
                 lbl,
                 |lbl| {
                     render_chip_btn(&ChipBtn::attr(
-                        &format!("跳转至 {lbl} 发指令 ↗"),
+                        &format!("去 {lbl} 继续对话 ↗"),
                         "data-select-session",
                         ak,
                         true,
@@ -225,7 +225,7 @@ fn drill_jump_btn(ak: Option<&str>, lbl: Option<&str>) -> String {
                 },
                 || {
                     render_chip_btn(&ChipBtn::attr(
-                        "跳转至所属会话发指令 ↗",
+                        "去所属会话继续对话 ↗",
                         "data-select-session",
                         ak,
                         true,
@@ -235,7 +235,7 @@ fn drill_jump_btn(ak: Option<&str>, lbl: Option<&str>) -> String {
         },
         || {
             render_chip_btn(&ChipBtn::attr(
-                "← 返回上一会话发指令",
+                "← 返回会话",
                 "data-ui-act",
                 "exit-drill",
                 true,
@@ -247,7 +247,7 @@ fn drill_jump_btn(ak: Option<&str>, lbl: Option<&str>) -> String {
 fn emit_composer_drill_lock(vm: &ComposerDockViewModel<'_>) -> String {
     let jump_btn = drill_jump_btn(vm.drill_owner_session, vm.drill_owner_label.as_deref());
     format!(
-        r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:var(--surface);color:var(--text);font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
+        r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:var(--surface);color:var(--text);font-size:12.5px;"><span>正在查看任务详情</span>{jump_btn}</div>"#
     )
 }
 
