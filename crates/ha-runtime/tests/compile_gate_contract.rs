@@ -81,6 +81,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G4]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G6]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G7]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G8]"));
 
     let srv_build = fs::read_to_string(crates_dir.join("ha-server/build.rs"))
         .expect("ha-server/build.rs must exist");
@@ -527,4 +528,35 @@ pub fn check() {
         "pub fn done(job: &mut Job, s: ManagedExecStatus) { job.delivered = evaluate_managed_exec_status_policy(s).map(|p| p.initial_delivered_on_enter).unwrap_or(false); }\n",
     );
     runtime_build::check_crate_dir(&tmp_pos.path).expect("PDP-delegated G7 code must pass");
+}
+
+#[test]
+fn runtime_gate_rejects_g8_split_pause_ledger_and_timer_slot_busy() {
+    let tmp_neg = TempCrateDir::new("rt_g8_neg");
+    tmp_neg.write_file(
+        "src/task_lifecycle/transitions.rs",
+        r#"
+pub fn bad() {
+    let _p = data_root.join("paused-tasks.json");
+    let _b = Self::refresh_agent_idle_since_in_state(&mut st, &holder_agent, Some(id));
+}
+"#,
+    );
+    let err = runtime_build::check_crate_dir(&tmp_neg.path).expect_err("G8 must reject split ledger and slot busy check");
+    let joined = err.join("\n");
+    assert!(joined.contains("[G8]"), "missing G8:\n{joined}");
+    assert!(joined.contains("paused-tasks.json"), "missing G8a:\n{joined}");
+    assert!(joined.contains("refresh_agent_idle_since_in_state("), "missing G8b:\n{joined}");
+    assert_eq!(err.len(), 2, "expected 2 G8 violations, got:\n{joined}");
+
+    let tmp_pos = TempCrateDir::new("rt_g8_pos");
+    tmp_pos.write_file(
+        "src/pause_control.rs",
+        "pub fn migrate(root: &Path) { let _legacy = root.join(\"paused-tasks.json\"); }\n",
+    );
+    tmp_pos.write_file(
+        "src/task_lifecycle/transitions.rs",
+        "pub fn wake() { let req = S4TimerWakeRequest { is_task_bound: true, target_task_active: false, ..Default::default() }; let _i = Self::refresh_agent_idle_since_in_state(&mut st, ak, None); }\n",
+    );
+    runtime_build::check_crate_dir(&tmp_pos.path).expect("compliant G8 code must pass");
 }

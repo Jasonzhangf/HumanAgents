@@ -288,7 +288,9 @@ impl KernelRuntime {
                                             ha_operators::shared_chips::S4TimerWakeRequest {
                                                 timer_present: true,
                                                 target_inactive_or_delivered: false,
+                                                is_task_bound: false,
                                                 agent_paused,
+                                                target_task_active: false,
                                                 agent_busy,
                                                 idle_debounce_satisfied: idle_secs
                                                     >= ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS,

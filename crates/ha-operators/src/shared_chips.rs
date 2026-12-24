@@ -444,7 +444,9 @@ pub const S4_WAKE_POLICY_TABLE: S4WakePolicyTable = S4WakePolicyTable {
 pub struct S4TimerWakeRequest {
     pub timer_present: bool,
     pub target_inactive_or_delivered: bool,
+    pub is_task_bound: bool,
     pub agent_paused: bool,
+    pub target_task_active: bool,
     pub agent_busy: bool,
     pub idle_debounce_satisfied: bool,
 }
@@ -461,7 +463,9 @@ fn s4_wake_decide(
     crate::fsm::evaluate_timer_fire_admission(crate::fsm::TimerFireAdmissionFacts {
         timer_present: r.timer_present,
         target_inactive_or_delivered: r.target_inactive_or_delivered,
+        is_task_bound: r.is_task_bound,
         agent_paused: r.agent_paused,
+        target_task_active: r.target_task_active,
         agent_busy: r.agent_busy,
         idle_debounce_satisfied: r.idle_debounce_satisfied,
     })

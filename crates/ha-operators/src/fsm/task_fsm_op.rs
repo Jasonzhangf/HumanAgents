@@ -225,7 +225,9 @@ pub const TIMER_IDLE_DEBOUNCE_SECS: u64 = 30;
 pub struct TimerFireAdmissionFacts {
     pub timer_present: bool,
     pub target_inactive_or_delivered: bool,
+    pub is_task_bound: bool,
     pub agent_paused: bool,
+    pub target_task_active: bool,
     pub agent_busy: bool,
     pub idle_debounce_satisfied: bool,
 }
@@ -241,7 +243,9 @@ pub enum TimerFireAdmissionAction {
 pub struct TimerFireAdmissionRule {
     pub timer_present: Option<bool>,
     pub target_inactive_or_delivered: Option<bool>,
+    pub is_task_bound: Option<bool>,
     pub agent_paused: Option<bool>,
+    pub target_task_active: Option<bool>,
     pub agent_busy: Option<bool>,
     pub idle_debounce_satisfied: Option<bool>,
     pub action: TimerFireAdmissionAction,
@@ -252,7 +256,9 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     TimerFireAdmissionRule {
         timer_present: Some(false),
         target_inactive_or_delivered: None,
+        is_task_bound: None,
         agent_paused: None,
+        target_task_active: None,
         agent_busy: None,
         idle_debounce_satisfied: None,
         action: TimerFireAdmissionAction::DropInactive,
@@ -260,7 +266,9 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     TimerFireAdmissionRule {
         timer_present: Some(true),
         target_inactive_or_delivered: Some(true),
+        is_task_bound: None,
         agent_paused: None,
+        target_task_active: None,
         agent_busy: None,
         idle_debounce_satisfied: None,
         action: TimerFireAdmissionAction::DropInactive,
@@ -268,7 +276,21 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     TimerFireAdmissionRule {
         timer_present: Some(true),
         target_inactive_or_delivered: Some(false),
+        is_task_bound: None,
         agent_paused: Some(true),
+        target_task_active: None,
+        agent_busy: None,
+        idle_debounce_satisfied: None,
+        action: TimerFireAdmissionAction::DeferBusyOrJitter,
+    },
+    // Task-bound timers check ONLY whether the target task itself is active; busy sibling
+    // tasks on a multi-concurrency `:implicit` slot must never starve a task-bound wakeup.
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(false),
+        is_task_bound: Some(true),
+        agent_paused: Some(false),
+        target_task_active: Some(true),
         agent_busy: None,
         idle_debounce_satisfied: None,
         action: TimerFireAdmissionAction::DeferBusyOrJitter,
@@ -276,7 +298,20 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     TimerFireAdmissionRule {
         timer_present: Some(true),
         target_inactive_or_delivered: Some(false),
+        is_task_bound: Some(true),
         agent_paused: Some(false),
+        target_task_active: Some(false),
+        agent_busy: None,
+        idle_debounce_satisfied: None,
+        action: TimerFireAdmissionAction::FireNow,
+    },
+    // Slot-scoped recurring timers keep whole-slot busy + 30s idle debounce protection.
+    TimerFireAdmissionRule {
+        timer_present: Some(true),
+        target_inactive_or_delivered: Some(false),
+        is_task_bound: Some(false),
+        agent_paused: Some(false),
+        target_task_active: None,
         agent_busy: Some(true),
         idle_debounce_satisfied: None,
         action: TimerFireAdmissionAction::DeferBusyOrJitter,
@@ -284,7 +319,9 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     TimerFireAdmissionRule {
         timer_present: Some(true),
         target_inactive_or_delivered: Some(false),
+        is_task_bound: Some(false),
         agent_paused: Some(false),
+        target_task_active: None,
         agent_busy: Some(false),
         idle_debounce_satisfied: Some(false),
         action: TimerFireAdmissionAction::DeferBusyOrJitter,
@@ -292,7 +329,9 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     TimerFireAdmissionRule {
         timer_present: Some(true),
         target_inactive_or_delivered: Some(false),
+        is_task_bound: Some(false),
         agent_paused: Some(false),
+        target_task_active: None,
         agent_busy: Some(false),
         idle_debounce_satisfied: Some(true),
         action: TimerFireAdmissionAction::FireNow,
@@ -309,7 +348,9 @@ pub fn evaluate_timer_fire_admission(
                 r.target_inactive_or_delivered,
                 facts.target_inactive_or_delivered,
             )
+            && m(r.is_task_bound, facts.is_task_bound)
             && m(r.agent_paused, facts.agent_paused)
+            && m(r.target_task_active, facts.target_task_active)
             && m(r.agent_busy, facts.agent_busy)
             && m(r.idle_debounce_satisfied, facts.idle_debounce_satisfied)
     })

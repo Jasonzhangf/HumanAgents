@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0157",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/pause_fsm_op.rs",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/shared_chips.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test pause_ssot_and_timer_admission_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "2 tests\ntest pause_fsm_declares_scope_reconcile_and_entry_disposition_tables ... FAILED\ntest timer_fire_admission_distinguishes_task_bound_from_slot_scoped_timers ... FAILED\n\nfailures:\n\n---- pause_fsm_declares_scope_reconcile_and_entry_disposition_tables stdout ----\n\nthread 'pause_fsm_declares_scope_reconcile_and_entry_disposition_tables' (103937867) panicked at crates/ha-operators/tests/pause_ssot_and_timer_admission_whitebox.rs:12:5:\npause_fsm_op.rs must declare @table:decisions object=PauseAndGateState module=pause-scope-reconcile\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- timer_fire_admission_distinguishes_task_bound_from_slot_scoped_timers stdout ----\n\nthread 'timer_fire_admission_distinguishes_task_bound_from_slot_scoped_timers' (103937868) panicked at crates/ha-operators/tests/pause_ssot_and_timer_admission_whitebox.rs:44:5:\nTimerFireAdmissionFacts must declare pub is_task_bound: bool\n\n\nfailures:\n    pause_fsm_declares_scope_reconcile_and_entry_disposition_tables\n    timer_fire_admission_distinguishes_task_bound_from_slot_scoped_timers\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-operators)\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 49.64s\n     Running tests/pause_ssot_and_timer_admission_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/pause_ssot_and_timer_admission_whitebox-1fefa62a369b21d8)\nerror: test failed, to rerun pass `-p ha-operators --test pause_ssot_and_timer_admission_whitebox`\n",
+    "ran_at": "2026-12-24T12:13:25Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test pause_ssot_and_timer_starvation_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "ume_uses_single_ledger_and_boot_prunes_legacy_paused_tasks' (103955626) panicked at crates/ha-runtime/tests/pause_ssot_and_timer_starvation_blackbox.rs:210:5:\nstop_all_reasoning must NOT create legacy paused-tasks.json\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- task_bound_timer_fires_even_while_sibling_worker_keeps_implicit_slot_busy stdout ----\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n[sse] relay broadcast dropped (no active receivers): channel closed\n\nthread 'task_bound_timer_fires_even_while_sibling_worker_keeps_implicit_slot_busy' (103955627) panicked at crates/ha-runtime/tests/pause_ssot_and_timer_starvation_blackbox.rs:163:5:\ntask-bound timer tmr-1d49249e must fire instead of starving on busy sibling worker\n\n\nfailures:\n    global_pause_and_resume_uses_single_ledger_and_boot_prunes_legacy_paused_tasks\n    task_bound_timer_fires_even_while_sibling_worker_keeps_implicit_slot_busy\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.60s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-pause-ssot-and-timer-starvation-20261224/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 37.10s\n     Running tests/pause_ssot_and_timer_starvation_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/pause_ssot_and_timer_starvation_blackbox-b63b5c9eda132f9c)\nerror: test failed, to rerun pass `-p ha-runtime --test pause_ssot_and_timer_starvation_blackbox`\n",
+    "ran_at": "2026-12-24T12:14:07Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test pause_ssot_and_timer_admission_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest pause_scope_reconcile_and_entry_disposition_truth_tables_exhaustive ... ok\ntest timer_fire_admission_distinguishes_task_bound_from_slot_scoped_timers ... ok\ntest pause_fsm_declares_scope_reconcile_and_entry_disposition_tables ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s\n     Running tests/pause_ssot_and_timer_admission_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/pause_ssot_and_timer_admission_whitebox-1fefa62a369b21d8)\n",
+    "ran_at": "2026-12-24T12:24:34Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test pause_ssot_and_timer_starvation_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest global_pause_and_resume_uses_single_ledger_and_boot_prunes_legacy_paused_tasks ... ok\ntest task_bound_timer_fires_even_while_sibling_worker_keeps_implicit_slot_busy ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.13s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/pause_ssot_and_timer_starvation_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/pause_ssot_and_timer_starvation_blackbox-b63b5c9eda132f9c)\n",
+    "ran_at": "2026-12-24T12:24:39Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 533,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 257,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T12:24:42Z",
+  "bug_bound_at": "2026-12-24T12:14:07Z",
+  "verified_at": "2026-12-24T12:24:42Z"
+}

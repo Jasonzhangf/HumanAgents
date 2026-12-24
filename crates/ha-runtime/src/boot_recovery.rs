@@ -549,12 +549,7 @@ impl KernelRuntime {
                 st.inference_pause.paused_agents.keys().cloned().collect(),
             )
         };
-        let paused_task_ids: std::collections::HashSet<String> = self
-            .paused_tasks_table()
-            .read_or_default()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let paused_task_ids = self.reconcile_pause_state_against_tasks();
         let persisted_tickets_idx = self.load_ticket_ledger_index();
         use ha_operators::subjects::s7_boot_recovery_plan::{
             s7_boot_recovery_plan, BootRecoveryContext, BootRecoveryPlanRequest,

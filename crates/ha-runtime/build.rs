@@ -154,6 +154,27 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     rel, line_no
                 ));
             }
+
+            // G8a: single pause ledger SSOT (`inference-pause.json`); legacy `paused-tasks.json`
+            // may only be referenced inside `pause_control.rs` for one-time migration/removal.
+            if line.contains("\"paused-tasks.json\"") && file_name != "pause_control.rs" {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G8]: src/{}:{}: direct reference to \"paused-tasks.json\" is forbidden outside pause_control.rs; use inference-pause.json via pause_control.",
+                    rel, line_no
+                ));
+            }
+
+            // G8b: task-bound timer wakes must not pass `Some(task_id)` to `refresh_agent_idle_since_in_state`
+            // to check whole-slot busyness (starves tasks on multi-concurrency `:implicit` slots).
+            if line.contains("refresh_agent_idle_since_in_state(") {
+                let stmt = collect_statement_window(&lines, idx, 3);
+                if stmt.contains(", Some(") {
+                    violations.push(format!(
+                        "COMPILE_GATE_VIOLATION [G8]: src/{}:{}: `refresh_agent_idle_since_in_state(..., Some(...))` is forbidden; task-bound timers must use is_task_bound=true + target_task_active in TIMER_FIRE_ADMISSION_TABLE.",
+                        rel, line_no
+                    ));
+                }
+            }
         }
     }
 
