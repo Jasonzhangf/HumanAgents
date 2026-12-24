@@ -1462,204 +1462,6 @@ flowchart LR
         CIRC_UiV2ToolTraceFoldChip_ui_l0_view_guard -->|"validated_tool_trace"| CIRC_UiV2ToolTraceFoldChip_ui_l0_dom_projection
         CIRC_UiV2ToolTraceFoldChip_ui_l0_dom_projection -->|"tool_trace_html"| CIRC_UiV2ToolTraceFoldChip_OUT_tool_trace_html
     end
-    subgraph CIRC_UiBoardProjectionChip["UiBoardProjectionChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiBoardProjectionChip_IN_ui_input(["ui_input"])
-        CIRC_UiBoardProjectionChip_ValidateUiBoardProjectionChip["ValidateUiBoardProjectionChip [Pure]"]
-        CIRC_UiBoardProjectionChip_ProjectUiBoardProjectionChip["ProjectUiBoardProjectionChip [Pure]"]
-        CIRC_UiBoardProjectionChip_OUT_ui_output(["ui_output"])
-        CIRC_UiBoardProjectionChip_IN_ui_input -->|"ui_input"| CIRC_UiBoardProjectionChip_ValidateUiBoardProjectionChip
-        CIRC_UiBoardProjectionChip_ValidateUiBoardProjectionChip -->|"ui_mid"| CIRC_UiBoardProjectionChip_ProjectUiBoardProjectionChip
-        CIRC_UiBoardProjectionChip_ProjectUiBoardProjectionChip -->|"ui_output"| CIRC_UiBoardProjectionChip_OUT_ui_output
-    end
-    subgraph CIRC_UiCeoFabStateChip["UiCeoFabStateChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiCeoFabStateChip_IN_ui_input(["ui_input"])
-        CIRC_UiCeoFabStateChip_ValidateUiCeoFabStateChip["ValidateUiCeoFabStateChip [Pure]"]
-        CIRC_UiCeoFabStateChip_ProjectUiCeoFabStateChip["ProjectUiCeoFabStateChip [Pure]"]
-        CIRC_UiCeoFabStateChip_OUT_ui_output(["ui_output"])
-        CIRC_UiCeoFabStateChip_IN_ui_input -->|"ui_input"| CIRC_UiCeoFabStateChip_ValidateUiCeoFabStateChip
-        CIRC_UiCeoFabStateChip_ValidateUiCeoFabStateChip -->|"ui_mid"| CIRC_UiCeoFabStateChip_ProjectUiCeoFabStateChip
-        CIRC_UiCeoFabStateChip_ProjectUiCeoFabStateChip -->|"ui_output"| CIRC_UiCeoFabStateChip_OUT_ui_output
-    end
-    subgraph CIRC_UiComposerSubmitCircuit["UiComposerSubmitCircuit (cold: UiProjectionPolicyTable)"]
-        CIRC_UiComposerSubmitCircuit_IN_ui_input(["ui_input"])
-        CIRC_UiComposerSubmitCircuit_ValidateUiComposerSubmit["ValidateUiComposerSubmit [Pure]"]
-        CIRC_UiComposerSubmitCircuit_ProjectUiComposerSubmit["ProjectUiComposerSubmit [Pure]"]
-        CIRC_UiComposerSubmitCircuit_OUT_ui_output(["ui_output"])
-        CIRC_UiComposerSubmitCircuit_IN_ui_input -->|"ui_input"| CIRC_UiComposerSubmitCircuit_ValidateUiComposerSubmit
-        CIRC_UiComposerSubmitCircuit_ValidateUiComposerSubmit -->|"ui_mid"| CIRC_UiComposerSubmitCircuit_ProjectUiComposerSubmit
-        CIRC_UiComposerSubmitCircuit_ProjectUiComposerSubmit -->|"ui_output"| CIRC_UiComposerSubmitCircuit_OUT_ui_output
-    end
-    subgraph CIRC_UiGraphSubgraphAndTreeChip["UiGraphSubgraphAndTreeChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiGraphSubgraphAndTreeChip_IN_ui_input(["ui_input"])
-        CIRC_UiGraphSubgraphAndTreeChip_ValidateUiGraphSubgraphAndTreeCh["ValidateUiGraphSubgraphAndTreeChip [Pure]"]
-        CIRC_UiGraphSubgraphAndTreeChip_ProjectUiGraphSubgraphAndTreeChi["ProjectUiGraphSubgraphAndTreeChip [Pure]"]
-        CIRC_UiGraphSubgraphAndTreeChip_OUT_ui_output(["ui_output"])
-        CIRC_UiGraphSubgraphAndTreeChip_IN_ui_input -->|"ui_input"| CIRC_UiGraphSubgraphAndTreeChip_ValidateUiGraphSubgraphAndTreeCh
-        CIRC_UiGraphSubgraphAndTreeChip_ValidateUiGraphSubgraphAndTreeCh -->|"ui_mid"| CIRC_UiGraphSubgraphAndTreeChip_ProjectUiGraphSubgraphAndTreeChi
-        CIRC_UiGraphSubgraphAndTreeChip_ProjectUiGraphSubgraphAndTreeChi -->|"ui_output"| CIRC_UiGraphSubgraphAndTreeChip_OUT_ui_output
-    end
-    subgraph CIRC_UiGraphDagLayoutAndStyleChip["UiGraphDagLayoutAndStyleChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiGraphDagLayoutAndStyleChip_IN_ui_input(["ui_input"])
-        CIRC_UiGraphDagLayoutAndStyleChip_ValidateUiGraphDagLayoutAndSty["ValidateUiGraphDagLayoutAndStyleChip [Pure]"]
-        CIRC_UiGraphDagLayoutAndStyleChip_ProjectUiGraphDagLayoutAndStyl["ProjectUiGraphDagLayoutAndStyleChip [Pure]"]
-        CIRC_UiGraphDagLayoutAndStyleChip_OUT_ui_output(["ui_output"])
-        CIRC_UiGraphDagLayoutAndStyleChip_IN_ui_input -->|"ui_input"| CIRC_UiGraphDagLayoutAndStyleChip_ValidateUiGraphDagLayoutAndSty
-        CIRC_UiGraphDagLayoutAndStyleChip_ValidateUiGraphDagLayoutAndSty -->|"ui_mid"| CIRC_UiGraphDagLayoutAndStyleChip_ProjectUiGraphDagLayoutAndStyl
-        CIRC_UiGraphDagLayoutAndStyleChip_ProjectUiGraphDagLayoutAndStyl -->|"ui_output"| CIRC_UiGraphDagLayoutAndStyleChip_OUT_ui_output
-    end
-    subgraph CIRC_UiDesignSessionControlChip["UiDesignSessionControlChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiDesignSessionControlChip_IN_ui_input(["ui_input"])
-        CIRC_UiDesignSessionControlChip_ValidateUiDesignSessionControlCh["ValidateUiDesignSessionControlChip [Pure]"]
-        CIRC_UiDesignSessionControlChip_ProjectUiDesignSessionControlChi["ProjectUiDesignSessionControlChip [Pure]"]
-        CIRC_UiDesignSessionControlChip_OUT_ui_output(["ui_output"])
-        CIRC_UiDesignSessionControlChip_IN_ui_input -->|"ui_input"| CIRC_UiDesignSessionControlChip_ValidateUiDesignSessionControlCh
-        CIRC_UiDesignSessionControlChip_ValidateUiDesignSessionControlCh -->|"ui_mid"| CIRC_UiDesignSessionControlChip_ProjectUiDesignSessionControlChi
-        CIRC_UiDesignSessionControlChip_ProjectUiDesignSessionControlChi -->|"ui_output"| CIRC_UiDesignSessionControlChip_OUT_ui_output
-    end
-    subgraph CIRC_UiDesignRoundFeedAndResultChip["UiDesignRoundFeedAndResultChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiDesignRoundFeedAndResultChip_IN_ui_input(["ui_input"])
-        CIRC_UiDesignRoundFeedAndResultChip_ValidateUiDesignRoundFeedAnd["ValidateUiDesignRoundFeedAndResultChip [Pure]"]
-        CIRC_UiDesignRoundFeedAndResultChip_ProjectUiDesignRoundFeedAndR["ProjectUiDesignRoundFeedAndResultChip [Pure]"]
-        CIRC_UiDesignRoundFeedAndResultChip_OUT_ui_output(["ui_output"])
-        CIRC_UiDesignRoundFeedAndResultChip_IN_ui_input -->|"ui_input"| CIRC_UiDesignRoundFeedAndResultChip_ValidateUiDesignRoundFeedAnd
-        CIRC_UiDesignRoundFeedAndResultChip_ValidateUiDesignRoundFeedAnd -->|"ui_mid"| CIRC_UiDesignRoundFeedAndResultChip_ProjectUiDesignRoundFeedAndR
-        CIRC_UiDesignRoundFeedAndResultChip_ProjectUiDesignRoundFeedAndR -->|"ui_output"| CIRC_UiDesignRoundFeedAndResultChip_OUT_ui_output
-    end
-    subgraph CIRC_UiPanelOpenTransitionChip["UiPanelOpenTransitionChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiPanelOpenTransitionChip_IN_ui_input(["ui_input"])
-        CIRC_UiPanelOpenTransitionChip_ValidateUiPanelOpenTransitionChip["ValidateUiPanelOpenTransitionChip [Pure]"]
-        CIRC_UiPanelOpenTransitionChip_ProjectUiPanelOpenTransitionChip["ProjectUiPanelOpenTransitionChip [Pure]"]
-        CIRC_UiPanelOpenTransitionChip_OUT_ui_output(["ui_output"])
-        CIRC_UiPanelOpenTransitionChip_IN_ui_input -->|"ui_input"| CIRC_UiPanelOpenTransitionChip_ValidateUiPanelOpenTransitionChip
-        CIRC_UiPanelOpenTransitionChip_ValidateUiPanelOpenTransitionChip -->|"ui_mid"| CIRC_UiPanelOpenTransitionChip_ProjectUiPanelOpenTransitionChip
-        CIRC_UiPanelOpenTransitionChip_ProjectUiPanelOpenTransitionChip -->|"ui_output"| CIRC_UiPanelOpenTransitionChip_OUT_ui_output
-    end
-    subgraph CIRC_UiTicketsLedgerChip["UiTicketsLedgerChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiTicketsLedgerChip_IN_ui_input(["ui_input"])
-        CIRC_UiTicketsLedgerChip_ValidateUiTicketsLedgerChip["ValidateUiTicketsLedgerChip [Pure]"]
-        CIRC_UiTicketsLedgerChip_ProjectUiTicketsLedgerChip["ProjectUiTicketsLedgerChip [Pure]"]
-        CIRC_UiTicketsLedgerChip_OUT_ui_output(["ui_output"])
-        CIRC_UiTicketsLedgerChip_IN_ui_input -->|"ui_input"| CIRC_UiTicketsLedgerChip_ValidateUiTicketsLedgerChip
-        CIRC_UiTicketsLedgerChip_ValidateUiTicketsLedgerChip -->|"ui_mid"| CIRC_UiTicketsLedgerChip_ProjectUiTicketsLedgerChip
-        CIRC_UiTicketsLedgerChip_ProjectUiTicketsLedgerChip -->|"ui_output"| CIRC_UiTicketsLedgerChip_OUT_ui_output
-    end
-    subgraph CIRC_UiBugsLedgerChip["UiBugsLedgerChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiBugsLedgerChip_IN_ui_input(["ui_input"])
-        CIRC_UiBugsLedgerChip_ValidateUiBugsLedgerChip["ValidateUiBugsLedgerChip [Pure]"]
-        CIRC_UiBugsLedgerChip_ProjectUiBugsLedgerChip["ProjectUiBugsLedgerChip [Pure]"]
-        CIRC_UiBugsLedgerChip_OUT_ui_output(["ui_output"])
-        CIRC_UiBugsLedgerChip_IN_ui_input -->|"ui_input"| CIRC_UiBugsLedgerChip_ValidateUiBugsLedgerChip
-        CIRC_UiBugsLedgerChip_ValidateUiBugsLedgerChip -->|"ui_mid"| CIRC_UiBugsLedgerChip_ProjectUiBugsLedgerChip
-        CIRC_UiBugsLedgerChip_ProjectUiBugsLedgerChip -->|"ui_output"| CIRC_UiBugsLedgerChip_OUT_ui_output
-    end
-    subgraph CIRC_UiProjectCenterDataChip["UiProjectCenterDataChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiProjectCenterDataChip_IN_ui_input(["ui_input"])
-        CIRC_UiProjectCenterDataChip_ValidateUiProjectCenterDataChip["ValidateUiProjectCenterDataChip [Pure]"]
-        CIRC_UiProjectCenterDataChip_ProjectUiProjectCenterDataChip["ProjectUiProjectCenterDataChip [Pure]"]
-        CIRC_UiProjectCenterDataChip_OUT_ui_output(["ui_output"])
-        CIRC_UiProjectCenterDataChip_IN_ui_input -->|"ui_input"| CIRC_UiProjectCenterDataChip_ValidateUiProjectCenterDataChip
-        CIRC_UiProjectCenterDataChip_ValidateUiProjectCenterDataChip -->|"ui_mid"| CIRC_UiProjectCenterDataChip_ProjectUiProjectCenterDataChip
-        CIRC_UiProjectCenterDataChip_ProjectUiProjectCenterDataChip -->|"ui_output"| CIRC_UiProjectCenterDataChip_OUT_ui_output
-    end
-    subgraph CIRC_UiBootTierPlanChip["UiBootTierPlanChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiBootTierPlanChip_IN_ui_input(["ui_input"])
-        CIRC_UiBootTierPlanChip_ValidateUiBootTierPlanChip["ValidateUiBootTierPlanChip [Pure]"]
-        CIRC_UiBootTierPlanChip_ProjectUiBootTierPlanChip["ProjectUiBootTierPlanChip [Pure]"]
-        CIRC_UiBootTierPlanChip_OUT_ui_output(["ui_output"])
-        CIRC_UiBootTierPlanChip_IN_ui_input -->|"ui_input"| CIRC_UiBootTierPlanChip_ValidateUiBootTierPlanChip
-        CIRC_UiBootTierPlanChip_ValidateUiBootTierPlanChip -->|"ui_mid"| CIRC_UiBootTierPlanChip_ProjectUiBootTierPlanChip
-        CIRC_UiBootTierPlanChip_ProjectUiBootTierPlanChip -->|"ui_output"| CIRC_UiBootTierPlanChip_OUT_ui_output
-    end
-    subgraph CIRC_UiSseIntakeChip["UiSseIntakeChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiSseIntakeChip_IN_ui_input(["ui_input"])
-        CIRC_UiSseIntakeChip_ValidateUiSseIntakeChip["ValidateUiSseIntakeChip [Pure]"]
-        CIRC_UiSseIntakeChip_ProjectUiSseIntakeChip["ProjectUiSseIntakeChip [Pure]"]
-        CIRC_UiSseIntakeChip_OUT_ui_output(["ui_output"])
-        CIRC_UiSseIntakeChip_IN_ui_input -->|"ui_input"| CIRC_UiSseIntakeChip_ValidateUiSseIntakeChip
-        CIRC_UiSseIntakeChip_ValidateUiSseIntakeChip -->|"ui_mid"| CIRC_UiSseIntakeChip_ProjectUiSseIntakeChip
-        CIRC_UiSseIntakeChip_ProjectUiSseIntakeChip -->|"ui_output"| CIRC_UiSseIntakeChip_OUT_ui_output
-    end
-    subgraph CIRC_UiSseFlushBatchChip["UiSseFlushBatchChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiSseFlushBatchChip_IN_ui_input(["ui_input"])
-        CIRC_UiSseFlushBatchChip_ValidateUiSseFlushBatchChip["ValidateUiSseFlushBatchChip [Pure]"]
-        CIRC_UiSseFlushBatchChip_ProjectUiSseFlushBatchChip["ProjectUiSseFlushBatchChip [Pure]"]
-        CIRC_UiSseFlushBatchChip_OUT_ui_output(["ui_output"])
-        CIRC_UiSseFlushBatchChip_IN_ui_input -->|"ui_input"| CIRC_UiSseFlushBatchChip_ValidateUiSseFlushBatchChip
-        CIRC_UiSseFlushBatchChip_ValidateUiSseFlushBatchChip -->|"ui_mid"| CIRC_UiSseFlushBatchChip_ProjectUiSseFlushBatchChip
-        CIRC_UiSseFlushBatchChip_ProjectUiSseFlushBatchChip -->|"ui_output"| CIRC_UiSseFlushBatchChip_OUT_ui_output
-    end
-    subgraph CIRC_UiSessionChannelAndDispatchChip["UiSessionChannelAndDispatchChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiSessionChannelAndDispatchChip_IN_ui_input(["ui_input"])
-        CIRC_UiSessionChannelAndDispatchChip_ValidateUiSessionChannelAnd["ValidateUiSessionChannelAndDispatchChip [Pure]"]
-        CIRC_UiSessionChannelAndDispatchChip_ProjectUiSessionChannelAndD["ProjectUiSessionChannelAndDispatchChip [Pure]"]
-        CIRC_UiSessionChannelAndDispatchChip_OUT_ui_output(["ui_output"])
-        CIRC_UiSessionChannelAndDispatchChip_IN_ui_input -->|"ui_input"| CIRC_UiSessionChannelAndDispatchChip_ValidateUiSessionChannelAnd
-        CIRC_UiSessionChannelAndDispatchChip_ValidateUiSessionChannelAnd -->|"ui_mid"| CIRC_UiSessionChannelAndDispatchChip_ProjectUiSessionChannelAndD
-        CIRC_UiSessionChannelAndDispatchChip_ProjectUiSessionChannelAndD -->|"ui_output"| CIRC_UiSessionChannelAndDispatchChip_OUT_ui_output
-    end
-    subgraph CIRC_UiTaskPillAndTopDockChip["UiTaskPillAndTopDockChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiTaskPillAndTopDockChip_IN_ui_input(["ui_input"])
-        CIRC_UiTaskPillAndTopDockChip_ValidateUiTaskPillAndTopDockChip["ValidateUiTaskPillAndTopDockChip [Pure]"]
-        CIRC_UiTaskPillAndTopDockChip_ProjectUiTaskPillAndTopDockChip["ProjectUiTaskPillAndTopDockChip [Pure]"]
-        CIRC_UiTaskPillAndTopDockChip_OUT_ui_output(["ui_output"])
-        CIRC_UiTaskPillAndTopDockChip_IN_ui_input -->|"ui_input"| CIRC_UiTaskPillAndTopDockChip_ValidateUiTaskPillAndTopDockChip
-        CIRC_UiTaskPillAndTopDockChip_ValidateUiTaskPillAndTopDockChip -->|"ui_mid"| CIRC_UiTaskPillAndTopDockChip_ProjectUiTaskPillAndTopDockChip
-        CIRC_UiTaskPillAndTopDockChip_ProjectUiTaskPillAndTopDockChip -->|"ui_output"| CIRC_UiTaskPillAndTopDockChip_OUT_ui_output
-    end
-    subgraph CIRC_UiJournalStreamFoldChip["UiJournalStreamFoldChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiJournalStreamFoldChip_IN_ui_input(["ui_input"])
-        CIRC_UiJournalStreamFoldChip_ValidateUiJournalStreamFoldChip["ValidateUiJournalStreamFoldChip [Pure]"]
-        CIRC_UiJournalStreamFoldChip_ProjectUiJournalStreamFoldChip["ProjectUiJournalStreamFoldChip [Pure]"]
-        CIRC_UiJournalStreamFoldChip_OUT_ui_output(["ui_output"])
-        CIRC_UiJournalStreamFoldChip_IN_ui_input -->|"ui_input"| CIRC_UiJournalStreamFoldChip_ValidateUiJournalStreamFoldChip
-        CIRC_UiJournalStreamFoldChip_ValidateUiJournalStreamFoldChip -->|"ui_mid"| CIRC_UiJournalStreamFoldChip_ProjectUiJournalStreamFoldChip
-        CIRC_UiJournalStreamFoldChip_ProjectUiJournalStreamFoldChip -->|"ui_output"| CIRC_UiJournalStreamFoldChip_OUT_ui_output
-    end
-    subgraph CIRC_UiSessionLiveZoneAndTimelineChip["UiSessionLiveZoneAndTimelineChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiSessionLiveZoneAndTimelineChip_IN_ui_input(["ui_input"])
-        CIRC_UiSessionLiveZoneAndTimelineChip_ValidateUiSessionLiveZoneA["ValidateUiSessionLiveZoneAndTimelineChip [Pure]"]
-        CIRC_UiSessionLiveZoneAndTimelineChip_ProjectUiSessionLiveZoneAn["ProjectUiSessionLiveZoneAndTimelineChip [Pure]"]
-        CIRC_UiSessionLiveZoneAndTimelineChip_OUT_ui_output(["ui_output"])
-        CIRC_UiSessionLiveZoneAndTimelineChip_IN_ui_input -->|"ui_input"| CIRC_UiSessionLiveZoneAndTimelineChip_ValidateUiSessionLiveZoneA
-        CIRC_UiSessionLiveZoneAndTimelineChip_ValidateUiSessionLiveZoneA -->|"ui_mid"| CIRC_UiSessionLiveZoneAndTimelineChip_ProjectUiSessionLiveZoneAn
-        CIRC_UiSessionLiveZoneAndTimelineChip_ProjectUiSessionLiveZoneAn -->|"ui_output"| CIRC_UiSessionLiveZoneAndTimelineChip_OUT_ui_output
-    end
-    subgraph CIRC_UiWaitingAnswerRouteChip["UiWaitingAnswerRouteChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiWaitingAnswerRouteChip_IN_ui_input(["ui_input"])
-        CIRC_UiWaitingAnswerRouteChip_ValidateUiWaitingAnswerRouteChip["ValidateUiWaitingAnswerRouteChip [Pure]"]
-        CIRC_UiWaitingAnswerRouteChip_ProjectUiWaitingAnswerRouteChip["ProjectUiWaitingAnswerRouteChip [Pure]"]
-        CIRC_UiWaitingAnswerRouteChip_OUT_ui_output(["ui_output"])
-        CIRC_UiWaitingAnswerRouteChip_IN_ui_input -->|"ui_input"| CIRC_UiWaitingAnswerRouteChip_ValidateUiWaitingAnswerRouteChip
-        CIRC_UiWaitingAnswerRouteChip_ValidateUiWaitingAnswerRouteChip -->|"ui_mid"| CIRC_UiWaitingAnswerRouteChip_ProjectUiWaitingAnswerRouteChip
-        CIRC_UiWaitingAnswerRouteChip_ProjectUiWaitingAnswerRouteChip -->|"ui_output"| CIRC_UiWaitingAnswerRouteChip_OUT_ui_output
-    end
-    subgraph CIRC_UiOverlayAndPopoverChip["UiOverlayAndPopoverChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiOverlayAndPopoverChip_IN_ui_input(["ui_input"])
-        CIRC_UiOverlayAndPopoverChip_ValidateUiOverlayAndPopoverChip["ValidateUiOverlayAndPopoverChip [Pure]"]
-        CIRC_UiOverlayAndPopoverChip_ProjectUiOverlayAndPopoverChip["ProjectUiOverlayAndPopoverChip [Pure]"]
-        CIRC_UiOverlayAndPopoverChip_OUT_ui_output(["ui_output"])
-        CIRC_UiOverlayAndPopoverChip_IN_ui_input -->|"ui_input"| CIRC_UiOverlayAndPopoverChip_ValidateUiOverlayAndPopoverChip
-        CIRC_UiOverlayAndPopoverChip_ValidateUiOverlayAndPopoverChip -->|"ui_mid"| CIRC_UiOverlayAndPopoverChip_ProjectUiOverlayAndPopoverChip
-        CIRC_UiOverlayAndPopoverChip_ProjectUiOverlayAndPopoverChip -->|"ui_output"| CIRC_UiOverlayAndPopoverChip_OUT_ui_output
-    end
-    subgraph CIRC_UiSessionCardFocusAndBatchChip["UiSessionCardFocusAndBatchChip (cold: UiProjectionPolicyTable)"]
-        CIRC_UiSessionCardFocusAndBatchChip_IN_ui_input(["ui_input"])
-        CIRC_UiSessionCardFocusAndBatchChip_ValidateUiSessionCardFocusAn["ValidateUiSessionCardFocusAndBatchChip [Pure]"]
-        CIRC_UiSessionCardFocusAndBatchChip_ProjectUiSessionCardFocusAnd["ProjectUiSessionCardFocusAndBatchChip [Pure]"]
-        CIRC_UiSessionCardFocusAndBatchChip_OUT_ui_output(["ui_output"])
-        CIRC_UiSessionCardFocusAndBatchChip_IN_ui_input -->|"ui_input"| CIRC_UiSessionCardFocusAndBatchChip_ValidateUiSessionCardFocusAn
-        CIRC_UiSessionCardFocusAndBatchChip_ValidateUiSessionCardFocusAn -->|"ui_mid"| CIRC_UiSessionCardFocusAndBatchChip_ProjectUiSessionCardFocusAnd
-        CIRC_UiSessionCardFocusAndBatchChip_ProjectUiSessionCardFocusAnd -->|"ui_output"| CIRC_UiSessionCardFocusAndBatchChip_OUT_ui_output
-    end
-    subgraph CIRC_UiTaskResultExpandCircuit["UiTaskResultExpandCircuit (cold: UiProjectionPolicyTable)"]
-        CIRC_UiTaskResultExpandCircuit_IN_ui_input(["ui_input"])
-        CIRC_UiTaskResultExpandCircuit_ValidateUiTaskResultExpand["ValidateUiTaskResultExpand [Pure]"]
-        CIRC_UiTaskResultExpandCircuit_ProjectUiTaskResultExpand["ProjectUiTaskResultExpand [Pure]"]
-        CIRC_UiTaskResultExpandCircuit_OUT_ui_output(["ui_output"])
-        CIRC_UiTaskResultExpandCircuit_IN_ui_input -->|"ui_input"| CIRC_UiTaskResultExpandCircuit_ValidateUiTaskResultExpand
-        CIRC_UiTaskResultExpandCircuit_ValidateUiTaskResultExpand -->|"ui_mid"| CIRC_UiTaskResultExpandCircuit_ProjectUiTaskResultExpand
-        CIRC_UiTaskResultExpandCircuit_ProjectUiTaskResultExpand -->|"ui_output"| CIRC_UiTaskResultExpandCircuit_OUT_ui_output
-    end
 ```
 
 ## Global Business Flow Graph
@@ -1902,32 +1704,6 @@ flowchart TD
     FLOW_C_UiV2TaskActionStripChip["Circuit: UiV2TaskActionStripChip"]
     FLOW_C_UiV2TaskActionStripChip --> OBJ_Task
     FLOW_C_UiV2ToolTraceFoldChip["Circuit: UiV2ToolTraceFoldChip"]
-    FLOW_C_UiBoardProjectionChip["Circuit: UiBoardProjectionChip"]
-    FLOW_C_UiCeoFabStateChip["Circuit: UiCeoFabStateChip"]
-    FLOW_C_UiComposerSubmitCircuit["Circuit: UiComposerSubmitCircuit"]
-    FLOW_C_UiGraphSubgraphAndTreeChip["Circuit: UiGraphSubgraphAndTreeChip"]
-    FLOW_C_UiGraphDagLayoutAndStyleChip["Circuit: UiGraphDagLayoutAndStyleChip"]
-    FLOW_C_UiDesignSessionControlChip["Circuit: UiDesignSessionControlChip"]
-    FLOW_C_UiDesignRoundFeedAndResultChip["Circuit: UiDesignRoundFeedAndResultChip"]
-    FLOW_C_UiPanelOpenTransitionChip["Circuit: UiPanelOpenTransitionChip"]
-    FLOW_C_UiTicketsLedgerChip["Circuit: UiTicketsLedgerChip"]
-    FLOW_C_UiBugsLedgerChip["Circuit: UiBugsLedgerChip"]
-    FLOW_C_UiProjectCenterDataChip["Circuit: UiProjectCenterDataChip"]
-    FLOW_C_UiBootTierPlanChip["Circuit: UiBootTierPlanChip"]
-    FLOW_C_UiSseIntakeChip["Circuit: UiSseIntakeChip"]
-    FLOW_C_UiSseFlushBatchChip["Circuit: UiSseFlushBatchChip"]
-    FLOW_C_UiSessionChannelAndDispatchChip["Circuit: UiSessionChannelAndDispatchChip"]
-    FLOW_C_UiTaskPillAndTopDockChip["Circuit: UiTaskPillAndTopDockChip"]
-    FLOW_C_UiJournalStreamFoldChip["Circuit: UiJournalStreamFoldChip"]
-    FLOW_C_UiSessionLiveZoneAndTimelineChip["Circuit: UiSessionLiveZoneAndTimelineChip"]
-    FLOW_C_UiWaitingAnswerRouteChip["Circuit: UiWaitingAnswerRouteChip"]
-    FLOW_C_UiWaitingAnswerRouteChip --> OBJ_Task
-    FLOW_C_UiOverlayAndPopoverChip["Circuit: UiOverlayAndPopoverChip"]
-    FLOW_C_UiOverlayAndPopoverChip --> OBJ_Task
-    FLOW_C_UiSessionCardFocusAndBatchChip["Circuit: UiSessionCardFocusAndBatchChip"]
-    FLOW_C_UiSessionCardFocusAndBatchChip --> OBJ_Task
-    FLOW_C_UiTaskResultExpandCircuit["Circuit: UiTaskResultExpandCircuit"]
-    FLOW_C_UiTaskResultExpandCircuit --> OBJ_Task
 ```
 
 ## Global Permission & Trust Boundary Graph
@@ -2709,16 +2485,6 @@ flowchart LR
     TGT__[("/")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___
     PERM_http_client_http_gateway___ -->|"allow"| TGT__
-    ACT_http_client(["http_client"])
-    PERM_http_client_http_gateway___app_js{"http_client:http_gateway->/app.js"}
-    TGT__app_js[("/app.js")]
-    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___app_js
-    PERM_http_client_http_gateway___app_js -->|"allow"| TGT__app_js
-    ACT_http_client(["http_client"])
-    PERM_http_client_http_gateway___styles_css{"http_client:http_gateway->/styles.css"}
-    TGT__styles_css[("/styles.css")]
-    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___styles_css
-    PERM_http_client_http_gateway___styles_css -->|"allow"| TGT__styles_css
     ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___updates__file_{"http_client:http_gateway->/updates/{file}"}
     TGT__updates__file_[("/updates/{file}")]
@@ -3696,8 +3462,6 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_workspaces -->|allows| PCIRC_S5StreamStepRoute
-    PERM_http_client_http_gateway___app_js -->|allows| PCIRC_S5StreamStepRoute
-    PERM_http_client_http_gateway___styles_css -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___updates__file_ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__agent__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3938,8 +3702,6 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_workspaces -->|allows| PCIRC_S6ChatIntakeRoute
-    PERM_http_client_http_gateway___app_js -->|allows| PCIRC_S6ChatIntakeRoute
-    PERM_http_client_http_gateway___styles_css -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___updates__file_ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__agent__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4134,8 +3896,6 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_workspaces -->|allows| PCIRC_S9ClusterRoute
-    PERM_http_client_http_gateway___app_js -->|allows| PCIRC_S9ClusterRoute
-    PERM_http_client_http_gateway___styles_css -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___updates__file_ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__agent__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S9ClusterRoute
@@ -4236,46 +3996,4 @@ flowchart LR
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
-    PCIRC_UiPanelOpenTransitionChip["UiPanelOpenTransitionChip (Pure)"]
-    PERM____deny -->|allows| PCIRC_UiPanelOpenTransitionChip
-    PCIRC_UiWaitingAnswerRouteChip["UiWaitingAnswerRouteChip (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_human_http_api__task__ -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PERM_human_http_query__task__ -->|allows| PCIRC_UiWaitingAnswerRouteChip
-    PCIRC_UiOverlayAndPopoverChip["UiOverlayAndPopoverChip (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_human_http_api__task__ -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PERM_human_http_query__task__ -->|allows| PCIRC_UiOverlayAndPopoverChip
-    PCIRC_UiSessionCardFocusAndBatchChip["UiSessionCardFocusAndBatchChip (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_human_http_api__task__ -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PERM_human_http_query__task__ -->|allows| PCIRC_UiSessionCardFocusAndBatchChip
-    PCIRC_UiTaskResultExpandCircuit["UiTaskResultExpandCircuit (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_human_http_api__task__ -->|allows| PCIRC_UiTaskResultExpandCircuit
-    PERM_human_http_query__task__ -->|allows| PCIRC_UiTaskResultExpandCircuit
 ```
