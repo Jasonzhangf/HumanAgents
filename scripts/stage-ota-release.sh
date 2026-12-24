@@ -31,6 +31,17 @@ if [ ! -x "$BIN_PATH" ]; then
 fi
 echo "==> Resolved built binary: $BIN_PATH ($(stat -f '%z' "$BIN_PATH" 2>/dev/null || stat -c '%s' "$BIN_PATH") bytes)"
 
+echo "==> Building ha-ui WebAssembly bundle"
+cargo build --release --target wasm32-unknown-unknown -p ha-ui
+WASM_PATH="$TARGET_DIR/wasm32-unknown-unknown/release/ha_ui.wasm"
+if [ ! -f "$WASM_PATH" ]; then
+  echo "ERROR: built ha_ui.wasm missing at $WASM_PATH" >&2
+  exit 1
+fi
+cp "$WASM_PATH" "$UI_DIR/v2/ha_ui.wasm"
+node scripts/sync-client-wasm-ui.mjs --write-manifest >/dev/null
+node scripts/sync-client-wasm-ui.mjs --dest "$ROOT_DIR/clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI" >/dev/null
+
 echo "==> Staging OTA pending release (no violent restart)"
 "$BIN_PATH" daemon stage \
   --binary "$BIN_PATH" \
