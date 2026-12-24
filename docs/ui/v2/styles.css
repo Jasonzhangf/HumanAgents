@@ -1768,31 +1768,3 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
 .ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree .tree-children{
   margin:0;padding:0 0 0 10px;
 }
-
-/* V2 top task dock: tasks live outside the conversation stream; icons pop a compact task card. */
-.v2-task-dock{display:flex;align-items:center;gap:8px;padding:2px 2px 8px;flex:0 0 auto;position:relative;z-index:30}
-.v2-task-dock-icons{display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:nowrap;overflow:visible}
-.v2-task-dock-item{position:relative;display:inline-flex;flex:0 0 auto}
-.v2-task-dock-icon{position:relative;width:28px;height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:transparent;color:var(--text-muted);cursor:pointer;transition:background-color 140ms cubic-bezier(0.2,0,0,1),color 140ms cubic-bezier(0.2,0,0,1)}
-.v2-task-dock-icon:hover,.v2-task-dock-icon.is-open{color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent)}
-.v2-task-dock-icon:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
-.v2-task-dock-dot{position:absolute;right:3px;bottom:3px;display:inline-flex;width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1.5px var(--bg,var(--surface))}
-.v2-task-dock-dot .dot{width:6px;height:6px;min-width:6px;min-height:6px;margin:0}
-.v2-task-dock-more{height:26px;padding:0 7px;border:none;border-radius:8px;background:transparent;color:var(--text-muted);font-size:11px;cursor:pointer}
-.v2-task-dock-more:hover{color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent)}
-.v2-task-dock-popover{position:absolute;top:calc(100% + 8px);left:0;width:min(360px,86vw);padding:10px 10px 8px;border-radius:12px;background:var(--surface);border:1px solid color-mix(in srgb,var(--text) 12%,transparent);box-shadow:0 14px 36px color-mix(in srgb,var(--overlay) 46%,transparent);z-index:60;display:flex;flex-direction:column;gap:6px}
-.v2-task-dock-card-head{display:flex;align-items:center;gap:6px;width:100%;padding:0;border:none;background:none;color:var(--text);text-align:left;cursor:pointer;min-width:0}
-.v2-task-dock-card-title{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.v2-task-dock-status{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--text-muted);flex:0 0 auto}
-.v2-task-dock-popover .v2-live-stream{margin:0}
-.v2-task-dock-card-foot{display:flex;justify-content:flex-end}
-.v2-task-dock-open-btn{padding:2px 0;border:none;background:none;color:var(--text-muted);font-size:11px;cursor:pointer}
-.v2-task-dock-open-btn:hover{color:var(--text)}
-
-/* V2 composer: keep the default bar minimal; advanced toggles fold above the input row. */
-.composer-pill-bar{align-items:center;gap:4px}
-.composer-pill-bar > .composer-more-btn{width:26px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--text-muted)}
-.composer-pill-bar > .composer-more-btn.is-open{color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent)}
-.composer-provider-picker-btn{flex:0 1 auto;min-width:0;max-width:min(240px,52vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.composer-advanced{display:inline-flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:5px;flex:1 1 100%;min-width:0;padding-top:2px}
-.composer-advanced > .composer-alt-mode-btn{font-size:11px;padding:2px 7px}

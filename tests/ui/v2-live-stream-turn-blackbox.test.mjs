@@ -82,7 +82,7 @@ test('V2 live zone shows one animated semantic command line and expands into V1-
       },
     ],
   };
-  callWasm(ex, {
+  const closed = callWasm(ex, {
     cmd: 'dispatch_action',
     action: {
       act: 'ingest_http_response',
@@ -91,18 +91,9 @@ test('V2 live zone shows one animated semantic command line and expands into V1-
       content_type: 'application/json',
       body: JSON.stringify(detail),
     },
-  });
-  const closed = callWasm(ex, {
-    cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', fold_key: 'task_dock:t-live' },
     include_shell_html: true,
   });
   const closedHtml = closed.payload.shellHtml;
-  assert.ok(closedHtml.includes('class="v2-task-dock"'), 'active tasks render as top dock icons outside the chat stream');
-  const feedStart = closedHtml.indexOf('class="chat-feed"');
-  const feedEnd = closedHtml.indexOf('id="active-tasks"');
-  assert.ok(feedStart >= 0 && feedEnd > feedStart, 'chat feed must stay separate from task dock');
-  assert.ok(!closedHtml.slice(feedStart, feedEnd).includes('class="v2-task-mini-card'), 'active task cards must not be mixed into the conversation feed');
   assert.ok(closedHtml.includes('class="v2-live-stream"'), 'live zone must render a concise live stream block');
   assert.ok(closedHtml.includes('v2-live-stream-title is-shimmer'), 'executing command line must shimmer dynamically');
   assert.ok(closedHtml.includes('v2-live-step-svg is-spinning'), 'running state must show a spinning icon');
@@ -121,7 +112,7 @@ test('V2 live zone shows one animated semantic command line and expands into V1-
   assert.ok(openHtml.includes('执行命令 · gh pr checks 919'), 'expanded steps show the actual command');
   assert.ok(openHtml.includes('checks passed'), 'expanded step detail includes tool output');
   assert.ok(openHtml.includes('CI 已通过，准备合并 PR #919'), 'model reasoning is preserved in live turn steps');
-  assert.ok(!/v2-live-stream-head[^>]*aria-expanded="false"/.test(openHtml), 'expanded headline reflects open state');
+  assert.ok(!openHtml.includes('aria-expanded="false"'), 'expanded headline reflects open state');
 
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   assert.ok(css.includes('@keyframes ha-live-spin'), 'spinner animation must ship in generated CSS');
