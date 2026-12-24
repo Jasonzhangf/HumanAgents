@@ -139,7 +139,9 @@ Rust 与 WebUI 的开发、发布门禁使用：
 ```sh
 pnpm run test:rust
 pnpm run test:gates
-pnpm run dagpipe:validate
+pnpm run test:quality
+pnpm run test:chip-docs-drift
+appsdk verify .
 pnpm run test:ui:syntax
 pnpm run e2e:mia:rust
 ```

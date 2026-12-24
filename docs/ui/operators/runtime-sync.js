@@ -733,16 +733,17 @@ export function createRuntimeSyncController({
   function syncEventStreamTarget({ forceReconnect = false } = {}) {
     if (typeof EventSource === 'undefined') return;
     const baseTargetUrl = buildDaemonUrl('/api/events');
-    if (ledger.sse.activeBaseUrl !== baseTargetUrl) {
+    const baseChanged = ledger.sse.activeBaseUrl !== baseTargetUrl;
+    if (baseChanged) {
       ledger.sse.activeBaseUrl = baseTargetUrl;
       ledger.sse.lastSeq = 0;
       ledger.sse.everOpened = false;
     }
     if (
       !forceReconnect
+      && !baseChanged
       && ledger.sse.activeStream
       && ledger.sse.activeStream.readyState !== 2
-      && ledger.sse.activeBaseUrl === baseTargetUrl
     ) {
       return;
     }

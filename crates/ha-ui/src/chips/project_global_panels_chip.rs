@@ -832,151 +832,151 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
         &format!("真实任务依赖拓扑（parentTaskId 调用链 · {} 节点）", scoped_tasks.len()),
         "DAG",
     );
-    if scoped_tasks.is_empty() {
-        out.push_str(&render_empty_group_notice("当前作用域暂无委派任务节点"));
-        return out;
-    }
+    out.push_str(&mux::mux2_lazy(
+        scoped_tasks.is_empty(),
+        scoped_tasks,
+        |_| render_empty_group_notice("当前作用域暂无委派任务节点"),
+        |scoped| {
+            let mut body = String::new();
+            let mut ordered: Vec<&TaskSnapshot> = scoped.to_vec();
+            ordered.sort_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            let total_nodes = ordered.len();
+            let max_nodes = 64usize;
+            let truncated = total_nodes > max_nodes;
+            ordered.truncate(max_nodes);
 
-    let mut ordered: Vec<&TaskSnapshot> = scoped_tasks.to_vec();
-    ordered.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.task_id.cmp(&b.task_id))
-    });
-    let total_nodes = ordered.len();
-    let max_nodes = 64usize;
-    let truncated = total_nodes > max_nodes;
-    ordered.truncate(max_nodes);
-
-    let ids: std::collections::BTreeMap<&str, &TaskSnapshot> = ordered
-        .iter()
-        .map(|t| (t.task_id.as_str(), *t))
-        .collect();
-    let mut depth: std::collections::BTreeMap<&str, usize> = ordered
-        .iter()
-        .map(|t| (t.task_id.as_str(), 0usize))
-        .collect();
-    for _ in 0..ordered.len().min(32) {
-        let mut changed = false;
-        for t in &ordered {
-            let tid = t.task_id.as_str();
-            if let Some(pid) = t
-                .parent_task_id
-                .as_deref()
-                .filter(|p| ids.contains_key(*p))
-            {
-                if let Some(pd) = depth.get(pid).copied() {
-                    let next = pd.saturating_add(1).min(12);
-                    if let Some(cur) = depth.get_mut(tid) {
-                        if next > *cur {
-                            *cur = next;
-                            changed = true;
-                        }
-                    }
+            let ids: std::collections::BTreeMap<&str, &TaskSnapshot> = ordered
+                .iter()
+                .map(|t| (t.task_id.as_str(), *t))
+                .collect();
+            let mut depth: std::collections::BTreeMap<&str, usize> = ordered
+                .iter()
+                .map(|t| (t.task_id.as_str(), 0usize))
+                .collect();
+            for _ in 0..ordered.len().min(32) {
+                for t in &ordered {
+                    let tid = t.task_id.as_str();
+                    let next = t
+                        .parent_task_id
+                        .as_deref()
+                        .filter(|p| ids.contains_key(*p))
+                        .and_then(|pid| depth.get(pid).copied())
+                        .map(|pd| pd.saturating_add(1).min(12));
+                    next.zip(depth.get_mut(tid))
+                        .into_iter()
+                        .for_each(|(n, cur)| *cur = (*cur).max(n));
                 }
             }
-        }
-        if !changed {
-            break;
-        }
-    }
 
-    let mut columns: std::collections::BTreeMap<usize, Vec<&TaskSnapshot>> =
-        std::collections::BTreeMap::new();
-    for t in &ordered {
-        let d = depth.get(t.task_id.as_str()).copied().unwrap_or(0);
-        columns.entry(d).or_default().push(*t);
-    }
-    let max_depth = columns.keys().copied().max().unwrap_or(0);
-    let max_rows = columns.values().map(Vec::len).max().unwrap_or(1);
-    let node_w = 166i32;
-    let node_h = 46i32;
-    let col_gap = 202i32;
-    let row_gap = 68i32;
-    let canvas_w = (max_depth as i32 + 1) * col_gap + 20;
-    let canvas_h = max_rows as i32 * row_gap + 28;
+            let mut columns: std::collections::BTreeMap<usize, Vec<&TaskSnapshot>> =
+                std::collections::BTreeMap::new();
+            for t in &ordered {
+                let d = depth.get(t.task_id.as_str()).copied().unwrap_or(0);
+                columns.entry(d).or_default().push(*t);
+            }
+            let max_depth = columns.keys().copied().max().unwrap_or(0);
+            let max_rows = columns.values().map(Vec::len).max().unwrap_or(1);
+            let node_w = 166i32;
+            let node_h = 46i32;
+            let col_gap = 202i32;
+            let row_gap = 68i32;
+            let canvas_w = (max_depth as i32 + 1) * col_gap + 20;
+            let canvas_h = max_rows as i32 * row_gap + 28;
 
-    let mut pos: std::collections::BTreeMap<&str, (i32, i32)> =
-        std::collections::BTreeMap::new();
-    for (col, tasks_col) in &columns {
-        for (row, t) in tasks_col.iter().enumerate() {
-            let x = 12 + (*col as i32) * col_gap;
-            let y = 14 + (row as i32) * row_gap;
-            pos.insert(t.task_id.as_str(), (x, y));
-        }
-    }
+            let mut pos: std::collections::BTreeMap<&str, (i32, i32)> =
+                std::collections::BTreeMap::new();
+            for (col, tasks_col) in &columns {
+                for (row, t) in tasks_col.iter().enumerate() {
+                    let x = 12 + (*col as i32) * col_gap;
+                    let y = 14 + (row as i32) * row_gap;
+                    pos.insert(t.task_id.as_str(), (x, y));
+                }
+            }
 
-    let mut edges = String::new();
-    for t in &ordered {
-        if let (Some(pid), Some((cx, cy))) = (
-            t.parent_task_id.as_deref().filter(|p| ids.contains_key(*p)),
-            pos.get(t.task_id.as_str()).copied(),
-        ) {
-            if let Some((px, py)) = pos.get(pid).copied() {
-                let x1 = px + node_w;
-                let y1 = py + node_h / 2;
-                let x2 = cx;
-                let y2 = cy + node_h / 2;
-                let mid = (x1 + x2) / 2;
-                edges.push_str(&format!(
-                    r##"<path d="M {x1} {y1} C {mid} {y1}, {mid} {y2}, {x2} {y2}" stroke="#7a7a7a" stroke-width="1.3" fill="none"/>"##
+            let mut edges = String::new();
+            ordered
+                .iter()
+                .filter_map(|t| {
+                    let pid = t.parent_task_id.as_deref().filter(|p| ids.contains_key(*p))?;
+                    let (cx, cy) = pos.get(t.task_id.as_str()).copied()?;
+                    let (px, py) = pos.get(pid).copied()?;
+                    Some((px, py, cx, cy))
+                })
+                .for_each(|(px, py, cx, cy)| {
+                    let x1 = px + node_w;
+                    let y1 = py + node_h / 2;
+                    let x2 = cx;
+                    let y2 = cy + node_h / 2;
+                    let mid = (x1 + x2) / 2;
+                    edges.push_str(&format!(
+                        r##"<path d="M {x1} {y1} C {mid} {y1}, {mid} {y2}, {x2} {y2}" stroke="#7a7a7a" stroke-width="1.3" fill="none"/>"##
+                    ));
+                });
+
+            let mut nodes = String::new();
+            for t in &ordered {
+                let Some((x, y)) = pos.get(t.task_id.as_str()).copied() else {
+                    continue;
+                };
+                let dot_fill = mux::priority_mux(
+                    [
+                        (ui_task_needs_human_attention(t), "#ef4444"),
+                        (is_task_currently_active(t), "#22c55e"),
+                    ],
+                    "#7a7a7a",
+                );
+                let stroke = mux::mux2(ui_task_needs_human_attention(t), "#ef4444", "#565656");
+                let role = t
+                    .agent_key
+                    .as_deref()
+                    .map(|ak| store.role_display_for_agent(ak))
+                    .unwrap_or_else(|| "任务".to_string());
+                let status = task_status_short_label(t);
+                let raw_title = t.title.trim();
+                let title: String = raw_title.chars().take(16).collect();
+                let ellipsis = mux::mux2(raw_title.chars().count() > 16, "…", "");
+                let meta = format!("{role} · {status}");
+                nodes.push_str(&format!(
+                    r##"<g data-drill-task="{}" style="cursor:pointer;"><rect x="{x}" y="{y}" width="{node_w}" height="{node_h}" rx="10" fill="#181818" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="{}" r="3.5" fill="{dot_fill}"/><text x="{}" y="{}" fill="#ffffff" font-size="10.5" font-weight="600">{}{}</text><text x="{}" y="{}" fill="#9e9e9e" font-size="9">{}</text></g>"##,
+                    escape_html(&t.task_id),
+                    x + 12,
+                    y + 16,
+                    x + 22,
+                    y + 19,
+                    escape_html(&title),
+                    ellipsis,
+                    x + 12,
+                    y + 35,
+                    escape_html(&meta),
                 ));
             }
-        }
-    }
 
-    let mut nodes = String::new();
-    for t in &ordered {
-        let Some((x, y)) = pos.get(t.task_id.as_str()).copied() else {
-            continue;
-        };
-        let dot_fill = mux::priority_mux(
-            [
-                (ui_task_needs_human_attention(t), "#ef4444"),
-                (is_task_currently_active(t), "#22c55e"),
-            ],
-            "#7a7a7a",
-        );
-        let stroke = mux::mux2(ui_task_needs_human_attention(t), "#ef4444", "#565656");
-        let role = t
-            .agent_key
-            .as_deref()
-            .map(|ak| store.role_display_for_agent(ak))
-            .unwrap_or_else(|| "任务".to_string());
-        let status = task_status_short_label(t);
-        let raw_title = t.title.trim();
-        let title: String = raw_title.chars().take(16).collect();
-        let ellipsis = mux::mux2(raw_title.chars().count() > 16, "…", "");
-        let meta = format!("{role} · {status}");
-        nodes.push_str(&format!(
-            r##"<g data-drill-task="{}" style="cursor:pointer;"><rect x="{x}" y="{y}" width="{node_w}" height="{node_h}" rx="10" fill="#181818" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="{}" r="3.5" fill="{dot_fill}"/><text x="{}" y="{}" fill="#ffffff" font-size="10.5" font-weight="600">{}{}</text><text x="{}" y="{}" fill="#9e9e9e" font-size="9">{}</text></g>"##,
-            escape_html(&t.task_id),
-            x + 12,
-            y + 16,
-            x + 22,
-            y + 19,
-            escape_html(&title),
-            ellipsis,
-            x + 12,
-            y + 35,
-            escape_html(&meta),
-        ));
-    }
-
-    out.push_str(&format!(
-        r##"<div class="group-box" style="padding:12px;overflow-x:auto;"><svg viewBox="0 0 {canvas_w} {canvas_h}" width="100%" height="{canvas_h}" style="min-width:340px;max-height:520px;" fill="none" aria-label="真实任务依赖拓扑图">{edges}{nodes}</svg></div>"##
+            body.push_str(&format!(
+                r##"<div class="group-box" style="padding:12px;overflow-x:auto;"><svg viewBox="0 0 {canvas_w} {canvas_h}" width="100%" height="{canvas_h}" style="min-width:340px;max-height:520px;" fill="none" aria-label="真实任务依赖拓扑图">{edges}{nodes}</svg></div>"##
+            ));
+            mux::mux2_lazy(
+                truncated,
+                &mut body,
+                |buf| {
+                    buf.push_str(&render_empty_group_notice(&format!(
+                        "仅展示前 {max_nodes} 个任务节点（共 {total_nodes} 个），可按项目作用域筛选查看"
+                    )));
+                },
+                |_| {},
+            );
+            body.push_str(&render_sec_label("任务节点明细（点击节点或任务卡进入执行详情）", "Tasks"));
+            let mut cards = String::new();
+            for snap in &ordered {
+                cards.push_str(&render_task_action_card(snap));
+            }
+            body.push_str(&cards);
+            body
+        },
     ));
-    if truncated {
-        out.push_str(&render_empty_group_notice(&format!(
-            "仅展示前 {max_nodes} 个任务节点（共 {total_nodes} 个），可按项目作用域筛选查看"
-        )));
-    }
-    out.push_str(&render_sec_label("任务节点明细（点击节点或任务卡进入执行详情）", "Tasks"));
-    let mut cards = String::new();
-    for snap in &ordered {
-        cards.push_str(&render_task_action_card(snap));
-    }
-    out.push_str(&cards);
     out
 }
 
