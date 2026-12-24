@@ -78,6 +78,17 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | Offline Episodic-to-Semantic Memory Consolidator | 离线情景到语义记忆巩固器 | `global:memory`（`role_memory.md`；串行单例提炼本体与可复用规则，经 `propose_approval` 入库） | 记忆审计员 |
 | Shadow-Evaluated Hot Prompt Evolution | 影子评测热覆盖自进化 | `hot_override.rs`、`tech_master_evolution.rs`（仅限 `TechMaster` Autonomous Specialist 隔离叠加） | 技术大师进化覆盖层 |
 
+### 2.8 决策表分层：策略 PDP 表 vs 呈现分类表（Presentation Table）
+
+| 标准行业术语 | 中文标准译名 | 源码真源 | 已收编/淘汰的旧内部用语 |
+| --- | --- | --- | --- |
+| Policy Decision Table (PDP) | 策略决策表 | `ha-operators`（`subjects/`、`fsm/` 与顶层表模块）、`ha-config`、`ha-types` 中承载准入/路由/生命周期/权限判定的 `@table:decisions` | 规则表 / 决策表 |
+| Presentation Table | 呈现分类表 | `ha-ui` 的 `UiV2*`、`TaskStatusShortLabel`、`SpaceRoleHeaderState`、`TaskRuntimeWorking`、`TaskCartoonRole`、`UiV2AssetExt`、`UiV2ProviderScope`；`ha-types::task_projection_core` 的 `TaskTimelineBucket` / `TaskAttentionClass` | 展示表 / UI 决策表 |
+
+- Presentation Table 只决定视觉、文案与纯投影分类，不构成策略裁决，**不得**被用作权限、准入或生命周期判定依据；遵守 `ha-ui` 只消费后端投影（CQRS 只读呈现层）的边界。
+- Policy Decision Table 由 PEP 单一消费（`appsdk_table_engine::decide / find_rule` 或 `#[compile_chips]`），禁止在 PEP 写同义 `if` 分支。
+- 两类表都受 `table_tool.py audit` 与编译门的同一套约束（G1 禁止手工扫表；G7 要求声明 `@table:decisions` 的文件零 IO）；区别只在语义归属，评审与命名按上表区分，避免把 presentation table 当成 PDP 或反过来。
+
 ## 3. 四大持久化运行不变量（Durability Invariants）
 
 1. **Storage Invariant（存储分层不变量）**：`JsonlStore` Append-Only WAL 是唯一权威写模型；内存 `Arc<TaskSnapshot>` COW 快照、增量折叠缓存与 `.pack.jsonl.idx` 月度冷归档字节偏移索引均为可随时丢弃重建的派生只读视图（Event Sourcing + CQRS）。
