@@ -354,7 +354,7 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         "stage",
     );
     Ok(format!(
-        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" aria-hidden="true"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
+        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" data-sidebar-resizer="1" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖拽调整宽度，双击重置"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
         slots.left_space_html,
         slots.top_chrome_html,
         slots.center_stream_html,
