@@ -11,6 +11,7 @@ const ALLOWED_SERVER_TABLES: &[&str] = &[
     "DAEMON_CLI_SUBCOMMAND_TABLE",
     // CLI client route dispatch tables (HTTP client mapping only).
     "CLI_BUG_OP_ROUTE_TABLE",
+    "CLI_WORKSPACE_OP_ROUTE_TABLE",
     "CLI_CLIENT_COMMAND_TABLE",
     // HTTP protocol route table (transport mount table; permissions live in ha-config).
     "HTTP_PROTOCOL_ROUTE_TABLE",

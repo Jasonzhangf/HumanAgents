@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/cli-workspace-crud-and-skill-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1224-CLI-WORKSPACE-AND-ZERO-BRANCH",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-server/src/main.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/micro_chips/batch_triage_list.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "node --test tests/release/chip-netlist-strict.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "scanned\": 526,\n        \"circuits\": 119,\n        \"chips\": 260,\n        \"registered_chips\": 125,\n        \"circuit_pure_files\": 155,\n        \"objects\": 32,\n        \"relations\": 21,\n        \"transitions\": 299,\n        \"permissions\": 231,\n        \"sealed_refs\": 8,\n        \"indexed_files\": 255,\n        \"reused_step_fns\": 2,\n        \"single_chip_circuits\": 0,\n        \"empty_cold_circuits\": 0,\n        \"topology_errors\": 0,\n        \"registry_errors\": 0,\n        \"reuse_errors\": 0,\n        \"zero_branch_errors\": 9,\n        \"spec_warnings\": 0\n      }\n    }\n    \n    \n    2 !== 0\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 0\n  actual: 2\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/cli-workspace-crud-and-skill-20261223/tests/release/chip-netlist-strict.test.mjs:54:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3902.748958\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T05:59:32Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node -e 'const fs=require(\"fs\"),{spawnSync}=require(\"child_process\");const m=fs.readFileSync(\"crates/ha-server/src/main.rs\",\"utf8\");if(!m.includes(\"\\\"workspace\\\"\"))process.exit(1);const r=spawnSync(\"cargo\",[\"test\",\"-p\",\"ha-server\",\"--test\",\"bug_regression_blackbox\",\"blackbox_workspace_cli_create_list_and_bug_dispatch_flow\"],{stdio:\"inherit\"});process.exit(r.status??1);'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T05:59:32Z"
+  },
+  "whitebox_green": {
+    "cmd": "node --test tests/release/chip-netlist-strict.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: chip-netlist strict/registry/reuse/zero-branch audit passes and registers all UI V2 chips and circuits\nok 1 - chip-netlist strict/registry/reuse/zero-branch audit passes and registers all UI V2 chips and circuits\n  ---\n  duration_ms: 3781.528167\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3858.700375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T06:01:52Z"
+  },
+  "blackbox_green": {
+    "cmd": "node -e 'const fs=require(\"fs\"),{spawnSync}=require(\"child_process\");const m=fs.readFileSync(\"crates/ha-server/src/main.rs\",\"utf8\");if(!m.includes(\"\\\"workspace\\\"\"))process.exit(1);const r=spawnSync(\"cargo\",[\"test\",\"-p\",\"ha-server\",\"--test\",\"bug_regression_blackbox\",\"blackbox_workspace_cli_create_list_and_bug_dispatch_flow\"],{stdio:\"inherit\"});process.exit(r.status??1);'",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_workspace_cli_create_list_and_bug_dispatch_flow ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.14s\n\n",
+    "stderr_tail": "   Compiling ha-server v0.1.0 (/Volumes/extension/playground/humanagent/cli-workspace-crud-and-skill-20261223/crates/ha-server)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/cli-workspace-crud-and-skill-20261223/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/cli-workspace-crud-and-skill-20261223/crates/ha-runtime)\n   Compiling ha-plugins v0.1.0 (/Volumes/extension/playground/humanagent/cli-workspace-crud-and-skill-20261223/crates/ha-plugins)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 59.13s\n     Running tests/bug_regression_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/bug_regression_blackbox-2bba4808564bb24a)\n",
+    "ran_at": "2026-12-24T06:02:53Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 526,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 255,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T06:02:56Z",
+  "bug_bound_at": "2026-12-24T05:59:32Z",
+  "verified_at": "2026-12-24T06:02:56Z"
+}
