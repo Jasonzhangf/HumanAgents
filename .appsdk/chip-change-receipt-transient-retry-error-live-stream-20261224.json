@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-transient-retry-error-live-stream-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0160",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test transient_retry_error_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "n></div><div class=\"composer-toolbar-right\"><button type=\"button\" class=\"composer-icon-btn\" data-bridge-pick=\"toggle_voice\" data-ui-act=\"toggle-voice\" title=\"语音输入\" aria-label=\"语音输入\"><span class=\"ha-ic\" data-icon=\"voice_wave\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 20 20\" fill=\"none\" aria-hidden=\"true\"><path d=\"M4.5 8.5v3M8 5.2v9.6M11.8 3.8v12.4M15.5 7.5v5\" stroke=\"var(--text)\" stroke-width=\"1.75\" stroke-linecap=\"round\"/></svg></span></button><button type=\"button\" id=\"ha-composer-send\" class=\"send-btn composer-send-btn\" data-ui-act=\"submit-prompt\" title=\"发送（默认转向 Steer）\" aria-label=\"发送\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 13V3M3.5 7.5L8 3l4.5 4.5\"/></svg></button></div></div></form></footer></div></div></section></main></div></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    active_transient_retry_renders_red_error_headline_and_icon\n    recovered_task_clears_transient_retry_error_from_live_stream\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "y_pending_count: usize,\n   |         ^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `SpaceIndexViewModel` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `IconWhisper` is never constructed\n  --> crates/ha-ui/src/micro_chips/status_semantic.rs:23:5\n   |\n19 | enum StatusSemanticKind {\n   |      ------------------ variant in this enum\n...\n23 |     IconWhisper,\n   |     ^^^^^^^^^^^\n   |\n   = note: `StatusSemanticKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n\nwarning: function `render_icon_whisper_pill` is never used\n   --> crates/ha-ui/src/micro_chips/status_semantic.rs:179:8\n    |\n179 | pub fn render_icon_whisper_pill(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 6 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.29s\n     Running tests/transient_retry_error_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/transient_retry_error_whitebox-065af44f13cfc8ed)\nerror: test failed, to rerun pass `-p ha-ui --test transient_retry_error_whitebox`\n",
+    "ran_at": "2026-12-24T12:49:44Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-transient-retry-error-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 WASM displays transient retry error in red while retrying and clears it after recovery\nnot ok 1 - shipped V2 WASM displays transient retry error in red while retrying and clears it after recovery\n  ---\n  duration_ms: 1.425667\n  type: 'test'\n  location: '/Volumes/extension/playground/humanagent/fix-transient-retry-error-live-stream-20261224/tests/ui/v2-transient-retry-error-blackbox.test.mjs:112:1'\n  failureType: 'testCodeFailure'\n  error: 'styles.css must color .v2-live-stream-title.is-error with var(--status-danger)'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/fix-transient-retry-error-live-stream-20261224/tests/ui/v2-transient-retry-error-blackbox.test.mjs:114:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 77.637417\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:49:44Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test transient_retry_error_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest active_transient_retry_renders_red_error_headline_and_icon ... ok\ntest recovered_task_clears_transient_retry_error_from_live_stream ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "^^^\n85 |     pub conn_dot: DotSemantic,\n   |         ^^^^^^^^\n...\n90 |     pub memory_pending_count: usize,\n   |         ^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `SpaceIndexViewModel` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `IconWhisper` is never constructed\n  --> crates/ha-ui/src/micro_chips/status_semantic.rs:23:5\n   |\n19 | enum StatusSemanticKind {\n   |      ------------------ variant in this enum\n...\n23 |     IconWhisper,\n   |     ^^^^^^^^^^^\n   |\n   = note: `StatusSemanticKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n\nwarning: function `render_icon_whisper_pill` is never used\n   --> crates/ha-ui/src/micro_chips/status_semantic.rs:179:8\n    |\n179 | pub fn render_icon_whisper_pill(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 6 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running tests/transient_retry_error_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/transient_retry_error_whitebox-065af44f13cfc8ed)\n",
+    "ran_at": "2026-12-24T12:52:50Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-transient-retry-error-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 WASM displays transient retry error in red while retrying and clears it after recovery\nok 1 - shipped V2 WASM displays transient retry error in red while retrying and clears it after recovery\n  ---\n  duration_ms: 18.151084\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 95.500625\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:52:50Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 533,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 257,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T12:52:53Z",
+  "bug_bound_at": "2026-12-24T12:49:44Z",
+  "verified_at": "2026-12-24T12:52:53Z"
+}

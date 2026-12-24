@@ -98,6 +98,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(ui_build.contains("cargo:rerun-if-changed=src"));
     assert!(ui_build.contains("COMPILE_GATE_VIOLATION [G1]"));
     assert!(ui_build.contains("COMPILE_GATE_VIOLATION [G2]"));
+    assert!(ui_build.contains("COMPILE_GATE_VIOLATION [G3]"));
 }
 
 #[test]
@@ -625,4 +626,35 @@ pub fn good(ag_role: &str, ag_key: &str) {
 "#,
     );
     ui_build::check_crate_dir(&tmp_pos.path).expect("PDP-delegated space_index_chip must pass");
+}
+
+#[test]
+fn ui_gate_rejects_g3_handwritten_retry_step_policy_in_task_detail() {
+    let tmp_neg = TempCrateDir::new("ui_g3_neg");
+    tmp_neg.write_file(
+        "src/live_sync/task_detail.rs",
+        r#"
+pub fn bad(kind: &str) {
+    let _a = kind == "task.retry";
+    let _b = kind == "task.empty_response_retry";
+}
+"#,
+    );
+    let err = ui_build::check_crate_dir(&tmp_neg.path).expect_err("G3 must reject retry literals");
+    let joined = err.join("\n");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G3]"), "missing G3:\n{joined}");
+    assert!(joined.contains("\"task.retry\""), "missing task.retry:\n{joined}");
+    assert!(joined.contains("\"task.empty_response_retry\""), "missing empty_response_retry:\n{joined}");
+    assert_eq!(err.len(), 2, "expected 2 G3 violations, got:\n{joined}");
+
+    let tmp_pos = TempCrateDir::new("ui_g3_pos");
+    tmp_pos.write_file(
+        "src/live_sync/task_detail.rs",
+        r#"
+pub fn good(kind: &str) {
+    let _rule = crate::ops::resolve_live_journal_transient_step(kind);
+}
+"#,
+    );
+    ui_build::check_crate_dir(&tmp_pos.path).expect("PDP-delegated task_detail must pass");
 }

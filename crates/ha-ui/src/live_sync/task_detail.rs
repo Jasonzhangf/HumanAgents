@@ -75,10 +75,16 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             let is_model_reasoning = kind == "model.reasoning";
             let is_checkpoint = kind == "checkpoint";
             let is_task_input = kind == "task.input";
-            let is_status_step = matches!(
-                kind,
-                "task.retry" | "task.waiting" | "task.failed" | "turn.started"
+            let transient_rule = crate::ops::resolve_live_journal_transient_step(kind);
+            when(
+                transient_rule
+                    .is_some_and(|r| r.action != crate::ops::LiveJournalStepAction::Keep),
+                || {
+                    live_steps.retain(|s| s.status != "transient_error");
+                },
             );
+            let is_status_step =
+                transient_rule.is_some_and(|r| !r.status_step_status.is_empty());
             let is_other_task = kind.starts_with("task.")
                 && !is_task_input
                 && !is_status_step;
@@ -265,44 +271,33 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 ));
             });
             when(is_status_step, || {
-                let fallback_note = mux2_lazy(
-                    kind == "task.retry",
-                    || "正在退避重试",
-                    || {
-                        mux2_lazy(
-                            kind == "task.waiting",
-                            || "等待外部回复",
-                            || {
-                                mux2_lazy(
-                                    kind == "task.failed",
-                                    || "执行失败",
-                                    || "开始新一轮推理",
-                                )
-                            },
-                        )
-                    },
-                );
-                let note = str_or(data, "reason", "error")
-                    .or_else(|| str_or(data, "question", "message"))
-                    .unwrap_or(fallback_note);
-                let step_status = mux2_lazy(
-                    kind == "task.failed",
-                    || "fail",
-                    || mux2_lazy(kind == "task.retry", || "running", || "ok"),
-                );
-                live_steps.push(LiveJournalStep {
-                    id: format!("step-{idx}"),
-                    kind: kind.to_string(),
-                    icon_kind: "status".to_string(),
-                    title: note.chars().take(80).collect(),
-                    detail: note.chars().take(400).collect(),
-                    status: step_status.to_string(),
-                    ts: short_ts(ts).to_string(),
+                on_some(transient_rule, |rule| {
+                    let fallback_note = rule.fallback_note;
+                    let step_status = rule.status_step_status;
+                    let icon_kind = mux2_lazy(
+                        rule.action == crate::ops::LiveJournalStepAction::SetTransientError
+                            || rule.action
+                                == crate::ops::LiveJournalStepAction::RecordTerminalFailure,
+                        || "error",
+                        || "status",
+                    );
+                    let note = str_or(data, "reason", "error")
+                        .or_else(|| str_or(data, "question", "message"))
+                        .unwrap_or(fallback_note);
+                    live_steps.push(LiveJournalStep {
+                        id: format!("step-{idx}"),
+                        kind: kind.to_string(),
+                        icon_kind: icon_kind.to_string(),
+                        title: note.chars().take(80).collect(),
+                        detail: note.chars().take(400).collect(),
+                        status: step_status.to_string(),
+                        ts: short_ts(ts).to_string(),
+                    });
+                    journal_events.push((
+                        format!("{kind} · {}", short_ts(ts)),
+                        note.chars().take(160).collect(),
+                    ));
                 });
-                journal_events.push((
-                    format!("{kind} · {}", short_ts(ts)),
-                    note.chars().take(160).collect(),
-                ));
             });
             when(is_other_task, || {
                 let note = str_or(data, "reason", "outcome")
@@ -332,10 +327,14 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
         .or_else(|| str_or(snap_val, "updatedAt", "updated_at"))
         .unwrap_or("")
         .to_string();
+    when(!crate::ops::task_status_allows_transient_error(&status_label), || {
+        live_steps.retain(|s| s.status != "transient_error");
+    });
     let active_running_title = live_steps
         .iter()
         .rev()
-        .find(|s| s.status == "running")
+        .find(|s| s.status == "transient_error")
+        .or_else(|| live_steps.iter().rev().find(|s| s.status == "running"))
         .map(|s| s.title.clone());
     let progress_note = str_or(snap_val, "progressNote", "progress_note")
         .or_else(|| tele_ref.map(|t| t.progress_note.as_str()).filter(|s| !s.is_empty()))
