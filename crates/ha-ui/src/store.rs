@@ -1887,28 +1887,6 @@ impl UiV2AppStore {
             .any(|t| self.task_belongs_to_project(t, target) && is_task_currently_active(t))
     }
 
-    /// Context-preserving deep link back to UI V1 (`/?project=...&agent=...`).
-    pub fn v1_switch_href(&self) -> String {
-        let proj = if self.scene == PrimaryScene::CeoOriginHome
-            || self.active_agent_key == self.ceo_agent_key
-            || self.active_project_id.trim().is_empty()
-        {
-            "global"
-        } else {
-            self.active_project_id.trim()
-        };
-        let ak = if self.active_agent_key.trim().is_empty() {
-            self.ceo_agent_key.trim()
-        } else {
-            self.active_agent_key.trim()
-        };
-        format!(
-            "/?project={}&agent={}",
-            live_sync::urlencode_component(proj),
-            live_sync::urlencode_component(ak)
-        )
-    }
-
     pub fn active_session_slot_key(&self) -> String {
         ha_types::effective_session_slot_key(
             &self.active_agent_key,
@@ -3590,11 +3568,6 @@ mod tests {
         let mut store = UiV2AppStore::demo(392);
         assert_eq!(store.scene, PrimaryScene::CeoOriginHome);
         assert_eq!(store.ceo_pulse_dot(), DotSemantic::Abnormal);
-        assert_eq!(
-            store.v1_switch_href(),
-            "/?project=global&agent=global%3Aceo"
-        );
-
         store
             .apply_action(UiV2Action::SelectProject {
                 project_id: "humanagent".into(),
@@ -3643,11 +3616,6 @@ mod tests {
         assert!(store
             .folds
             .is_open_or("space_proj:humanagent", store.is_space_project_default_open("humanagent")));
-        assert_eq!(
-            store.v1_switch_href(),
-            "/?project=humanagent&agent=humanagent%3Aexplicit"
-        );
-
         store
             .apply_action(UiV2Action::SelectSession {
                 agent_key: "humanagent:auditor".into(),
