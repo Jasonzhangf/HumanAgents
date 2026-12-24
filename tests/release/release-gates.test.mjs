@@ -12,6 +12,8 @@ test('release gate: Rust workspace crates and externalized prompts exist', () =>
     'crates/ha-store/Cargo.toml',
     'crates/ha-operators/Cargo.toml',
     'crates/ha-runtime/Cargo.toml',
+    'crates/ha-plugins/Cargo.toml',
+    'crates/ha-ui/Cargo.toml',
     'crates/ha-server/Cargo.toml',
   ];
   for (const rel of requiredCrates) {
@@ -53,12 +55,20 @@ test('release gate: V2 WASM UI assets exist and V1 handwritten UI remains ablate
   }
 });
 
-test('release gate: ha-operators has no production dependency on ha-store', () => {
-  const cargoToml = fs.readFileSync(path.join(ROOT, 'crates/ha-operators/Cargo.toml'), 'utf8');
-  const depsSection = cargoToml.split('[dev-dependencies]')[0] || '';
+test('release gate: crate dependency topology keeps ha-operators free of ha-store and ha-runtime free of ha-plugins', () => {
+  const opsCargo = fs.readFileSync(path.join(ROOT, 'crates/ha-operators/Cargo.toml'), 'utf8');
+  const opsProdDeps = opsCargo.split('[dev-dependencies]')[0] || '';
   assert.equal(
-    /ha-store\s*=/.test(depsSection),
+    /ha-store\s*=/.test(opsProdDeps),
     false,
     'ha-operators [dependencies] must not depend on ha-store (use JournalSink trait in ha-types)',
+  );
+
+  const rtCargo = fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/Cargo.toml'), 'utf8');
+  const rtProdDeps = rtCargo.split('[dev-dependencies]')[0] || '';
+  assert.equal(
+    /ha-plugins\s*=/.test(rtProdDeps),
+    false,
+    'ha-runtime [dependencies] must not depend on edge/CLI plugin crate ha-plugins',
   );
 });

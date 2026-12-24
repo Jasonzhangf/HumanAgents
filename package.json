@@ -10,7 +10,7 @@
     "test:rust": "cargo test --workspace",
     "test:gates": "node --test tests/release/*.test.mjs",
     "test:ui:syntax": "node --test tests/ui/harmony-client-contract.mjs tests/ui/client-bootstrap-contract.test.mjs",
-    "test:ui:behavior": "node --test tests/ui/harmony-client-contract.mjs tests/ui/client-bootstrap-contract.test.mjs",
+    "test:ui:behavior": "node --test tests/ui/v2-wasm-behavior-blackbox.test.mjs",
     "test:ui:design": "node --test tests/release/multi-client-wasm-sync.test.mjs",
     "e2e:mia:rust": "pnpm run e2e:ui:v2",
     "serve:rust": "cargo run --release --bin humanagent-rs -- serve",

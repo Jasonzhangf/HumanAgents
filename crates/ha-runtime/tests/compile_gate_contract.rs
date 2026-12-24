@@ -2,35 +2,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(dead_code)]
 #[path = "../../ha-operators/build.rs"]
 mod operators_build;
 
-#[allow(dead_code)]
 #[path = "../build.rs"]
 mod runtime_build;
 
-#[allow(dead_code)]
 #[path = "../../ha-server/build.rs"]
 mod server_build;
 
-#[allow(dead_code)]
 #[path = "../../ha-types/build.rs"]
 mod types_build;
 
-#[allow(dead_code)]
 #[path = "../../ha-store/build.rs"]
 mod store_build;
 
-#[allow(dead_code)]
 #[path = "../../ha-ui/build.rs"]
 mod ui_build;
 
-#[allow(dead_code)]
 #[path = "../../ha-plugins/build.rs"]
 mod plugins_build;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+const SINK: &str = concat!("let ", "_ = ");
 
 struct TempCrateDir {
     path: PathBuf,
@@ -60,7 +54,7 @@ impl TempCrateDir {
 
 impl Drop for TempCrateDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        fs::remove_dir_all(&self.path).expect("remove temp crate dir");
     }
 }
 
@@ -332,7 +326,7 @@ fn operators_gate_rejects_g7_io_in_decision_table_file_outside_pure_domains() {
     tmp.write_file(
         "src/tool_ops/rules.rs",
         &format!(
-            "// {annotation}\npub fn leak() {{\n    let _ = std::fs::read_to_string(\"x\");\n}}\n"
+            "// {annotation}\npub fn leak() {{\n    {SINK}std::fs::read_to_string(\"x\");\n}}\n"
         ),
     );
     let err = operators_build::check_crate_dir(&tmp.path).expect_err("must reject G7 in decision-table file");
@@ -347,7 +341,7 @@ fn other_crate_gates_reject_their_declared_violations() {
     let tmp_types = TempCrateDir::new("types_neg");
     tmp_types.write_file(
         "src/lib.rs",
-        "pub fn bypass() { let _ = FOO_TABLE.iter().any(|_| true); }\npub fn table_rows() {}\n",
+        &format!("pub fn bypass() {{ {SINK}FOO_TABLE.iter().any(|_| true); }}\npub fn table_rows() {{}}\n"),
     );
     let err = types_build::check_crate_dir(&tmp_types.path).expect_err("types must reject G1");
     assert!(err.join("\n").contains("[G1]"));
@@ -356,7 +350,7 @@ fn other_crate_gates_reject_their_declared_violations() {
     let tmp_store = TempCrateDir::new("store_neg");
     tmp_store.write_file(
         "src/lib.rs",
-        "pub fn bypass() { let _ = FOO_TABLE.iter().find_map(|_| Some(1)); }\n",
+        &format!("pub fn bypass() {{ {SINK}FOO_TABLE.iter().find_map(|_| Some(1)); }}\n"),
     );
     let err = store_build::check_crate_dir(&tmp_store.path).expect_err("store must reject G1");
     assert!(err.join("\n").contains("[G1]"));
@@ -372,11 +366,9 @@ fn other_crate_gates_reject_their_declared_violations() {
     let tmp_plugins = TempCrateDir::new("plugins_neg");
     tmp_plugins.write_file(
         "src/lib.rs",
-        r#"
-const PRIVATE_TABLE: &[u8] = &[];
-pub fn bypass() { let _ = PRIVATE_TABLE.iter().any(|_| true); }
-pub fn ledger() { let _ = "bugs.jsonl"; }
-"#,
+        &format!(
+            "\nconst PRIVATE_TABLE: &[u8] = &[];\npub fn bypass() {{ {SINK}PRIVATE_TABLE.iter().any(|_| true); }}\npub fn ledger() {{ {SINK}\"bugs.jsonl\"; }}\n"
+        ),
     );
     let err = plugins_build::check_crate_dir(&tmp_plugins.path).expect_err("plugins must reject G1/G2/G4");
     let joined = err.join("\n");

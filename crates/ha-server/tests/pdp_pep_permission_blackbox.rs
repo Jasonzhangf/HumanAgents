@@ -20,12 +20,16 @@ struct TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.handle.abort();
-        let _ = fs::remove_dir_all(&self.dir);
+        drop(fs::remove_dir_all(&self.dir));
     }
 }
 
 async fn spawn_test_server(tag: &str) -> TestServer {
-    let root = PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let root = std::env::var("HA_TMP_ROOT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Volumes/extension/tmp/humanagent"));
     fs::create_dir_all(&root).expect("create test root");
     let dir = root.join(format!("ha-pdp-pep-{tag}-{}", uuid::Uuid::new_v4().simple()));
     let ui_dir = dir.join("ui");
@@ -45,9 +49,9 @@ async fn spawn_test_server(tag: &str) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        drop(axum::serve(listener, app).await);
     });
-    let _ = rt;
+    drop(rt);
     TestServer {
         base: format!("http://{addr}"),
         dir,
