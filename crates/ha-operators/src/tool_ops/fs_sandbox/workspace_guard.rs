@@ -19,7 +19,7 @@ pub(crate) fn check_workspace_boundary(
     } else {
         workspace_root.join(p)
     };
-    if sandbox.mode == SandboxMode::Unrestricted {
+    if !crate::fsm::lookup_sandbox_mode_policy(sandbox.mode).dangerous_command_blocked {
         return Ok(joined);
     }
     let target_canon = canonicalize_or_normalize(&joined);

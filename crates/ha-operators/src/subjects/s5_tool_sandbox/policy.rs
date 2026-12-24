@@ -322,7 +322,7 @@ pub struct OsSeatbeltEnforcementRule {
 // 3. Non-Unrestricted with readonly_protected_dirs requires Seatbelt (fail-closed if unavailable).
 // 4. On macOS host, ANY non-Unrestricted mode requires Seatbelt (fail-closed if /usr/bin/sandbox-exec unavailable):
 //    - WorkspaceWrite / ReAuto (non_critical_writable_or_exempt = false) -> EnforceWorkspaceWriteAllowlist
-//    - Turbo / prompt-exempt (non_critical_writable_or_exempt = true) -> EnforceLocksOnly (protects ~/.ssh/.aws/.gnupg + write_locked_dirs + protected dirs)
+//    - Non-critical prompt-exempt non-Turbo modes -> EnforceLocksOnly (Turbo bypasses via is_unrestricted_mode=true)
 // 5. Non-macOS host without restricted/protected hard scope bypasses Seatbelt cleanly.
 // @table:decisions object=OsSeatbeltEnforcement module=s5_tool_sandbox
 pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
