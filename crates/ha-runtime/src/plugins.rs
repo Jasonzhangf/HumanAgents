@@ -428,7 +428,86 @@ impl KernelRuntime {
         let plugin = self.edge_gateway_plugin("qqbot").ok_or_else(|| {
             KernelError::Invalid("edge gateway plugin 'qqbot' is not loaded".into())
         })?;
+        if let Some((approve, requested)) = parse_qq_approval_reply(&payload.text) {
+            if let Some(task_id) = self.find_pending_human_approval_task(&requested) {
+                let decision = if approve { "approve" } else { "reject" };
+                let outcome = self
+                    .resolve_task_approval_decision_with_scope(
+                        &task_id,
+                        decision,
+                        "human",
+                        Some("QQ 审批回复"),
+                        Vec::new(),
+                        ha_types::ApprovalChannel::Human,
+                    )
+                    .await;
+                let reply = match outcome {
+                    Ok(res) => format!(
+                        "已{}：{}（{}）",
+                        if approve { "批准" } else { "拒绝" },
+                        res.task.snapshot.title,
+                        task_id
+                    ),
+                    Err(err) => format!("处理审批失败（{task_id}）：{err}"),
+                };
+                if let Err(err) = plugin
+                    .send(self, Some(&reply), None, None, None)
+                    .await
+                {
+                    eprintln!("[ha-runtime][qqbot] approval reply send failed: {err}");
+                }
+                self.broadcast_update(
+                    "qqbot.approval_reply",
+                    json!({
+                        "taskId": task_id,
+                        "decision": decision,
+                        "ok": outcome_is_ok(&reply),
+                        "batchId": payload.batch_id,
+                    }),
+                );
+                return Ok(json!({
+                    "ok": true,
+                    "approvalReply": true,
+                    "taskId": task_id,
+                    "decision": decision,
+                    "reply": reply,
+                }));
+            }
+        }
         plugin.receive_inbound(self, payload).await
+    }
+
+    fn find_pending_human_approval_task(&self, requested: &str) -> Option<String> {
+        let requested = requested.trim().trim_start_matches('#').trim();
+        if requested.is_empty() {
+            return None;
+        }
+        let st = self.read_state();
+        let short = requested.strip_prefix("task-").unwrap_or(requested);
+        st.tasks
+            .values()
+            .filter(|snap| {
+                !snap.archived
+                    && matches!(
+                        snap.status,
+                        ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked
+                    )
+            })
+            .find(|snap| {
+                let Some(ap) = snap
+                    .pending_approval
+                    .as_ref()
+                    .filter(|a| a.requires_human && a.current_approver == "human")
+                else {
+                    return false;
+                };
+                let short_id = snap.task_id.strip_prefix("task-").unwrap_or(&snap.task_id);
+                snap.task_id == requested
+                    || short_id == short
+                    || ap.approval_id == requested
+                    || ap.approval_id.trim_start_matches("appr-") == short
+            })
+            .map(|snap| snap.task_id.clone())
     }
 
     // --- Narrow host bridges for ha-plugins ---
@@ -623,5 +702,45 @@ impl KernelRuntime {
             process_note,
             turn_file_changes,
         );
+    }
+}
+
+fn parse_qq_approval_reply(text: &str) -> Option<(bool, &str)> {
+    let trimmed = text.trim();
+    for (prefix, approve) in [
+        ("批准", true),
+        ("同意", true),
+        ("通过", true),
+        ("拒绝", false),
+        ("不同意", false),
+        ("驳回", false),
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let id = rest
+                .trim()
+                .trim_start_matches([' ', '：', ':', '#', '＃'])
+                .trim();
+            if !id.is_empty() {
+                return Some((approve, id));
+            }
+        }
+    }
+    None
+}
+
+fn outcome_is_ok(reply: &str) -> bool {
+    !reply.starts_with("处理审批失败")
+}
+
+#[cfg(test)]
+mod qq_approval_reply_tests {
+    use super::parse_qq_approval_reply;
+
+    #[test]
+    fn parses_direct_qq_approval_commands() {
+        assert_eq!(parse_qq_approval_reply("批准 task-f813461f"), Some((true, "task-f813461f")));
+        assert_eq!(parse_qq_approval_reply("拒绝 #f813461f"), Some((false, "f813461f")));
+        assert_eq!(parse_qq_approval_reply("批准"), None);
+        assert_eq!(parse_qq_approval_reply("普通聊天内容"), None);
     }
 }

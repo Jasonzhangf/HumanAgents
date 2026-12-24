@@ -836,15 +836,15 @@ pub struct HumanTimeoutEscalationStageRule {
 const HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE: &[HumanTimeoutEscalationStageRule] = &[
     HumanTimeoutEscalationStageRule {
         stage: HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser,
-        stage_label: "first_principle_check",
-        inbox_prefix: "交互超时核对用户原则",
-        wake_source: "human_wait_timeout_ceo",
+        stage_label: "first_qq_reminder",
+        inbox_prefix: "交互超时 QQ 提醒用户",
+        wake_source: "human_wait_timeout_qq",
     },
     HumanTimeoutEscalationStageRule {
         stage: HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision,
-        stage_label: "second_autonomous_decision",
-        inbox_prefix: "交互二次超时自行抉择",
-        wake_source: "human_wait_second_timeout_ceo",
+        stage_label: "second_qq_reminder",
+        inbox_prefix: "交互二次超时再次 QQ 提醒",
+        wake_source: "human_wait_second_timeout_qq",
     },
 ];
 
