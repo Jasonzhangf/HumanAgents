@@ -10,7 +10,6 @@ members = [
   "crates/ha-plugins",
   "crates/ha-server",
   "crates/ha-ui",
-  "crates/ha-cua",
 ]
 
 [workspace.package]

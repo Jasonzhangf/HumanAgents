@@ -166,7 +166,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_worker",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_worker.md",
-        summary: "Scoped Leaf Execution Worker：writeScope 隔离执行、桌面 CUA 调用与单轨回传编排器",
+        summary: "Scoped Leaf Execution Worker：writeScope 隔离执行与单轨回传编排器",
     },
     PromptItemDef {
         id: "role_reviewer",
@@ -344,7 +344,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua"],
+        routed_skills: &["internal-tools", "fsm-operator-architecture", "web-search", "mcp"],
     },
     PromptRoleSpec {
         role_id: "reviewer",
@@ -397,7 +397,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "internal-tools",
             "web-search",
             "mcp",
-            "cua",
         ],
     },
 ];
