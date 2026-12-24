@@ -140,6 +140,61 @@
       }, { passive: true, capture: true });
     }
     bindRootScrollGuards();
+    const SIDEBAR_WIDTH_KEY = 'humanagent.v2.sidebarWidth';
+    function sidebarWidthBounds() {
+      const max = Math.min(480, Math.max(220, Math.round(window.innerWidth) - 420));
+      return { min: 220, max };
+    }
+    function applySidebarWidth(px) {
+      const { min, max } = sidebarWidthBounds();
+      const clamped = Math.round(Math.min(max, Math.max(min, Number(px) || 280)));
+      document.documentElement.style.setProperty('--ha-sidebar-width', `${clamped}px`);
+      return clamped;
+    }
+    function initSidebarResizer() {
+      const stored = Number.parseInt(readStored(SIDEBAR_WIDTH_KEY), 10);
+      if (Number.isFinite(stored) && stored > 0) applySidebarWidth(stored);
+      let drag = null;
+      document.addEventListener('pointerdown', (ev) => {
+        const handle = ev.target && ev.target.closest ? ev.target.closest('.sidebar-resizer') : null;
+        if (!handle) return;
+        const sidebar = document.querySelector('.ha-ui-v2-shell > .sidebar');
+        if (!sidebar || sidebar.classList.contains('collapsed') || sidebar.classList.contains('is-sheet-open')) return;
+        ev.preventDefault();
+        drag = {
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          startWidth: sidebar.getBoundingClientRect().width,
+          handle,
+          sidebar,
+        };
+        document.body.classList.add('is-col-resizing');
+        handle.classList.add('is-dragging');
+        try { handle.setPointerCapture(ev.pointerId); } catch {}
+      });
+      document.addEventListener('pointermove', (ev) => {
+        if (!drag || ev.pointerId !== drag.pointerId) return;
+        ev.preventDefault();
+        applySidebarWidth(drag.startWidth + (ev.clientX - drag.startX));
+      });
+      const finishDrag = (ev) => {
+        if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.pointerId)) return;
+        const finalWidth = Math.round(drag.sidebar.getBoundingClientRect().width);
+        try { window.localStorage?.setItem(SIDEBAR_WIDTH_KEY, String(finalWidth)); } catch {}
+        drag.handle.classList.remove('is-dragging');
+        document.body.classList.remove('is-col-resizing');
+        drag = null;
+      };
+      document.addEventListener('pointerup', finishDrag);
+      document.addEventListener('pointercancel', finishDrag);
+      document.addEventListener('dblclick', (ev) => {
+        const handle = ev.target && ev.target.closest ? ev.target.closest('.sidebar-resizer') : null;
+        if (!handle) return;
+        try { window.localStorage?.removeItem(SIDEBAR_WIDTH_KEY); } catch {}
+        document.documentElement.style.removeProperty('--ha-sidebar-width');
+      });
+    }
+    initSidebarResizer();
     const sseGetTimers = new Map();
     const sseGetPendingEffects = new Map();
     const sseGetLastDispatchedAt = new Map();
