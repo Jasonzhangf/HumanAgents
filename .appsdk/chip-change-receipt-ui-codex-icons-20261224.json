@@ -1,0 +1,71 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-codex-icons-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0161",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-types/src/task_projection_core.rs",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/ceo_pulse_ckpt_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/icons.rs",
+    "crates/ha-ui/src/micro_chips/pill_tab_strip.rs",
+    "crates/ha-ui/src/ops/markdown_diff_op.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test ui_codex_icons_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels ... FAILED\n\nfailures:\n\n---- all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels stdout ----\n\nthread 'all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels' (104659494) panicked at crates/ha-ui/tests/ui_codex_icons_whitebox.rs:81:5:\nshell must render 24x24 rounded currentColor Codex SVGs\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "xViewModel` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `IconWhisper` is never constructed\n  --> crates/ha-ui/src/micro_chips/status_semantic.rs:23:5\n   |\n19 | enum StatusSemanticKind {\n   |      ------------------ variant in this enum\n...\n23 |     IconWhisper,\n   |     ^^^^^^^^^^^\n   |\n   = note: `StatusSemanticKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n\nwarning: function `render_icon_whisper_pill` is never used\n   --> crates/ha-ui/src/micro_chips/status_semantic.rs:179:8\n    |\n179 | pub fn render_icon_whisper_pill(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 6 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n   Compiling ha-ui v0.1.0 (/Volumes/extension/playground/humanagent/ui-codex-icons-20261224/crates/ha-ui)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.69s\n     Running tests/ui_codex_icons_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/ui_codex_icons_whitebox-ddf7edcd1b483718)\nerror: test failed, to rerun pass `-p ha-ui --test ui_codex_icons_whitebox`\n",
+    "ran_at": "2026-12-24T12:57:16Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-codex-icons-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 WASM uses Codex 24x24 hollow SVG icons across topbar, sidebar, roles, and stream cards\nnot ok 1 - shipped V2 WASM uses Codex 24x24 hollow SVG icons across topbar, sidebar, roles, and stream cards\n  ---\n  duration_ms: 13.347\n  type: 'test'\n  location: '/Volumes/extension/playground/humanagent/ui-codex-icons-20261224/tests/ui/v2-codex-icons-blackbox.test.mjs:24:1'\n  failureType: 'testCodeFailure'\n  error: 'must emit 24x24 Codex hollow SVG icons'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/ui-codex-icons-20261224/tests/ui/v2-codex-icons-blackbox.test.mjs:94:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 85.790333\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:57:16Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test ui_codex_icons_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "        ^^^^^^^^^\n86 |     pub conn_dot: DotSemantic,\n   |         ^^^^^^^^\n...\n91 |     pub memory_pending_count: usize,\n   |         ^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `SpaceIndexViewModel` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `IconWhisper` is never constructed\n  --> crates/ha-ui/src/micro_chips/status_semantic.rs:23:5\n   |\n19 | enum StatusSemanticKind {\n   |      ------------------ variant in this enum\n...\n23 |     IconWhisper,\n   |     ^^^^^^^^^^^\n   |\n   = note: `StatusSemanticKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n\nwarning: function `render_icon_whisper_pill` is never used\n   --> crates/ha-ui/src/micro_chips/status_semantic.rs:179:8\n    |\n179 | pub fn render_icon_whisper_pill(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 7 warnings (run `cargo fix --lib -p ha-ui` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.18s\n     Running tests/ui_codex_icons_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/ui_codex_icons_whitebox-ddf7edcd1b483718)\n",
+    "ran_at": "2026-12-24T13:03:16Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-codex-icons-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 WASM uses Codex 24x24 hollow SVG icons across topbar, sidebar, roles, and stream cards\nok 1 - shipped V2 WASM uses Codex 24x24 hollow SVG icons across topbar, sidebar, roles, and stream cards\n  ---\n  duration_ms: 15.77225\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 106.46075\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T13:03:16Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 533,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 257,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T13:03:19Z",
+  "bug_bound_at": "2026-12-24T12:58:27Z",
+  "verified_at": "2026-12-24T13:03:19Z"
+}

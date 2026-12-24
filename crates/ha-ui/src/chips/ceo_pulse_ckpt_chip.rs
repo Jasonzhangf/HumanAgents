@@ -70,8 +70,22 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     let badge = mux::mux2_lazy(
         vm.approvals.is_empty(),
         vm.approvals.len(),
-        |_| render_count_pill("0 待审 · 全绿", DotSemantic::Normal),
-        |len| render_count_pill(&format!("{len} 待裁决"), vm.pulse_dot),
+        |_| {
+            format!(
+                r#"<span class="count-pill is-live" style="display:inline-flex;align-items:center;gap:4px;" title="0 待审 · 全绿">{}{}{}</span>"#,
+                crate::icons::render_icon_svg(IconId::ActCheck, 13, DotSemantic::Normal),
+                "",
+                "<span>0</span>"
+            )
+        },
+        |len| {
+            format!(
+                r#"<span class="count-pill is-warn" style="display:inline-flex;align-items:center;gap:4px;" title="{len} 待裁决">{}{}{}</span>"#,
+                crate::icons::render_icon_svg(IconId::PanelInbox, 13, vm.pulse_dot),
+                "",
+                format!("<span>{len}</span>")
+            )
+        },
     );
     out.push_str(&render_sec_label_raw(&vm.section_heading, &badge));
     out.push_str(&mux::mux2_lazy(

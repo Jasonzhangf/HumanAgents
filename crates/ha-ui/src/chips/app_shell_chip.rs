@@ -103,34 +103,41 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
 }
 
 fn render_top_view_tabs_bar(active_tab: &str) -> String {
-    const PRIMARY: &[(&str, &str)] = &[
-        ("overview", "Overview"),
-        ("graph", "Graph"),
+    const PRIMARY: &[(&str, &str, IconId)] = &[
+        ("overview", "Overview", IconId::PanelOverview),
+        ("graph", "Graph", IconId::PanelGraph),
     ];
-    const SECONDARY: &[(&str, &str)] = &[
-        ("design", "Design"),
-        ("bugs", "Bugs"),
-        ("history", "History"),
-        ("memory", "Memory"),
+    const SECONDARY: &[(&str, &str, IconId)] = &[
+        ("design", "Design", IconId::PanelDesign),
+        ("bugs", "Bugs", IconId::PanelBugs),
+        ("history", "History", IconId::PanelHistory),
+        ("memory", "Memory", IconId::PanelMemory),
     ];
-    let session_cls = mux::mux2(active_tab == "session", "tool-tab session-nav-tab active", "tool-tab session-nav-tab");
+    let session_cls = mux::mux2(
+        active_tab == "session",
+        "tool-tab session-nav-tab active",
+        "tool-tab session-nav-tab",
+    );
+    let session_ic = render_icon_svg(IconId::AgentExplicit, 15, DotSemantic::None);
     let mut bar = format!(
-        r#"<nav class="group toolbar-nav-group" aria-label="主舞台视图切换"><button type="button" class="{session_cls}" data-goto-panel="session" role="tab" aria-pressed="{}">Session</button><div class="pc-tabs-row" role="tablist" aria-label="项目视图"><div class="pc-primary-tabs">"#,
+        r#"<nav class="group toolbar-nav-group" aria-label="主舞台视图切换"><button type="button" class="{session_cls}" data-goto-panel="session" role="tab" aria-pressed="{}" title="Session" aria-label="Session">{session_ic}<span class="tool-tab-label">Session</span></button><div class="pc-tabs-row" role="tablist" aria-label="项目视图"><div class="pc-primary-tabs">"#,
         mux::mux2(active_tab == "session", "true", "false")
     );
-    for (key, label) in PRIMARY {
+    for (key, label, icon) in PRIMARY {
         let is_act = active_tab == *key;
         let cls = mux::mux2(is_act, "tool-tab active", "tool-tab");
+        let ic = render_icon_svg(*icon, 15, DotSemantic::None);
         bar.push_str(&format!(
-            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}">{label}</button>"#
+            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}" title="{label}" aria-label="{label}">{ic}<span class="tool-tab-label">{label}</span></button>"#
         ));
     }
     bar.push_str(r#"</div><span class="pc-tabs-divider" aria-hidden="true"></span><div class="pc-secondary-tabs">"#);
-    for (key, label) in SECONDARY {
+    for (key, label, icon) in SECONDARY {
         let is_act = active_tab == *key;
         let cls = mux::mux2(is_act, "tool-tab active", "tool-tab");
+        let ic = render_icon_svg(*icon, 15, DotSemantic::None);
         bar.push_str(&format!(
-            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}">{label}</button>"#
+            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}" title="{label}" aria-label="{label}">{ic}<span class="tool-tab-label">{label}</span></button>"#
         ));
     }
     bar.push_str("</div></div></nav>");
@@ -171,7 +178,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         "全局总控处理中心 / CEO".to_string(),
         active_identity.clone(),
     );
-    let _gear_dot = mux::mux2(
+    let gear_dot = mux::mux2(
         store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false),
         DotSemantic::Abnormal,
         DotSemantic::None,
@@ -180,8 +187,9 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         total_pending_cnt > 0,
         total_pending_cnt,
         |n| {
+            let ic = render_icon_svg(IconId::PanelInbox, 15, DotSemantic::Abnormal);
             format!(
-                r#"<button type="button" class="subtle-btn ha-l1-approval" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待审批 · {n}</span></button>"#
+                r#"<button type="button" class="subtle-btn ha-l1-approval" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="待审批 · {n}" aria-label="待审批 · {n}">{ic}<span class="approval-count">{n}</span></button>"#
             )
         },
         |_| String::new(),
@@ -230,7 +238,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let fresh_attr = mux::mux2(freshness_degraded, "degraded", "live");
     let fresh_label = mux::mux2(freshness_degraded, "部分降级", "全部正常");
     let fresh_html = format!(
-        r#"<span class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" title="全局数据新鲜度"><span class="fresh-dot" aria-hidden="true"></span><span>{fresh_label}</span></span>"#
+        r#"<span class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" title="全局数据新鲜度 · {fresh_label}" aria-label="{fresh_label}"><span class="fresh-dot" aria-hidden="true"></span></span>"#
     );
     let workspace_focus_html = mux::mux2_lazy(
         store.scene == PrimaryScene::ProjectExplicitSession,
@@ -282,8 +290,10 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
             )
         })
         .unwrap_or_default();
+    let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
+    let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{fresh_html}<span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">◐ 主题</button><button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{fresh_html}<span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_space_html = render_space_index_chip(store)?;
@@ -377,14 +387,20 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
                 proj.bottom_drawer_fullscreen,
                 |full| {
                     let lbl = mux::mux2(full, "半屏", "全屏");
+                    let ic = render_icon_svg(
+                        mux::mux2(full, IconId::ActCollapse, IconId::ActExpand),
+                        15,
+                        DotSemantic::None,
+                    );
                     format!(
-                        r#"<button type="button" class="subtle-btn" data-ui-act="toggle-drawer-full">{lbl}</button>"#
+                        r#"<button type="button" class="subtle-btn icon-only-btn" data-ui-act="toggle-drawer-full" title="{lbl}" aria-label="{lbl}">{ic}</button>"#
                     )
                 },
                 |_| String::new(),
             );
+            let close_ic = render_icon_svg(IconId::ActClose, 15, DotSemantic::None);
             format!(
-                r#"<aside class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head debug-pane-head"><span>{}</span><span class="group">{size_btn}<button type="button" class="subtle-btn" data-ui-act="close-overlays">关闭</button></span></div><div class="drawer-scroll-body">{}</div></aside>"#,
+                r#"<aside class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head debug-pane-head"><span>{}</span><span class="group">{size_btn}<button type="button" class="subtle-btn icon-only-btn" data-ui-act="close-overlays" title="关闭" aria-label="关闭">{close_ic}</button></span></div><div class="drawer-scroll-body">{}</div></aside>"#,
                 escape_html(slots.active_drawer_title),
                 escape_html(slots.active_drawer_title),
                 slots.active_drawer_body_html,

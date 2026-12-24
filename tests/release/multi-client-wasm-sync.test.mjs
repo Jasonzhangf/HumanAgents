@@ -730,7 +730,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
     assert.ok(!projC3.includes(leaked) && !projSel.payload.shellHtml.includes(leaked), `Project Session must not leak ${leaked}`);
   }
   assert.ok(projC3.includes('v2-task-mini-grid') && projC3.includes('v2-task-mini-card'), 'Project Session must render compact 2-card strip');
-  assert.ok(projC3.includes('data-role-icon="agent_lead"') && projC3.includes('data-role-icon="agent_worker"'), 'Compact cards must render cartoon Lead and Worker icons');
+  assert.ok(projC3.includes('data-role-icon="agent_implicit"') && projC3.includes('data-role-icon="agent_worker"'), 'Compact cards must render Codex Implicit and Worker icons');
   assert.ok(projC3.includes('v2-task-ticker') && projC3.includes('rn-root-live') && projC3.includes('rn-worker-live'), 'Compact cards must show clickable Lead/Worker cards with scrolling ticker');
   assert.ok(!projC3.includes('stream_live_strip'), 'Project Session must NOT inline the bulky expanded stream_live_strip tree');
   assert.ok(!projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Project Session main stream must exclude completed history tasks');
@@ -847,9 +847,12 @@ test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 only on genuinely working 
   const runningCount = (c2.match(/运行中/g) || []).length;
   assert.equal(runningCount, 2, `Expected only the busy implicit role header and working Worker row to show 运行中, got ${runningCount}`);
   assert.ok((c2.match(/等待中/g) || []).length >= 2, 'waiting tasks must be labeled 等待中');
+  const tmRow = c2.split('data-select-session="proj-48522357:tech_master">')[1]?.split('</button>')[0] || '';
   assert.ok(
-    c2.includes('data-select-session="proj-48522357:tech_master"><span class="role-label-wrap"><span class="dot idle" aria-hidden="true"></span><span class="role-label-text">技术大师</span></span></button>'),
-    'idle role header must render quiet idle dot without a node-state badge',
+    tmRow.includes('data-icon="agent_tech_master"')
+      && tmRow.includes('<span class="dot idle" aria-hidden="true"></span><span class="role-label-text">技术大师</span></span>')
+      && !tmRow.includes('空闲'),
+    'idle role header must render quiet idle dot and Codex icon without a node-state badge',
   );
   assert.ok(!c2.includes('>空闲<'), 'idle roles must not emit redundant 空闲 badge text');
 });
