@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildCheckArgs, discoverCommittedReceipt } from '../../scripts/chip-freeze-gate.mjs';
 
 function makeTempRepoDir() {
@@ -104,6 +106,57 @@ test('discoverCommittedReceipt rejects .ha-scratch for range checks but keeps lo
 
     const rangePick = discoverCommittedReceipt(repo, { range: 'origin/main...HEAD' });
     assert.notEqual(rangePick, scratchReceipt, 'range candidate checks must ignore local scratch receipts');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+
+test('bind-bug reconciles bug_id against the tracked ledger snapshot and rejects forged ids', () => {
+  const repo = makeTempRepoDir();
+  const gateScript = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../scripts/tools/chip-change-gate.py',
+  );
+  try {
+    const appsdk = path.join(repo, '.appsdk');
+    fs.mkdirSync(appsdk, { recursive: true });
+    fs.writeFileSync(
+      path.join(appsdk, 'bug-ledger-ids.json'),
+      JSON.stringify({
+        schema: 'humanagent-bug-ledger-ids/v1',
+        bug_ids: ['BUG-global-0001'],
+      }),
+    );
+    const receiptPath = path.join(appsdk, 'receipt.json');
+    fs.writeFileSync(
+      receiptPath,
+      JSON.stringify({
+        schema: 'appsdk-chip-change-receipt/v1',
+        phase: 'repro_red',
+        bug_id: null,
+        root_cause_layer: null,
+        covered_files: [],
+        whitebox_repro: { exit_code: 1 },
+        blackbox_repro: { exit_code: 1 },
+      }),
+    );
+    const forged = spawnSync(
+      'python3',
+      [gateScript, 'bind-bug', '--root', repo, '--receipt', receiptPath, '--bug-id', 'BUG-FORGED-9999', '--root-cause-layer', 'chip_operator'],
+      { encoding: 'utf8', env: { ...process.env, HOME: repo } },
+    );
+    assert.notEqual(forged.status, 0, 'forged bug id must be rejected');
+    assert.match(forged.stderr, /BUG_ID_NOT_IN_LEDGER/);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).phase, 'repro_red');
+
+    const accepted = spawnSync(
+      'python3',
+      [gateScript, 'bind-bug', '--root', repo, '--receipt', receiptPath, '--bug-id', 'BUG-global-0001', '--root-cause-layer', 'chip_operator'],
+      { encoding: 'utf8', env: { ...process.env, HOME: repo } },
+    );
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).phase, 'bug_bound');
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

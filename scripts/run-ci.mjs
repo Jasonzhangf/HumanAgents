@@ -229,6 +229,9 @@ const CRATE_REVERSE_DEPS = deriveCrateReverseDeps();
 export const FILE_RULES = [
   { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
   { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
+  { when: { file: 'crates/ha-operators/build.rs' }, plan: ['mutation'] },
+  { when: { file: 'crates/ha-runtime/tests/compile_gate_contract.rs' }, plan: ['mutation'] },
+  { when: { file: 'scripts/tools/compile_gate_mutation_check.py' }, plan: ['mutation'] },
   ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
     when: { root: 'crates', module: name },
     plan: ['gates', ...crates, ...(name === 'ha-ui' ? ['uiDesign', 'uiV2E2E'] : []), ...(['ha-operators', 'ha-runtime', 'ha-server'].includes(name) ? ['verifySelfProof'] : [])],
@@ -263,7 +266,7 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'verifySelfProof'];
+const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'verifySelfProof', 'mutation'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -274,7 +277,7 @@ const STEPS = [
   { when: { full: false, gates: true }, plan: ['quality', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate'] },
   { when: { full: true, platform: 'linux' }, plan: ['quality', 'clippy'] },
   { when: { full: true, platform: 'all' }, plan: ['quality', 'clippy'] },
-  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'verifySelfProof', 'uiV2E2E', 'macos', 'android'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
+  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'verifySelfProof', 'uiV2E2E', 'mutation', 'macos', 'android'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
   { when: { full: false }, plan: [] },
 ];
@@ -300,7 +303,7 @@ function planCi(changedFiles, opts) {
     rust: flags.has('rust'), packages: crates.length > 0,
     gates: flags.has('gates'), appsdkVerify: flags.has('appsdkVerify'), 
     ui: flags.has('ui'), uiBehavior: flags.has('uiBehavior'), uiDesign: flags.has('uiDesign'),
-    verifySelfProof: flags.has('verifySelfProof'), uiV2E2E: flags.has('uiV2E2E'),
+    verifySelfProof: flags.has('verifySelfProof'), uiV2E2E: flags.has('uiV2E2E'), mutation: flags.has('mutation'),
     macos: flags.has('macos'), android: flags.has('android'),
   };
   const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
@@ -321,6 +324,7 @@ function planCi(changedFiles, opts) {
     macos: () => buildMacosStep(opts.projectRoot, full),
     android: () => buildAndroidStep(opts.projectRoot),
     verifySelfProof: () => pnpm('verify:self-proof'),
+    mutation: () => pnpm('verify:mutation'),
     rcc: () => ({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] }),
   };
   return decide({ mode: 'all', facts, rules: STEPS }).flat().map(name => operators[name]());

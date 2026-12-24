@@ -20,6 +20,7 @@
     "test:quality": "node scripts/quality-gates.mjs",
     "test:chip-docs-drift": "node scripts/check-chip-docs-drift.mjs",
     "verify:self-proof": "cargo build --bin humanagent-rs && bash .agents/skills/verify-humanagent/scripts/verify-humanagent.sh self-proof --bin ${CARGO_TARGET_DIR:-$PWD/target}/debug/humanagent-rs",
+    "verify:mutation": "python3 scripts/tools/compile_gate_mutation_check.py",
     "release:gate": "bash scripts/release-gate.sh",
     "e2e:ui:v2": "cargo build --bin humanagent-rs && HUMANAGENT_BIN=${CARGO_TARGET_DIR:-$PWD/target}/debug/humanagent-rs node tests/e2e/v2-ui-empirical.mjs",
     "verify:empirical": "pnpm run verify:self-proof && pnpm run e2e:ui:v2"
