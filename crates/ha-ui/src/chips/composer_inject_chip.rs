@@ -138,8 +138,6 @@ pub struct ComposerDockViewModel<'a> {
     pub busy_input_mode: &'a str,
     pub active_provider: &'a str,
     pub active_model: &'a str,
-    pub project_override_enabled: bool,
-    pub has_project_scope: bool,
     pub turbo_enabled: bool,
     pub allowed_paths_count: usize,
     pub composer_more_open: bool,
@@ -180,8 +178,6 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
             (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
         },
     );
-    let has_project_scope =
-        store.resolve_active_provider_scope() == crate::store::UiV2ProviderScope::Project;
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_session_label,
@@ -203,8 +199,6 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         busy_input_mode: &store.busy_input_mode,
         active_provider: &store.provider_model.active_provider,
         active_model: &store.provider_model.active_model,
-        project_override_enabled: store.provider_model.project_override_enabled,
-        has_project_scope,
         turbo_enabled: store.provider_model.turbo_enabled,
         allowed_paths_count: store.allowed_paths.len(),
         composer_more_open: store.folds.is_open("composer_more"),

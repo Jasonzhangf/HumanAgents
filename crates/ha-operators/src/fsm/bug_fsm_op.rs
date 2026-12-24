@@ -18,40 +18,6 @@ pub enum BugOp {
     Audit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BugState {
-    Open,
-    InProgress,
-    Reopened,
-    Resolved,
-    Closed,
-    Unknown,
-}
-
-impl BugState {
-    const fn from_status(status: BugStatus) -> Self {
-        match status {
-            BugStatus::Open => Self::Open,
-            BugStatus::InProgress => Self::InProgress,
-            BugStatus::Reopened => Self::Reopened,
-            BugStatus::Resolved => Self::Resolved,
-            BugStatus::Closed => Self::Closed,
-            BugStatus::Unknown => Self::Unknown,
-        }
-    }
-
-    const fn into_status(self) -> BugStatus {
-        match self {
-            Self::Open => BugStatus::Open,
-            Self::InProgress => BugStatus::InProgress,
-            Self::Reopened => BugStatus::Reopened,
-            Self::Resolved => BugStatus::Resolved,
-            Self::Closed => BugStatus::Closed,
-            Self::Unknown => BugStatus::Unknown,
-        }
-    }
-}
-
 pub(crate) const ALL_BUG_OPS: &[BugOp] = &[
     BugOp::DispatchTicket,
     BugOp::StartProgress,
@@ -66,10 +32,10 @@ fn bug_guard_allow(_: &()) -> Result<(), &'static str> {
 }
 
 const fn bug_edge(
-    from: BugState,
+    from: BugStatus,
     op: BugOp,
-    to: BugState,
-) -> OntologyTransitionRule<BugState, BugOp, ()> {
+    to: BugStatus,
+) -> OntologyTransitionRule<BugStatus, BugOp, ()> {
     OntologyTransitionRule {
         from,
         op,
@@ -78,39 +44,39 @@ const fn bug_edge(
     }
 }
 
-const BUG_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<BugState, BugOp, ()>] = &[
+const BUG_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<BugStatus, BugOp, ()>] = &[
     // DispatchTicket allowed in non-closed-like states
-    bug_edge(BugState::Open, BugOp::DispatchTicket, BugState::Open),
-    bug_edge(BugState::InProgress, BugOp::DispatchTicket, BugState::InProgress),
-    bug_edge(BugState::Reopened, BugOp::DispatchTicket, BugState::Reopened),
+    bug_edge(BugStatus::Open, BugOp::DispatchTicket, BugStatus::Open),
+    bug_edge(BugStatus::InProgress, BugOp::DispatchTicket, BugStatus::InProgress),
+    bug_edge(BugStatus::Reopened, BugOp::DispatchTicket, BugStatus::Reopened),
     // StartProgress allowed from Open / Reopened
-    bug_edge(BugState::Open, BugOp::StartProgress, BugState::InProgress),
-    bug_edge(BugState::Reopened, BugOp::StartProgress, BugState::InProgress),
+    bug_edge(BugStatus::Open, BugOp::StartProgress, BugStatus::InProgress),
+    bug_edge(BugStatus::Reopened, BugOp::StartProgress, BugStatus::InProgress),
     // Resolve allowed from non-closed-like states
-    bug_edge(BugState::Open, BugOp::Resolve, BugState::Resolved),
-    bug_edge(BugState::InProgress, BugOp::Resolve, BugState::Resolved),
-    bug_edge(BugState::Reopened, BugOp::Resolve, BugState::Resolved),
+    bug_edge(BugStatus::Open, BugOp::Resolve, BugStatus::Resolved),
+    bug_edge(BugStatus::InProgress, BugOp::Resolve, BugStatus::Resolved),
+    bug_edge(BugStatus::Reopened, BugOp::Resolve, BugStatus::Resolved),
     // Close allowed from any non-Closed state (including Unknown for explicit fail-closed recovery)
-    bug_edge(BugState::Open, BugOp::Close, BugState::Closed),
-    bug_edge(BugState::InProgress, BugOp::Close, BugState::Closed),
-    bug_edge(BugState::Reopened, BugOp::Close, BugState::Closed),
-    bug_edge(BugState::Resolved, BugOp::Close, BugState::Closed),
-    bug_edge(BugState::Unknown, BugOp::Close, BugState::Closed),
+    bug_edge(BugStatus::Open, BugOp::Close, BugStatus::Closed),
+    bug_edge(BugStatus::InProgress, BugOp::Close, BugStatus::Closed),
+    bug_edge(BugStatus::Reopened, BugOp::Close, BugStatus::Closed),
+    bug_edge(BugStatus::Resolved, BugOp::Close, BugStatus::Closed),
+    bug_edge(BugStatus::Unknown, BugOp::Close, BugStatus::Closed),
     // Reopen allowed from closed-like states and Unknown (explicit recovery to Reopened)
-    bug_edge(BugState::Resolved, BugOp::Reopen, BugState::Reopened),
-    bug_edge(BugState::Closed, BugOp::Reopen, BugState::Reopened),
-    bug_edge(BugState::Unknown, BugOp::Reopen, BugState::Reopened),
+    bug_edge(BugStatus::Resolved, BugOp::Reopen, BugStatus::Reopened),
+    bug_edge(BugStatus::Closed, BugOp::Reopen, BugStatus::Reopened),
+    bug_edge(BugStatus::Unknown, BugOp::Reopen, BugStatus::Reopened),
     // Audit allowed in every state
-    bug_edge(BugState::Open, BugOp::Audit, BugState::Open),
-    bug_edge(BugState::InProgress, BugOp::Audit, BugState::InProgress),
-    bug_edge(BugState::Reopened, BugOp::Audit, BugState::Reopened),
-    bug_edge(BugState::Resolved, BugOp::Audit, BugState::Resolved),
-    bug_edge(BugState::Closed, BugOp::Audit, BugState::Closed),
-    bug_edge(BugState::Unknown, BugOp::Audit, BugState::Unknown),
+    bug_edge(BugStatus::Open, BugOp::Audit, BugStatus::Open),
+    bug_edge(BugStatus::InProgress, BugOp::Audit, BugStatus::InProgress),
+    bug_edge(BugStatus::Reopened, BugOp::Audit, BugStatus::Reopened),
+    bug_edge(BugStatus::Resolved, BugOp::Audit, BugStatus::Resolved),
+    bug_edge(BugStatus::Closed, BugOp::Audit, BugStatus::Closed),
+    bug_edge(BugStatus::Unknown, BugOp::Audit, BugStatus::Unknown),
 ];
 
-fn bug_transitions() -> &'static Transitions<'static, BugState, BugOp, ()> {
-    static TRANSITIONS: OnceLock<Transitions<'static, BugState, BugOp, ()>> = OnceLock::new();
+fn bug_transitions() -> &'static Transitions<'static, BugStatus, BugOp, ()> {
+    static TRANSITIONS: OnceLock<Transitions<'static, BugStatus, BugOp, ()>> = OnceLock::new();
     TRANSITIONS.get_or_init(|| {
         ha_ontology()
             .transitions("Bug", BUG_ONTOLOGY_TRANSITIONS)
@@ -136,13 +102,13 @@ pub struct BugTransitionPlan {
     pub increment_reopen_count: bool,
 }
 
-fn bug_deny_reason_for_chip(state: BugState, op: BugOp) -> &'static str {
-    bug_deny_reason(state.into_status(), op)
+fn bug_deny_reason_for_chip(state: BugStatus, op: BugOp) -> &'static str {
+    bug_deny_reason(state, op)
 }
 
 /// Pure ontology-bound operation-enablement query for `BugRecord`.
 pub fn enabled_bug_operations(rec: &BugRecord) -> Vec<EnabledOp<BugOp>> {
-    let state = BugState::from_status(rec.status);
+    let state = rec.status;
     let table = bug_transitions();
     ALL_BUG_OPS
         .iter()
@@ -171,7 +137,7 @@ pub fn is_bug_op_enabled(status: BugStatus, op: BugOp) -> bool {
             deny_reason: bug_deny_reason_for_chip,
         },
         crate::shared_chips::SharedFsmTransitionRequest {
-            state: BugState::from_status(status),
+            state: status,
             op,
             ctx: &(),
         },
@@ -762,7 +728,7 @@ pub fn evaluate_bug_transition(
             increment_reopen_count: false,
         });
     }
-    let from_state = BugState::from_status(rec.status);
+    let from_state = rec.status;
     let table = bug_transitions();
     let reopen_target = if !from_zombie_ticket_reject && target == BugStatus::Open {
         crate::shared_chips::shared_fsm_transition_chip().run(
@@ -777,12 +743,12 @@ pub fn evaluate_bug_transition(
             },
         )
         .ok()
-        .map(BugState::into_status)
+        
     } else {
         None
     };
     let effective_target = reopen_target.unwrap_or(target);
-    let effective_state = BugState::from_status(effective_target);
+    let effective_state = effective_target;
     let selected_op = appsdk_table_engine::find_rule(ALL_BUG_OPS, |&op| {
         crate::shared_chips::shared_fsm_transition_chip().run(
             &crate::shared_chips::SharedFsmTransitionPolicy {
