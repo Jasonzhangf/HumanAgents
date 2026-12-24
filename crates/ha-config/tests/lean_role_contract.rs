@@ -277,3 +277,72 @@ fn project_agents_md_fits_runtime_budget_and_no_duplicate_skills() {
         );
     }
 }
+
+#[test]
+fn standalone_prompts_line_lengths_and_skill_descriptions_stay_lean() {
+    use std::collections::BTreeSet;
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tracked: BTreeSet<&str> = ha_config::STANDALONE_PROMPT_TABLE
+        .iter()
+        .map(|s| s.rel_path)
+        .collect();
+
+    let prompts_dir = manifest_dir.join("prompts");
+    for entry in std::fs::read_dir(&prompts_dir).expect("read prompts dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        let rel = format!(
+            "prompts/{}",
+            path.file_name().and_then(|s| s.to_str()).unwrap()
+        );
+        assert!(
+            tracked.contains(rel.as_str()),
+            "untracked standalone prompt `{rel}`; register it with max_bytes in STANDALONE_PROMPT_TABLE"
+        );
+    }
+    for spec in ha_config::STANDALONE_PROMPT_TABLE {
+        let body = std::fs::read_to_string(manifest_dir.join(spec.rel_path))
+            .unwrap_or_else(|err| panic!("read {}: {err}", spec.rel_path));
+        assert!(
+            body.len() <= spec.max_bytes,
+            "standalone prompt `{}` ({} bytes) exceeds max_bytes={}",
+            spec.id,
+            body.len(),
+            spec.max_bytes
+        );
+    }
+
+    let items_dir = manifest_dir.join("prompts/items");
+    for entry in std::fs::read_dir(&items_dir).expect("read prompts/items dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("read prompt item");
+        for (idx, line) in body.lines().enumerate() {
+            assert!(
+                line.len() <= 700,
+                "prompt line {}:{} ({} bytes) exceeds 700-byte readability ceiling; split into concise bullets",
+                path.display(),
+                idx + 1,
+                line.len()
+            );
+        }
+    }
+
+    for (name, body) in ha_config::builtin_skill_entries() {
+        let desc = body
+            .lines()
+            .find_map(|line| line.strip_prefix("description:"))
+            .map(|raw| raw.trim().trim_matches('"'))
+            .unwrap_or("");
+        assert!(
+            !desc.is_empty() && desc.chars().count() <= 165,
+            "built-in skill `{name}` description ({} chars) must be 1..=165 chars",
+            desc.chars().count()
+        );
+    }
+}

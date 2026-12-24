@@ -1,6 +1,6 @@
 ---
 name: patrol-sentinel-scripts
-description: "Hybrid Deterministic-First Watchdog / Reconciliation Loop template for global:patrol: 4-section check, incremental diff, self-update, and 0-token event pool rules."
+description: "Hybrid deterministic-first watchdog template: 4-section check, incremental diff, self-update, and 0-token event pool."
 disable-model-invocation: false
 user-invocable: true
 ---

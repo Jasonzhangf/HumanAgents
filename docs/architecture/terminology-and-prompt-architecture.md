@@ -46,20 +46,32 @@ HumanAgent 是一个原生 Rust 构建的 Durable Multi-Agent Execution Harness�
 | `role_implicit.md` | `<projectId>:implicit` 独有规则：3–5 步熔断、单轮并行扇出、Mid-Flight Change Ladder、L0 直闭与 L2 收口审查 | `board_monitor_implicit.md` 不再复述变更阶梯 |
 | `board_monitor_implicit.md` | 事件优先消费（免冗余 `swarm.list`/`swarm.read`）、`<unread-inbox>` 自动领单、下游调度与零轮询让出 | 不再复述 Mid-Flight Change Ladder |
 
-## 4. 编译期提示词字节预算门禁
+## 4. 编译期提示词预算与卫生门禁
 
-`PROMPT_ROLE_COMPOSITION_TABLE` 为每个角色声明 `max_compiled_bytes`。`crates/ha-config/build.rs` 在编译期对渲染完成的单角色 `.md` 执行硬断言，超限直接编译失败。
+`PROMPT_ROLE_COMPOSITION_TABLE` 与 `STANDALONE_PROMPT_TABLE` 分别声明角色提示词和独立任务提示词的字节上限。`crates/ha-config/build.rs` 在编译期执行硬断言，超限直接编译失败。
 
-| 角色 ID | 编译产物 | `max_compiled_bytes` | 优化说明 |
+| 角色 ID | 编译产物 | `max_compiled_bytes` | 说明 |
 | --- | --- | --- | --- |
-| `ceo` | `ceo.md` | 16,000 | 基线约 22.6 KB，去重后约 13.9 KB（约 -38%） |
-| `explicit` | `explicit.md` | 16,500 | 基线约 23.0 KB，去重后约 14.4 KB（约 -37%） |
-| `implicit` | `implicit.md` | 14,000 | 消除 `board_monitor_implicit.md` 重复变更阶梯 |
-| `tech_master` | `tech_master.md` | 21,000 | 保持现有专家契约与自进化锚点完整 |
-| `worker` | `worker.md` | 9,200 | 保留单作者执行与返回契约 |
-| `patrol` | `patrol.md` | 8,500 | 保留双轨巡检与自更新流程 |
-| `reviewer` | `reviewer.md` | 7,000 | 保留四维只读审查与回执规范 |
-| `memory` | `memory.md` | 6,500 | 保留高价值抽象准入规则 |
-| `auditor` | `auditor.md` | 6,000 | 保留四维审计规范 |
+| `ceo` | `ceo.md` | 14,200 | 当前约 12.3 KB（基线 22.8 KB） |
+| `explicit` | `explicit.md` | 14,200 | 当前约 12.3 KB（基线 23.2 KB） |
+| `implicit` | `implicit.md` | 9,600 | 当前约 8.3 KB（基线 12.5 KB） |
+| `tech_master` | `tech_master.md` | 11,200 | 当前约 9.7 KB（基线 18.4 KB） |
+| `worker` | `worker.md` | 5,900 | 当前约 5.1 KB（基线 8.0 KB） |
+| `patrol` | `patrol.md` | 6,000 | 当前约 5.2 KB（基线 7.3 KB） |
+| `reviewer` | `reviewer.md` | 5,200 | 当前约 4.5 KB（基线 6.0 KB） |
+| `memory` | `memory.md` | 4,700 | 当前约 4.1 KB（基线 5.6 KB） |
+| `auditor` | `auditor.md` | 4,200 | 当前约 3.6 KB（基线 5.2 KB） |
 
-后续新增角色规则或长尾工作流时，优先下沉到按需加载的 Skill（`SKILL.md`）或工具 Schema（`OPERATION_CONTRACT_TABLE`），不得突破 `max_compiled_bytes` 或恢复跨切片重复。
+| 独立提示词 ID | 文件 | `max_bytes` | 说明 |
+| --- | --- | --- | --- |
+| `boot_graph_check` | `prompts/boot_graph_check.md` | 1,300 | 当前 1,061 B |
+| `dead_upstream_audit` | `prompts/dead_upstream_audit.md` | 1,700 | 当前 1,386 B |
+| `dead_upstream_cleanup` | `prompts/dead_upstream_cleanup.md` | 850 | 当前 656 B |
+| `tech_master_periodic_retrospective` | `prompts/tech_master_periodic_retrospective.md` | 1,900 | 当前 1,553 B（原 3,497 B） |
+
+`crates/ha-config/tests/lean_role_contract.rs` 额外锁死以下卫生门禁：
+- 仓库根 `AGENTS.md` 字符数 `<= 6,000`（防止在任何角色下发生运行期静默截断）。
+- `.agents/skills/` 与 `crates/ha-config/skills/` 零重名（单一真源）。
+- `crates/ha-config/prompts/*.md` 全部纳入 `STANDALONE_PROMPT_TABLE`（零未纳管孤儿提示词）。
+- `prompts/items/*.md` 单行长度 `<= 700` 字节（防止超长段落引发 Lost in the Middle）。
+- 内置 Skill L0 `description` 长度 `<= 165` 字符（保护静态前缀 Token 预算）。

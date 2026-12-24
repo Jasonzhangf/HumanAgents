@@ -249,7 +249,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Implicit Execution Leader",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 11_700,
+        max_compiled_bytes: 9_600,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -330,7 +330,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "worker",
         title: "Leaf Execution Worker",
         compiled_filename: "worker.md",
-        max_compiled_bytes: 6_800,
+        max_compiled_bytes: 5_900,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -369,7 +369,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "tech_master",
         title: "Technical Master (Crack Anything)",
         compiled_filename: "tech_master.md",
-        max_compiled_bytes: 18_700,
+        max_compiled_bytes: 11_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -399,6 +399,38 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "mcp",
             "cua",
         ],
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandalonePromptSpec {
+    pub id: &'static str,
+    pub rel_path: &'static str,
+    pub max_bytes: usize,
+}
+
+/// @table:decisions object=Prompt kind=standalone_budgets module=config
+/// Declares compile-time byte budgets for standalone task prompts outside role composition.
+pub const STANDALONE_PROMPT_TABLE: &[StandalonePromptSpec] = &[
+    StandalonePromptSpec {
+        id: "boot_graph_check",
+        rel_path: "prompts/boot_graph_check.md",
+        max_bytes: 1_300,
+    },
+    StandalonePromptSpec {
+        id: "dead_upstream_audit",
+        rel_path: "prompts/dead_upstream_audit.md",
+        max_bytes: 1_700,
+    },
+    StandalonePromptSpec {
+        id: "dead_upstream_cleanup",
+        rel_path: "prompts/dead_upstream_cleanup.md",
+        max_bytes: 850,
+    },
+    StandalonePromptSpec {
+        id: "tech_master_periodic_retrospective",
+        rel_path: "prompts/tech_master_periodic_retrospective.md",
+        max_bytes: 1_900,
     },
 ];
 
