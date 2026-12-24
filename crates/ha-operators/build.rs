@@ -48,6 +48,7 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         let prod = strip_comments_and_cfg_test(&content);
         let in_subjects = rel.starts_with("subjects/");
         let in_pure_chip_domain = PURE_CHIP_DOMAINS.iter().any(|p| rel.starts_with(p));
+        let declares_decision_table = content.contains("@table:decisions");
         let lines: Vec<&str> = prod.lines().collect();
 
         for (idx, line) in lines.iter().copied().enumerate() {
@@ -78,13 +79,19 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 ));
             }
 
-            // G7: pure chip domains (subjects/, fsm/) must stay zero-IO; effectors live outside.
-            if in_pure_chip_domain {
+            // G7: pure chip domains (subjects/, fsm/) and every file declaring a decision table
+            // must stay zero-IO; effectors live outside.
+            if in_pure_chip_domain || declares_decision_table {
+                let scope = if in_pure_chip_domain {
+                    PURE_CHIP_DOMAINS.iter().find(|p| rel.starts_with(*p)).copied().unwrap_or("")
+                } else {
+                    "decision-table file"
+                };
                 for needle in FORBIDDEN_PURE_DOMAIN_IO {
                     if line.contains(needle) {
                         violations.push(format!(
-                            "COMPILE_GATE_VIOLATION [G7]: src/{}:{}: `{}` is forbidden in pure chip domain {}; collect the IO fact in the runtime/effector caller and pass it in.",
-                            rel, line_no, needle, PURE_CHIP_DOMAINS.iter().find(|p| rel.starts_with(*p)).unwrap_or(&"")
+                            "COMPILE_GATE_VIOLATION [G7]: src/{}:{}: `{}` is forbidden in {}; collect the IO fact in the runtime/effector caller and pass it in.",
+                            rel, line_no, needle, scope
                         ));
                     }
                 }
