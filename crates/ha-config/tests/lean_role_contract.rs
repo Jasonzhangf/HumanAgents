@@ -346,3 +346,63 @@ fn standalone_prompts_line_lengths_and_skill_descriptions_stay_lean() {
         );
     }
 }
+
+#[test]
+fn durable_agent_vocabulary_contracts_stay_locked() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("ha-config sits under <repo>/crates/ha-config");
+
+    let workspace_write =
+        std::fs::read_to_string(manifest_dir.join("prompts/items/tools_workspace_write.md"))
+            .expect("read tools_workspace_write.md");
+    assert!(
+        workspace_write.contains("Reconcile-Before-Act"),
+        "tools_workspace_write.md must document Reconcile-Before-Act side-effect idempotency"
+    );
+
+    for rel in [
+        "prompts/items/problem_explicit_ceo.md",
+        "prompts/items/problem_implicit.md",
+    ] {
+        let body = std::fs::read_to_string(manifest_dir.join(rel))
+            .unwrap_or_else(|err| panic!("read {rel}: {err}"));
+        assert!(
+            body.to_ascii_lowercase().contains("quarantine"),
+            "`{rel}` must document poison-pill quarantine discipline"
+        );
+    }
+
+    let role_explicit = std::fs::read_to_string(manifest_dir.join("prompts/items/role_explicit.md"))
+        .expect("read role_explicit.md");
+    assert!(
+        role_explicit.contains("Supervision Escalation Boundary"),
+        "role_explicit.md must name Supervision Escalation Boundary"
+    );
+    assert!(
+        !role_explicit.contains("3-Bucket"),
+        "role_explicit.md must not retain legacy `3-Bucket` wording"
+    );
+
+    let role_patrol = std::fs::read_to_string(manifest_dir.join("prompts/items/role_patrol.md"))
+        .expect("read role_patrol.md");
+    assert!(
+        role_patrol.contains("Level-Triggered"),
+        "role_patrol.md must anchor Level-Triggered Reconciliation"
+    );
+
+    let agents_md =
+        std::fs::read_to_string(repo_root.join("AGENTS.md")).expect("read repo root AGENTS.md");
+    for required in [
+        "Reconcile-Before-Act",
+        "Poison Pill Quarantine",
+        "Replay Compatibility",
+    ] {
+        assert!(
+            agents_md.contains(required),
+            "AGENTS.md must state `{required}`"
+        );
+    }
+}
