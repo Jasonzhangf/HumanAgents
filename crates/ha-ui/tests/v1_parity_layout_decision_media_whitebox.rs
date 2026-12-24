@@ -401,14 +401,14 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
 
     // 2. Top 2-Row Toolbar: pruned direct view tabs (Members/Patrol/Browser/Tickets removed).
     for tab_label in [
-        "Session", "Overview", "Graph", "Design", "Bugs", "切回 V1",
+        "Session", "Overview", "Graph", "Design", "Bugs",
     ] {
         assert!(
             shell.contains(tab_label),
             "expected top navigation toolbar to expose '{tab_label}', got shell: {shell}"
         );
     }
-    for removed_label in [">Board<", ">Stats<", ">Nodes<", ">Access<"] {
+    for removed_label in [">Board<", ">Stats<", ">Nodes<", ">Access<", "切回 V1", "data-switch-ui-v1"] {
         assert!(
             !shell.contains(removed_label),
             "top navigation toolbar must not expose removed project tab '{removed_label}': {shell}"

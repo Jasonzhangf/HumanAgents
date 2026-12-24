@@ -257,61 +257,6 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
     }
 }
 
-fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
-    let ui_api = check
-        .ui_api_version
-        .as_deref()
-        .unwrap_or("缺失 ui-version.json");
-    let ui_range = check
-        .ui_compatible_api_range
-        .as_deref()
-        .unwrap_or("未声明");
-    let missing_html = if check.missing_files.is_empty() {
-        "<li>无</li>".to_string()
-    } else {
-        check
-            .missing_files
-            .iter()
-            .map(|f| format!("<li><code>{}</code></li>", f.replace('<', "&lt;")))
-            .collect::<Vec<_>>()
-            .join("")
-    };
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HumanAgent API 兼容性与资源校验未通过</title>
-  <style>
-    body {{ margin:0; background:#0f1117; color:#e6e9f2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; }}
-    .card {{ max-width:580px; width:100%; background:#171a22; border:1px solid #2e3445; border-radius:12px; padding:24px; }}
-    h2 {{ margin:0 0 10px; font-size:18px; color:#fbbf24; }}
-    p {{ margin:6px 0; font-size:13.5px; line-height:1.6; color:#cbd5e1; }}
-    code {{ background:#0d1016; padding:2px 6px; border-radius:4px; color:#93c5fd; }}
-    ul {{ margin:8px 0 16px; padding-left:20px; font-size:13px; color:#fca5a5; }}
-    button {{ background:#3b82f6; color:#fff; border:none; border-radius:6px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; }}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h2>前端 API 兼容范围或资源校验未通过，已阻止静默卡死</h2>
-    <p>后端 API 版本：<code>{}</code>（兼容范围：<code>{}</code>）</p>
-    <p>前端 API 版本：<code>{}</code>（兼容范围：<code>{}</code>）</p>
-    <p>缺失的文件或模块：</p>
-    <ul>{}</ul>
-    <p>请将完整兼容版本的 <code>docs/ui/</code> 同步到 <code>~/.humanagent/ui/</code> 后刷新。</p>
-    <button onclick="location.reload()">重新检测并刷新</button>
-  </div>
-</body>
-</html>"#,
-        check.backend_api_version,
-        check.backend_compatible_range,
-        ui_api,
-        ui_range,
-        missing_html
-    )
-}
 
 pub fn serve_static_with_cache(
     ui_root: &StdPath,
@@ -529,26 +474,19 @@ impl UiStaticCache {
     }
 }
 
-pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn serve_index(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     };
     if !ui_root.join("index.html").exists() {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     }
-    let check = st.ui_cache.verify_ui_bundle_cached(ui_root);
-    if !check.ok {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            render_ui_mismatch_html(&check),
-        )
-            .into_response();
-    }
-    st.ui_cache.serve_static_cached(ui_root, "index.html", "text/html; charset=utf-8", Some(&headers), false)
+    let target = uri
+        .query()
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("/v2/?{q}"))
+        .unwrap_or_else(|| "/v2/".to_string());
+    axum::response::Redirect::temporary(&target).into_response()
 }
 
 pub async fn serve_app_js(State(st): State<AppState>, headers: HeaderMap) -> Response {
