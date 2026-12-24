@@ -15794,3 +15794,15 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar { transition: none !i
   text-align: center;
 }
 .ha-v2-confirm-toast[hidden] { display: none !important; }
+
+
+.ws-manage-block { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ws-manage-label { font-size: 10.5px; font-weight: 600; color: var(--text-2); letter-spacing: 0.02em; }
+.ws-edit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.ws-edit-row .mono-input { margin-top: 0; flex: 1 1 140px; min-width: 120px; }
+.ws-edit-row .mini-pill-action { flex: 0 0 auto; }
+.ws-proj-edit-row { padding: 8px; border: 1px solid var(--divider); border-radius: 8px; background: rgba(255,255,255,0.03); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ws-proj-edit-head { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.ws-proj-edit-name { font-size: 12px; font-weight: 600; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ws-proj-edit-id { font-family: var(--font-mono, monospace); font-size: 10.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.ws-proj-edit-head .text-link-mini { flex: 0 0 auto; }

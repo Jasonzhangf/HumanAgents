@@ -281,6 +281,44 @@ pub fn on_workspace_created(store: &mut UiV2AppStore, name: &str, cwd: &str) {
     );
 }
 
+pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, cwd: &str) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let mut fields = Vec::new();
+    if !name.trim().is_empty() {
+        fields.push(format!("\"name\":{}", q(name.trim())));
+    }
+    if !cwd.trim().is_empty() {
+        fields.push(format!("\"cwd\":{}", q(cwd.trim())));
+    }
+    push_op_json(
+        store,
+        &format!("op:workspace.update:{ws_id}"),
+        "workspace",
+        ws_id,
+        "update",
+        &fields.join(","),
+    );
+}
+
+pub fn on_project_updated(store: &mut UiV2AppStore, project_id: &str, name: &str, cwd: &str) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let mut fields = Vec::new();
+    if !name.trim().is_empty() {
+        fields.push(format!("\"name\":{}", q(name.trim())));
+    }
+    if !cwd.trim().is_empty() {
+        fields.push(format!("\"cwd\":{}", q(cwd.trim())));
+    }
+    push_op_json(
+        store,
+        &format!("op:project.update:{project_id}"),
+        "project",
+        project_id,
+        "update",
+        &fields.join(","),
+    );
+}
+
 pub fn on_allowed_path_added(store: &mut UiV2AppStore, path: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     let ak = store.active_agent_key.clone();

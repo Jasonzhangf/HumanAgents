@@ -1700,11 +1700,29 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
         (),
         |_| String::new(),
         |_| {
-            let mut ws_out = render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces");
+            let mut ws_out = render_sec_label("工作空间与项目 CRUD（新建 / 重命名 / 目录修改 / 移除）", "Workspaces");
             for ws in &store.workspaces {
                 let wid = escape_html(&ws.id);
+                let ws_name_esc = escape_html(&ws.name);
+                let ws_cwd_esc = escape_html(&ws.cwd);
                 let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
                 let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
+                let ws_update_row = format!(
+                    r#"<div class="ws-edit-row"><input type="text" id="input-ws-update-name-{wid}" class="mono-input" style="margin-top:0;flex:1;min-width:120px;" value="{ws_name_esc}" placeholder="工作区名称" autocomplete="off" /><input type="text" id="input-ws-update-cwd-{wid}" class="mono-input" style="margin-top:0;flex:2;min-width:180px;" value="{ws_cwd_esc}" placeholder="工作区目录 cwd" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="workspace-update:{wid}" style="flex-shrink:0;">保存工作区</button></div>"#
+                );
+                let mut proj_rows = String::new();
+                for p in store.projects.iter().filter(|p| {
+                    p.workspace_id == ws.id
+                        || (p.workspace_id.is_empty() && p.workspace_group == ws.name)
+                }) {
+                    let pid = escape_html(&p.id);
+                    let p_name = if p.raw_name.trim().is_empty() { &p.name } else { &p.raw_name };
+                    let p_name_esc = escape_html(p_name);
+                    let p_cwd_esc = escape_html(&p.cwd);
+                    proj_rows.push_str(&format!(
+                        r#"<div class="ws-proj-edit-row"><div class="ws-proj-edit-head"><span class="ws-proj-edit-name">{p_name_esc}</span><span class="ws-proj-edit-id">{pid}</span><button type="button" class="text-link-mini" data-bop="project:{pid}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div><div class="ws-edit-row"><input type="text" id="input-proj-update-name-{pid}" class="mono-input" style="margin-top:0;flex:1;min-width:120px;" value="{p_name_esc}" placeholder="项目名称" autocomplete="off" /><input type="text" id="input-proj-update-cwd-{pid}" class="mono-input" style="margin-top:0;flex:2;min-width:180px;" value="{p_cwd_esc}" placeholder="项目目录 cwd" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="project-update:{pid}" style="flex-shrink:0;">保存项目</button></div></div>"#
+                    ));
+                }
                 let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
                     input_id: &in_id,
                     value: "",
@@ -1714,12 +1732,15 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
                     submit_val: &form_op,
                     chip_submit: true,
                 });
+                let extra = format!(
+                    r#"<div class="ws-manage-block"><div class="ws-manage-label">工作区 CRUD</div>{ws_update_row}<div class="ws-manage-label">项目 CRUD</div>{proj_row}{proj_rows}</div>"#
+                );
                 ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
                     title: &ws.name,
                     right_html: &del_btn,
                     subtitle: Some(&ws.cwd),
                     mono_subtitle: true,
-                    extra_html: &proj_row,
+                    extra_html: &extra,
                     btns: &[],
                 }));
             }
