@@ -171,6 +171,114 @@ try {
   assert.match(await stoppedArticle.innerText(), /任务已停止 · 已结束/, 'stopped conclusion must show its own stamp');
   assert.equal((await stoppedArticle.locator('.task-conclusion-footer').innerText()).trim(), '— ■ 本轮任务已停止 —');
 
+  // HITL proof through the V2 browser UI: an `[ask]` turn parks the task in Waiting, renders the inline
+  // approval card, and a custom reply submitted from the card resumes and concludes the same task.
+  await page.unroute(/\/api\/chat\/history(\?|$)/);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#ha-composer-input', { timeout: 15000 });
+  const mainTaskId = task.taskId;
+
+  await page.fill('#ha-composer-input', '[ask] 请向我确认输出格式');
+  await page.locator('#ha-composer-input').press('Enter');
+  const waitingDeadline = Date.now() + 12000;
+  let waitingTask = null;
+  for (;;) {
+    const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
+    waitingTask = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    if (waitingTask && waitingTask.status === 'waiting') break;
+    assert.ok(Date.now() < waitingDeadline, `[ask] turn must park task ${mainTaskId} in waiting; got ${JSON.stringify(waitingTask && [waitingTask.status, waitingTask.turnCount])}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  assert.equal(waitingTask.turnCount, 2, 'upgraded existing main task must be on turn 2 while waiting');
+  assert.match(String(waitingTask.waitingQuestion || ''), /请确认输出格式/, 'waiting task must carry the pending ask question');
+
+  const inboxWaiting = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
+  assert.ok(inboxWaiting.totalItems >= 1, `approvals inbox must list the waiting ask item: ${JSON.stringify(inboxWaiting)}`);
+
+  const approvalCard = page.locator(`article[data-inline-approval-task="${mainTaskId}"]`);
+  await approvalCard.waitFor({ state: 'visible', timeout: 15000 });
+  const cardText = await approvalCard.innerText();
+  const cardFlat = cardText.replace(/\s+/g, ' ');
+  assert.match(cardFlat, /请确认输出格式/, `inline approval card must show the question reason: ${cardFlat.slice(0, 160)}`);
+  for (const action of ['发送', '批准放行', '驳回']) {
+    assert.ok(cardFlat.includes(action), `inline approval card must expose the "${action}" action: ${cardFlat.slice(0, 160)}`);
+  }
+
+  const askInput = page.locator(`.v2-ask-custom-input[data-approval-custom-input="${mainTaskId}"]`);
+  await askInput.fill('JSON 格式');
+  await page.locator(`.v2-ask-custom-send[data-approval-custom-submit="${mainTaskId}"]`).click();
+
+  const resumedDeadline = Date.now() + 12000;
+  let resumedTask = null;
+  for (;;) {
+    const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
+    resumedTask = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    if (resumedTask && resumedTask.status === 'succeeded') break;
+    assert.ok(Date.now() < resumedDeadline, `custom reply from approval card must resume task ${mainTaskId} to succeeded; got ${JSON.stringify(resumedTask && [resumedTask.status, resumedTask.turnCount])}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  assert.equal(resumedTask.taskId, mainTaskId, 'approval reply must conclude the same main task');
+
+  await page.waitForFunction(
+    () => document.body.innerText.includes('审批通过后已完成任务：JSON 格式'),
+    null,
+    { timeout: 15000 },
+  );
+  await page.waitForFunction(
+    (tid) => document.querySelectorAll(`article[data-inline-approval-task="${tid}"]`).length === 0,
+    mainTaskId,
+    { timeout: 15000 },
+  );
+  const hitlHistory = await (await fetch(`${baseUrl}/api/chat/history?agentKey=global%3Aceo`, { signal: AbortSignal.timeout(5000) })).json();
+  assert.ok(
+    (hitlHistory.messages || []).some((m) => m?.data?.isTaskConclusion === true && m.data.taskOutcome === 'succeeded' && String(m.data.content || '').includes('审批通过后已完成任务：JSON 格式')),
+    'chat history must hold the succeeded conclusion emitted after approval',
+  );
+  const inboxAfterApprove = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
+  assert.equal(inboxAfterApprove.totalItems, 0, 'approvals inbox must drain after the ask is answered');
+
+  // Workspace proof through the V2 browser UI: create a workspace with a real on-disk cwd and rename it.
+  const wsDir = join(TMP_ROOT, `v2e2e-ws-${stamp}`);
+  mkdirSync(wsDir, { recursive: true });
+  const wsName = `verify-ws-${stamp}`;
+  const wsRenamed = `${wsName}-renamed`;
+  await page.locator('[data-goto-panel="workspaces"]').first().click();
+  await page.waitForSelector('#input-ws-cwd', { timeout: 10000 });
+  await page.fill('#input-ws-name', wsName);
+  await page.fill('#input-ws-cwd', wsDir);
+  await page.locator('[data-ui-act="create-workspace"]').first().click();
+
+  const wsDeadline = Date.now() + 12000;
+  let createdWs = null;
+  for (;;) {
+    const wsRes = await (await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(5000) })).json();
+    createdWs = (wsRes.workspaces || []).find((w) => w.name === wsName && w.cwd === wsDir) || null;
+    if (createdWs) break;
+    assert.ok(Date.now() < wsDeadline, `create-workspace via V2 UI did not register workspace "${wsName}"; got ${JSON.stringify((wsRes.workspaces || []).map((w) => [w.id, w.name]))}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  assert.ok(createdWs.id, 'created workspace must get an id');
+
+  const renameInput = page.locator(`#input-ws-update-name-${createdWs.id}`);
+  await renameInput.waitFor({ state: 'visible', timeout: 10000 });
+  await renameInput.fill(wsRenamed);
+  await page.locator(`[data-bop-form="workspace-update:${createdWs.id}"]`).first().click();
+
+  const renameDeadline = Date.now() + 12000;
+  for (;;) {
+    const wsRes = await (await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(5000) })).json();
+    const renamed = (wsRes.workspaces || []).find((w) => w.id === createdWs.id);
+    if (renamed && renamed.name === wsRenamed) break;
+    assert.ok(Date.now() < renameDeadline, `workspace rename via V2 UI did not persist; got ${JSON.stringify(renamed && [renamed.id, renamed.name])}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  await page.waitForFunction(
+    (name) => document.body.innerText.includes(name),
+    wsRenamed,
+    { timeout: 10000 },
+  );
+  rmSync(wsDir, { recursive: true, force: true });
+
   assert.deepEqual(pageErrors, [], `page errors during V2 UI drive: ${pageErrors.join(' | ')}`);
 
   await page.screenshot({ path: join(evidenceDir, 'v2_ui_screenshot.png'), fullPage: false });
@@ -192,7 +300,11 @@ try {
         realConclusionRender: true,
         plainProgressHasNoConclusionChrome: true,
         stoppedConclusionOutcomeChrome: true,
+        hitlAskWaitingAndCustomReply: true,
+        workspaceCreateAndRename: true,
       },
+      hitlTaskId: mainTaskId,
+      workspaceId: createdWs.id,
       artifacts: ['manifest.json', 'v2_ui_screenshot.png'],
     }, null, 2),
   );
