@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-sidebar-taxonomy-and-header-state-tables-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0159",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-types/src/task_projection_core.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test sidebar_role_taxonomy_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "ia-label=\"当前默认 Steer 转向；点击改为排队 (Queue)\">Q</button></div><div class=\"composer-toolbar-right\"><button type=\"button\" class=\"composer-icon-btn\" data-bridge-pick=\"toggle_voice\" data-ui-act=\"toggle-voice\" title=\"语音输入\" aria-label=\"语音输入\"><span class=\"ha-ic\" data-icon=\"voice_wave\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 20 20\" fill=\"none\" aria-hidden=\"true\"><path d=\"M4.5 8.5v3M8 5.2v9.6M11.8 3.8v12.4M15.5 7.5v5\" stroke=\"var(--text)\" stroke-width=\"1.75\" stroke-linecap=\"round\"/></svg></span></button><button type=\"button\" id=\"ha-composer-send\" class=\"send-btn composer-send-btn\" data-ui-act=\"submit-prompt\" title=\"发送（默认转向 Steer）\" aria-label=\"发送\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 13V3M3.5 7.5L8 3l4.5 4.5\"/></svg></button></div></div></form></footer></div></div></section></main></div></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    sidebar_role_taxonomy_uses_canonical_interaction_orchestrator_worker_labels\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "y_pending_count: usize,\n   |         ^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `SpaceIndexViewModel` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `IconWhisper` is never constructed\n  --> crates/ha-ui/src/micro_chips/status_semantic.rs:23:5\n   |\n19 | enum StatusSemanticKind {\n   |      ------------------ variant in this enum\n...\n23 |     IconWhisper,\n   |     ^^^^^^^^^^^\n   |\n   = note: `StatusSemanticKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n\nwarning: function `render_icon_whisper_pill` is never used\n   --> crates/ha-ui/src/micro_chips/status_semantic.rs:179:8\n    |\n179 | pub fn render_icon_whisper_pill(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 6 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.79s\n     Running tests/sidebar_role_taxonomy_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/sidebar_role_taxonomy_whitebox-83913d9a439612f0)\nerror: test failed, to rerun pass `-p ha-ui --test sidebar_role_taxonomy_whitebox`\n",
+    "ran_at": "2026-12-24T12:38:44Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs tests/ui/v2-sidebar-role-taxonomy-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "ient-wasm-sync.test.mjs:850:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n# Subtest: docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\nok 9 - docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 4.254708\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nok 10 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 14.1085\n  type: 'test'\n  ...\n# Subtest: shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker role taxonomy without raw implicit\nok 11 - shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker role taxonomy without raw implicit\n  ---\n  duration_ms: 13.664792\n  type: 'test'\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 10\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 294.648292\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:38:45Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test sidebar_role_taxonomy_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest role_display_table_is_exhaustive ... ok\ntest sidebar_role_taxonomy_uses_canonical_interaction_orchestrator_worker_labels ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "^^^\n85 |     pub conn_dot: DotSemantic,\n   |         ^^^^^^^^\n...\n90 |     pub memory_pending_count: usize,\n   |         ^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `SpaceIndexViewModel` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `IconWhisper` is never constructed\n  --> crates/ha-ui/src/micro_chips/status_semantic.rs:23:5\n   |\n19 | enum StatusSemanticKind {\n   |      ------------------ variant in this enum\n...\n23 |     IconWhisper,\n   |     ^^^^^^^^^^^\n   |\n   = note: `StatusSemanticKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n\nwarning: function `render_icon_whisper_pill` is never used\n   --> crates/ha-ui/src/micro_chips/status_semantic.rs:179:8\n    |\n179 | pub fn render_icon_whisper_pill(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 6 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running tests/sidebar_role_taxonomy_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/sidebar_role_taxonomy_whitebox-83913d9a439612f0)\n",
+    "ran_at": "2026-12-24T12:44:08Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs tests/ui/v2-sidebar-role-taxonomy-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": " - shipped docs/ui/v2/ha_ui.wasm renders 运行中 only on genuinely working role headers and tasks while waiting/idle stay distinct\n  ---\n  duration_ms: 2.512667\n  type: 'test'\n  ...\n# Subtest: docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\nok 9 - docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 2.332\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nok 10 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 15.379958\n  type: 'test'\n  ...\n# Subtest: shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker role taxonomy without raw implicit\nok 11 - shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker role taxonomy without raw implicit\n  ---\n  duration_ms: 14.182125\n  type: 'test'\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 11\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 326.675\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:44:09Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 533,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 257,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T12:44:11Z",
+  "bug_bound_at": "2026-12-24T12:38:45Z",
+  "verified_at": "2026-12-24T12:44:11Z"
+}

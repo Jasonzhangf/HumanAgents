@@ -18,9 +18,10 @@ use crate::micro_chips::{
 };
 use crate::ops::{
     build_task_tree_nodes, escape_html, is_role_always_visible, is_task_currently_active,
-    resolve_role_display_label, resolve_role_display_row, resolve_space_project_header_state,
-    resolve_space_role_header_state, resolve_task_role_badge, ui_l0_dom_projection, ui_l0_view_guard,
-    ui_task_needs_human_attention, PrimaryScene, UiL0DomProjection, UiL0ViewGuard,
+    resolve_role_display_row, resolve_role_sidebar_label, resolve_role_taxonomy_css_class,
+    resolve_space_project_header_state, resolve_space_role_header_state, resolve_task_role_badge,
+    ui_l0_dom_projection, ui_l0_view_guard, ui_task_needs_human_attention, PrimaryScene,
+    SpaceProjectBadgeKind, SpaceRoleBadgeKind, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{AgentSessionEntry, UiV2AppStore};
@@ -49,6 +50,7 @@ pub struct SpaceRoleTreeNodeVm {
     pub dot_cls: &'static str,
     pub state_cls: &'static str,
     pub status_text: String,
+    pub badge_kind: SpaceRoleBadgeKind,
     pub nested_task_tree_html: String,
     pub chat_sessions: Vec<SpaceChatSessionItemVm>,
     pub create_session_kind: Option<&'static str>,
@@ -61,6 +63,7 @@ pub struct SpaceProjectTreeNodeVm {
     pub dot_cls: &'static str,
     pub state_cls: &'static str,
     pub state_text: String,
+    pub badge_kind: SpaceProjectBadgeKind,
     pub is_selected: bool,
     pub is_expanded: bool,
     pub priority_rank: u8,
@@ -86,38 +89,6 @@ pub struct SpaceIndexViewModel {
     pub total_approvals_count: usize,
     pub memory_pending_count: usize,
     pub online_hosts_count: usize,
-}
-
-fn friendly_role_label(ag: &AgentSessionEntry) -> String {
-    let full = resolve_role_display_label(&ag.role).to_string();
-    let trimmed = ag.role.trim();
-    let role_key = trimmed
-        .rsplit_once(':')
-        .map_or(trimmed, |(_, role_part)| role_part.trim())
-        .to_ascii_lowercase();
-    let canonical = mux::mux_opt_lazy(
-        resolve_role_display_row(&ag.role),
-        |row| row.short_badge.to_string(),
-        || full.clone(),
-    );
-    mux::mux2_owned(role_key == "ceo", full, canonical)
-}
-
-fn role_taxonomy_css_class(role_key: &str) -> &'static str {
-    let role_part = role_key
-        .rsplit_once(':')
-        .map_or(role_key, |(_, role)| role)
-        .trim()
-        .to_ascii_lowercase();
-    mux::mux2(
-        matches!(role_part.as_str(), "explicit" | "ceo" | "interactive"),
-        "role-kind-interactive",
-        mux::mux2(
-            matches!(role_part.as_str(), "implicit" | "orchestrator"),
-            "role-kind-orchestrator",
-            "role-kind-worker",
-        ),
-    )
 }
 
 fn role_sort_rank(role: &str) -> u8 {
@@ -250,8 +221,12 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let global_has_alert = ceo_dot == DotSemantic::Abnormal
         || pending_cnt > 0
         || role_has_alert(&global_active_tasks);
-    let (global_priority, global_dot_cls, global_state_cls, global_state_text) =
-        resolve_space_project_header_state(global_has_alert, global_working_count, global_waiting_count);
+    let global_header = resolve_space_project_header_state(
+        global_has_alert,
+        global_pending_count > 0,
+        global_working_count,
+        global_waiting_count,
+    );
 
     let mut global_agents: Vec<AgentSessionEntry> = store.global_agents.clone();
     mux::mux2_lazy(
@@ -288,7 +263,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                 let role_working = owned.iter().any(|t| store.is_task_actually_working(t))
                     || store.is_agent_slot_busy(&ag.key);
                 let role_waiting = !owned.is_empty() && !role_working;
-                let (edge_cls, role_dot_cls, role_state_cls, role_status_text) =
+                let role_header =
                     resolve_space_role_header_state(role_alert, role_working, role_waiting);
                 let nested_task_tree_html = mux::mux2_lazy(
                     owned.is_empty(),
@@ -302,13 +277,14 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                 let chat_sessions = mux::mux2_owned(is_ceo, ceo_sessions.clone(), Vec::new());
                 roles.push(SpaceRoleTreeNodeVm {
                     key: ag.key.clone(),
-                    label: friendly_role_label(ag),
-                    taxonomy_cls: role_taxonomy_css_class(&ag.key),
+                    label: resolve_role_sidebar_label(&ag.role).to_string(),
+                    taxonomy_cls: resolve_role_taxonomy_css_class(&ag.key),
                     is_active: is_cur_role,
-                    edge_cls,
-                    dot_cls: role_dot_cls,
-                    state_cls: role_state_cls,
-                    status_text: role_status_text.to_string(),
+                    edge_cls: role_header.edge_cls,
+                    dot_cls: role_header.dot_cls,
+                    state_cls: role_header.state_cls,
+                    status_text: role_header.label.to_string(),
+                    badge_kind: role_header.badge_kind,
                     nested_task_tree_html,
                     chat_sessions,
                     create_session_kind: is_ceo.then_some("sub"),
@@ -322,12 +298,13 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     projects.push(SpaceProjectTreeNodeVm {
         id: "global".to_string(),
         name: store.project_display_name(Some("global"), None),
-        dot_cls: global_dot_cls,
-        state_cls: global_state_cls,
-        state_text: global_state_text,
+        dot_cls: global_header.dot_cls,
+        state_cls: global_header.state_cls,
+        state_text: global_header.state_text,
+        badge_kind: global_header.badge_kind,
         is_selected: is_ceo_active,
         is_expanded: global_is_expanded,
-        priority_rank: global_priority,
+        priority_rank: global_header.priority_rank,
         roles: global_roles,
         orphan_task_tree_html: String::new(),
         is_global: true,
@@ -362,8 +339,12 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         let is_expanded = store
             .folds
             .is_open_or(&fold_key, store.is_space_project_default_open(&proj.id));
-        let (priority_rank, dot_cls, state_cls, state_text) =
-            resolve_space_project_header_state(has_alert, working_count, waiting_count);
+        let proj_header = resolve_space_project_header_state(
+            has_alert,
+            pending_approvals > 0,
+            working_count,
+            waiting_count,
+        );
 
         let mut sorted_agents: Vec<&AgentSessionEntry> = proj.agents.iter().collect();
         sorted_agents.sort_by_key(|a| role_sort_rank(&a.role));
@@ -388,9 +369,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                     let role_working = owned.iter().any(|t| store.is_task_actually_working(t))
                         || store.is_agent_slot_busy(&ag.key);
                     let role_waiting = !owned.is_empty() && !role_working;
-                    let (edge_cls, role_dot_cls, role_state_cls, status_text_static) =
+                    let role_header =
                         resolve_space_role_header_state(role_alert, role_working, role_waiting);
-                    let status_text = status_text_static.to_string();
+                    let status_text = role_header.label.to_string();
                     let nested_task_tree_html = mux::mux2_lazy(
                         owned.is_empty(),
                         &owned,
@@ -431,13 +412,14 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                     );
                     SpaceRoleTreeNodeVm {
                         key: ag.key.clone(),
-                        label: friendly_role_label(ag),
-                        taxonomy_cls: role_taxonomy_css_class(&ag.key),
+                        label: resolve_role_sidebar_label(&ag.role).to_string(),
+                        taxonomy_cls: resolve_role_taxonomy_css_class(&ag.key),
                         is_active: is_cur_role,
-                        edge_cls,
-                        dot_cls: role_dot_cls,
-                        state_cls: role_state_cls,
+                        edge_cls: role_header.edge_cls,
+                        dot_cls: role_header.dot_cls,
+                        state_cls: role_header.state_cls,
                         status_text,
+                        badge_kind: role_header.badge_kind,
                         nested_task_tree_html,
                         chat_sessions,
                         create_session_kind: is_multi_role.then_some("new"),
@@ -465,12 +447,13 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         projects.push(SpaceProjectTreeNodeVm {
             id: proj.id.clone(),
             name: proj.name.clone(),
-            dot_cls,
-            state_cls,
-            state_text,
+            dot_cls: proj_header.dot_cls,
+            state_cls: proj_header.state_cls,
+            state_text: proj_header.state_text,
+            badge_kind: proj_header.badge_kind,
             is_selected,
             is_expanded,
-            priority_rank,
+            priority_rank: proj_header.priority_rank,
             roles,
             orphan_task_tree_html,
             is_global: false,
@@ -537,27 +520,29 @@ fn emit_chat_sessions_sublist_html(
 
 fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
     let active_cls = mux::mux2(role.is_active, " is-active active", "");
-    let is_alert_state = role.state_cls.contains("is-alert")
-        || role.status_text.contains("待确认")
-        || role.status_text.contains("待审批")
-        || role.status_text.contains("待回答");
-    let state_html = mux::mux2_owned(
-        role.status_text.is_empty() || is_alert_state || role.status_text == "空闲",
-        String::new(),
-        format!(
-            r#"<span class="node-state{}">{}</span>"#,
-            role.state_cls,
-            escape_html(&role.status_text)
-        ),
+    let state_html = mux::mux2_lazy(
+        role.badge_kind == SpaceRoleBadgeKind::StatusPill,
+        role,
+        |role| {
+            format!(
+                r#"<span class="node-state{}">{}</span>"#,
+                role.state_cls,
+                escape_html(&role.status_text)
+            )
+        },
+        |_| String::new(),
     );
-    let alert_jump_html = mux::mux2_owned(
-        is_alert_state && !role.status_text.is_empty(),
-        format!(
-            r#"<button type="button" class="role-approval-jump node-state{}" data-open-drawer="approvals" title="查看待审批">{}</button>"#,
-            role.state_cls,
-            escape_html(&role.status_text)
-        ),
-        String::new(),
+    let alert_jump_html = mux::mux2_lazy(
+        role.badge_kind == SpaceRoleBadgeKind::AlertJumpButton,
+        role,
+        |role| {
+            format!(
+                r#"<button type="button" class="role-approval-jump node-state{}" data-open-drawer="approvals" title="查看待审批">{}</button>"#,
+                role.state_cls,
+                escape_html(&role.status_text)
+            )
+        },
+        |_| String::new(),
     );
     out.push_str(&format!(
         r#"<div class="agent-row-wrap tree-branch {} {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span class="role-label-wrap"><span class="dot {}" aria-hidden="true"></span><span class="role-label-text">{}</span></span>{state_html}</button>{alert_jump_html}</div>"#,
@@ -598,43 +583,43 @@ fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: us
     let fold_key = format!("space_proj:{}", proj.id);
     let esc_id = escape_html(&proj.id);
     let esc_name = escape_html(&proj.name);
-    let stale_waiting_text = proj.pending_approvals == 0
-        && matches!(proj.state_text.as_str(), "待确认" | "待审批" | "待回答");
-    let primary_state_text = mux::mux2_owned(
-        stale_waiting_text,
-        "异常".to_string(),
-        mux::mux2_owned(
-            proj.state_text.is_empty(),
-            "空闲".to_string(),
-            proj.state_text.clone(),
-        ),
-    );
-    let pending_clickable = proj.pending_approvals > 0 && proj.running_count == 0;
-    let stale_alert_clickable = stale_waiting_text && proj.running_count == 0;
-    let proj_state_html = mux::mux2_owned(
-        primary_state_text == "空闲",
-        String::new(),
-        mux::mux2_owned(
-        pending_clickable,
-        format!(
-            r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-confirm-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="查看待审批">{}</button>"#,
-            proj.state_cls,
-            escape_html(&primary_state_text)
-        ),
-        mux::mux2_owned(
-            stale_alert_clickable,
-            format!(
-                r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-alert-badge" data-goto-panel="history" title="查看任务历史">{}</button>"#,
-                proj.state_cls,
-                escape_html(&primary_state_text)
-            ),
-            format!(
-                r#"<span class="proj-busy-badge node-state{} ws-state-badge">{}</span>"#,
-                proj.state_cls,
-                escape_html(&primary_state_text)
-            ),
-        ),
-    ),
+    let proj_state_html = mux::mux2_lazy(
+        proj.badge_kind == SpaceProjectBadgeKind::Hidden,
+        proj,
+        |_| String::new(),
+        |proj| {
+            mux::mux2_lazy(
+                proj.badge_kind == SpaceProjectBadgeKind::ApprovalsButton,
+                proj,
+                |proj| {
+                    format!(
+                        r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-confirm-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="查看待审批">{}</button>"#,
+                        proj.state_cls,
+                        escape_html(&proj.state_text)
+                    )
+                },
+                |proj| {
+                    mux::mux2_lazy(
+                        proj.badge_kind == SpaceProjectBadgeKind::HistoryAlertButton,
+                        proj,
+                        |proj| {
+                            format!(
+                                r#"<button type="button" class="proj-busy-badge node-state{} ws-state-badge ws-alert-badge" data-goto-panel="history" title="查看任务历史">{}</button>"#,
+                                proj.state_cls,
+                                escape_html(&proj.state_text)
+                            )
+                        },
+                        |proj| {
+                            format!(
+                                r#"<span class="proj-busy-badge node-state{} ws-state-badge">{}</span>"#,
+                                proj.state_cls,
+                                escape_html(&proj.state_text)
+                            )
+                        },
+                    )
+                },
+            )
+        },
     );
     let pending_badge_html = mux::mux2_lazy(
         proj.pending_approvals > 0,
@@ -863,15 +848,17 @@ mod tests {
 
     #[test]
     fn stale_waiting_state_without_approvals_is_rendered_as_clickable_alert() {
+        let header = resolve_space_project_header_state(true, false, 0, 0);
         let vm = SpaceProjectTreeNodeVm {
             id: "global".into(),
             name: "全局总控".into(),
-            dot_cls: "alert",
-            state_cls: " is-alert",
-            state_text: "待确认".into(),
+            dot_cls: header.dot_cls,
+            state_cls: header.state_cls,
+            state_text: header.state_text,
+            badge_kind: header.badge_kind,
             is_selected: true,
             is_expanded: true,
-            priority_rank: 0,
+            priority_rank: header.priority_rank,
             roles: Vec::new(),
             orphan_task_tree_html: String::new(),
             is_global: true,

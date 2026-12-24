@@ -16,6 +16,74 @@ fn main() {
     }
 }
 
+fn strip_comments_and_cfg_test_utf8(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    let mut block_depth = 0usize;
+    let mut in_line_comment = false;
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if in_line_comment {
+            if c == '\n' {
+                in_line_comment = false;
+                out.push('\n');
+            }
+            continue;
+        }
+        if block_depth > 0 {
+            if c == '/' && chars.peek() == Some(&'*') {
+                chars.next();
+                block_depth += 1;
+            } else if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                block_depth -= 1;
+            } else if c == '\n' {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+            continue;
+        }
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            in_line_comment = true;
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            block_depth = 1;
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            out.push(c);
+            continue;
+        }
+        out.push(c);
+    }
+    let mut prod = String::new();
+    for line in out.lines() {
+        if line.trim_start().starts_with("#[cfg(test)]") {
+            break;
+        }
+        prod.push_str(line);
+        prod.push('\n');
+    }
+    prod
+}
+
 pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     let src_dir = crate_dir.join("src");
     let mut files = Vec::new();
@@ -41,6 +109,46 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     rel,
                     idx + 1
                 ));
+            }
+        }
+        if rel == "chips/space_index_chip.rs" {
+            let utf8_prod = strip_comments_and_cfg_test_utf8(&content);
+            for (idx, line) in utf8_prod.lines().enumerate() {
+                for pat in [
+                    "\"role-kind-interactive\"",
+                    "\"role-kind-orchestrator\"",
+                    "\"role-kind-worker\"",
+                    "== \"ceo\"",
+                    "== \"explicit\"",
+                    "== \"implicit\"",
+                ] {
+                    if line.contains(pat) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G2]: src/{}:{}: handwritten role taxonomy or role-key branch '{}' is forbidden; consume AGENT_ROLE_DISPLAY_TABLE via ha_types::task_projection_core.",
+                            rel,
+                            idx + 1,
+                            pat
+                        ));
+                    }
+                }
+                for pat in [
+                    "== \"空闲\"",
+                    "!= \"空闲\"",
+                    ".contains(\"待确认\")",
+                    ".contains(\"待审批\")",
+                    ".contains(\"待回答\")",
+                    ".contains(\"is-alert\")",
+                    "matches!(proj.state_text",
+                ] {
+                    if line.contains(pat) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G2]: src/{}:{}: post-PDP header status override '{}' is forbidden; consume SPACE_ROLE_HEADER_STATE_TABLE / SPACE_PROJECT_HEADER_STATE_TABLE via task_fsm_gate_op.",
+                            rel,
+                            idx + 1,
+                            pat
+                        ));
+                    }
+                }
             }
         }
     }

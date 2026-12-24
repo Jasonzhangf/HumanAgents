@@ -7,6 +7,7 @@ The V2 WebUI is a single-page Rust/WASM shell served from `docs/ui/v2/` (`index.
 - `v2-shell-and-wasm-assets` redirects `/` to `/v2/` and serves `index.html`, `styles.css`, `ha_ui.wasm` (`\0asm` binary), and `ui-version.json` (`2.x`).
 - `v2-inline-hitl-and-navigation` renders `#ha-inline-scene-approvals` (`article[data-inline-approval-task]`) and `#ha-active-drawer` (`[data-open-drawer="approvals"]`), supports inline custom reply approval and `[data-task-act="reject"]` rejection, creates/renames workspaces, and navigates all 6 sidebar panels (`history`, `memory`, `overview`, `stats`, `nodes`, `workspaces`).
 - `v2-rich-markdown-and-conclusion-chrome` renders GFM tables (`table.hairline-table`), monochrome Mermaid SVGs (`svg.ha-mermaid-svg`), document chips (`button.doc-path-chip`), plain progress replies (`article.is-plain-assistant`), and outcome-stamped task conclusions (`msg-task-conclusion`) with zero blue tokens and zero horizontal overflow across desktop (`1440x900`) and mobile (`390x844`) viewports.
+- `v2-sidebar-role-taxonomy-and-header-state` resolves sidebar role labels and taxonomy CSS classes strictly from `AGENT_ROLE_DISPLAY_TABLE` (`交互` / `后台编排` / `Worker`, `role-kind-*`), resolves project/role header badges and quiet idle suppression strictly from `SPACE_PROJECT_HEADER_STATE_TABLE` / `SPACE_ROLE_HEADER_STATE_TABLE`, and enforces `[G2]` in `crates/ha-ui/build.rs`.
 
 ## How to get to it (user POV)
 

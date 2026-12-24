@@ -95,7 +95,45 @@ fn sidebar_role_taxonomy_uses_canonical_interaction_orchestrator_worker_labels()
     let html = sidebar_html_with_running_roles();
     assert!(!html.contains("ws-peek-name\">implicit<"), "sidebar peeks must not leak raw `implicit` role key: {html}");
     assert!(html.contains("ws-peek-name\">后台编排<"), "sidebar running peek should present canonical `后台编排` role label: {html}");
-    assert!(html.contains("<span>交互</span>") && html.contains("<span>后台编排</span>"), "role tree headers must use canonical `交互` / `后台编排` labels: {html}");
+    assert!(
+        html.contains(r#"<span class="role-label-text">交互</span>"#)
+            && html.contains(r#"<span class="role-label-text">后台编排</span>"#),
+        "role tree headers must use canonical `交互` / `后台编排` labels: {html}"
+    );
+    assert!(
+        html.contains("role-kind-interactive") && html.contains("role-kind-orchestrator"),
+        "role tree branches must carry table-driven taxonomy classes: {html}"
+    );
+    assert!(html.contains("role-task-tree"), "role task trees must carry role-task-tree class: {html}");
+    assert!(
+        html.contains(r#"data-select-session="proj-route:explicit"><span class="role-label-wrap"><span class="dot idle" aria-hidden="true"></span><span class="role-label-text">交互</span></span></button>"#),
+        "idle role header must stay quiet without an `空闲` badge: {html}"
+    );
+    assert!(!html.contains(">空闲<"), "sidebar must not emit redundant `空闲` badges: {html}");
     assert!(!html.contains(">交互 Agent<"), "sidebar role headers must not mix `交互 Agent` with `交互` taxonomy: {html}");
     assert!(html.contains(">Worker<"), "worker subtask should keep the canonical `Worker` role tag: {html}");
+}
+
+#[test]
+fn role_display_table_is_exhaustive() {
+    use ha_types::task_projection_core::{
+        resolve_role_sidebar_label, resolve_role_taxonomy_css_class, AGENT_ROLE_DISPLAY_TABLE,
+    };
+
+    assert_eq!(AGENT_ROLE_DISPLAY_TABLE.len(), 8);
+    for row in AGENT_ROLE_DISPLAY_TABLE {
+        assert_eq!(resolve_role_sidebar_label(row.role_key), row.sidebar_label);
+        assert_eq!(
+            resolve_role_taxonomy_css_class(row.role_key),
+            row.taxonomy_css_class
+        );
+        let scoped = format!("proj-1:{}", row.role_key);
+        assert_eq!(resolve_role_sidebar_label(&scoped), row.sidebar_label);
+        assert_eq!(
+            resolve_role_taxonomy_css_class(&scoped),
+            row.taxonomy_css_class
+        );
+    }
+    assert_eq!(resolve_role_sidebar_label("unknown"), "协作成员");
+    assert_eq!(resolve_role_taxonomy_css_class("unknown"), "role-kind-worker");
 }
