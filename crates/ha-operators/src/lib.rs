@@ -4,6 +4,7 @@
 //! Responses and Anthropic remain separate protocol implementations behind the dispatcher.
 pub mod code_intel;
 pub mod context_op;
+pub mod context_op_workspace_instruction_policy;
 pub mod context_op_workspace_instructions;
 pub mod context_op_browser_probe;
 pub mod acp_op;
@@ -53,6 +54,7 @@ pub mod tool_ops;
 pub mod vault_op;
 pub mod wasm_chips;
 pub mod zterm_bridge_op;
+pub mod zterm_shell_wrap_policy_op;
 
 /// Pure deterministic operators with zero filesystem or network side effects.
 pub mod pure {
