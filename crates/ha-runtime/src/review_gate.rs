@@ -1456,19 +1456,6 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn live_delegated_peer_ids(&self, session_task_id: &str) -> Vec<String> {
-        let st = self.read_state();
-        Self::live_delegated_peer_ids_in_state(&st, session_task_id)
-    }
-
-    pub(crate) fn count_active_subagents(&self, task_id: &str) -> usize {
-        let mut ids: std::collections::HashSet<String> =
-            self.live_child_ids(task_id).into_iter().collect();
-        ids.extend(self.live_delegated_peer_ids(task_id));
-        ids.extend(self.live_outgoing_ticket_ids(task_id));
-        ids.len()
-    }
-
     pub(crate) fn has_live_delegation_work(&self, task_id: &str) -> bool {
         let ticket_idx = self.load_ticket_ledger_index();
         let st = self.read_state();

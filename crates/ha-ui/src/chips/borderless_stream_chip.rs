@@ -6,7 +6,7 @@
 
 // @chip:circuit-pure
 
-use crate::icons::{lookup_icon_glyph, render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic, IconId};
+use crate::icons::{render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
     render_execution_chain_svg,
@@ -1329,7 +1329,6 @@ pub fn resolve_compact_card_tree_node(
 }
 
 pub const COMPACT_CARD_MAX_VISIBLE: usize = 16;
-const COMPACT_CARD_MAX_TREE_DEPTH: u8 = 3;
 
 fn is_task_descendant_of(
     candidate_id: &str,
@@ -1481,32 +1480,6 @@ fn compact_single_line(raw: &str) -> String {
         .join(" ")
 }
 
-fn resolve_card_progress_line(
-    task: &TaskSnapshot,
-    tele: Option<&TaskLiveTelemetry>,
-    detail: Option<&TaskDetailView>,
-    fallback_status: &str,
-) -> String {
-    let ctx = CompactCardProgressContext {
-        task,
-        tele,
-        detail,
-        fallback_status,
-    };
-    let refs: Vec<&CompactCardProgressSourceRule> =
-        COMPACT_CARD_PROGRESS_SOURCE_TABLE.iter().collect();
-    let candidate = appsdk_table_engine::decide(
-        &refs,
-        appsdk_table_engine::Mode::Ordered,
-        |r| (r.extract)(&ctx).is_some(),
-        |r| (r.extract)(&ctx).ok_or("EMPTY_PROGRESS_SOURCE"),
-    )
-    .ok()
-    .and_then(|v| v.into_iter().next())
-    .unwrap_or(fallback_status);
-    compact_single_line(candidate)
-}
-
 fn compute_live_descendant_counts(
     parent_id: &str,
     tasks: &[&TaskSnapshot],
@@ -1530,229 +1503,6 @@ fn compute_live_descendant_counts(
         })
         .count();
     (total, running)
-}
-
-fn render_single_compact_card_button(
-    task: &TaskSnapshot,
-    tree_depth: u8,
-    parent_task_id: Option<&str>,
-    dispatched_total: usize,
-    dispatched_running: usize,
-    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
-    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
-    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
-) -> (String, &'static str) {
-    let is_attn = ui_task_needs_human_attention(task);
-    let rt = runtime_map.get(&task.task_id).copied();
-    let dot_cls = task_effective_dot_css_class(task, rt);
-    let base_status_lbl = task_effective_status_short_label(task, rt);
-    let is_handling = is_task_runtime_actively_working(task, rt) || dispatched_running > 0;
-    let visual = resolve_compact_card_status_visual(is_attn, dot_cls, is_handling);
-    let rendered_dot_cls = visual.dot_cls_override.unwrap_or(dot_cls);
-    let status_lbl = visual.status_label_override.unwrap_or(base_status_lbl);
-    let role_rule = resolve_task_cartoon_role_rule(task);
-    let icon_key = lookup_icon_glyph(role_rule.icon).key;
-    let tele = tele_map.get(&task.task_id);
-    let detail = detail_map.get(&task.task_id);
-    let progress = resolve_card_progress_line(task, tele, detail, status_lbl);
-    let should_scroll = visual.always_scroll || progress.chars().count() > COMPACT_CARD_SCROLL_MIN_CHARS;
-    let scroll_cls = resolve_compact_card_scroll_class(should_scroll);
-    let tid = escape_html(&task.task_id);
-    let title = escape_html(&compact_single_line(&task.title));
-    let prog_esc = escape_html(&progress);
-    let parent_attr = mux::mux_opt_lazy(
-        parent_task_id,
-        |pid| format!(r#" data-parent-task-id="{}""#, escape_html(pid)),
-        String::new,
-    );
-    let child_badge_html = mux::mux_opt_lazy(
-        resolve_compact_card_child_badge(dispatched_total, dispatched_running),
-        |text| {
-            format!(
-                r#"<span class="v2-task-child-count">{}</span>"#,
-                escape_html(&text)
-            )
-        },
-        String::new,
-    );
-    let child_attrs = mux::mux2_lazy(
-        dispatched_total == 0,
-        dispatched_total,
-        |_| String::new(),
-        |n| {
-            format!(
-                r#" data-dispatched-children="{n}" data-running-children="{dispatched_running}""#
-            )
-        },
-    );
-    let html = format!(
-        r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" title="{}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {rendered_dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
-        role_rule.css_mod,
-        visual.state_mod,
-        role_rule.css_mod,
-        escape_html(role_rule.badge_label),
-        render_icon_svg(role_rule.icon, 18, visual.dot_sem),
-        role_rule.css_mod,
-        escape_html(role_rule.badge_label),
-        visual.state_mod,
-        escape_html(status_lbl),
-    );
-    (html, visual.edge_cls)
-}
-
-fn render_compact_task_node_html<'a>(
-    task: &'a TaskSnapshot,
-    depth: u8,
-    parent_task_id: Option<&'a str>,
-    is_last_branch: bool,
-    children_map: &std::collections::BTreeMap<&'a str, Vec<&'a TaskSnapshot>>,
-    all_tasks: &[&'a TaskSnapshot],
-    parent_map: &std::collections::BTreeMap<&'a str, Option<&'a str>>,
-    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
-    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
-    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
-    append_overflow: usize,
-) -> String {
-    let empty_kids: Vec<&'a TaskSnapshot> = Vec::new();
-    let kids: &[&'a TaskSnapshot] = children_map
-        .get(task.task_id.as_str())
-        .map(Vec::as_slice)
-        .unwrap_or(empty_kids.as_slice());
-    let has_visible_children = !kids.is_empty() || append_overflow > 0;
-    let is_child = depth > 0;
-    let node_rule = resolve_compact_card_tree_node(is_child, has_visible_children, is_last_branch);
-    let (dispatched_total, dispatched_running) =
-        compute_live_descendant_counts(task.task_id.as_str(), all_tasks, parent_map, runtime_map);
-    let (btn_html, edge_cls) = render_single_compact_card_button(
-        task,
-        depth,
-        parent_task_id,
-        dispatched_total,
-        dispatched_running,
-        runtime_map,
-        tele_map,
-        detail_map,
-    );
-    let children_html = mux::mux2_lazy(
-        has_visible_children,
-        (),
-        |_| {
-            let next_depth = depth.saturating_add(1).min(COMPACT_CARD_MAX_TREE_DEPTH);
-            let mut inner = String::from(r#"<div class="v2-task-tree-children">"#);
-            let last_idx = kids.len().saturating_sub(1);
-            kids.iter().copied().enumerate().for_each(|(idx, kid)| {
-                let kid_is_last = append_overflow == 0 && idx == last_idx;
-                inner.push_str(&render_compact_task_node_html(
-                    kid,
-                    next_depth,
-                    Some(task.task_id.as_str()),
-                    kid_is_last,
-                    children_map,
-                    all_tasks,
-                    parent_map,
-                    runtime_map,
-                    tele_map,
-                    detail_map,
-                    0,
-                ));
-            });
-            inner.push_str(&mux::mux2_lazy(
-                append_overflow > 0,
-                append_overflow,
-                |overflow| {
-                    format!(
-                        r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="overview">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
-                    )
-                },
-                |_| String::new(),
-            ));
-            inner.push_str("</div>");
-            inner
-        },
-        |_| String::new(),
-    );
-    mux::mux2_lazy(
-        is_child,
-        (),
-        |_| {
-            format!(
-                r#"<div class="{} {edge_cls}">{btn_html}{children_html}</div>"#,
-                node_rule.node_cls
-            )
-        },
-        |_| format!(r#"<div class="{}">{btn_html}{children_html}</div>"#, node_rule.node_cls),
-    )
-}
-
-fn render_compact_task_cards_html(
-    tasks: &[&TaskSnapshot],
-    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
-    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
-    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
-) -> String {
-    let (picked, overflow) = select_compact_live_task_cards(tasks, runtime_map);
-    mux::mux2_lazy(
-        picked.is_empty(),
-        (),
-        |_| String::new(),
-        |_| {
-            let parent_map = build_parent_map(tasks);
-            let picked_ids: std::collections::BTreeSet<&str> =
-                picked.iter().map(|t| t.task_id.as_str()).collect();
-            let visible_children = build_children_map(&picked, &picked_ids);
-            let rendered_roots: Vec<&TaskSnapshot> = picked
-                .iter()
-                .copied()
-                .filter(|t| {
-                    t.parent_task_id
-                        .as_deref()
-                        .is_none_or(|pid| pid == t.task_id.as_str() || !picked_ids.contains(pid))
-                })
-                .collect();
-            let first_root_id = rendered_roots[0].task_id.as_str();
-            let overflow_under_first = overflow > 0
-                && tasks.iter().any(|t| {
-                    !picked_ids.contains(t.task_id.as_str())
-                        && is_task_descendant_of(t.task_id.as_str(), first_root_id, &parent_map)
-                });
-
-            let mut out = String::from(
-                r#"<div class="v2-task-mini-grid v2-task-mini-tree" data-live-task-cards="1">"#,
-            );
-            rendered_roots.iter().copied().for_each(|root| {
-                let root_overflow = mux::mux2(
-                    overflow_under_first && root.task_id.as_str() == first_root_id,
-                    overflow,
-                    0,
-                );
-                out.push_str(&render_compact_task_node_html(
-                    root,
-                    0,
-                    None,
-                    false,
-                    &visible_children,
-                    tasks,
-                    &parent_map,
-                    runtime_map,
-                    tele_map,
-                    detail_map,
-                    root_overflow,
-                ));
-            });
-            out.push_str("</div>");
-            out.push_str(&mux::mux2_lazy(
-                overflow > 0 && !overflow_under_first,
-                overflow,
-                |overflow| {
-                    format!(
-                        r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="overview">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
-                    )
-                },
-                |_| String::new(),
-            ));
-            out
-        },
-    )
 }
 
 fn render_intake_rows(vm: &StreamCanvasViewModel<'_>) -> String {
