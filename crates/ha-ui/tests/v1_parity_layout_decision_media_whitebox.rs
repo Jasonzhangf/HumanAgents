@@ -401,11 +401,17 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
 
     // 2. Top 2-Row Toolbar: pruned direct view tabs (Members/Patrol/Browser/Tickets removed).
     for tab_label in [
-        "Session", "Overview", "Board", "Graph", "Design", "Bugs", "切回 V1",
+        "Session", "Overview", "Graph", "Design", "Bugs", "切回 V1",
     ] {
         assert!(
             shell.contains(tab_label),
             "expected top navigation toolbar to expose '{tab_label}', got shell: {shell}"
+        );
+    }
+    for removed_label in [">Board<", ">Stats<", ">Nodes<", ">Access<"] {
+        assert!(
+            !shell.contains(removed_label),
+            "top navigation toolbar must not expose removed project tab '{removed_label}': {shell}"
         );
     }
 
@@ -432,7 +438,7 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         );
     }
 
-    // 4. Center-Stage View Switching (`open_panel("board")` renders directly in center stage while keeping right drawer closed and `c6` backwards compatible).
+    // 4. Center-Stage View Switching (`open_panel("board")` is merged into Overview while keeping right drawer closed and `c6` backwards compatible).
     let board = dispatch(json!({
         "cmd": "dispatch_action",
         "action": { "act": "open_panel", "panel_tab": "board" },
@@ -445,8 +451,8 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
     );
     let board_shell = board["payload"]["shellHtml"].as_str().unwrap_or("");
     assert!(
-        board_shell.contains("data-center-stage-tab=\"board\""),
-        "expected center stage to mount Board view directly: {board_shell}"
+        board_shell.contains("data-center-stage-tab=\"overview\""),
+        "expected legacy Board route to mount merged Overview view: {board_shell}"
     );
     let c6 = render_surface_html("c6");
     assert!(!c6.is_empty());
@@ -568,8 +574,8 @@ fn blackbox_v2_local_project_hides_workspace_category() {
     assert_eq!(inbox["ok"], true);
     let inbox_shell = inbox["payload"]["shellHtml"].as_str().unwrap_or("");
     assert!(
-        !inbox_shell.contains(">Workspaces<") && inbox_shell.contains(">Access<"),
-        "local project top tabs must label inbox scope as Access, never Workspaces: {inbox_shell}"
+        !inbox_shell.contains(">Workspaces<") && !inbox_shell.contains(">Access<"),
+        "local project top tabs must not expose Workspaces or Access: {inbox_shell}"
     );
     assert!(
         !inbox_shell.contains("注册新工作空间")

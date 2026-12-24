@@ -404,7 +404,7 @@ fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
         format!(
             r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待审投影 {total_projected_approvals_count} 项 ›</button>"#
         ),
-        r#"<button type="button" class="text-link" data-goto-panel="board">看板 ›</button>"#
+        r#"<button type="button" class="text-link" data-goto-panel="overview">看板 ›</button>"#
             .to_string(),
     );
     let mut out = format!(
@@ -557,14 +557,6 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
 
     let project_tiles = vec![
         BentoTileSpec {
-            key: "board".into(),
-            title: "Board 五泳道看板".into(),
-            subtitle: "执行中 / 待验收 / 阻塞".into(),
-            icon: IconId::PanelBoard,
-            dot: DotSemantic::Normal,
-            action_hint: Some("展开 ›".into()),
-        },
-        BentoTileSpec {
             key: "history".into(),
             title: "任务历史".into(),
             subtitle: "按树查看已完成与归档任务".into(),
@@ -607,7 +599,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         BentoTileSpec {
             key: "overview".into(),
             title: "Overview 项目总览".into(),
-            subtitle: "目录 / 暂停恢复 / 活跃任务".into(),
+            subtitle: "五泳道 / 目录 / 暂停恢复 / 活跃任务".into(),
             icon: IconId::PanelOverview,
             dot: DotSemantic::None,
             action_hint: Some("查看 ›".into()),
@@ -643,14 +635,6 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
             icon: IconId::PanelMemory,
             dot: DotSemantic::Normal,
             action_hint: Some("审批 ›".into()),
-        },
-        BentoTileSpec {
-            key: "inbox".into(),
-            title: "Access 寻址与目录".into(),
-            subtitle: "跨 Agent 通讯 · 免审批目录白名单".into(),
-            icon: IconId::PanelInbox,
-            dot: DotSemantic::None,
-            action_hint: Some("管理 ›".into()),
         },
     ];
     out.push_str(&render_bento_grid("data-goto-panel", &project_tiles));
@@ -2000,10 +1984,11 @@ fn render_unknown_panel_input(_input: PanelInput<'_>) -> String {
 }
 
 fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
+    let normalized_tab = mux::mux2(raw_tab == "board", "overview", raw_tab);
     let active_tab = mux::mux2(
-        ALL_PANEL_TABS.iter().any(|t| t.key == raw_tab),
-        raw_tab,
-        "board",
+        ALL_PANEL_TABS.iter().any(|t| t.key == normalized_tab),
+        normalized_tab,
+        "overview",
     );
     let mut out = String::with_capacity(6800);
     out.push_str(r#"<div class="panel-tab-body" style="margin-top:12px;">"#);
@@ -2094,7 +2079,7 @@ mod tests {
         store.drawer.drawer_kind = DrawerKind::BentoHub;
         let bento = render_project_global_panels_chip(&store).unwrap();
         assert!(bento.contains("CEO 全局统筹百宝箱"));
-        assert!(bento.contains("Board 五泳道看板"));
+        assert!(!bento.contains("Board 五泳道看板"));
         assert!(bento.contains("Graph 拓扑调用链"));
 
         for tab in [

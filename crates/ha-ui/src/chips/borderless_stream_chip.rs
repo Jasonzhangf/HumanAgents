@@ -1442,7 +1442,7 @@ fn render_compact_task_node_html<'a>(
                 append_overflow,
                 |overflow| {
                     format!(
-                        r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+                        r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="overview">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
                     )
                 },
                 |_| String::new(),
@@ -1526,7 +1526,7 @@ fn render_compact_task_cards_html(
                 overflow,
                 |overflow| {
                     format!(
-                        r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+                        r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="overview">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
                     )
                 },
                 |_| String::new(),
@@ -1871,7 +1871,7 @@ fn render_stop_agent_btn(vm: &StreamCanvasViewModel<'_>) -> String {
 fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
     let stop_btn = mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new());
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="overview">总览 ›</button><button type="button" class="text-link" data-goto-panel="board">看板 ›</button><button type="button" class="text-link" data-goto-panel="history">任务历史 ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="overview">总览 ›</button><button type="button" class="text-link" data-goto-panel="overview">看板 ›</button><button type="button" class="text-link" data-goto-panel="history">任务历史 ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -1904,7 +1904,7 @@ fn render_stream_head_project(vm: &StreamCanvasViewModel<'_>) -> String {
         },
     );
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">看板 ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="overview">看板 ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -2553,7 +2553,7 @@ mod tests {
         assert!(!ceo_html.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
         assert!(ceo_html.contains("跨机项目实时脉冲"));
         assert!(ceo_html.contains(r#"data-goto-panel="overview""#));
-        assert!(ceo_html.contains(r#"data-goto-panel="board""#));
+        assert!(ceo_html.contains(r#"data-goto-panel="overview""#));
         assert!(ceo_html.contains(r#"data-goto-panel="history""#));
 
         store
