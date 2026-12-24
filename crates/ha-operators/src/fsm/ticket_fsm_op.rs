@@ -33,40 +33,6 @@ pub enum TicketOp {
     Audit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum TicketState {
-    Open,
-    Triaged,
-    InProgress,
-    Resolved,
-    Rejected,
-    Unknown,
-}
-
-impl TicketState {
-    const fn from_status(status: TicketStatus) -> Self {
-        match status {
-            TicketStatus::Open => Self::Open,
-            TicketStatus::Triaged => Self::Triaged,
-            TicketStatus::InProgress => Self::InProgress,
-            TicketStatus::Resolved => Self::Resolved,
-            TicketStatus::Rejected => Self::Rejected,
-            TicketStatus::Unknown => Self::Unknown,
-        }
-    }
-
-    const fn into_status(self) -> TicketStatus {
-        match self {
-            Self::Open => TicketStatus::Open,
-            Self::Triaged => TicketStatus::Triaged,
-            Self::InProgress => TicketStatus::InProgress,
-            Self::Resolved => TicketStatus::Resolved,
-            Self::Rejected => TicketStatus::Rejected,
-            Self::Unknown => TicketStatus::Unknown,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct TicketTransitionFacts {
     enforce_review_receipt: bool,
@@ -87,10 +53,10 @@ fn ticket_guard_resolve(facts: &TicketTransitionFacts) -> Result<(), &'static st
 }
 
 const fn ticket_edge(
-    from: TicketState,
+    from: TicketStatus,
     op: TicketOp,
-    to: TicketState,
-) -> OntologyTransitionRule<TicketState, TicketOp, TicketTransitionFacts> {
+    to: TicketStatus,
+) -> OntologyTransitionRule<TicketStatus, TicketOp, TicketTransitionFacts> {
     OntologyTransitionRule {
         from,
         op,
@@ -544,34 +510,34 @@ pub(crate) const ALL_TICKET_OPS: &[TicketOp] = &[
     TicketOp::Audit,
 ];
 
-const TICKET_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<TicketState, TicketOp, TicketTransitionFacts>] = &[
-    ticket_edge(TicketState::Open, TicketOp::Triage, TicketState::Triaged),
-    ticket_edge(TicketState::InProgress, TicketOp::Triage, TicketState::Triaged),
-    ticket_edge(TicketState::Open, TicketOp::StartProgress, TicketState::InProgress),
-    ticket_edge(TicketState::Triaged, TicketOp::StartProgress, TicketState::InProgress),
-    ticket_edge(TicketState::Open, TicketOp::DispatchTask, TicketState::InProgress),
-    ticket_edge(TicketState::Triaged, TicketOp::DispatchTask, TicketState::InProgress),
-    ticket_edge(TicketState::InProgress, TicketOp::DispatchTask, TicketState::InProgress),
-    ticket_edge(TicketState::Open, TicketOp::Resolve, TicketState::Resolved),
-    ticket_edge(TicketState::Triaged, TicketOp::Resolve, TicketState::Resolved),
-    ticket_edge(TicketState::InProgress, TicketOp::Resolve, TicketState::Resolved),
-    ticket_edge(TicketState::Open, TicketOp::Reject, TicketState::Rejected),
-    ticket_edge(TicketState::Triaged, TicketOp::Reject, TicketState::Rejected),
-    ticket_edge(TicketState::InProgress, TicketOp::Reject, TicketState::Rejected),
-    ticket_edge(TicketState::Triaged, TicketOp::Reopen, TicketState::Open),
-    ticket_edge(TicketState::InProgress, TicketOp::Reopen, TicketState::Open),
-    ticket_edge(TicketState::Resolved, TicketOp::Reopen, TicketState::Open),
-    ticket_edge(TicketState::Rejected, TicketOp::Reopen, TicketState::Open),
-    ticket_edge(TicketState::Open, TicketOp::Audit, TicketState::Open),
-    ticket_edge(TicketState::Triaged, TicketOp::Audit, TicketState::Triaged),
-    ticket_edge(TicketState::InProgress, TicketOp::Audit, TicketState::InProgress),
-    ticket_edge(TicketState::Resolved, TicketOp::Audit, TicketState::Resolved),
-    ticket_edge(TicketState::Rejected, TicketOp::Audit, TicketState::Rejected),
-    ticket_edge(TicketState::Unknown, TicketOp::Reject, TicketState::Rejected),
+const TICKET_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<TicketStatus, TicketOp, TicketTransitionFacts>] = &[
+    ticket_edge(TicketStatus::Open, TicketOp::Triage, TicketStatus::Triaged),
+    ticket_edge(TicketStatus::InProgress, TicketOp::Triage, TicketStatus::Triaged),
+    ticket_edge(TicketStatus::Open, TicketOp::StartProgress, TicketStatus::InProgress),
+    ticket_edge(TicketStatus::Triaged, TicketOp::StartProgress, TicketStatus::InProgress),
+    ticket_edge(TicketStatus::Open, TicketOp::DispatchTask, TicketStatus::InProgress),
+    ticket_edge(TicketStatus::Triaged, TicketOp::DispatchTask, TicketStatus::InProgress),
+    ticket_edge(TicketStatus::InProgress, TicketOp::DispatchTask, TicketStatus::InProgress),
+    ticket_edge(TicketStatus::Open, TicketOp::Resolve, TicketStatus::Resolved),
+    ticket_edge(TicketStatus::Triaged, TicketOp::Resolve, TicketStatus::Resolved),
+    ticket_edge(TicketStatus::InProgress, TicketOp::Resolve, TicketStatus::Resolved),
+    ticket_edge(TicketStatus::Open, TicketOp::Reject, TicketStatus::Rejected),
+    ticket_edge(TicketStatus::Triaged, TicketOp::Reject, TicketStatus::Rejected),
+    ticket_edge(TicketStatus::InProgress, TicketOp::Reject, TicketStatus::Rejected),
+    ticket_edge(TicketStatus::Triaged, TicketOp::Reopen, TicketStatus::Open),
+    ticket_edge(TicketStatus::InProgress, TicketOp::Reopen, TicketStatus::Open),
+    ticket_edge(TicketStatus::Resolved, TicketOp::Reopen, TicketStatus::Open),
+    ticket_edge(TicketStatus::Rejected, TicketOp::Reopen, TicketStatus::Open),
+    ticket_edge(TicketStatus::Open, TicketOp::Audit, TicketStatus::Open),
+    ticket_edge(TicketStatus::Triaged, TicketOp::Audit, TicketStatus::Triaged),
+    ticket_edge(TicketStatus::InProgress, TicketOp::Audit, TicketStatus::InProgress),
+    ticket_edge(TicketStatus::Resolved, TicketOp::Audit, TicketStatus::Resolved),
+    ticket_edge(TicketStatus::Rejected, TicketOp::Audit, TicketStatus::Rejected),
+    ticket_edge(TicketStatus::Unknown, TicketOp::Reject, TicketStatus::Rejected),
 ];
 
-fn ticket_transitions() -> &'static Transitions<'static, TicketState, TicketOp, TicketTransitionFacts> {
-    static TRANSITIONS: OnceLock<Transitions<'static, TicketState, TicketOp, TicketTransitionFacts>> = OnceLock::new();
+fn ticket_transitions() -> &'static Transitions<'static, TicketStatus, TicketOp, TicketTransitionFacts> {
+    static TRANSITIONS: OnceLock<Transitions<'static, TicketStatus, TicketOp, TicketTransitionFacts>> = OnceLock::new();
     TRANSITIONS.get_or_init(|| {
         ha_ontology()
             .transitions("Ticket", TICKET_ONTOLOGY_TRANSITIONS)
@@ -682,7 +648,7 @@ pub fn enabled_ticket_operations_with_reason(
     review_denial_reason: Option<&str>,
 ) -> Vec<EnabledOp<TicketOp>> {
     let needs_review = ticket_kind_requires_review(&rec.kind);
-    let state = TicketState::from_status(rec.status);
+    let state = rec.status;
     let table = ticket_transitions();
     let probe_facts = TicketTransitionFacts {
         enforce_review_receipt: false,
@@ -694,7 +660,7 @@ pub fn enabled_ticket_operations_with_reason(
         state,
         ALL_TICKET_OPS,
         &probe_facts,
-        |s, op| ticket_deny_reason(s.into_status(), op),
+        |s, op| ticket_deny_reason(s, op),
     )
     .into_iter()
     .map(|entry| {
@@ -729,8 +695,8 @@ pub fn evaluate_ticket_transition(
     if rec.status == target {
         return Ok(target);
     }
-    let from_state = TicketState::from_status(rec.status);
-    let target_state = TicketState::from_status(target);
+    let from_state = rec.status;
+    let target_state = target;
     let table = ticket_transitions();
     let probe_facts = TicketTransitionFacts {
         enforce_review_receipt: false,
@@ -774,9 +740,9 @@ pub fn evaluate_ticket_transition(
         from_state,
         op,
         &enforce_facts,
-        |s, o| ticket_deny_reason(s.into_status(), o),
+        |s, o| ticket_deny_reason(s, o),
     ) {
-        Ok(next) => Ok(next.into_status()),
+        Ok(next) => Ok(next),
         Err(code) if code == "ERP_REVIEW_RECEIPT_MISSING" => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::ErpReviewReceiptMissing,
             &format!(
