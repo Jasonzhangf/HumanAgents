@@ -1053,6 +1053,22 @@ impl KernelRuntime {
         prompt: Option<&ModelMessage>,
         keep: usize,
     ) -> Result<StepBudgetPlan, RetryError> {
+        self.prepare_step_context_budget_with_force_rotate(
+            task_id, snap, layout, request, prompt, keep, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_step_context_budget_with_force_rotate(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        layout: &mut TurnLayout,
+        request: &mut ModelRequest,
+        prompt: Option<&ModelMessage>,
+        keep: usize,
+        force_rotate: bool,
+    ) -> Result<StepBudgetPlan, RetryError> {
         let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
             self.config.compact_threshold_percent,
@@ -1080,6 +1096,7 @@ impl KernelRuntime {
                 StepContextBudgetRequest {
                     checkpoint_interval_steps: self.config.checkpoint_interval_steps,
                     keep_recent_steps: keep,
+                    force_rotate,
                 },
             )
             .map_err(|err| context_error("context.budget", err))?;
@@ -1132,7 +1149,15 @@ impl KernelRuntime {
             endpoint,
             tools,
         );
-        let trimmed_summary = summary_text.trim();
+        let composed_summary =
+            ha_operators::fsm::compose_checkpoint_result_with_recent_quote(
+                summary_text,
+                &rot.compacted_span,
+                ha_operators::fsm::RECENT_QUOTE_MAX_CHARS,
+                budget.trigger,
+                ha_operators::context_op::budget::estimate,
+            );
+        let trimmed_summary = composed_summary.trim();
         let summary_tokens = if trimmed_summary.is_empty() {
             0
         } else {
@@ -1146,7 +1171,7 @@ impl KernelRuntime {
             &snap.title,
             rot.reason,
             turn_file_changes,
-            summary_text,
+            &composed_summary,
         )?;
         let mut draft = ha_operators::checkpoint_op::prepare_checkpoint(ckpt_input);
         let base = self

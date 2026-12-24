@@ -445,6 +445,7 @@ pub fn decoded_to_model_events(mut out: DecodedStepOutput) -> Vec<ModelEvent> {
         text: out.text,
         tool_calls: calls,
         usage,
+        finish_reason: None,
     });
     events
 }

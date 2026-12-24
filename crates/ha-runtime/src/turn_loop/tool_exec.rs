@@ -27,6 +27,7 @@ pub(crate) struct TurnToolState {
     pub progress: Vec<ToolExecution>,
     pub last_failed_tool: Option<String>,
     pub consecutive_tool_failures: u8,
+    pub repeat_tool_chain: ha_operators::fsm::RepeatToolChain,
     pub consumed_journal_len: usize,
     pub checkpoint_count: usize,
     pub seen_goal_patch_seq: u64,
@@ -663,6 +664,7 @@ impl KernelRuntime {
         let journal_path = self.store.journal_path(task_id);
         let mut spin_reason = None;
         let mut tool_failure_nudge: Option<String> = None;
+        let mut repeat_tool_reminder: Option<String> = None;
 
         // Only authorized reads may have run ahead. Commit every other slot before starting the next.
         for (idx, call) in tool_calls.iter().enumerate() {
@@ -999,45 +1001,59 @@ impl KernelRuntime {
             self.attach_live_activity_fields(task_id, &mut completed_payload);
             self.broadcast_update("tool.completed", completed_payload);
 
+            let operation = ha_config::lookup_op_contract(&call.name)
+                .map_or(call.name.as_str(), |row| row.name);
+            let canonical_args = ha_operators::fsm::canonicalize_tool_arguments(&call.arguments);
+            if let Some(reminder) = ha_operators::fsm::evaluate_repeat_tool_call(
+                &mut state.repeat_tool_chain,
+                operation,
+                &canonical_args,
+                tr.ok,
+            ) {
+                repeat_tool_reminder = Some(reminder);
+            }
             let max_tool_model_chars =
                 ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
-            // Debug-Only Artifacts Law: only write diagnostic spill files to disk when debug /
-            // `save_success_logs` mode is enabled; normal runs write ZERO spill artifacts.
-            let spill_path = if save_success_logs && reduced.needs_spill {
-                let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
-                if let Err(err) = std::fs::create_dir_all(&spill_dir) {
-                    eprintln!(
-                        "[ha-runtime] diagnostic spill dir create failed for {task_id}: {err}"
-                    );
-                    None
-                } else {
-                    let safe_call: String = call
-                        .call_id
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                        .collect();
-                    let p = spill_dir.join(format!("{task_id}-{safe_call}.txt"));
-                    match std::fs::write(&p, &tr.output) {
-                        Ok(()) => Some(p.display().to_string()),
-                        Err(err) => {
-                            eprintln!(
-                                "[ha-runtime] diagnostic spill write failed for {task_id} ({}): {err}",
-                                p.display()
-                            );
-                            None
+            // Normal-run recoverable spill persistence policy (skips read tools to avoid loops).
+            let spill_disposition = ha_operators::tool_ops::evaluate_tool_output_spill_policy(
+                operation,
+                reduced.needs_spill,
+            );
+            let spill_path = match spill_disposition {
+                ha_operators::tool_ops::ToolSpillDisposition::PersistSpillFile => {
+                    let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
+                    if let Err(err) = std::fs::create_dir_all(&spill_dir) {
+                        eprintln!(
+                            "[ha-runtime] spill dir create failed for {task_id}: {err}"
+                        );
+                        None
+                    } else {
+                        let safe_call: String = call
+                            .call_id
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect();
+                        let p = spill_dir.join(format!("{task_id}-{safe_call}.txt"));
+                        match std::fs::write(&p, &tr.output) {
+                            Ok(()) => Some(p.display().to_string()),
+                            Err(err) => {
+                                eprintln!(
+                                    "[ha-runtime] spill write failed for {task_id} ({}): {err}",
+                                    p.display()
+                                );
+                                None
+                            }
                         }
                     }
                 }
-            } else {
-                None
+                ha_operators::tool_ops::ToolSpillDisposition::NoSpillNeeded
+                | ha_operators::tool_ops::ToolSpillDisposition::SkipReadTool => None,
             };
             {
                 use ha_operators::wasm_chips::hygiene::{
                     reduce_tool_batch_wasm, to_model_message, ToolBatchItem,
                 };
 
-                let operation = ha_config::lookup_op_contract(&call.name)
-                    .map_or(call.name.as_str(), |row| row.name);
                 let batch = match reduce_tool_batch_wasm(
                     vec![ToolBatchItem {
                         index: idx,
@@ -1128,13 +1144,20 @@ impl KernelRuntime {
                 state.consecutive_tool_failures = 0;
                 Some(TransientPrompt::ToolFailure(nudge_text))
             } else if !transient_images.is_empty() {
+                let mut text = format!(
+                    "[按需读取图片（仅本次请求附带一次，后续轮次以占位文本保留）：{}]",
+                    transient_image_notes.join("、")
+                );
+                if let Some(reminder) = repeat_tool_reminder {
+                    text.push_str("\n\n");
+                    text.push_str(&reminder);
+                }
                 Some(TransientPrompt::Images {
-                    text: format!(
-                        "[按需读取图片（仅本次请求附带一次，后续轮次以占位文本保留）：{}]",
-                        transient_image_notes.join("、")
-                    ),
+                    text,
                     images: transient_images,
                 })
+            } else if let Some(reminder) = repeat_tool_reminder {
+                Some(TransientPrompt::RepeatToolReminder(reminder))
             } else {
                 None
             }

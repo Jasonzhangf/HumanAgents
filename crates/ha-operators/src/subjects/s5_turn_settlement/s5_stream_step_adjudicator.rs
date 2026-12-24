@@ -110,7 +110,7 @@ pub fn is_user_facing_holder_key_pure(holder: &str) -> bool {
 }
 
 
-/// Pure accumulator folding `ModelEvent` stream chunks into `(text, reasoning, calls, usage, first_token_ms, err)`.
+/// Pure accumulator folding `ModelEvent` stream chunks into `(text, reasoning, calls, usage, first_token_ms, finish_reason, err)`.
 #[derive(Debug, Default)]
 pub struct StreamAttemptEventFold {
     pub first_token_ms: Option<u64>,
@@ -118,6 +118,7 @@ pub struct StreamAttemptEventFold {
     pub reasoning: String,
     pub calls: Vec<ToolCall>,
     pub usage: Option<ModelUsage>,
+    pub finish_reason: Option<String>,
     pub error: Option<(String, String, bool)>,
 }
 
@@ -133,6 +134,7 @@ impl StreamAttemptEventFold {
                 text,
                 tool_calls,
                 usage,
+                finish_reason,
             } = evt
             else {
                 let ha_types::ModelEvent::ReasoningDelta { delta } = evt else {
@@ -147,6 +149,7 @@ impl StreamAttemptEventFold {
             self.text = text;
             self.calls = tool_calls;
             self.usage = usage;
+            self.finish_reason = finish_reason;
             return;
         };
         self.error = Some((code, message, retryable));

@@ -111,6 +111,7 @@ const STEP_BUDGET_PLAN_ACTION_TABLE: &[StepBudgetPlanActionRule] = &[
 pub struct StepContextBudgetRequest {
     pub checkpoint_interval_steps: usize,
     pub keep_recent_steps: usize,
+    pub force_rotate: bool,
 }
 
 pub struct StepContextBudgetContext<'a> {
@@ -151,6 +152,7 @@ pub struct AuxiliaryFitCandidateState {
     pub reason: RotationReason,
     pub retained_steps: usize,
     pub retained: Vec<ModelMessage>,
+    pub compacted_span: Vec<ModelMessage>,
     pub messages: Vec<ModelMessage>,
 }
 
@@ -285,7 +287,42 @@ fn evaluate_live_and_folded_inner(
     })
     .map_err(|code| ("context.budget", code.to_string()))?;
 
-    Ok((rule.finalize)(FinalPlanFinalizeInput {
+    let should_force_rotate = logic::and(
+        req.force_rotate,
+        logic::and(
+            cmp::ne(final_plan.action, PlanAction::Reject),
+            cmp::lt(prepared.frozen_len, base_len.min(messages.len())),
+        ),
+    );
+    let effective_rule = mux::mux2_lazy(
+        should_force_rotate,
+        (),
+        |_| {
+            lut::lookup_unique(STEP_BUDGET_PLAN_ACTION_TABLE, |r| {
+                cmp::eq(r.action, PlanAction::RotateCheckpoint)
+            })
+            .map_err(|code| ("context.budget", code.to_string()))
+        },
+        |_| Ok(rule),
+    )?;
+    let adjusted_plan = mux::mux2_lazy(
+        should_force_rotate,
+        final_plan,
+        |fp| {
+            let retain_from = fp
+                .retain_from_idx
+                .unwrap_or(base_len.min(messages.len()));
+            BudgetStepPlan {
+                action: PlanAction::RotateCheckpoint,
+                retain_from_idx: Some(retain_from),
+                reason: Some(RotationReason::ContextThresholdExceeded),
+                ..fp
+            }
+        },
+        |fp| fp,
+    );
+
+    Ok((effective_rule.finalize)(FinalPlanFinalizeInput {
         keep_recent_steps: req.keep_recent_steps,
         base_len,
         before_tokens: before,
@@ -293,7 +330,7 @@ fn evaluate_live_and_folded_inner(
         through,
         fold_receipt,
         prepared_layout: prepared,
-        final_plan,
+        final_plan: adjusted_plan,
         messages,
     }))
 }
@@ -326,6 +363,7 @@ fn slice_rotation_candidate(
         .unwrap_or(live_end)
         .max(ctx.initial_layout.frozen_len)
         .min(live_end);
+    let compacted_span = cand.messages[ctx.initial_layout.frozen_len..summary_end].to_vec();
 
     let mut tail = cand.messages.split_off(summary_end);
     tail.truncate(live_end - summary_end);
@@ -372,6 +410,7 @@ fn slice_rotation_candidate(
             reason: cand.reason,
             retained_steps,
             retained,
+            compacted_span,
             messages: cand.messages,
         }),
     }
@@ -413,7 +452,7 @@ fn fit_auxiliary_compaction_inner(
     )
     .map_err(|err| ("context.budget", err.to_string()))?;
 
-    let final_aux_plan = ctx
+    let excerpted_aux_plan = ctx
         .policy
         .auxiliary_excerpt_ladder
         .iter()
@@ -448,17 +487,62 @@ fn fit_auxiliary_compaction_inner(
             },
         )?;
 
+    // Tier-2 backoff: when excerpts alone still exceed the auxiliary window, omit oldest
+    // tool-call-safe message groups up to `MAX_SUMMARY_OMISSIONS` times.
+    let final_aux_plan = (0..crate::fsm::MAX_SUMMARY_OMISSIONS).try_fold(
+        excerpted_aux_plan,
+        |plan, _| -> Result<BudgetStepPlan, BudgetFailure> {
+            mux::mux2_lazy(
+                cmp::eq(plan.action, PlanAction::Reject),
+                (plan, &mut cand.messages, &mut cand.summary_end),
+                |(prev, msgs, end)| {
+                    let dropped = crate::fsm::omit_oldest_tool_pair_safe_messages(
+                        msgs,
+                        ctx.initial_layout.frozen_len,
+                        end,
+                    );
+                    mux::mux2_lazy(
+                        cmp::gt(dropped, 0),
+                        (),
+                        |_| {
+                            eval_messages_with_cursor(
+                                &aux_policy,
+                                Stage::Auxiliary,
+                                TokenCursor::default(),
+                                true,
+                                ctx.initial_layout.frozen_len,
+                                0,
+                                ctx.budget.tools_tokens(),
+                                msgs,
+                                None,
+                            )
+                            .map_err(|err| ("context.budget", err.to_string()))
+                        },
+                        |_| Ok(prev),
+                    )
+                },
+                |(p, _, _)| Ok(p),
+            )
+        },
+    )?;
+
     mux::mux2_lazy(
         cmp::eq(final_aux_plan.action, PlanAction::Reject),
-        (final_aux_plan, cand.messages, cand.through, cand.retained),
-        |(plan, _, _, _)| {
+        (
+            final_aux_plan,
+            cand.messages,
+            cand.through,
+            cand.retained,
+            cand.compacted_span,
+        ),
+        |(plan, _, _, _, _)| {
             Err((
-                "context.budget",
+                "context.budget.summary_too_large",
                 plan.message
                     .unwrap_or_else(|| "auxiliary summary exceeds context budget".into()),
             ))
         },
-        |(_, messages, through, retained)| {
+        |(_, messages, through, retained, compacted_span)| {
             Ok(AdmittedStepContextBudgetOutcome::Admitted {
                 plan: StepBudgetPlan::RotateCheckpoint(PendingCheckpointRotation {
                     before: cand.before_tokens,
@@ -466,6 +550,7 @@ fn fit_auxiliary_compaction_inner(
                     reason: cand.reason,
                     retained_steps: cand.retained_steps,
                     retained,
+                    compacted_span,
                 }),
                 next_layout: None,
                 messages,

@@ -695,3 +695,50 @@ pub fn good(kind: &str) {
     );
     ui_build::check_crate_dir(&tmp_pos.path).expect("PDP-delegated task_detail must pass");
 }
+
+#[test]
+fn runtime_gate_rejects_g10_spill_and_truncation_policy_bypasses() {
+    let tmp_neg = TempCrateDir::new("rt_g10_neg");
+    tmp_neg.write_file(
+        "src/turn_loop/tool_exec.rs",
+        r#"
+pub fn bad(save_success_logs: bool, needs_spill: bool) -> bool {
+    save_success_logs && needs_spill
+}
+"#,
+    );
+    tmp_neg.write_file(
+        "src/turn_loop/stream/http_sse.rs",
+        r#"
+pub fn bad(reason: &str) -> bool {
+    reason == "max_output_tokens" || reason == "length"
+}
+"#,
+    );
+    let err = runtime_build::check_crate_dir(&tmp_neg.path).expect_err("G10 must reject bypasses");
+    let joined = err.join("\n");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G10]"), "missing G10:\n{joined}");
+    assert!(joined.contains("save_success_logs"), "missing G10a detail:\n{joined}");
+    assert!(joined.contains("max_output_tokens"), "missing G10b max_output_tokens:\n{joined}");
+    assert!(joined.contains("length"), "missing G10b length:\n{joined}");
+    assert_eq!(err.len(), 3, "expected 3 G10 violations, got:\n{joined}");
+
+    let tmp_pos = TempCrateDir::new("rt_g10_pos");
+    tmp_pos.write_file(
+        "src/turn_loop/tool_exec.rs",
+        r#"
+pub fn good(op: &str, needs_spill: bool) {
+    let _ = ha_operators::tool_ops::evaluate_tool_output_spill_policy(op, needs_spill);
+}
+"#,
+    );
+    tmp_pos.write_file(
+        "src/turn_loop/stream/http_sse.rs",
+        r#"
+pub fn good(reason: Option<&str>) -> bool {
+    ha_operators::fsm::is_max_tokens_finish_reason(reason)
+}
+"#,
+    );
+    runtime_build::check_crate_dir(&tmp_pos.path).expect("table-driven G10 callers must pass");
+}

@@ -545,6 +545,8 @@ pub enum ModelEvent {
         tool_calls: Vec<ToolCall>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<ModelUsage>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "finishReason")]
+        finish_reason: Option<String>,
     },
     Error {
         code: String,
