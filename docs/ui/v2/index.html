@@ -12,6 +12,17 @@
   <input type="file" id="ha-image-file-input" accept="image/*" multiple hidden />
   <div id="ha-ui-v2-root" aria-live="polite"></div>
   <div id="ha-v2-lightbox" class="ha-v2-lightbox" hidden role="dialog" aria-modal="true" aria-label="图片原图预览"><div class="ha-v2-lightbox-bar"><span id="ha-v2-lightbox-title" class="ha-v2-lightbox-title">图片预览</span><div class="ha-v2-lightbox-actions"><a id="ha-v2-lightbox-dl" class="deliv-mini-btn" href="#" download target="_blank" rel="noopener">下载</a><button type="button" id="ha-v2-lightbox-sys" class="deliv-mini-btn">系统打开</button><button type="button" id="ha-v2-lightbox-mob" class="deliv-mini-btn">发到手机</button><button type="button" id="ha-v2-lightbox-close" class="deliv-mini-btn is-primary">关闭 ×</button></div></div><div id="ha-v2-lightbox-stage" class="ha-v2-lightbox-stage"><img id="ha-v2-lightbox-img" src="" alt="预览原图" /></div></div>
+  <div id="ha-ota-confirm" class="ha-v2-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ha-ota-confirm-title">
+    <div class="ha-v2-confirm-card" role="document">
+      <div id="ha-ota-confirm-title" class="ha-v2-confirm-title">确认重启更新？</div>
+      <div class="ha-v2-confirm-body">守护进程将应用已下载的新版本并短暂重启。确认后当前页面会短暂断开，并在新版本就绪后自动刷新。</div>
+      <div class="ha-v2-confirm-actions">
+        <button type="button" id="ha-ota-confirm-cancel" class="ha-v2-confirm-btn">取消</button>
+        <button type="button" id="ha-ota-confirm-ok" class="ha-v2-confirm-btn is-primary">确认重启</button>
+      </div>
+    </div>
+  </div>
+  <div id="ha-ota-toast" class="ha-v2-confirm-toast" hidden role="status" aria-live="polite"></div>
   <script type="module">
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
@@ -1509,6 +1520,9 @@
       }
       if (ds.remoteFlag) {
         blurDrawerInputOnUserCommit();
+        if (ds.remoteFlag === 'apply_ota') {
+          return void openOtaConfirm();
+        }
         return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
       }
       if (ds.openMd) {
@@ -1987,6 +2001,111 @@
       }
       return stored;
     }
+
+    const OTA_CONFIRM_EL = document.getElementById('ha-ota-confirm');
+    const OTA_TOAST_EL = document.getElementById('ha-ota-toast');
+    let otaConfirmBusy = false;
+    let otaRestartWatchTimer = 0;
+    let otaBeforeStatusPromise = null;
+
+    function setOtaToast(text) {
+      if (!OTA_TOAST_EL) return;
+      const msg = String(text || '').trim();
+      if (!msg) {
+        OTA_TOAST_EL.hidden = true;
+        OTA_TOAST_EL.textContent = '';
+        return;
+      }
+      OTA_TOAST_EL.textContent = msg;
+      OTA_TOAST_EL.hidden = false;
+    }
+
+    async function fetchOtaStatusRaw() {
+      const base = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
+      const url = base ? `${base}/api/daemon/update/status` : '/api/daemon/update/status';
+      const tok = readStored(DAEMON_TOKEN_KEY);
+      const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
+      const res = await fetch(url, { headers, cache: 'no-store' });
+      if (!res.ok) throw new Error(`ota status ${res.status}`);
+      return res.json();
+    }
+
+    function openOtaConfirm() {
+      if (!OTA_CONFIRM_EL) {
+        return void dispatchAction({ act: 'toggle_remote_flag', flag: 'apply_ota' });
+      }
+      otaBeforeStatusPromise = fetchOtaStatusRaw().catch(() => null);
+      const okBtn = document.getElementById('ha-ota-confirm-ok');
+      if (okBtn) {
+        okBtn.disabled = false;
+        okBtn.textContent = '确认重启';
+      }
+      otaConfirmBusy = false;
+      OTA_CONFIRM_EL.hidden = false;
+    }
+
+    function closeOtaConfirm() {
+      if (OTA_CONFIRM_EL) OTA_CONFIRM_EL.hidden = true;
+      otaConfirmBusy = false;
+    }
+
+    async function confirmOtaRestart() {
+      if (otaConfirmBusy) return;
+      otaConfirmBusy = true;
+      const okBtn = document.getElementById('ha-ota-confirm-ok');
+      if (okBtn) {
+        okBtn.disabled = true;
+        okBtn.textContent = '正在重启…';
+      }
+      const before = await (otaBeforeStatusPromise || Promise.resolve(null)).catch(() => null);
+      const beforeVersion = String(before?.currentVersion || before?.version || '').trim();
+      closeOtaConfirm();
+      setOtaToast('正在提交重启更新，页面会在新版本启动后自动刷新…');
+      dispatchAction({ act: 'toggle_remote_flag', flag: 'apply_ota' });
+      if (otaRestartWatchTimer) clearTimeout(otaRestartWatchTimer);
+      const startedAt = Date.now();
+      let sawUnavailable = false;
+      const poll = async () => {
+        if (Date.now() - startedAt > 90000) {
+          setOtaToast('重启更新请求已提交，但暂未检测到新版本；可稍后手动刷新本页。');
+          return;
+        }
+        let status = null;
+        try {
+          status = await fetchOtaStatusRaw();
+          if (!status || typeof status !== 'object') throw new Error('empty ota status');
+        } catch {
+          sawUnavailable = true;
+          otaRestartWatchTimer = setTimeout(poll, 1200);
+          return;
+        }
+        const current = String(status?.currentVersion || status?.version || '').trim();
+        const pendingReady = Boolean(status?.pendingUpdateReady);
+        const versionChanged = Boolean(current && beforeVersion && current !== beforeVersion);
+        const restartLikelyDone = !pendingReady && (sawUnavailable || versionChanged || Date.now() - startedAt > 2500);
+        if (restartLikelyDone) {
+          try { window.location.reload(); } catch { window.location.href = window.location.href; }
+          return;
+        }
+        otaRestartWatchTimer = setTimeout(poll, 1200);
+      };
+      otaRestartWatchTimer = setTimeout(poll, 1200);
+    }
+
+    document.getElementById('ha-ota-confirm-cancel')?.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      closeOtaConfirm();
+    });
+    document.getElementById('ha-ota-confirm-ok')?.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      void confirmOtaRestart();
+    });
+    OTA_CONFIRM_EL?.addEventListener('click', (ev) => {
+      if (ev.target === OTA_CONFIRM_EL) closeOtaConfirm();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && OTA_CONFIRM_EL && !OTA_CONFIRM_EL.hidden) closeOtaConfirm();
+    });
 
     async function bootUiV2() {
       const params = new URLSearchParams(window.location.search || '');

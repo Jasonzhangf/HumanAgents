@@ -15690,3 +15690,60 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar { transition: none !i
   .ha-ui-v2-shell.v1-replica > .sidebar-resizer { display: none !important; }
   .ha-ui-v2-shell.v1-replica > .sidebar.is-sheet-open { width: min(340px, 88vw) !important; }
 }
+
+
+.ha-v2-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.ha-v2-confirm[hidden] { display: none !important; }
+.ha-v2-confirm-card {
+  width: min(92vw, 380px);
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #151515;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+}
+.ha-v2-confirm-title { font-size: 16px; font-weight: 650; margin-bottom: 8px; }
+.ha-v2-confirm-body { font-size: 13px; line-height: 1.55; color: rgba(255, 255, 255, 0.68); }
+.ha-v2-confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.ha-v2-confirm-btn {
+  min-height: 36px;
+  padding: 0 15px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #242424;
+  color: #ffffff;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ha-v2-confirm-btn.is-primary { border-color: #f2f2f2; background: #f2f2f2; color: #111111; font-weight: 600; }
+.ha-v2-confirm-btn:disabled { opacity: 0.55; cursor: default; }
+.ha-v2-confirm-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 10001;
+  max-width: min(92vw, 420px);
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(20, 20, 20, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+.ha-v2-confirm-toast[hidden] { display: none !important; }
