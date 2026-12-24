@@ -6,7 +6,7 @@
 //! `var(--status-danger)` red = abnormal, neutral gray = static, zero blue), monochrome count badges,
 //! and whisper status pills across all 7 top-level surface chips.
 
-use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::icons::DotSemantic;
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
@@ -20,7 +20,6 @@ enum StatusSemanticKind {
     Dot,
     DotLabel,
     CountPill,
-    IconWhisper,
 }
 
 pub struct StatusSemanticSpec<'a> {
@@ -28,8 +27,6 @@ pub struct StatusSemanticSpec<'a> {
     dot: DotSemantic,
     label: &'a str,
     show_muted: bool,
-    icon: IconId,
-    action_attr: Option<(&'a str, &'a str)>,
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +58,7 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedStatusSemanticReq<'
                     |s| emit_count_pill(s.label, s.dot),
                 ),
             ],
-            |s| emit_icon_whisper_pill(s.icon, s.dot, s.label, s.action_attr),
+            |s| emit_dot_label(s.dot, s.label, s.show_muted),
         ))
     }
 }
@@ -99,8 +96,6 @@ pub fn render_status_dot(dot: DotSemantic) -> String {
         dot,
         label: "",
         show_muted: false,
-        icon: IconId::AppMark,
-        action_attr: None,
     };
     let rendered = ui_v2_status_semantic_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
@@ -119,8 +114,6 @@ pub fn render_dot_label(dot: DotSemantic, label: &str, show_muted: bool) -> Stri
         dot,
         label,
         show_muted,
-        icon: IconId::AppMark,
-        action_attr: None,
     };
     let rendered = ui_v2_status_semantic_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
@@ -149,8 +142,6 @@ pub fn render_count_pill(label: &str, dot: DotSemantic) -> String {
         dot,
         label,
         show_muted: false,
-        icon: IconId::AppMark,
-        action_attr: None,
     };
     let rendered = ui_v2_status_semantic_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
@@ -175,50 +166,6 @@ fn emit_count_pill(label: &str, dot: DotSemantic) -> String {
     )
 }
 
-/// Renders a compact whisper capsule with a leading planar icon (and optional dot) + text label.
-pub fn render_icon_whisper_pill(
-    icon: IconId,
-    dot: DotSemantic,
-    label: &str,
-    action_attr: Option<(&str, &str)>,
-) -> String {
-    let spec = StatusSemanticSpec {
-        kind: StatusSemanticKind::IconWhisper,
-        dot,
-        label,
-        show_muted: false,
-        icon,
-        action_attr,
-    };
-    let rendered = ui_v2_status_semantic_chip()
-        .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
-        .unwrap_or_default();
-    rendered
-}
-
-fn emit_icon_whisper_pill(
-    icon: IconId,
-    dot: DotSemantic,
-    label: &str,
-    action_attr: Option<(&str, &str)>,
-) -> String {
-    let icon_html = render_icon_svg(icon, 14, dot);
-    let clean_label = escape_html(label);
-    action_attr
-        .map(|(attr_k, attr_v)| {
-            let k = escape_html(attr_k);
-            let v = escape_html(attr_v);
-            format!(
-                r#"<button type="button" class="scope-whisper-pill" {k}="{v}">{icon_html}<span class="truncate">{clean_label}</span></button>"#
-            )
-        })
-        .unwrap_or_else(|| {
-            format!(
-                r#"<span class="scope-whisper-pill">{icon_html}<span class="truncate">{clean_label}</span></span>"#
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,15 +178,5 @@ mod tests {
 
         let err = render_count_pill("2 待审", DotSemantic::Abnormal);
         assert!(err.contains("status-dot is-prob"));
-
-        let pill = render_icon_whisper_pill(
-            IconId::NetTailscale,
-            DotSemantic::Normal,
-            "Tailscale · fanzhang",
-            Some(("data-action", "nav.settings.client")),
-        );
-        assert!(pill.contains("data-action=\"nav.settings.client\""));
-        assert!(pill.contains("var(--status-success)"));
-        assert!(!pill.contains("3b82f6"));
     }
 }
