@@ -489,6 +489,7 @@ pub fn check() {
     let _c = DeadlineGuardKind::OrphanedWait;
     let _d = DeadlineGuardKind::InternalApprovalWait;
     let _e = DeadlineGuardKind::RootInternalApprovalWait;
+    let _f = DeadlineGuardKind::ActiveTurn;
 }
 "#,
     );
@@ -512,10 +513,11 @@ pub fn check() {
     assert!(joined.contains("DeadlineGuardKind::OrphanedWait"), "missing G7a OrphanedWait:\n{joined}");
     assert!(joined.contains("DeadlineGuardKind::InternalApprovalWait"), "missing G7a InternalApprovalWait:\n{joined}");
     assert!(joined.contains("DeadlineGuardKind::RootInternalApprovalWait"), "missing G7a RootInternalApprovalWait:\n{joined}");
+    assert!(joined.contains("DeadlineGuardKind::ActiveTurn"), "missing G7a ActiveTurn:\n{joined}");
     assert!(joined.contains("projection.rs"), "missing G7b:\n{joined}");
     assert!(joined.contains("delivery.rs"), "missing G7c delivery:\n{joined}");
     assert!(joined.contains("ops.rs"), "missing G7c ops:\n{joined}");
-    assert_eq!(err.len(), 8, "expected 8 G7 violations, got:\n{joined}");
+    assert_eq!(err.len(), 9, "expected 9 G7 violations, got:\n{joined}");
 
     let tmp_pos = TempCrateDir::new("rt_g7_pos");
     tmp_pos.write_file(
