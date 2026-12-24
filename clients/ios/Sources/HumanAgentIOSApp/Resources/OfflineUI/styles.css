@@ -3472,6 +3472,27 @@ button.group-item:hover {
   background: rgba(0, 0, 0, .5);
   z-index: 48;
 }
+@media (max-width: 1024px) {
+  /* V1 mobile rules hide `.debug-pane`; V2 reuses that class as the adaptive approval/panel
+     drawer shell, so keep open V2 drawers visible as fixed overlay/bottom sheets. */
+  .ha-ui-v2-shell.v1-replica .ha-adaptive-drawer.debug-pane:not(.is-closed) {
+    display: flex !important;
+  }
+  .ha-ui-v2-shell.v1-replica .ha-adaptive-drawer.is-bottom-open {
+    left: 0 !important;
+    right: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    box-sizing: border-box;
+  }
+}
+@media (max-width: 720px) {
+  /* Keep the pending-approval action reachable on mobile top bar. */
+  .ha-ui-v2-shell.v1-replica #header-status {
+    display: flex !important;
+    flex-wrap: wrap;
+  }
+}
 /* End V1 replica layer */
 
 @media (max-width: 720px) {

@@ -115,6 +115,24 @@ impl SseDeltaStore {
         }
     }
 
+    /// Merges a possibly truncated task page (e.g. `/api/runtime/status?limit=150` when
+    /// `tasksHasMore=true`) without wiping tasks absent from the page. Older waiting/approval
+    /// tasks may fall outside the latest-N window and must stay visible until authoritative
+    /// state or a terminal event updates them.
+    pub fn merge_tasks<I>(&mut self, seq: Option<u64>, snapshots: I)
+    where
+        I: IntoIterator<Item = TaskSnapshot>,
+    {
+        if let Some(s) = seq {
+            if s > self.last_applied_seq {
+                self.last_applied_seq = s;
+            }
+        }
+        for snap in snapshots {
+            self.tasks.insert(snap.task_id.clone(), snap);
+        }
+    }
+
     /// Reconciles the active task slice from `/api/state/snapshot` without wiping terminal history.
     /// Upserts all incoming active snapshots and evicts only stale non-terminal entries absent from the slice.
     pub fn reconcile_active_tasks<I>(&mut self, seq: Option<u64>, active_snapshots: I)
@@ -169,6 +187,28 @@ mod tests {
         assert!(store.get_task("old-run").is_none(), "stale active task must be evicted");
         assert_eq!(store.get_task("lead-1").unwrap().status, ha_types::TaskStatus::Waiting);
         assert!(store.get_task("worker-1").is_some(), "new subagent must be inserted");
+    }
+
+    #[test]
+    fn merge_tasks_keeps_waiting_approval_task_absent_from_truncated_page() {
+        let mut store = SseDeltaStore::new();
+        let mk = |id: &str, status: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": id,
+                "title": id,
+                "directive": "test",
+                "ownerEpoch": 1,
+                "status": status,
+                "createdAt": "2026-12-23T00:00:00Z",
+                "updatedAt": "2026-12-23T00:01:00Z"
+            }))
+            .unwrap()
+        };
+        store.replace_all_tasks(Some(10), [mk("waiting-approval", "waiting"), mk("run-1", "running")]);
+        store.merge_tasks(Some(11), [mk("run-1", "succeeded"), mk("run-2", "running")]);
+        assert!(store.get_task("waiting-approval").is_some(), "older waiting task must survive a truncated runtime page");
+        assert_eq!(store.get_task("run-1").unwrap().status, ha_types::TaskStatus::Succeeded);
+        assert!(store.get_task("run-2").is_some());
     }
 
     #[test]
