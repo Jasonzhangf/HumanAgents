@@ -1716,7 +1716,11 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
                         || (p.workspace_id.is_empty() && p.workspace_group == ws.name)
                 }) {
                     let pid = escape_html(&p.id);
-                    let p_name = if p.raw_name.trim().is_empty() { &p.name } else { &p.raw_name };
+                    let p_name = pipeline_runtime::operators::mux::mux2(
+                        p.raw_name.trim().is_empty(),
+                        p.name.as_str(),
+                        p.raw_name.as_str(),
+                    );
                     let p_name_esc = escape_html(p_name);
                     let p_cwd_esc = escape_html(&p.cwd);
                     proj_rows.push_str(&format!(

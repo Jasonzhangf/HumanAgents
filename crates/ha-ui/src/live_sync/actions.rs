@@ -283,13 +283,11 @@ pub fn on_workspace_created(store: &mut UiV2AppStore, name: &str, cwd: &str) {
 
 pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, cwd: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let mut fields = Vec::new();
-    if !name.trim().is_empty() {
-        fields.push(format!("\"name\":{}", q(name.trim())));
-    }
-    if !cwd.trim().is_empty() {
-        fields.push(format!("\"cwd\":{}", q(cwd.trim())));
-    }
+    let fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| format!("\"{k}\":{}", q(v)))
+        .collect();
     push_op_json(
         store,
         &format!("op:workspace.update:{ws_id}"),
@@ -302,13 +300,11 @@ pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, c
 
 pub fn on_project_updated(store: &mut UiV2AppStore, project_id: &str, name: &str, cwd: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let mut fields = Vec::new();
-    if !name.trim().is_empty() {
-        fields.push(format!("\"name\":{}", q(name.trim())));
-    }
-    if !cwd.trim().is_empty() {
-        fields.push(format!("\"cwd\":{}", q(cwd.trim())));
-    }
+    let fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| format!("\"{k}\":{}", q(v)))
+        .collect();
     push_op_json(
         store,
         &format!("op:project.update:{project_id}"),
