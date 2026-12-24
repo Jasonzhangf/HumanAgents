@@ -143,6 +143,9 @@ test('thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1', 
   const report = computeWasmUiBundleReport(ROOT);
   assert.equal(report.uiVersion, '2.0.0-wasm');
   assert.ok(report.assets['ha_ui.wasm'].bytes >= 50_000);
+  assert.match(report.buildId, /^[0-9a-f]{16}$/);
+  const shippedManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ui-version.json'), 'utf8'));
+  assert.equal(shippedManifest.buildId, report.buildId, 'ui-version.json buildId must match current UI bundle');
 
   const tmpRoot =
     process.env.HA_TMP_ROOT ||

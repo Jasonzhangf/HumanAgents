@@ -439,7 +439,7 @@ pub async fn serve_ui_fallback(
     } else {
         "application/octet-stream"
     };
-    let cache_immutable = !resolved_path.ends_with(".html");
+    let cache_immutable = !resolved_path.ends_with(".html") && !resolved_path.ends_with("ui-version.json");
     st.ui_cache.serve_static_cached(ui_root, resolved_path, content_type, Some(&headers), cache_immutable)
 }
 

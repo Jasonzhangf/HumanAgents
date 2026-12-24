@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             settings.allowFileAccess = true
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
-            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.setSupportZoom(false)
             settings.builtInZoomControls = false

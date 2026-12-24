@@ -10,6 +10,7 @@
  *   node scripts/sync-client-wasm-ui.mjs --dest /path/to/bundle/OfflineUI
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -61,10 +62,17 @@ export function computeWasmUiBundleReport(rootDir = ROOT) {
     throw new Error('missing docs/ui/v2/ui-version.json');
   }
   const versionMeta = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+  const hash = crypto.createHash('sha256');
+  for (const rel of CORE_ASSETS) {
+    hash.update(rel);
+    hash.update('\0');
+    hash.update(fs.readFileSync(path.join(uiDir, rel)));
+  }
   return {
     uiVersion: versionMeta.uiVersion,
     apiVersion: versionMeta.apiVersion,
     compatibleApiRange: versionMeta.compatibleApiRange,
+    buildId: hash.digest('hex').slice(0, 16),
     assets,
   };
 }
@@ -94,6 +102,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       uiVersion: current.uiVersion || '2.0.0-wasm',
       apiVersion: current.apiVersion || '1.1.0',
       compatibleApiRange: current.compatibleApiRange || '>=1.0.0 <2.0.0',
+      buildId: report.buildId,
       bundleAssets: report.assets,
     };
     fs.writeFileSync(versionPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');

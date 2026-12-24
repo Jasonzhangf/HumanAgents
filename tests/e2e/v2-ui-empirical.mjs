@@ -98,15 +98,19 @@ try {
   assert.equal(wasmBytes.subarray(0, 4).toString('latin1'), '\u0000asm', 'ha_ui.wasm must carry the wasm magic header');
   assert.ok(wasmBytes.length >= 50_000, `ha_ui.wasm unexpectedly small: ${wasmBytes.length} bytes`);
 
-  const version = await (await fetch(`${baseUrl}/v2/ui-version.json`, { signal: AbortSignal.timeout(5000) })).json();
+  const versionRes = await fetch(`${baseUrl}/v2/ui-version.json`, { signal: AbortSignal.timeout(5000) });
+  assert.match(String(versionRes.headers.get('cache-control') || ''), /no-store/, 'ui-version.json must not be cached by mobile WebViews');
+  const version = await versionRes.json();
   assert.match(String(version.uiVersion || ''), /^2\./, `unexpected uiVersion: ${version.uiVersion}`);
   assert.ok(version.compatibleApiRange, 'ui-version.json must declare compatibleApiRange');
+  assert.match(String(version.buildId || ''), /^[0-9a-f]{16}$/, 'ui-version.json must declare a 16-char buildId');
 
   browser = process.env.PLAYWRIGHT_CDP_URL
     ? await chromium.connectOverCDP(process.env.PLAYWRIGHT_CDP_URL)
     : await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const pageErrors = [];
+  const autoPageErrors = [];
   const wasmResponses = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
   page.on('response', (res) => {
@@ -558,6 +562,26 @@ try {
 
   assert.deepEqual(pageErrors, [], `page errors during V2 UI drive: ${pageErrors.join(' | ')}`);
 
+  // Mobile auto-update contract: a changed UI buildId reloads the page automatically without manual refresh.
+  const autoPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  autoPage.on('pageerror', (err) => autoPageErrors.push(err.message));
+  let autoBuild = 'e2e-build-a';
+  await autoPage.route('**/v2/ui-version.json*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ ...version, buildId: autoBuild }),
+  }));
+  await autoPage.goto(`${baseUrl}/v2/`, { waitUntil: 'domcontentloaded' });
+  await autoPage.waitForSelector('.ha-ui-v2-shell', { timeout: 15000 });
+  await autoPage.evaluate(() => { window.__haAutoUpdateMarker = 'before'; });
+  autoBuild = 'e2e-build-b';
+  await autoPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await autoPage.waitForURL((u) => u.searchParams.get('_ha_ui') === 'e2e-build-b', { timeout: 15000 });
+  await autoPage.waitForSelector('.ha-ui-v2-shell', { timeout: 15000 });
+  assert.equal(await autoPage.evaluate(() => window.__haAutoUpdateMarker), undefined, 'auto-update must replace the old UI document');
+  assert.deepEqual(autoPageErrors, [], `page errors during UI auto-update: ${autoPageErrors.join(' | ')}`);
+  await autoPage.close();
+
   await page.screenshot({ path: join(evidenceDir, 'v2_ui_screenshot.png'), fullPage: false });
   writeFileSync(
     join(evidenceDir, 'manifest.json'),
@@ -592,6 +616,7 @@ try {
         sidebarPendingBadgeOpensApprovalDrawer: true,
         debugModeSettingsToggle: true,
         narrowScreenShell: true,
+        uiBundleAutoUpdate: true,
       },
       hitlTaskId: mainTaskId,
       workspaceId: createdWs.id,
