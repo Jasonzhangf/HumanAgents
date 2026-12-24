@@ -84,12 +84,31 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 && !is_status_step;
             when(is_tool_call, || {
                 let tool = str_or(data, "name", "tool").unwrap_or("tool");
-                let target = str_or(data, "summary", "command")
+                let empty_args = Value::Null;
+                let args_val = data.get("arguments").unwrap_or(&empty_args);
+                let arg_command = str_or(args_val, "command", "cmd");
+                let arg_path = str_or(args_val, "path", "file_path");
+                let arg_query = str_or(args_val, "query", "pattern").or_else(|| str_or(args_val, "url", "url"));
+                let arg_summary = str_or(args_val, "summary", "description").or_else(|| str_or(args_val, "prompt", "prompt"));
+                let arg_display = args_val
+                    .get("shellTool")
+                    .and_then(|st| str_or(st, "displayCommand", "displayName").or_else(|| str_or(st, "argsPreview", "argsPreview")));
+                let target = arg_display
+                    .or(arg_command)
+                    .or(arg_summary)
+                    .or(arg_path)
+                    .or(arg_query)
+                    .or_else(|| str_or(data, "summary", "command"))
                     .or_else(|| str_or(data, "path", "query"))
                     .unwrap_or("执行工具调用");
                 let short_target: String = target.chars().take(90).collect();
-                let detail_str = str_or(data, "command", "path")
-                    .or_else(|| str_or(data, "query", "summary"))
+                let detail_str = arg_command
+                    .or(arg_path)
+                    .or(arg_query)
+                    .or(arg_summary)
+                    .or(arg_display)
+                    .or_else(|| str_or(data, "command", "path"))
+                    .or_else(|| str_or(data, "summary", "query"))
                     .map(str::to_string)
                     .unwrap_or_else(|| target.to_string());
                 let is_shell = tool.contains("shell")
@@ -100,6 +119,41 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 let is_search = tool.contains("search")
                     || tool.contains("grep")
                     || tool.contains("glob");
+                let tool_label = mux2_lazy(
+                    is_shell,
+                    || "执行命令",
+                    || {
+                        mux2_lazy(
+                            is_read,
+                            || "读取文件",
+                            || {
+                                mux2_lazy(
+                                    is_edit,
+                                    || "修改文件",
+                                    || {
+                                        mux2_lazy(
+                                            tool.contains("swarm"),
+                                            || "编排任务",
+                                            || {
+                                                mux2_lazy(
+                                                    tool.contains("bug"),
+                                                    || "查询缺陷",
+                                                    || {
+                                                        mux2_lazy(
+                                                            tool.contains("ticket"),
+                                                            || "协作单",
+                                                            || tool,
+                                                        )
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                );
                 let icon_kind = mux2_lazy(
                     is_shell,
                     || "terminal",
@@ -129,8 +183,8 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     icon_kind: icon_kind.to_string(),
                     title: mux2_lazy(
                         short_target.is_empty() || short_target == "执行工具调用",
-                        || tool.to_string(),
-                        || format!("{tool} · {short_target}"),
+                        || tool_label.to_string(),
+                        || format!("{tool_label} · {short_target}"),
                     ),
                     detail: detail_str.chars().take(600).collect(),
                     status: "running".to_string(),
@@ -303,6 +357,13 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             first
         })
         .or_else(|| (!semantic_stage.trim().is_empty()).then(|| semantic_stage.trim().to_string()))
+        .or_else(|| {
+            live_steps
+                .iter()
+                .rev()
+                .find(|s| !s.title.trim().is_empty())
+                .map(|s| s.title.chars().take(90).collect::<String>())
+        })
         .unwrap_or_else(|| "继续处理任务中".to_string());
     let over = live_steps.len() > 30;
     let keep_from = live_steps.len().saturating_sub(30);

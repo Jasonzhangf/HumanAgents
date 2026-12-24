@@ -1094,7 +1094,7 @@ pub fn ingest_sse_event(
                 .as_deref()
                 .or_else(|| str_or(&val, "taskId", "task_id"))
                 .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
-            let top_live = find_top_live_task_ids_for_session(store, 2);
+            let top_live = find_top_live_task_ids_for_session(store, 4);
             let target_tid = ev_tid
                 .filter(|id| {
                     top_live.iter().any(|t| t == id)
@@ -1211,7 +1211,7 @@ pub fn ingest_sse_event(
                 .as_deref()
                 .or_else(|| str_or(&val, "taskId", "task_id"))
                 .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
-            let top_live = find_top_live_task_ids_for_session(store, 2);
+            let top_live = find_top_live_task_ids_for_session(store, 4);
             on_some(
                 ev_tid
                     .filter(|id| {
