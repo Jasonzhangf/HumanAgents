@@ -63,7 +63,7 @@ If the global playwright module is missing, the script reports `VERIFY_UNREACHAB
   - `approvals_inbox.json`, `swarm_board.json`, `state_snapshot.json`: projection and approval-inbox readbacks.
   - `ui_index.html`, `ui_ha_ui.wasm`, `ui_version.json`, `sse_probe.txt`: `/v2/` shell HTML, wasm magic, bundle version compatibility, and `/api/events` SSE frame.
   - `cli_projects.json` and `cli_projects.exit`: `humanagent-rs projects --url <base_url> --json` output and exit code.
-  - `manifest.json`: feature IDs, per-feature `featureChecks` (with `contractTestsOnly` for paths not empirically driven), HTTP statuses, exit codes, and artifact list.
+  - `manifest.json`: feature IDs, per-feature `featureChecks` (with `contractTestsOnly` for paths not empirically driven and `browserEmpiricalChecks` for paths proven by `e2e:ui:v2`), HTTP statuses, exit codes, and artifact list.
 - The V2 browser flow writes its own evidence dir with `manifest.json` and `v2_ui_screenshot.png`.
 
 ## Cleanup

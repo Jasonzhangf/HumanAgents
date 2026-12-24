@@ -7,6 +7,8 @@ Task and approval lifecycle lets a user inspect active and historical tasks, vie
 - `task-list` lists tasks with status and owner projection via `GET /api/tasks`.
 - `task-journal` exposes append-only task journal entries via `GET /api/tasks/{id}/journal`.
 - `task-op` dispatches allowed lifecycle operations through `POST /api/op/{resource}/{id}`.
+- `hitl-interrupt-ask-user` parks a task in `Waiting` on an `[ask]` directive, surfaces the pending decision in the chat stream and approvals drawer, and resumes on a human reply.
+- `single-owner-lease` keeps execution authority conserved (one holder per non-terminal task) and is covered by ontology contract tests rather than the HTTP drive.
 
 ## How to get to it (user POV)
 
@@ -23,7 +25,8 @@ Preconditions:
 
 - **Read tasks after action.** Run `verify-humanagent.sh drive --run-dir <run_dir> --evidence-dir <ev_dir>`. `tasks_after.json` returns HTTP `200` and includes the created task record.
 - **Read task detail, journal and approvals inbox.** The same `drive` captures `task_detail.json` (`GET /api/tasks/{id}`, terminal status), `task_journal.json` (`GET /api/tasks/{id}/journal`, at least one entry) and `approvals_inbox.json` (`GET /api/approvals/inbox`, HTTP `200`).
-- **Verify ontology gates (contract tests, not empirical drive).** Run `cargo test -p ha-runtime --test ontology_gates` to exercise execution-authority conservation, anti-ping-pong circuit breakers, and approval FIFO rules. The drive manifest marks these as `contractTestsOnly` so they are not mistaken for empirically driven paths.
+- **Drive HITL `[ask]` in the V2 browser UI.** Run `pnpm run e2e:ui:v2`: it submits `[ask] 请向我确认输出格式`, observes the task entering `waiting` with a pending inbox item and inline approval card, verifies the approvals drawer lists the same item, replies `JSON 格式` from the card, and confirms the same task succeeds and the inbox drains.
+- **Verify ontology gates (contract tests, not empirical drive).** Run `cargo test -p ha-runtime --test ontology_gates` to exercise execution-authority conservation, anti-ping-pong circuit breakers, and approval FIFO rules. The drive manifest keeps `single-owner-lease` under `contractTestsOnly` and lists `hitl-interrupt-ask-user` under `browserEmpiricalChecks` (covered by `e2e:ui:v2`).
 - **Verify proof survival.** Run `verify-humanagent.sh cleanup --run-dir <run_dir> --evidence-dir <ev_dir>`. Exit code is `0` and `tasks_after.json` plus `manifest.json` remain readable.
 
 ## Gotchas

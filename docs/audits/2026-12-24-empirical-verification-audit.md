@@ -65,3 +65,11 @@
    - `crates/ha-types/src/task_projection_core.rs` 的 `classify_task_attention` 用前置 `if` 早退，违反 `@chip:circuit-pure` 零手写分支规则（`chip-netlist-strict` 报 `HANDWRITTEN_BRANCH_IN_CHIP`）；改为无分支布尔门 + `then_some` 收敛。
    - PR #149 重建 `docs/ui/v2/ha_ui.wasm` 与 `ui-version.json` 时未同步 iOS `OfflineUI` 副本，`multi-client-wasm-sync` 报 drifted；已按 docs/ui/v2 同步。
    - 修复后 `pnpm run test:gates` 38/38 通过、`cargo test -p ha-types --lib` 5/5、`cargo test -p ha-ui --lib` 51/51 通过。
+
+## 五、追加实证补强（P3）
+
+10. **V2 侧栏面板与审批收件箱抽屉实证**
+    - `tests/e2e/v2-ui-empirical.mjs` 在 HITL 等待阶段点击侧栏 `[data-open-drawer="approvals"]`，断言 `#ha-active-drawer` 显示「待审批收件箱」与待裁决问题文案，再点抽屉内 `[data-ui-act="close-overlays"]` 确认关闭。
+    - 在 workspace 改名后依次点击侧栏 `history` / `memory` / `overview` / `stats` / `nodes` / `workspaces`，逐项断言 `#ha-stream-scroll[data-center-stage-tab]` 已切换且面板文本命中预期标记，全程零 `pageerror`；共 10 项检查全部通过。
+11. **drive manifest 精确区分实证与契约测试**
+    - `verify-humanagent.sh drive` 的 `task-and-approval-lifecycle.featureChecks` 把 `hitl-interrupt-ask-user` 从 `contractTestsOnly` 移入新增的 `browserEmpiricalChecks`（已在 `e2e:ui:v2` 真实浏览器驱动），仅 `single-owner-lease` 保留在 `contractTestsOnly`；同步更新 `SKILL.md` 与 `task-and-approval-lifecycle.md`、`ui-v2-wasm-shell.md`、`project-center-and-projection.md` 三份 feature 文档。

@@ -375,7 +375,8 @@ manifest = {
         "task-and-approval-lifecycle": {
             "status": "verified",
             "checks": ["taskDetailHttp", "taskTerminalStatus", "taskJournalHttp", "approvalsInboxHttp", "chatHistoryTaskConclusion"],
-            "contractTestsOnly": ["hitl-interrupt-ask-user", "single-owner-lease"],
+            "browserEmpiricalChecks": ["hitl-interrupt-ask-user"],
+            "contractTestsOnly": ["single-owner-lease"],
         },
         "project-center-and-projection": {
             "status": "verified",
