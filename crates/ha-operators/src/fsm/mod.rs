@@ -160,6 +160,9 @@ pub use memory_reconcile_fsm_op::{
 };
 pub use object_coupling_table::{
     classify_task_conclusion_chat_source, classify_task_input_source,
+    evaluate_ask_agent_admission, evaluate_cross_project_task_scope,
+    AskAgentAdmissionRule, AskAgentAdmissionVerdict, CrossProjectTaskScopeRule,
+    CrossProjectTaskScopeVerdict, ASK_AGENT_ADMISSION_TABLE, CROSS_PROJECT_TASK_SCOPE_TABLE,
     evaluate_backend_auto_close_table, evaluate_bug_ticket_conservation,
     evaluate_comm_send_parent_policy,
     evaluate_comm_send_route,
@@ -213,7 +216,10 @@ pub use patrol_fsm_op::{
     DEFAULT_PATROL_ACTIVE_SWEEP_EVERY_N_ROUNDS,
 };
 pub use queue_admission_op::{
-    classify_foreground_load_tier, evaluate_background_maintenance_cap,
+    classify_foreground_load_tier, classify_scheduler_slot,
+    evaluate_effective_worker_concurrency, evaluate_background_maintenance_cap,
+    SchedulerSlotClass, SchedulerSlotClassRule, WorkerConcurrencyFloorRule,
+    SCHEDULER_SLOT_CLASS_TABLE, WORKER_CONCURRENCY_FLOOR_TABLE,
     evaluate_memory_audit_cap, evaluate_project_swarm_concurrency_policy,
     evaluate_queue_admission, is_background_maintenance_role,
     BackgroundMaintenanceConcurrencyRule, ForegroundLoadTier, ProjectConcurrencyTier,

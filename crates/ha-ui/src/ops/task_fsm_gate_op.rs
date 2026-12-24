@@ -6,7 +6,7 @@
 
 use crate::icons::{DotSemantic, IconId};
 use ha_types::task_projection_core::TaskSemanticDot;
-use ha_types::{AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
+use ha_types::{AgentRuntimeStatus, TaskSnapshot, TaskStatus};
 
 pub use ha_types::task_projection_core::{
     build_task_tree_nodes, classify_board_lane_snapshot as project_task_board_lane,
@@ -15,53 +15,11 @@ pub use ha_types::task_projection_core::{
     TaskTimelineBucket, TaskTreeNode, UiTaskAction,
 };
 
-/// Returns `true` when a `Waiting` / `Blocked` task is an internal agent-to-agent escalation
-/// (such as Reviewer / Worker asking Explicit / Lead with `requires_human == false`), which
-/// is handled automatically by the upstream agent and must NOT render as a red human alert.
-pub fn is_internal_agent_escalation(snap: &TaskSnapshot) -> bool {
-    if snap.archived
-        || snap.stage == Some(TaskStage::Closed)
-        || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-    {
-        return false;
-    }
-    if let Some(ref ap) = snap.pending_approval {
-        return !ap.requires_human && ap.current_approver.trim() != "human";
-    }
-    if snap.error.is_some() {
-        return false;
-    }
-    let internal_role = matches!(
-        snap.subagent_role,
-        Some(SubagentRole::Reviewer | SubagentRole::Auditor)
-    );
-    let internal_note = snap.progress_note.as_deref().is_some_and(|n| {
-        n.contains("向交互方发起请示") || n.contains("内部请示") || n.contains("内部协调")
-    });
-    (internal_role && snap.pending_ask.is_none()) || internal_note
-}
-
-/// Returns `true` when `snap` is actively waiting on a human decision (`pendingApproval` with
-/// `requires_human: true` or human-targeted `pendingAsk` / `waitingQuestion`).
-pub fn is_human_decision_required(snap: &TaskSnapshot) -> bool {
-    if snap.archived
-        || snap.stage == Some(TaskStage::Closed)
-        || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-        || is_internal_agent_escalation(snap)
-    {
-        return false;
-    }
-    if let Some(ref ap) = snap.pending_approval {
-        if ap.requires_human || ap.current_approver.trim() == "human" {
-            return true;
-        }
-    }
-    snap.pending_ask.is_some()
-        || snap
-            .waiting_question
-            .as_deref()
-            .is_some_and(|q| !q.trim().is_empty())
-}
+/// Shared table-driven attention classification lives in `ha_types::task_projection_core`;
+/// UI consumes the verdict without recomputing it from snapshot text.
+pub use ha_types::task_projection_core::{
+    is_human_decision_required, is_internal_agent_escalation,
+};
 
 /// UI-level attention check excluding internal agent-to-agent escalations.
 pub fn ui_task_needs_human_attention(snap: &TaskSnapshot) -> bool {

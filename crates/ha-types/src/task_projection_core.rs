@@ -929,3 +929,148 @@ pub fn task_ancestry_all_closed_with_depth(
     }
     (true, depth)
 }
+
+// ============================================================================
+// Attention classification: internal agent escalation vs human decision
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskAttentionClass {
+    None,
+    InternalAgentEscalation,
+    HumanDecisionRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskAttentionRule {
+    pub has_pending_approval: Option<bool>,
+    pub pending_approval_requires_human: Option<bool>,
+    pub has_error: Option<bool>,
+    pub internal_escalation_role: Option<bool>,
+    pub has_pending_ask: Option<bool>,
+    pub has_waiting_question: Option<bool>,
+    pub class: TaskAttentionClass,
+}
+
+// @table:decisions object=TaskAttentionClass module=ha-types
+pub const TASK_ATTENTION_CLASS_TABLE: &[TaskAttentionRule] = &[
+    TaskAttentionRule {
+        has_pending_approval: Some(true),
+        pending_approval_requires_human: Some(false),
+        has_error: None,
+        internal_escalation_role: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        class: TaskAttentionClass::InternalAgentEscalation,
+    },
+    TaskAttentionRule {
+        has_pending_approval: None,
+        pending_approval_requires_human: None,
+        has_error: Some(true),
+        internal_escalation_role: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        class: TaskAttentionClass::None,
+    },
+    TaskAttentionRule {
+        has_pending_approval: None,
+        pending_approval_requires_human: None,
+        has_error: None,
+        internal_escalation_role: Some(true),
+        has_pending_ask: Some(false),
+        has_waiting_question: None,
+        class: TaskAttentionClass::InternalAgentEscalation,
+    },
+    TaskAttentionRule {
+        has_pending_approval: Some(true),
+        pending_approval_requires_human: Some(true),
+        has_error: None,
+        internal_escalation_role: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        class: TaskAttentionClass::HumanDecisionRequired,
+    },
+    TaskAttentionRule {
+        has_pending_approval: None,
+        pending_approval_requires_human: None,
+        has_error: None,
+        internal_escalation_role: None,
+        has_pending_ask: Some(true),
+        has_waiting_question: None,
+        class: TaskAttentionClass::HumanDecisionRequired,
+    },
+    TaskAttentionRule {
+        has_pending_approval: None,
+        pending_approval_requires_human: None,
+        has_error: None,
+        internal_escalation_role: None,
+        has_pending_ask: None,
+        has_waiting_question: Some(true),
+        class: TaskAttentionClass::HumanDecisionRequired,
+    },
+    TaskAttentionRule {
+        has_pending_approval: None,
+        pending_approval_requires_human: None,
+        has_error: None,
+        internal_escalation_role: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        class: TaskAttentionClass::None,
+    },
+];
+
+/// Classifies whether a waiting/blocked snapshot is idle, an internal agent-to-agent
+/// escalation (calm wait), or actively waiting on a human decision.
+pub fn classify_task_attention(snap: &TaskSnapshot) -> TaskAttentionClass {
+    if snap.archived
+        || snap.stage == Some(TaskStage::Closed)
+        || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+    {
+        return TaskAttentionClass::None;
+    }
+    let has_pending_approval = snap.pending_approval.is_some();
+    let pending_approval_requires_human = snap
+        .pending_approval
+        .as_ref()
+        .is_some_and(|ap| ap.requires_human || ap.current_approver.trim() == "human");
+    let has_error = snap.error.is_some();
+    let internal_escalation_role = matches!(
+        snap.subagent_role,
+        Some(SubagentRole::Reviewer | SubagentRole::Auditor)
+    );
+    let has_pending_ask = snap.pending_ask.is_some();
+    let has_waiting_question = snap
+        .waiting_question
+        .as_deref()
+        .is_some_and(|q| !q.trim().is_empty());
+    appsdk_table_engine::decide(
+        &(TASK_ATTENTION_CLASS_TABLE).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            r.has_pending_approval
+                .is_none_or(|v| v == has_pending_approval)
+                && r.pending_approval_requires_human
+                    .is_none_or(|v| v == pending_approval_requires_human)
+                && r.has_error.is_none_or(|v| v == has_error)
+                && r.internal_escalation_role
+                    .is_none_or(|v| v == internal_escalation_role)
+                && r.has_pending_ask.is_none_or(|v| v == has_pending_ask)
+                && r.has_waiting_question
+                    .is_none_or(|v| v == has_waiting_question)
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
+    .expect("TASK_ATTENTION_CLASS_TABLE must have a fallback rule")
+    .class
+}
+
+pub fn is_internal_agent_escalation(snap: &TaskSnapshot) -> bool {
+    classify_task_attention(snap) == TaskAttentionClass::InternalAgentEscalation
+}
+
+pub fn is_human_decision_required(snap: &TaskSnapshot) -> bool {
+    classify_task_attention(snap) == TaskAttentionClass::HumanDecisionRequired
+}

@@ -1081,13 +1081,18 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
     let is_remote_node = !ctx.rt.is_active_ceo_node();
-    let is_from_remote_or_agent = ctx
+    let has_upstream_creator = ctx
         .snap
         .creator_id
         .as_deref()
         .map(|c| !c.is_empty() && c != "user")
         .unwrap_or(false);
-    if caller_policy.can_manage_global_workspace && !is_remote_node && !is_from_remote_or_agent {
+    if ha_operators::fsm::evaluate_ask_agent_admission(
+        caller_policy.can_manage_global_workspace,
+        is_remote_node,
+        has_upstream_creator,
+    ) == ha_operators::fsm::AskAgentAdmissionVerdict::DenyCeoDirectHumanSession
+    {
         return Err(
             "全局 CEO 处理人类直接会话时没有上游 Agent；请按紧急程度自行裁决并向用户汇报，确属紧急/不可抗力/高危决策才使用 ask.user。"
                 .to_string(),
