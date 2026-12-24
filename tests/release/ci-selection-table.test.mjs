@@ -141,6 +141,26 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   assert.match(appsdkConfigOut, /test:gates/);
   assert.match(appsdkConfigOut, /appsdk:(verify|skip)/);
 
+  for (const govScript of [
+    'scripts/release-gate.sh',
+    'scripts/quality-gates.mjs',
+    'scripts/clippy-gate.mjs',
+    'scripts/lib/tmp-root.sh',
+  ]) {
+    const out = runDry(govScript);
+    assert.doesNotMatch(out, /skipping\./, `${govScript} must not be skipped by affected CI`);
+    assert.match(out, /test:gates/, `${govScript} must schedule test:gates`);
+  }
+
+  const verifyScriptOut = runDry('.agents/skills/verify-humanagent/scripts/verify-humanagent.sh');
+  assert.doesNotMatch(verifyScriptOut, /skipping\./);
+  assert.match(verifyScriptOut, /appsdk:(verify|skip)/);
+
+  const linuxFullOut = execFileSync('node', [
+    'scripts/run-ci.mjs', '--full', '--platform', 'linux', '--dry-run',
+  ], { encoding: 'utf8' });
+  assert.match(linuxFullOut, /verify:self-proof/);
+
   const docsOnlyOut = runDry('README.md');
   assert.match(docsOnlyOut, /no affected CI modules detected; skipping\./);
 });

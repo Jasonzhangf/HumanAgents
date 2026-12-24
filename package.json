@@ -18,6 +18,8 @@
     "ci": "node scripts/run-ci.mjs",
     "ci:full": "node scripts/run-ci.mjs --full",
     "test:quality": "node scripts/quality-gates.mjs",
-    "test:chip-docs-drift": "node scripts/check-chip-docs-drift.mjs"
+    "test:chip-docs-drift": "node scripts/check-chip-docs-drift.mjs",
+    "verify:self-proof": "bash .agents/skills/verify-humanagent/scripts/verify-humanagent.sh self-proof",
+    "release:gate": "bash scripts/release-gate.sh"
   }
 }

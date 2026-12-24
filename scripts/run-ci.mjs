@@ -245,6 +245,10 @@ export const FILE_RULES = [
   { when: { root: '.appsdk' }, plan: ['gates', 'appsdkVerify'] },
   { when: { subdir: '.agents/skills/verify-humanagent' }, plan: ['appsdkVerify'] },
   { when: { file: 'scripts/install-appsdk-cli.py' }, plan: ['gates'] },
+  { when: { file: 'scripts/release-gate.sh' }, plan: ['gates'] },
+  { when: { file: 'scripts/quality-gates.mjs' }, plan: ['gates'] },
+  { when: { file: 'scripts/clippy-gate.mjs' }, plan: ['gates'] },
+  { when: { file: 'scripts/lib/tmp-root.sh' }, plan: ['gates'] },
   { when: { directory: 'clients/macos' }, plan: ['macos'] },
   { when: { directory: 'clients/android' }, plan: ['android'] },
   { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },
@@ -260,7 +264,7 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
+const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia', 'verifySelfProof'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -316,6 +320,7 @@ function planCi(changedFiles, opts) {
     macos: () => buildMacosStep(opts.projectRoot, full),
     android: () => buildAndroidStep(opts.projectRoot),
     mia: () => pnpm('e2e:mia:rust'),
+    verifySelfProof: () => pnpm('verify:self-proof'),
     rcc: () => ({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] }),
   };
   return decide({ mode: 'all', facts, rules: STEPS }).flat().map(name => operators[name]());

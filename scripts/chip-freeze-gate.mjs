@@ -4,7 +4,7 @@
 // enforces the Red -> Bug -> Green receipt lifecycle. No hardcoded regex.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -17,32 +17,97 @@ function gateBin() {
   return resolve(REPO_ROOT, 'scripts', 'tools', 'chip-change-gate.py');
 }
 
-function discoverCommittedReceipt(root, { range = '', stamped = false } = {}) {
+function normalizeRel(rel) {
+  return String(rel || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '');
+}
+
+function collectTouchedFiles(root, { range = '', stamped = false, files = [] } = {}) {
+  if (files.length > 0) {
+    return files.map(normalizeRel).filter(Boolean);
+  }
+  const diffArgs = range
+    ? ['diff', '--name-only', range]
+    : stamped
+      ? ['diff', '--cached', '--name-only']
+      : ['diff', '--name-only', 'HEAD'];
+  const diffRes = spawnSync('git', diffArgs, { cwd: root, encoding: 'utf8' });
+  if (diffRes.status !== 0 || !diffRes.stdout) return [];
+  return diffRes.stdout.split('\n').map(normalizeRel).filter(Boolean);
+}
+
+function scoreReceiptForFiles(absPath, touchedSet) {
+  try {
+    const data = JSON.parse(readFileSync(absPath, 'utf8'));
+    if (!data || typeof data !== 'object') return null;
+    const covered = Array.isArray(data.covered_files)
+      ? data.covered_files.map(normalizeRel).filter(Boolean)
+      : [];
+    let overlap = 0;
+    for (const rel of covered) {
+      if (touchedSet.has(rel)) overlap += 1;
+    }
+    return {
+      absPath,
+      overlap,
+      verified: data.phase === 'verified_green',
+      ranAt: String(data.whitebox_green?.ran_at || data.blackbox_green?.ran_at || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function pickBestReceipt(candidates, { requireVerifiedAndOverlap = false } = {}) {
+  const filtered = requireVerifiedAndOverlap
+    ? candidates.filter((c) => c.verified && c.overlap > 0)
+    : candidates;
+  if (filtered.length === 0) return '';
+  filtered.sort((a, b) => {
+    if (b.overlap !== a.overlap) return b.overlap - a.overlap;
+    if (b.verified !== a.verified) return (b.verified ? 1 : 0) - (a.verified ? 1 : 0);
+    if (b.ranAt !== a.ranAt) return b.ranAt.localeCompare(a.ranAt);
+    return b.absPath.localeCompare(a.absPath);
+  });
+  return filtered[0].absPath;
+}
+
+export function discoverCommittedReceipt(root, { range = '', stamped = false, files = [] } = {}) {
   const scratch = resolve(root, '.ha-scratch', 'chip-change-receipt.json');
   if (existsSync(scratch)) return scratch;
   const appsdkDir = resolve(root, '.appsdk');
   if (!existsSync(appsdkDir)) return '';
-  if (range || stamped) {
-    const diffArgs = range
-      ? ['diff', '--name-only', range]
-      : ['diff', '--cached', '--name-only'];
-    const diffRes = spawnSync('git', diffArgs, { cwd: root, encoding: 'utf8' });
-    if (diffRes.status === 0 && diffRes.stdout) {
-      const candidates = diffRes.stdout
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => /^\.appsdk\/chip-change-receipt.*\.json$/.test(line))
-        .map((rel) => resolve(root, rel))
-        .filter((abs) => existsSync(abs));
-      if (candidates.length > 0) return candidates[candidates.length - 1];
-    }
+
+  const touchedFiles = collectTouchedFiles(root, { range, stamped, files });
+  const touchedSet = new Set(touchedFiles);
+
+  if (range || stamped || files.length === 0) {
+    const diffCandidates = touchedFiles
+      .filter((rel) => /^\.appsdk\/chip-change-receipt.*\.json$/.test(rel))
+      .map((rel) => resolve(root, rel))
+      .filter((abs) => existsSync(abs))
+      .map((abs) => scoreReceiptForFiles(abs, touchedSet))
+      .filter(Boolean);
+    const diffPick = pickBestReceipt(diffCandidates);
+    if (diffPick) return diffPick;
   }
+
   const canonical = resolve(appsdkDir, 'chip-change-receipt.json');
-  if (existsSync(canonical)) return canonical;
-  const entries = readdirSync(appsdkDir)
-    .filter((name) => /^chip-change-receipt.*\.json$/.test(name))
-    .sort();
-  return entries.length > 0 ? resolve(appsdkDir, entries[entries.length - 1]) : '';
+  if (existsSync(canonical) && touchedSet.size > 0) {
+    const scored = scoreReceiptForFiles(canonical, touchedSet);
+    if (scored && scored.overlap > 0) return canonical;
+  }
+
+  if (touchedSet.size === 0) return '';
+
+  const historicalCandidates = readdirSync(appsdkDir)
+    .filter((name) => /^chip-change-receipt-.*\.json$/.test(name))
+    .map((name) => resolve(appsdkDir, name))
+    .map((abs) => scoreReceiptForFiles(abs, touchedSet))
+    .filter(Boolean);
+  return pickBestReceipt(historicalCandidates, { requireVerifiedAndOverlap: true });
 }
 
 export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', files = [], message = '', messageFile = '', receipt = '' } = {}) {
@@ -56,7 +121,7 @@ export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', 
   const resolvedReceipt =
     receipt ||
     process.env.CHIP_CHANGE_RECEIPT ||
-    discoverCommittedReceipt(root, { range, stamped });
+    discoverCommittedReceipt(root, { range, stamped, files });
   if (resolvedReceipt && existsSync(resolvedReceipt)) args.push('--receipt', resolvedReceipt);
   return args;
 }
