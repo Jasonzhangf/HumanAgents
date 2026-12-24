@@ -97,6 +97,27 @@ pub async fn sse_events(
             ));
         }
     }
+    // Any SSE client that connects/reconnects while an OTA release is staged must learn
+    // about it immediately, even if it missed the one-shot broadcast or is running an older
+    // cached UI bundle with no status polling. Emit a synthetic update_ready frame in the
+    // handshake so the client fetches /api/daemon/update/status and reveals the OTA pill.
+    if let Some(pending) = crate::daemon::list_daemon_releases(st.runtime.data_root())
+        .get("pendingRelease")
+        .cloned()
+        .filter(|v| !v.is_null())
+    {
+        let ready = json!({
+            "kind": "daemon.update_ready",
+            "pendingUpdateReady": true,
+            "pendingRelease": pending,
+            "latestSeq": resume.latest_seq,
+        });
+        head_chunks.extend(sse_data_chunks(
+            "update",
+            None,
+            Bytes::from(ready.to_string()),
+        ));
+    }
     let last_seq = Arc::new(std::sync::atomic::AtomicU64::new(resume.latest_seq));
     let head = stream::iter(head_chunks.into_iter().map(Ok::<Bytes, Infallible>));
     let live = BroadcastStream::new(resume.rx).filter_map(move |msg| {
