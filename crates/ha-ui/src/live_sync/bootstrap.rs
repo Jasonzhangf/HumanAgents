@@ -471,7 +471,7 @@ pub(crate) fn find_top_live_task_ids_for_session(
 
 pub(crate) fn queue_active_session_live_journal(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    for tid in find_top_live_task_ids_for_session(store, 2) {
+    for tid in find_top_live_task_ids_for_session(store, 4) {
         let enc_tid = urlencode_component(&tid);
         push_get_effect(
             store,

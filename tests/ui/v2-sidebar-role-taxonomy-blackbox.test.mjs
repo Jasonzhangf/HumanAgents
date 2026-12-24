@@ -116,8 +116,8 @@ test('shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker 
   );
   assert.ok(html.includes('role-task-tree'), 'role task trees must be marked for hierarchy-specific styling');
   assert.ok(
-    html.includes('<span class="proj-type-badge">项目</span>'),
-    'workspace project header must carry an explicit 项目 parent badge',
+    html.includes('class="proj-folder-icon"') && html.includes('data-icon="act_folder"'),
+    'workspace project header must use a folder icon like a file-tree parent',
   );
   assert.ok(!html.includes('>交互 Agent<'), 'role headers must not mix `交互 Agent` into the canonical taxonomy');
   assert.ok(html.includes('>Worker<'), 'worker subtask must retain canonical `Worker` role tag');
