@@ -130,7 +130,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_ceo",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_ceo.md",
-        summary: "Top-Level Governance Supervisor：跨项目 SLA 路由、两阶段 HITL 超时仲裁与多机租约治理",
+        summary: "Top-Level Governance Supervisor：跨项目 SLA 路由、用户主动发起请求的聚合与多机租约治理",
     },
     PromptItemDef {
         id: "role_explicit",

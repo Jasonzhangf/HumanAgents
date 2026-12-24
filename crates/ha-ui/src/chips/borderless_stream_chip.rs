@@ -788,8 +788,8 @@ fn render_live_stream_block_html(
 ) -> String {
     let tid = escape_html(&task.task_id);
     let fold_key = format!("live_stream:{}", task.task_id);
-    let is_open = folds.is_open(&fold_key);
     let is_running = task.status == ha_types::TaskStatus::Running;
+    let is_open = folds.is_open_or(&fold_key, true);
     let is_abnormal = matches!(
         task.status,
         ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed

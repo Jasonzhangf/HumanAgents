@@ -105,21 +105,21 @@ test('V2 live zone shows one animated semantic command line and expands into V1-
   assert.ok(closedHtml.includes('v2-live-stream-title is-shimmer'), 'executing command line must shimmer dynamically');
   assert.ok(closedHtml.includes('v2-live-step-svg is-spinning'), 'running state must show a spinning icon');
   assert.ok(closedHtml.includes('执行命令 · git push origin fix/bug0043'), 'headline must show the live command semantics');
-  assert.ok(!closedHtml.includes('v2-live-stream-body'), 'details stay folded until clicked');
+  assert.ok(closedHtml.includes('v2-live-stream-body'), 'active live turn opens progressive details by default');
+  assert.ok(closedHtml.includes('v2-live-stream-steps'), 'live turn lists journal steps');
+  assert.ok(closedHtml.includes('v2-live-step-detail'), 'tool steps expose nested command/output details');
+  assert.ok(closedHtml.includes('执行命令 · gh pr checks 919'), 'live steps show the actual command');
+  assert.ok(closedHtml.includes('checks passed'), 'live step detail includes tool output');
+  assert.ok(closedHtml.includes('CI 已通过，准备合并 PR #919'), 'model reasoning is preserved in live turn steps');
+  assert.ok(!/v2-live-stream-head[^>]*aria-expanded="false"/.test(closedHtml), 'live headline reflects open state');
 
-  const opened = callWasm(ex, {
+  const collapsed = callWasm(ex, {
     cmd: 'dispatch_action',
     action: { act: 'toggle_fold', fold_key: 'live_stream:t-live' },
     include_shell_html: true,
   });
-  const openHtml = opened.payload.shellHtml;
-  assert.ok(openHtml.includes('v2-live-stream-body'), 'clicking the line opens progressive details');
-  assert.ok(openHtml.includes('v2-live-stream-steps'), 'expanded live turn must list journal steps');
-  assert.ok(openHtml.includes('v2-live-step-detail'), 'tool steps expose nested command/output details');
-  assert.ok(openHtml.includes('执行命令 · gh pr checks 919'), 'expanded steps show the actual command');
-  assert.ok(openHtml.includes('checks passed'), 'expanded step detail includes tool output');
-  assert.ok(openHtml.includes('CI 已通过，准备合并 PR #919'), 'model reasoning is preserved in live turn steps');
-  assert.ok(!/v2-live-stream-head[^>]*aria-expanded="false"/.test(openHtml), 'expanded headline reflects open state');
+  const collapsedHtml = collapsed.payload.shellHtml;
+  assert.ok(!collapsedHtml.includes('v2-live-stream-body'), 'clicking the line collapses live details');
 
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   assert.ok(css.includes('@keyframes ha-live-spin'), 'spinner animation must ship in generated CSS');

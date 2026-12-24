@@ -5,8 +5,6 @@ use ha_operators::fsm::{
     evaluate_deadline_guard, evaluate_unresolved_wait_guard, DeadlineGuardAction,
     DeadlineGuardFacts, DeadlineGuardKind, UnresolvedWaitFacts,
 };
-use ha_operators::runtime_policy_tables::human_timeout_escalation_stage_rule;
-use ha_operators::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
 
 impl KernelRuntime {
     /// Deterministic deadline guard. It never guesses progress, re-enqueues
@@ -22,6 +20,7 @@ impl KernelRuntime {
         let mut acted = Vec::new();
         self.enforce_active_turn_hard_timeouts_at(now, &mut acted);
         self.enforce_ready_for_review_timeouts_at(now, &mut acted);
+        self.notify_pending_human_approvals_at(&mut acted);
         self.enforce_human_wait_timeouts_at(now, &mut acted);
         self.enforce_unresolved_wait_timeouts_at(now, &mut acted);
         if !acted.is_empty() {
@@ -683,141 +682,219 @@ impl KernelRuntime {
             let next_stage = c.stage.saturating_add(1);
             {
                 let mut st = self.write_state();
-                if st.patrol_woken_parents.contains_key(&c.marker) { /* allowed: stage row already read */
-                }
                 st.patrol_woken_parents
                     .insert(c.marker.clone(), format!("{next_stage}:{}", now.timestamp()));
             }
-            let (stage_enum, stage_label, inbox_prefix, wake_source) = match c.action {
-                DeadlineGuardAction::EscalateHumanWaitFirst => {
-                    let stage = HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser;
-                    let rule = human_timeout_escalation_stage_rule(stage);
-                    (stage, rule.stage_label, rule.inbox_prefix, rule.wake_source)
-                }
-                _ => {
-                    let stage = HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision;
-                    let rule = human_timeout_escalation_stage_rule(stage);
-                    (stage, rule.stage_label, rule.inbox_prefix, rule.wake_source)
-                }
-            };
-            let mut snap = c.snap;
-            if !c.has_blocked_capability {
-                if let Some(mut ap) = snap.pending_approval.clone() {
-                    if ap.current_approver != ha_types::DEFAULT_CEO_AGENT_KEY {
-                        ap.current_approver = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
-                        let ev_kind = if snap.status == TaskStatus::Waiting {
-                            "task.waiting"
-                        } else {
-                            "task.blocked"
-                        };
-                        let mut m = BTreeMap::new();
-                        m.insert("reason".into(), Value::String(ap.reason.clone()));
-                        m.insert("question".into(), Value::String(ap.reason.clone()));
-                        m.insert(
-                            "proxyAgent".into(),
-                            Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
-                        );
-                        if !c.options.is_empty() {
-                            let opt_vals: Vec<Value> = c
-                                .options
-                                .iter()
-                                .map(|s| json!({ "label": s }))
-                                .collect();
-                            m.insert("options".into(), Value::Array(opt_vals));
-                        }
-                        if let Ok(v) = serde_json::to_value(&ap) {
-                            m.insert("approval".into(), v);
-                        }
-                        if let Err(err) = self
-                            .store
-                            .append(&self.store.journal_path(&tid), ev_kind, m)
-                        {
-                            eprintln!(
-                                "[ha-runtime][deadline] failed to persist human-wait CEO escalation for {tid}: {err}"
-                            );
-                            continue;
-                        }
-                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                            snap = rebuilt.clone();
-                            self.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt));
-                        }
-                    }
-                }
-            }
-            let proj_id = snap
+            let proj_id = c
+                .snap
                 .project_id
                 .clone()
                 .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
-            let explicit_agent = ha_types::default_explicit_agent_for_project(&proj_id);
             let opts_line = if c.options.is_empty() {
-                "无预设选项".to_string()
+                "批准 / 拒绝".to_string()
             } else {
                 c.options.join(" / ")
             };
-            let cap_note = if c.has_blocked_capability {
-                "是（涉及高危/受限能力，CEO 不得直接代批，请通过 qqbot.send 联系用户确认）"
+            let stage_label = if c.action == DeadlineGuardAction::EscalateHumanWaitSecond {
+                "second_reminder"
             } else {
-                "否（非高危/可逆事项）"
+                "first_reminder"
             };
-            let stage2_body = if c.has_blocked_capability {
-                "本项涉及受限高危能力，严禁自行代批；请再次通过 `qqbot.send`（首行 `[CEO]`）提醒用户确认，并保持等待。"
-            } else {
-                "用户二次超时仍未回复且本项非高危行为：CEO 可基于已核实事实与项目上下文自行抉择，调用 `approval.approve` 或 `approval.reject` 解除阻塞，并必须立即通过 `qqbot.send`（首行 `[CEO]`）与 `user.reply` 向用户汇报所做的选择及理由。"
-            };
-            let notice = if stage_enum == HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision {
-                format!(
-                    "[交互二次超时提交 CEO 判别（第 2 阶段：自行抉择并汇报）]\n- 所属项目：{proj_id}\n- 发起显式 Agent：{explicit_agent}\n- 任务：「{}」（`{tid}`）\n- 等待用户总耗时：{} 秒\n- 是否含受限高危能力：{cap_note}\n- 原问题：{}\n- 原选项：{opts_line}\n\n请 CEO 处置：{stage2_body}",
-                    snap.title, c.idle_secs, c.question
-                )
-            } else {
-                format!(
-                    "[交互超时提交 CEO 判别（第 1 阶段：核对用户习惯原则）]\n- 所属项目：{proj_id}\n- 发起显式 Agent：{explicit_agent}\n- 任务：「{}」（`{tid}`）\n- 等待用户耗时：{} 秒\n- 是否含受限高危能力：{cap_note}\n- 原问题：{}\n- 原选项：{opts_line}\n\n请 CEO 按顺序执行：\n1. 先调用 `user.habits_read` 检查本地 `~/.humanagent/memory/USER.md` 及用户已交代的原则（含该项目专属审批授权规则）；\n2. 若属于用户已交代过的原则且不含受限高危能力：直接按用户交代调用 `approval.approve(taskId=\"{tid}\", note=\"按用户规则...\")` 或 `approval.reject(taskId=\"{tid}\", note=\"按用户规则...\")`，并在 note 中引用对应规则；\n3. 若用户没有交代过（或含受限高危能力）：严禁自行代批，立即通过 `qqbot.send`（首行 `[CEO]`）联系用户审批，说明项目、问题、选项与推荐方案，然后 `turn.end` 等待回复。",
-                    snap.title, c.idle_secs, c.question
-                )
-            };
-            let inbox_dedupe_key = if stage_enum
-                == HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision
-            {
-                format!("human-wait-ceo-second:{tid}:{}", c.approval_id)
-            } else {
-                format!("human-wait-ceo-first:{tid}:{}", c.approval_id)
-            };
-            if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
-                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
-                category: ha_types::InboxCategory::Approval,
-                priority: ha_types::InboxPriority::P0,
-                title: format!("{inbox_prefix} [{}]：{}", proj_id, snap.title),
-                summary: c.question.chars().take(240).collect(),
-                source: explicit_agent,
-                dedupe_key: Some(inbox_dedupe_key),
-                ref_task_id: Some(tid.clone()),
-                ref_ticket_id: snap.ticket_id.clone(),
-            }) {
-                eprintln!(
-                    "[ha-runtime][deadline] failed to enqueue CEO inbox for timed-out human wait {tid}: {err}"
-                );
-            }
-            let delivery_id = format!("human-wait-timeout:{tid}:{}:{stage_label}", snap.owner_epoch);
-            let _delivered = self.wake_idle_ticket_holder_for_delivery(
-                ha_types::DEFAULT_CEO_AGENT_KEY,
-                Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                wake_source,
-                &notice,
-                Some(&delivery_id),
+            let text = human_approval_qq_text(
+                "审批仍未处理",
+                &proj_id,
+                &c.snap.title,
+                &tid,
+                &c.question,
+                &opts_line,
+                c.has_blocked_capability,
+                c.idle_secs,
             );
+            self.spawn_qq_approval_notice(&tid, &c.approval_id, text);
             self.broadcast_update(
-                "task.escalation",
+                "task.human_wait_reminder",
                 json!({
                     "taskId": tid,
-                    "currentApprover": if c.has_blocked_capability { "human" } else { ha_types::DEFAULT_CEO_AGENT_KEY },
-                    "humanWaitTimeoutEscalated": true,
-                    "humanWaitTimeoutStage": stage_label,
+                    "currentApprover": "human",
+                    "stage": stage_label,
                     "approvalId": c.approval_id,
+                    "channel": "qqbot",
                 }),
             );
             acted.push(tid);
         }
     }
+
+    fn notify_pending_human_approvals_at(
+        self: &Arc<Self>,
+        acted: &mut Vec<String>,
+    ) {
+        let now = chrono::Utc::now();
+        let pending: Vec<(String, String, String, String, String, String, bool)> = {
+            let mut st = self.write_state();
+            let mut out = Vec::new();
+            let tasks: Vec<Arc<TaskSnapshot>> = st.tasks.values().cloned().collect();
+            for snap in tasks.iter() {
+                if snap.archived
+                    || snap.is_design_member()
+                    || snap.stage == Some(TaskStage::Closed)
+                    || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                {
+                    continue;
+                }
+                let Some(ap) = snap
+                    .pending_approval
+                    .as_ref()
+                    .filter(|a| a.requires_human && a.current_approver == "human")
+                else {
+                    continue;
+                };
+                let marker = format!("human-wait-notice:{}:{}", snap.task_id, ap.approval_id);
+                if st.patrol_woken_parents.contains_key(&marker) {
+                    continue;
+                }
+                st.patrol_woken_parents
+                    .insert(marker, format!("notified:{}", now.timestamp()));
+                let proj_id = snap
+                    .project_id
+                    .clone()
+                    .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+                let question = if ap.reason.trim().is_empty() {
+                    snap.waiting_question
+                        .clone()
+                        .unwrap_or_else(|| "需要你确认后才能继续".to_string())
+                } else {
+                    ap.reason.clone()
+                };
+                let opts = snap
+                    .pending_ask
+                    .as_ref()
+                    .map(|pa| {
+                        pa.options
+                            .iter()
+                            .map(|o| o.label.clone())
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    })
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "批准 / 拒绝".to_string());
+                out.push((
+                    snap.task_id.clone(),
+                    ap.approval_id.clone(),
+                    proj_id,
+                    snap.title.clone(),
+                    question,
+                    opts,
+                    ap.blocked_capability.is_some(),
+                ));
+            }
+            out
+        };
+        for (tid, approval_id, proj_id, title, question, opts, has_blocked) in pending {
+            let text = human_approval_qq_text(
+                "需要你审批",
+                &proj_id,
+                &title,
+                &tid,
+                &question,
+                &opts,
+                has_blocked,
+                0,
+            );
+            self.spawn_qq_approval_notice(&tid, &approval_id, text);
+            self.broadcast_update(
+                "task.human_approval_pending",
+                json!({
+                    "taskId": tid,
+                    "approvalId": approval_id,
+                    "currentApprover": "human",
+                    "channel": "qqbot",
+                }),
+            );
+            acted.push(tid);
+        }
+    }
+
+    fn spawn_qq_approval_notice(
+        self: &Arc<Self>,
+        task_id: &str,
+        approval_id: &str,
+        text: String,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let rt = Arc::clone(self);
+        let tid = task_id.to_string();
+        let aid = approval_id.to_string();
+        handle.spawn(async move {
+            match rt.qqbot_send(Some(&text), None, None, None).await {
+                Ok(_) => {
+                    rt.broadcast_update(
+                        "task.human_approval_qq_sent",
+                        json!({
+                            "taskId": tid,
+                            "approvalId": aid,
+                            "channel": "qqbot",
+                            "delivered": true,
+                        }),
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][deadline] direct qq approval notice failed for {tid}: {err}"
+                    );
+                }
+            }
+        });
+    }
 }
 
+fn human_approval_qq_text(
+    headline: &str,
+    project_id: &str,
+    title: &str,
+    task_id: &str,
+    question: &str,
+    options: &str,
+    has_blocked_capability: bool,
+    waited_secs: i64,
+) -> String {
+    let risk = if has_blocked_capability {
+        "含受限高危能力"
+    } else {
+        "普通审批"
+    };
+    let waited = if waited_secs > 0 {
+        format!(" · 已等待 {waited_secs} 秒")
+    } else {
+        String::new()
+    };
+    format!(
+        "[{headline}] {project_id} · 「{title}」\n问题：{question}\n选项：{options}\n类型：{risk}{waited}\n回复：批准 {task_id} 或 拒绝 {task_id}\n（无需经过 CEO；直接在 QQ 回复即可）"
+    )
+}
+
+#[cfg(test)]
+mod human_approval_qq_tests {
+    use super::human_approval_qq_text;
+
+    #[test]
+    fn direct_qq_approval_text_has_task_question_and_reply_format() {
+        let text = human_approval_qq_text(
+            "需要你审批",
+            "proj-demo",
+            "发布构建",
+            "task-f813461f",
+            "允许写入工作区？",
+            "允许 / 拒绝",
+            false,
+            0,
+        );
+        assert!(text.contains("[需要你审批] proj-demo"));
+        assert!(text.contains("问题：允许写入工作区？"));
+        assert!(text.contains("回复：批准 task-f813461f 或 拒绝 task-f813461f"));
+        assert!(text.contains("无需经过 CEO"));
+        assert!(!text.contains("global:ceo"));
+    }
+}

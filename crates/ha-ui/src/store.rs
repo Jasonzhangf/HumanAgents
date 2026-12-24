@@ -2612,6 +2612,8 @@ impl UiV2AppStore {
                     if !was_open {
                         self.folds.open(fold_key);
                     }
+                } else if fold_key.starts_with("live_stream:") {
+                    self.folds.toggle_or(&fold_key, true);
                 } else {
                     self.folds.toggle(&fold_key);
                 }

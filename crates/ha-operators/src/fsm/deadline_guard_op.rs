@@ -78,14 +78,14 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         threshold_reached: Some(true),
         escalation_stage: Some(0),
         action: DeadlineGuardAction::EscalateHumanWaitFirst,
-        rationale: "人类等待首阶段超时，提交 CEO 核对用户原则或联系用户",
+        rationale: "人类等待首阶段超时，直接通过 QQ Bot 提醒用户审批",
     },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
         threshold_reached: Some(true),
         escalation_stage: Some(1),
         action: DeadlineGuardAction::EscalateHumanWaitSecond,
-        rationale: "人类等待二次超时，提交 CEO 在授权范围内裁决并汇报",
+        rationale: "人类等待二次超时，再次通过 QQ Bot 提醒用户并继续等待，不转交 CEO",
     },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),

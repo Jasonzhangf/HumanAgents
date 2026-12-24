@@ -298,7 +298,7 @@ const ROUTES_CEO: RoleApprovalRoutes = RoleApprovalRoutes {
 };
 const ROUTES_EXPLICIT: RoleApprovalRoutes = RoleApprovalRoutes {
     ask_user: ApprovalRouteEntry::human("显式 Agent 发起的 ask.user 单跳直达 human"),
-    ask_agent: ApprovalRouteEntry::ceo("跨项目协调通过 ask.agent 上报全局 CEO"),
+    ask_agent: ApprovalRouteEntry::human("交互与项目显式 Agent 的请示/审批直达 human，不绕 CEO"),
     workspace_path_sandbox: ApprovalRouteEntry::allow("显式 Agent 免除路径沙箱阻塞"),
     destructive_capability: ApprovalRouteEntry::human("高危破坏性能力单跳直达 human 审批"),
     memory_proposal: ApprovalRouteEntry::human("记忆提案单跳直达 human 确认"),
