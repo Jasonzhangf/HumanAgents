@@ -1779,11 +1779,57 @@
       }, 80);
     });
 
+    function bootstrapActiveEndpoint() {
+      try {
+        const raw = String(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint || '').trim().replace(/\/+$/, '');
+        if (!raw) return '';
+        return /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+      } catch {
+        return '';
+      }
+    }
+
+    async function resolveBootDaemonBase(hasExplicitDaemonParam) {
+      const stored = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
+      if (hasExplicitDaemonParam) return stored;
+      const bootEp = bootstrapActiveEndpoint();
+      if (bootEp) {
+        saveUrl(bootEp);
+        return bootEp;
+      }
+      if (!stored) return '';
+      let pageOrigin = '';
+      try { pageOrigin = String(window.location.origin || '').replace(/\/+$/, ''); } catch {}
+      if (!pageOrigin || stored === pageOrigin) return stored;
+      let reachable = false;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 1600) : null;
+      try {
+        const res = await fetch(`${stored}/api/meta`, {
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        reachable = Boolean(res?.ok);
+      } catch {
+        reachable = false;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (reachable) return stored;
+      if (/^https?:$/.test(window.location.protocol)) {
+        saveUrl('');
+        return '';
+      }
+      return stored;
+    }
+
     async function bootUiV2() {
       const params = new URLSearchParams(window.location.search || '');
-      if (params.has('daemon')) {
+      const hasExplicitDaemonParam = params.has('daemon');
+      if (hasExplicitDaemonParam) {
         saveUrl(params.get('daemon'));
       }
+      const resolvedDaemonBase = await resolveBootDaemonBase(hasExplicitDaemonParam);
       const wasmUrl = new URL('./ha_ui.wasm', import.meta.url);
       let instance;
       if (WebAssembly.instantiateStreaming) {
@@ -1803,7 +1849,7 @@
         cmd: 'boot',
         viewport_width_px: Math.round(window.innerWidth || 1280),
         live_sync: true,
-        daemon_base_url: readStored(DAEMON_URL_KEY),
+        daemon_base_url: resolvedDaemonBase,
         bearer_token: readStored(DAEMON_TOKEN_KEY),
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });

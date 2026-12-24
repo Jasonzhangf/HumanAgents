@@ -4,7 +4,7 @@
   "compatibleApiRange": ">=1.0.0 <2.0.0",
   "bundleAssets": {
     "index.html": {
-      "bytes": 77985
+      "bytes": 79651
     },
     "styles.css": {
       "bytes": 61591

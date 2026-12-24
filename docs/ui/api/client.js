@@ -130,6 +130,12 @@ export function setActiveRouteBaseUrl(url) {
   return activeRouteBaseUrl;
 }
 
+function normalizeBootstrapEndpoint(raw) {
+  const clean = normalizeBaseUrl(raw);
+  if (!clean) return '';
+  return /^https?:\/\//i.test(clean) ? clean : `http://${clean}`;
+}
+
 export function getDaemonBaseUrl() {
   if (typeof window !== 'undefined') {
     try {
@@ -143,13 +149,56 @@ export function getDaemonBaseUrl() {
         window.localStorage?.setItem(DAEMON_URL_STORAGE_KEY, q);
         return q;
       }
+      // Native shells own the active endpoint; a stale persisted web value must never
+      // override a freshly injected bootstrap endpoint.
+      const bootEp = normalizeBootstrapEndpoint(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint);
+      if (bootEp) return bootEp;
       const saved = normalizeBaseUrl(window.localStorage?.getItem(DAEMON_URL_STORAGE_KEY));
       if (saved) return saved;
-      const bootEp = normalizeBaseUrl(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint);
-      if (bootEp && window.location.origin !== bootEp) return bootEp;
     } catch {}
   }
   return '';
+}
+
+/**
+ * Resolve the persisted daemon base for boot. Native bootstrap wins; for a plain web
+ * page, a stale cross-origin `ha.daemonBaseUrl` is probed quickly and dropped when
+ * unreachable so the page falls back to its own same-origin daemon.
+ */
+export async function resolveReachableDaemonBase() {
+  if (typeof window === 'undefined') return '';
+  const params = (() => { try { return new URLSearchParams(window.location.search || ''); } catch { return null; } })();
+  if (params?.has('daemon')) return getDaemonBaseUrl();
+  const bootEp = normalizeBootstrapEndpoint(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint);
+  if (bootEp) {
+    try { window.localStorage?.setItem(DAEMON_URL_STORAGE_KEY, bootEp); } catch {}
+    return bootEp;
+  }
+  const saved = normalizeBaseUrl(window.localStorage?.getItem(DAEMON_URL_STORAGE_KEY));
+  if (!saved) return '';
+  let pageOrigin = '';
+  try { pageOrigin = normalizeBaseUrl(window.location.origin); } catch {}
+  if (!pageOrigin || saved === pageOrigin) return saved;
+  let reachable = false;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 1600) : null;
+  try {
+    const res = await fetch(`${saved}/api/meta`, {
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    reachable = Boolean(res?.ok);
+  } catch {
+    reachable = false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (reachable) return saved;
+  if (/^https?:$/.test(window.location.protocol)) {
+    setDaemonBaseUrl('');
+    return '';
+  }
+  return saved;
 }
 
 export function setDaemonBaseUrl(url) {

@@ -12,6 +12,7 @@ import {
   getDaemonToken,
   setDaemonBaseUrl,
   setDaemonToken,
+  resolveReachableDaemonBase,
   setActiveRouteBaseUrl,
 } from './api/client.js';
 import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
@@ -69,7 +70,7 @@ applyButtonStyle();
 // renders an explicit loading state (`resolveStatusMeta` -> `loading`) and no task data is
 // fetched, so no terminal/approval state is ever fabricated from a local default.
 let uiSchemaSettled = false;
-const uiSchemaLoadPromise = apiClient.getUiSchema().then((schema) => {
+const uiSchemaLoadPromise = resolveReachableDaemonBase().then(() => apiClient.getUiSchema()).then((schema) => {
   uiSchemaSettled = true;
   if (!schema?.ok) {
     state.uiSchemaLoadError = 'ui-schema 未返回 ok，状态表未加载';
