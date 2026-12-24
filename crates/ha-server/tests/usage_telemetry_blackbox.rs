@@ -34,7 +34,11 @@ async fn spawn_server_at(
 
 #[tokio::test]
 async fn blackbox_usage_telemetry_hydrates_after_restart_and_serves_multi_window_by_task() {
-    let base_tmp = PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let base_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
     fs::create_dir_all(&base_tmp).unwrap();
     let dir = base_tmp.join(format!("usage-telemetry-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&dir).unwrap();

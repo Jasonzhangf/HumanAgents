@@ -6585,10 +6585,12 @@ async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
 
 #[tokio::test]
 async fn gate_bug_top_level_exit_forbids_silent_close_and_silent_idle() {
-    let dir = std::path::PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ha-gate-exit-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = base.join(format!("ha-gate-exit-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create test dir");
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
