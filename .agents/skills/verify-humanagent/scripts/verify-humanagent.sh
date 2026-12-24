@@ -270,8 +270,11 @@ PY
   set +e
   "$bin" projects --url "$base_url" --json >"$abs_ev/cli_projects.json" 2>"$abs_ev/cli_projects.stderr"
   cli_exit=$?
+  "$bin" status --project global --url "$base_url" --json >"$abs_ev/cli_status.json" 2>"$abs_ev/cli_status.stderr"
+  cli_status_exit=$?
   set -e
   echo "$cli_exit" > "$abs_ev/cli_projects.exit"
+  echo "$cli_status_exit" > "$abs_ev/cli_status.exit"
 
   [[ "$health_code" == "200" ]] || die "health returned HTTP $health_code"
   [[ "$ws_code" == "200" ]] || die "workspaces returned HTTP $ws_code"
@@ -288,14 +291,15 @@ PY
   [[ "$ui_wasm_code" == "200" ]] || die "get /v2/ha_ui.wasm returned HTTP $ui_wasm_code"
   [[ "$ui_version_code" == "200" ]] || die "get /v2/ui-version.json returned HTTP $ui_version_code"
   [[ "$cli_exit" -eq 0 ]] || die "cli projects exited with $cli_exit: $(cat "$abs_ev/cli_projects.stderr")"
+  [[ "$cli_status_exit" -eq 0 ]] || die "cli status exited with $cli_status_exit: $(cat "$abs_ev/cli_status.stderr")"
 
-  python3 - "$abs_ev" "$base_url" "$health_code" "$ws_code" "$chat_code" "$tasks_code" "$cli_exit" \
+  python3 - "$abs_ev" "$base_url" "$health_code" "$ws_code" "$chat_code" "$tasks_code" "$cli_exit" "$cli_status_exit" \
     "$task_id" "$task_detail_code" "$task_journal_code" "$history_code" "$approvals_code" "$board_code" \
     "$snapshot_code" "$root_code" "$root_redirect" "$ui_index_code" "$ui_wasm_code" "$ui_version_code" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 
-(ev, base_url, hc, wc, cc, tc, ce, tid, tdc, tjc, histc, apprc, boardc, snapc,
+(ev, base_url, hc, wc, cc, tc, ce, cs, tid, tdc, tjc, histc, apprc, boardc, snapc,
  root_code, root_redirect, uic, wasmc, verc) = sys.argv[1:]
 
 def load(name):
@@ -334,6 +338,14 @@ assert isinstance(board, dict) and ("messages" in board or "ok" in board), f"swa
 snapshot = load("state_snapshot.json")
 assert isinstance(snapshot.get("tasksVersion"), int) and isinstance(snapshot.get("projection"), dict), f"state snapshot malformed: {snapshot}"
 
+cli_projects = load("cli_projects.json")
+cli_project_rows = cli_projects.get("projects") if isinstance(cli_projects, dict) else cli_projects
+assert isinstance(cli_project_rows, list) and len(cli_project_rows) >= 1, f"cli projects malformed: {cli_projects}"
+assert any((p or {}).get("projectId") == "global" for p in cli_project_rows), f"cli projects missing global project: {cli_projects}"
+cli_status = load("cli_status.json")
+assert cli_status.get("ok") is True, f"cli status not ok: {cli_status}"
+assert (cli_status.get("project") or {}).get("projectId") == "global", f"cli status project mismatch: {cli_status}"
+
 assert root_code.startswith("3") and "/v2/" in (root_redirect or ""), f"GET / must redirect to /v2/, got {root_code} {root_redirect}"
 
 ui_index = open(os.path.join(ev, "ui_index.html"), encoding="utf-8").read()
@@ -366,7 +378,7 @@ manifest = {
     "featureChecks": {
         "daemon-health-and-cli": {
             "status": "verified",
-            "checks": ["healthHttp", "cliProjectsExit", "cleanupProofSurvival"],
+            "checks": ["healthHttp", "cliProjectsExit", "cliStatusExit", "cleanupProofSurvival"],
         },
         "workspace-and-chat-routing": {
             "status": "verified",
@@ -410,6 +422,7 @@ manifest = {
         "uiVersion": version.get("uiVersion"),
         "sseProbeBytes": len(sse.encode("utf-8")),
         "cliProjectsExit": int(ce),
+        "cliStatusExit": int(cs),
     },
     "artifacts": sorted(os.listdir(ev)),
 }

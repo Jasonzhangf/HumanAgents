@@ -250,6 +250,47 @@ try {
   const inboxAfterApprove = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
   assert.equal(inboxAfterApprove.totalItems, 0, 'approvals inbox must drain after the ask is answered');
 
+  // HITL reject proof through the V2 browser UI: clicking 驳回 on the inline approval card fails the task
+  // and renders the failed conclusion card with the rejection reason.
+  await page.fill('#ha-composer-input', '[ask] 请向我确认输出格式');
+  await page.locator('#ha-composer-input').press('Enter');
+  const rejectWaitDeadline = Date.now() + 12000;
+  let rejectWaiting = null;
+  for (;;) {
+    const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
+    rejectWaiting = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    if (rejectWaiting && rejectWaiting.status === 'waiting') break;
+    assert.ok(Date.now() < rejectWaitDeadline, `second [ask] must park task ${mainTaskId} in waiting; got ${JSON.stringify(rejectWaiting && [rejectWaiting.status, rejectWaiting.turnCount])}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  const rejectCard = page.locator(`article[data-inline-approval-task="${mainTaskId}"]`);
+  await rejectCard.waitFor({ state: 'visible', timeout: 15000 });
+  await rejectCard.locator('[data-task-act="reject"]').click();
+
+  const rejectedDeadline = Date.now() + 12000;
+  let rejectedTask = null;
+  for (;;) {
+    const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
+    rejectedTask = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    if (rejectedTask && rejectedTask.status === 'failed') break;
+    assert.ok(Date.now() < rejectedDeadline, `reject from approval card must fail task ${mainTaskId}; got ${JSON.stringify(rejectedTask && [rejectedTask.status, rejectedTask.turnCount])}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  const failedConclusion = page.locator('.msg-task-conclusion.is-failed').filter({ hasText: '审批被 human 明确拒绝' }).first();
+  await failedConclusion.waitFor({ state: 'visible', timeout: 15000 });
+  await page.waitForFunction(
+    (tid) => document.querySelectorAll(`article[data-inline-approval-task="${tid}"]`).length === 0,
+    mainTaskId,
+    { timeout: 15000 },
+  );
+  const rejectHistory = await (await fetch(`${baseUrl}/api/chat/history?agentKey=global%3Aceo`, { signal: AbortSignal.timeout(5000) })).json();
+  assert.ok(
+    (rejectHistory.messages || []).some((m) => m?.data?.isTaskConclusion === true && m.data.taskOutcome === 'failed' && String(m.data.content || '').includes('审批被 human 明确拒绝')),
+    'chat history must hold the failed conclusion emitted after rejection',
+  );
+  const inboxAfterReject = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
+  assert.equal(inboxAfterReject.totalItems, 0, 'approvals inbox must drain after the ask is rejected');
+
   // Workspace proof through the V2 browser UI: create a workspace with a real on-disk cwd and rename it.
   const wsDir = join(TMP_ROOT, `v2e2e-ws-${stamp}`);
   mkdirSync(wsDir, { recursive: true });
@@ -334,6 +375,7 @@ try {
         plainProgressHasNoConclusionChrome: true,
         stoppedConclusionOutcomeChrome: true,
         hitlAskWaitingAndCustomReply: true,
+        hitlRejectFailedConclusion: true,
         approvalInboxDrawerShowsPendingAsk: true,
         workspaceCreateAndRename: true,
         sidebarPanelNavigation: true,
