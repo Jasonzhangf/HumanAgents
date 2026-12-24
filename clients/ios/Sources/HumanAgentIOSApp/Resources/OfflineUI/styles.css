@@ -1534,3 +1534,110 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
   border-left:1px solid color-mix(in srgb,var(--role-color,var(--edge-strong)) 24%,transparent);
   padding-left:10px;margin-left:5px;
 }
+
+/* V2 sidebar hierarchy v6: file-tree expression (folder icon + indentation), no card frames or rails. */
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list{gap:4px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node{
+  background:transparent;border:none;border-radius:0;padding:0;overflow:visible;box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node.selected-proj{
+  border:none;box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row{
+  min-height:34px;padding:4px 6px 4px 4px;border:none;border-radius:7px;
+  background:transparent;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row:hover,
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node.selected-proj > .proj-row{
+  background:color-mix(in srgb,var(--text) 6%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .proj-row-name{
+  font-size:13.5px;font-weight:600;color:color-mix(in srgb,var(--text) 90%,transparent);letter-spacing:0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .proj-row-left{gap:8px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-folder-icon{
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+  color:color-mix(in srgb,var(--text) 60%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-folder-icon .ha-ic{display:inline-flex;line-height:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .caret-btn{
+  width:16px;height:24px;color:color-mix(in srgb,var(--text) 42%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-type-badge{display:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-children,
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .ws-peeks{
+  margin:0 0 4px 0;padding:0 0 0 26px;gap:2px;
+  border:none;border-radius:0;background:transparent;box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node .ws-peeks{display:none}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap{
+  gap:1px;padding:0;border:none;border-radius:0;background:transparent;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap + .tree-branch.agent-row-wrap{margin-top:3px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn{
+  min-height:26px;padding:2px 6px 2px 24px;border-radius:5px;
+  font-size:11.5px;font-weight:650;letter-spacing:0;
+  color:color-mix(in srgb,var(--role-color,var(--text)) 72%,var(--text));
+  background:transparent;border:none;box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn:hover{
+  background:color-mix(in srgb,var(--text) 6%,transparent);
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn.is-active{
+  background:color-mix(in srgb,var(--text) 8%,transparent);box-shadow:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-wrap .dot{
+  width:6px;height:6px;min-width:6px;min-height:6px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-text{
+  color:color-mix(in srgb,var(--role-color,var(--text)) 68%,var(--text));
+  font-weight:650;font-size:11.5px;letter-spacing:0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .sidebar-session-list,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .tree-children.role-task-tree{
+  margin-left:0;padding-left:18px;margin-top:0;gap:1px;
+  border:none;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree .tree-children{
+  border:none;padding-left:14px;margin-left:0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree > .tree-branch > .node-row{padding:4px 6px;border-radius:6px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree > .tree-branch > .node-row:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
+
+/* V2 live zone concise stream (V1 live-turn parity): elapsed row + animated semantic line + expandable step drilldown. */
+.v2-live-stream{display:flex;flex-direction:column;gap:4px;padding:8px 0 2px;border-top:1px solid color-mix(in srgb,var(--text) 8%,transparent)}
+.v2-live-stream:first-child{border-top:none;padding-top:2px}
+.v2-live-stream-elapsed-row{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;line-height:1.4;color:color-mix(in srgb,var(--text) 56%,transparent);font-variant-numeric:tabular-nums}
+.v2-live-stream-elapsed{flex-shrink:0}
+.v2-live-stream-meta{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:color-mix(in srgb,var(--text) 44%,transparent)}
+.v2-live-stream-meta-item{white-space:nowrap}
+.v2-live-stream-head{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:5px 8px 5px 6px;margin-left:-6px;border-radius:7px;background:transparent;text-align:left;color:var(--text)}
+.v2-live-stream-head:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+.v2-live-stream-head:focus-visible{outline:2px solid color-mix(in srgb,var(--text) 45%,transparent);outline-offset:2px}
+.v2-live-stream-icon{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;color:color-mix(in srgb,var(--text) 82%,transparent)}
+.v2-live-stream-title{flex:1 1 auto;min-width:0;font-size:13px;font-weight:500;line-height:1.45;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v2-live-stream-title.is-shimmer{background:linear-gradient(90deg,color-mix(in srgb,var(--text) 55%,transparent) 0%,var(--text) 50%,color-mix(in srgb,var(--text) 55%,transparent) 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:v2-white-sheen 2.8s linear infinite}
+.v2-live-stream-chevron{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;font-size:13px;color:color-mix(in srgb,var(--text) 48%,transparent);transition:transform 140ms ease}
+.v2-live-stream-head[aria-expanded="true"] .v2-live-stream-chevron{transform:rotate(90deg)}
+.v2-live-stream-body{display:flex;flex-direction:column;gap:4px;margin:2px 0 0 2px;padding:2px 0 2px 12px;border-left:1px solid color-mix(in srgb,var(--text) 12%,transparent)}
+.v2-live-stream-steps{display:flex;flex-direction:column;gap:2px;max-height:320px;overflow-y:auto;overscroll-behavior:contain;padding-right:4px}
+.v2-live-stream-empty{font-size:12px;color:color-mix(in srgb,var(--text) 46%,transparent);padding:4px 6px}
+.v2-live-stream-prose{padding:4px 6px 2px;font-size:12.5px}
+.v2-live-step-svg{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;color:color-mix(in srgb,var(--text) 64%,transparent);line-height:0}
+.v2-live-step-svg.is-spinning svg{animation:ha-live-spin 1.1s linear infinite}
+@keyframes ha-live-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+.v2-live-stream .v2-live-step-row{padding:5px 8px;min-height:28px;gap:8px;font-size:12.5px;color:color-mix(in srgb,var(--text) 78%,transparent);border-radius:7px}
+.v2-live-stream .v2-live-step-row:hover{background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text)}
+.v2-live-stream .v2-live-step-item{background:transparent}
+.v2-live-stream .v2-live-step-item.is-running>.v2-live-step-row{color:var(--text)}
+.v2-live-stream .v2-live-step-item.is-fail>.v2-live-step-row{color:var(--status-danger)}
+.v2-live-stream .v2-live-step-item.is-running .v2-live-step-svg{color:var(--text)}
+.v2-live-stream .v2-live-step-item.is-fail .v2-live-step-svg{color:var(--status-danger)}
+.v2-live-stream .v2-live-step-chevron{display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;flex-shrink:0;font-size:12px;color:color-mix(in srgb,var(--text) 42%,transparent);transition:transform 140ms ease}
+.v2-live-stream details.v2-live-step-item>.v2-live-step-row{list-style:none;cursor:pointer}
+.v2-live-stream details.v2-live-step-item>.v2-live-step-row::-webkit-details-marker{display:none}
+.v2-live-stream details[open]>.v2-live-step-row .v2-live-step-chevron{transform:rotate(90deg)}
+.v2-live-stream .v2-live-step-detail{margin:2px 0 6px 26px;padding:8px 10px;max-height:220px;font-size:11px;line-height:1.55;background:color-mix(in srgb,var(--text) 4%,transparent);border-radius:6px;border-left:2px solid color-mix(in srgb,var(--text) 16%,transparent)}
+@media (prefers-reduced-motion: reduce){.v2-live-stream-title.is-shimmer,.v2-live-step-svg.is-spinning svg{animation:none}}
+/* Live stream owns the single dynamic status line; avoid duplicating compact-card ticker beneath it. */
+.v2-live-zone:has(.v2-live-stream) [data-live-task-cards="1"] .v2-task-ticker{display:none}

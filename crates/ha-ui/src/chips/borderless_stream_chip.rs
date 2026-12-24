@@ -514,23 +514,39 @@ fn intake_stage_label(stage: &str) -> &'static str {
     )
 }
 
-fn render_live_step_glyph(icon_kind: &str) -> &'static str {
+fn live_step_icon_inner(icon_kind: &str) -> &'static str {
     mux::mux2(
         icon_kind == "terminal",
-        "›_",
+        r#"<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5L7 8.5L5 10.5"/><path d="M8.5 10.5H11"/>"#,
         mux::mux2(
             icon_kind == "file-read",
-            "▤",
+            r#"<path d="M4 2.5h5.5L12.5 5.5V13a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8z"/><path d="M9 2.5V6h3.5"/><path d="M5.8 8.5h4.4M5.8 11h3"/>"#,
             mux::mux2(
                 icon_kind == "file-edit",
-                "✎",
+                r#"<path d="M10.8 2.8a1.5 1.5 0 0 1 2.1 2.1L6.2 11.6 3.2 12.4l.8-3 6.8-6.6z"/>"#,
                 mux::mux2(
                     icon_kind == "search",
-                    "⌕",
+                    r#"<circle cx="7" cy="7" r="4.2"/><path d="M10.3 10.3L13.5 13.5"/>"#,
                     mux::mux2(
                         icon_kind == "thinking",
-                        "◌",
-                        mux::mux2(icon_kind == "status", "·", "◦"),
+                        r#"<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3l2 1.2"/>"#,
+                        mux::mux2(
+                            icon_kind == "spinner" || icon_kind == "retry",
+                            r#"<path d="M8 2.5a5.5 5.5 0 1 1-4.6 2.5"/>"#,
+                            mux::mux2(
+                                icon_kind == "error",
+                                r#"<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5"/><circle cx="8" cy="11" r=".5" fill="currentColor"/>"#,
+                                mux::mux2(
+                                    icon_kind == "check",
+                                    r#"<path d="M3.5 8.3l3 3 6-6.2"/>"#,
+                                    mux::mux2(
+                                        icon_kind == "message",
+                                        r#"<path d="M3 4.2A1.2 1.2 0 0 1 4.2 3h7.6A1.2 1.2 0 0 1 13 4.2v5.6a1.2 1.2 0 0 1-1.2 1.2H6.5L3.8 13v-2H4.2A1.2 1.2 0 0 1 3 9.8V4.2z"/>"#,
+                                        r#"<path d="M9.8 3.2a3.2 3.2 0 0 0-3.9 4L2.8 10.3a1.2 1.2 0 0 0 1.7 1.7l3.1-3.1a3.2 3.2 0 0 0 4-3.9L9.8 6.8 8.2 5.2l1.6-2z"/>"#,
+                                    ),
+                                ),
+                            ),
+                        ),
                     ),
                 ),
             ),
@@ -538,12 +554,26 @@ fn render_live_step_glyph(icon_kind: &str) -> &'static str {
     )
 }
 
+fn render_live_step_svg(icon_kind: &str, spinning: bool) -> String {
+    let inner = live_step_icon_inner(icon_kind);
+    let spin_cls = mux::mux2(spinning, " is-spinning", "");
+    format!(
+        r#"<span class="v2-live-step-svg{spin_cls}" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{inner}</svg></span>"#
+    )
+}
+
 fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
-    let glyph = render_live_step_glyph(&step.icon_kind);
+    let is_running = step.status == "running";
+    let icon_kind = mux::mux2(
+        is_running,
+        "spinner",
+        mux::mux2(step.icon_kind == "status", "tool", step.icon_kind.as_str()),
+    );
+    let glyph = render_live_step_svg(icon_kind, is_running);
     let st_cls = mux::mux2(
         step.status == "fail",
         " is-fail",
-        mux::mux2(step.status == "running", " is-running", ""),
+        mux::mux2(is_running, " is-running", ""),
     );
     let ts_html = mux::mux2_lazy(
         step.ts.is_empty(),
@@ -556,13 +586,13 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
         step,
         |step| {
             format!(
-                r#"<div class="v2-live-step-row{st_cls}"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</div>"#,
+                r#"<div class="v2-live-step-row{st_cls}">{glyph}<span class="v2-live-step-title">{}</span>{ts_html}</div>"#,
                 escape_html(&step.title)
             )
         },
         |step| {
             format!(
-                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</summary><pre class="v2-live-step-detail">{}</pre></details>"#,
+                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row">{glyph}<span class="v2-live-step-title">{}</span>{ts_html}<span class="v2-live-step-chevron" aria-hidden="true">›</span></summary><pre class="v2-live-step-detail">{}</pre></details>"#,
                 escape_html(&step.title),
                 escape_html(&step.detail)
             )
@@ -571,6 +601,9 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
 }
 
 fn render_live_detail_body(d: &TaskDetailView, is_open: bool) -> String {
+    if !is_open {
+        return String::new();
+    }
     let mut out = String::new();
     out.push_str(&mux::mux2_lazy(
         d.live_prose.trim().is_empty(),
@@ -588,14 +621,8 @@ fn render_live_detail_body(d: &TaskDetailView, is_open: bool) -> String {
         &d.live_steps,
         |_| String::new(),
         |steps| {
-            let steps_slice = mux::mux2_lazy(
-                is_open,
-                steps.as_slice(),
-                |steps| steps,
-                |steps| &steps[steps.len().saturating_sub(2)..],
-            );
             let mut block = String::from(r#"<div class="v2-live-step-list">"#);
-            for step in steps_slice {
+            for step in steps.as_slice() {
                 block.push_str(&render_live_turn_step_html(step));
             }
             block.push_str("</div>");
@@ -739,6 +766,188 @@ fn render_live_turn_block_html(
         String::new,
     ));
     out.push_str("</div>");
+    out
+}
+
+
+fn render_live_stream_block_html(
+    task: &TaskSnapshot,
+    tele: Option<&TaskLiveTelemetry>,
+    detail: Option<&TaskDetailView>,
+    folds: &FoldSet,
+) -> String {
+    let tid = escape_html(&task.task_id);
+    let fold_key = format!("live_stream:{}", task.task_id);
+    let is_open = folds.is_open(&fold_key);
+    let is_running = task.status == ha_types::TaskStatus::Running;
+    let is_abnormal = matches!(
+        task.status,
+        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+    );
+    let steps: &[crate::store::LiveJournalStep] = detail
+        .map(|d| d.live_steps.as_slice())
+        .unwrap_or(&[]);
+    let running_step = steps.iter().rev().find(|s| s.status == "running");
+    let headline = running_step
+        .map(|s| s.title.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            detail
+                .map(|d| d.latest_headline.as_str())
+                .filter(|s| !s.is_empty() && *s != "继续处理任务中")
+        })
+        .or_else(|| {
+            tele.map(|t| t.progress_note.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            detail
+                .map(|d| d.semantic_stage.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            steps
+                .iter()
+                .rev()
+                .map(|s| s.title.as_str())
+                .find(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| task_status_short_label(task));
+
+    let started_at = tele
+        .map(|t| t.started_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| detail.map(|d| d.started_at.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let last_activity_at = tele
+        .map(|t| t.last_activity_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            detail
+                .map(|d| d.last_activity_at.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    let step_count = tele
+        .map(|t| t.step_count)
+        .filter(|n| *n > 0)
+        .unwrap_or(steps.len() as u64);
+    let mut meta_parts: Vec<String> = Vec::new();
+    meta_parts.push(mux::mux2_lazy(
+        step_count == 0,
+        step_count,
+        |_| String::new(),
+        |n| format!(r#"<span class="v2-live-stream-meta-item">共 {n} 步</span>"#),
+    ));
+    meta_parts.push(mux::mux2_lazy(
+        last_activity_at.is_empty(),
+        last_activity_at,
+        |_| String::new(),
+        |ts| {
+            format!(
+                r#"<span class="v2-live-stream-meta-item" data-live-activity-at="{}" data-live-activity-prefix="最近活动 ">最近活动 刚刚</span>"#,
+                escape_html(ts)
+            )
+        },
+    ));
+    meta_parts.push(mux::mux_opt_lazy(
+        tele,
+        |t| {
+            mux::mux2_lazy(
+                t.model_calls == 0,
+                t.model_calls,
+                |_| String::new(),
+                |n| format!(r#"<span class="v2-live-stream-meta-item">调用 {n} 次</span>"#),
+            )
+        },
+        String::new,
+    ));
+    let meta_html = meta_parts
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(r#"<span class="v2-live-sep">·</span>"#);
+    let elapsed_html = mux::mux2_lazy(
+        started_at.is_empty(),
+        (),
+        |_| r#"<span class="v2-live-stream-elapsed">执行状态</span>"#.to_string(),
+        |_| {
+            format!(
+                r#"<span class="v2-live-stream-elapsed" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
+                escape_html(started_at)
+            )
+        },
+    );
+    let head_icon = if is_running {
+        render_live_step_svg("spinner", true)
+    } else if is_abnormal {
+        render_live_step_svg("error", false)
+    } else {
+        render_live_step_svg("check", false)
+    };
+    let title_cls = mux::mux2(
+        is_running,
+        "v2-live-stream-title is-shimmer",
+        "v2-live-stream-title",
+    );
+    let chevron = mux::mux2(is_open, "▾", "›");
+    let body_html = mux::mux2_lazy(is_open, steps, |steps| {
+        let mut body = String::from(r#"<div class="v2-live-stream-body">"#);
+        if steps.is_empty() {
+            body.push_str(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#);
+        } else {
+            body.push_str(r#"<div class="v2-live-stream-steps">"#);
+            for step in steps {
+                body.push_str(&render_live_turn_step_html(step));
+            }
+            body.push_str("</div>");
+        }
+        let prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
+        let prose_html = mux::mux2_lazy(
+            prose.is_empty(),
+            prose,
+            |_| String::new(),
+            |prose| {
+                format!(
+                    r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
+                    render_safe_markdown_html(prose)
+                )
+            },
+        );
+        body.push_str(&prose_html);
+        body.push_str("</div>");
+        body
+    }, |_| String::new());
+    format!(
+        r#"<div class="v2-live-stream" data-live-stream-task="{tid}"><div class="v2-live-stream-elapsed-row">{elapsed_html}<span class="v2-live-stream-meta">{meta_html}</span></div><button type="button" class="v2-live-stream-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{title_cls}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{body_html}</div>"#,
+        escape_html(&fold_key),
+        escape_html(headline)
+    )
+}
+
+fn render_live_stream_rows_html(
+    tasks: &[&TaskSnapshot],
+    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
+    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
+    folds: &FoldSet,
+) -> String {
+    let mut out = String::new();
+    let mut shown = 0usize;
+    for task in tasks.iter().copied() {
+        if shown >= 3 {
+            break;
+        }
+        if task.archived || (!task.status.is_live() && task.status != ha_types::TaskStatus::Blocked) {
+            continue;
+        }
+        out.push_str(&render_live_stream_block_html(
+            task,
+            tele_map.get(&task.task_id),
+            detail_map.get(&task.task_id),
+            folds,
+        ));
+        shown += 1;
+    }
     out
 }
 
@@ -1620,6 +1829,12 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
                         vm.task_details,
                     )
                 },
+            ));
+            out.push_str(&render_live_stream_rows_html(
+                active_tasks,
+                vm.task_live_telemetry,
+                vm.task_details,
+                vm.folds,
             ));
             out.push_str("</section>");
             out
