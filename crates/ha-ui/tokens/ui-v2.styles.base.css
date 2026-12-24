@@ -1690,3 +1690,54 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
   .tool-tab{padding:5px 8px !important;gap:0}
 }
 
+
+/* V2 sidebar v8: compact tree indentation and flat status text for narrow sidebars. */
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row,
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-row{
+  min-height:30px;padding:3px 4px;gap:2px;justify-content:flex-start;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-row-title{display:flex;flex:1 1 auto;justify-content:flex-start;gap:2px;min-width:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-row-left{flex:0 1 auto;justify-content:flex-start;text-align:left;gap:5px;padding:0;min-width:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-row .caret-btn{width:14px;height:20px;font-size:10px;padding:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-folder-icon{width:14px;height:14px;flex:0 0 14px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-folder-icon svg{width:14px;height:14px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-row .proj-row-name,
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-row .proj-row-name{
+  font-size:12.5px;font-weight:600;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-row-right{gap:3px;flex:0 0 auto}
+.ha-ui-v2-shell.v1-replica .ha-space-index .proj-busy-badge,
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-pending-badge,
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-state-badge{
+  background:transparent;border:none;box-shadow:none;padding:0 2px;min-height:0;font-size:10.5px;line-height:1.3;border-radius:0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .ws-flat-list > .proj-node > .proj-children,
+.ha-ui-v2-shell.v1-replica .ha-space-index #global-proj-list > .proj-node > .proj-children{
+  margin:0;padding:0 0 2px 14px;gap:1px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap{padding:0;margin:0;gap:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap + .tree-branch.agent-row-wrap{margin-top:1px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .agent-row-line .rail-role-btn{
+  padding:2px 4px 2px 2px;min-height:24px;gap:4px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-wrap{gap:4px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-wrap .dot{width:5px;height:5px;min-width:5px;min-height:5px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .rail-role-btn .role-label-text{font-size:10.5px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .sidebar-session-list,
+.ha-ui-v2-shell.v1-replica .ha-space-index .tree-branch.agent-row-wrap > .tree-children.role-task-tree{
+  margin:0;padding:0 0 0 12px;gap:1px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-row{
+  padding:3px 4px 3px 2px;min-height:24px;font-size:12px;gap:5px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-title{font-size:12px}
+.ha-ui-v2-shell.v1-replica .ha-space-index .sidebar-session-create{
+  padding:2px 4px 2px 2px;min-height:22px;font-size:10.5px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree > .tree-branch > .node-row,
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree .tree-branch > .node-row{
+  padding:3px 4px 3px 2px;min-height:24px;gap:5px;font-size:12px;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .role-task-tree .tree-children{
+  margin:0;padding:0 0 0 10px;
+}
