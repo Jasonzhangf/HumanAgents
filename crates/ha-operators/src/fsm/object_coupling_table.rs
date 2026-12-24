@@ -2190,3 +2190,110 @@ pub fn evaluate_task_conclusion_chat_dedupe(
     .action
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossProjectTaskScopeVerdict {
+    Allow,
+    DenyCrossProject,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CrossProjectTaskScopeRule {
+    pub caller_project_is_global: Option<bool>,
+    pub target_in_caller_project: Option<bool>,
+    pub verdict: CrossProjectTaskScopeVerdict,
+}
+
+// @table:decisions module=cross_object_lifecycle object=CrossProjectTaskScope
+pub const CROSS_PROJECT_TASK_SCOPE_TABLE: &[CrossProjectTaskScopeRule] = &[
+    CrossProjectTaskScopeRule {
+        caller_project_is_global: Some(true),
+        target_in_caller_project: None,
+        verdict: CrossProjectTaskScopeVerdict::Allow,
+    },
+    CrossProjectTaskScopeRule {
+        caller_project_is_global: Some(false),
+        target_in_caller_project: Some(true),
+        verdict: CrossProjectTaskScopeVerdict::Allow,
+    },
+    CrossProjectTaskScopeRule {
+        caller_project_is_global: Some(false),
+        target_in_caller_project: Some(false),
+        verdict: CrossProjectTaskScopeVerdict::DenyCrossProject,
+    },
+];
+
+pub fn evaluate_cross_project_task_scope(
+    caller_project_is_global: bool,
+    target_in_caller_project: bool,
+) -> CrossProjectTaskScopeVerdict {
+    appsdk_table_engine::find_rule(CROSS_PROJECT_TASK_SCOPE_TABLE, |r| {
+        r.caller_project_is_global
+            .is_none_or(|v| v == caller_project_is_global)
+            && r.target_in_caller_project
+                .is_none_or(|v| v == target_in_caller_project)
+    })
+    .expect("CROSS_PROJECT_TASK_SCOPE_TABLE must be mutually exclusive")
+    .expect("CROSS_PROJECT_TASK_SCOPE_TABLE must cover all scope facts")
+    .verdict
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskAgentAdmissionVerdict {
+    Allow,
+    DenyCeoDirectHumanSession,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AskAgentAdmissionRule {
+    pub caller_can_manage_global_workspace: Option<bool>,
+    pub is_remote_node: Option<bool>,
+    pub has_upstream_creator: Option<bool>,
+    pub verdict: AskAgentAdmissionVerdict,
+}
+
+// @table:decisions module=cross_object_lifecycle object=AskAgentAdmission
+pub const ASK_AGENT_ADMISSION_TABLE: &[AskAgentAdmissionRule] = &[
+    AskAgentAdmissionRule {
+        caller_can_manage_global_workspace: Some(true),
+        is_remote_node: Some(false),
+        has_upstream_creator: Some(false),
+        verdict: AskAgentAdmissionVerdict::DenyCeoDirectHumanSession,
+    },
+    AskAgentAdmissionRule {
+        caller_can_manage_global_workspace: Some(true),
+        is_remote_node: Some(false),
+        has_upstream_creator: Some(true),
+        verdict: AskAgentAdmissionVerdict::Allow,
+    },
+    AskAgentAdmissionRule {
+        caller_can_manage_global_workspace: Some(true),
+        is_remote_node: Some(true),
+        has_upstream_creator: None,
+        verdict: AskAgentAdmissionVerdict::Allow,
+    },
+    AskAgentAdmissionRule {
+        caller_can_manage_global_workspace: Some(false),
+        is_remote_node: None,
+        has_upstream_creator: None,
+        verdict: AskAgentAdmissionVerdict::Allow,
+    },
+];
+
+pub fn evaluate_ask_agent_admission(
+    caller_can_manage_global_workspace: bool,
+    is_remote_node: bool,
+    has_upstream_creator: bool,
+) -> AskAgentAdmissionVerdict {
+    appsdk_table_engine::find_rule(ASK_AGENT_ADMISSION_TABLE, |r| {
+        r.caller_can_manage_global_workspace
+            .is_none_or(|v| v == caller_can_manage_global_workspace)
+            && r.is_remote_node.is_none_or(|v| v == is_remote_node)
+            && r.has_upstream_creator.is_none_or(|v| v == has_upstream_creator)
+    })
+    .expect("ASK_AGENT_ADMISSION_TABLE must be mutually exclusive")
+    .expect("ASK_AGENT_ADMISSION_TABLE must cover all admission facts")
+    .verdict
+}

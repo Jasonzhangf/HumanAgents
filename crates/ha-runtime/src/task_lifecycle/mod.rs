@@ -432,7 +432,8 @@ impl KernelRuntime {
         loop {
             // Minimum worker concurrency floor is ALWAYS 2 (never 0 or 1), so nodes never deadlock.
             // Never auto-freeze or throttle inference based on provider health.
-            let effective_max = self.effective_max_concurrency().max(2);
+            let effective_max =
+                ha_operators::fsm::evaluate_effective_worker_concurrency(self.effective_max_concurrency());
             let (picked_with_abort, failed_dep_blocks, preempt_txs) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 let is_control_plane_role = |key: &str| {
@@ -464,12 +465,14 @@ impl KernelRuntime {
                                 t.policy_subagent_role(),
                                 t.is_design_member(),
                             );
-                            if !pol.is_control_plane_slot && !is_control_plane_role(slot) {
+                            let slot_class = ha_operators::fsm::classify_scheduler_slot(
+                                pol.is_control_plane_slot || is_control_plane_role(slot),
+                                pol.base_role,
+                                t.is_memory_background(),
+                            );
+                            if slot_class != ha_operators::fsm::SchedulerSlotClass::ControlPlane {
                                 worker_active_count += 1;
-                                let is_bg_maint = ha_operators::fsm::is_background_maintenance_role(
-                                    pol.base_role,
-                                ) || t.is_memory_background();
-                                if is_bg_maint {
+                                if slot_class == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance {
                                     bg_maintenance_active_count += 1;
                                 } else {
                                     fg_worker_active_count += 1;
@@ -620,9 +623,11 @@ impl KernelRuntime {
                             &proj_cfg,
                         )
                         .effective_worker_queue_cap;
-                        let is_bg_maintenance = ha_operators::fsm::is_background_maintenance_role(
+                        let is_bg_maintenance = ha_operators::fsm::classify_scheduler_slot(
+                            is_control_plane,
                             eff_policy.base_role,
-                        ) || snap.is_memory_background();
+                            snap.is_memory_background(),
+                        ) == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance;
                         let is_urgent_p0 = is_bg_maintenance
                             && (snap.title.contains("P0") || snap.title.contains("· P0"));
                         let allowed_bg_slots = if is_bg_maintenance {

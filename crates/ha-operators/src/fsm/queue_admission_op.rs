@@ -200,7 +200,7 @@ pub fn classify_foreground_load_tier(
     fg_worker_active_count: usize,
     effective_max_concurrency: usize,
 ) -> ForegroundLoadTier {
-    let eff = effective_max_concurrency.max(2);
+    let eff = evaluate_effective_worker_concurrency(effective_max_concurrency);
     mux2_lazy(
         fg_worker_active_count == 0,
         || ForegroundLoadTier::Idle,
@@ -583,3 +583,86 @@ pub fn evaluate_memory_audit_cap(
     .expect("MEMORY_AUDIT_CONCURRENCY_POLICY_TABLE must cover all combinations")
 }
 
+
+/// Floor for worker concurrency (never 0 or 1, so nodes never deadlock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerConcurrencyFloorRule {
+    pub min_workers: usize,
+}
+
+// @table:decisions module=queue_admission_op object=WorkerConcurrencyFloor
+pub const WORKER_CONCURRENCY_FLOOR_TABLE: &[WorkerConcurrencyFloorRule] = &[
+    WorkerConcurrencyFloorRule { min_workers: 2 },
+];
+
+pub fn evaluate_effective_worker_concurrency(requested_max: usize) -> usize {
+    let rule = appsdk_table_engine::find_rule(WORKER_CONCURRENCY_FLOOR_TABLE, |_| true)
+        .expect("WORKER_CONCURRENCY_FLOOR_TABLE must have a single floor row")
+        .expect("WORKER_CONCURRENCY_FLOOR_TABLE must declare a floor");
+    requested_max.max(rule.min_workers)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerSlotClass {
+    /// CEO / Project Explicit orchestrators: never count toward worker caps, never wait behind workers.
+    ControlPlane,
+    /// `global:patrol` / `global:memory` maintenance singletons sharing the dynamic background budget.
+    BackgroundMaintenance,
+    /// Ordinary project foreground worker.
+    ForegroundWorker,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SchedulerSlotClassRule {
+    pub is_control_plane_slot: Option<bool>,
+    pub is_background_maintenance_role: Option<bool>,
+    pub is_memory_background: Option<bool>,
+    pub class: SchedulerSlotClass,
+}
+
+// @table:decisions module=queue_admission_op object=SchedulerSlotClass
+pub const SCHEDULER_SLOT_CLASS_TABLE: &[SchedulerSlotClassRule] = &[
+    SchedulerSlotClassRule {
+        is_control_plane_slot: Some(true),
+        is_background_maintenance_role: None,
+        is_memory_background: None,
+        class: SchedulerSlotClass::ControlPlane,
+    },
+    SchedulerSlotClassRule {
+        is_control_plane_slot: Some(false),
+        is_background_maintenance_role: Some(true),
+        is_memory_background: None,
+        class: SchedulerSlotClass::BackgroundMaintenance,
+    },
+    SchedulerSlotClassRule {
+        is_control_plane_slot: Some(false),
+        is_background_maintenance_role: Some(false),
+        is_memory_background: Some(true),
+        class: SchedulerSlotClass::BackgroundMaintenance,
+    },
+    SchedulerSlotClassRule {
+        is_control_plane_slot: Some(false),
+        is_background_maintenance_role: Some(false),
+        is_memory_background: Some(false),
+        class: SchedulerSlotClass::ForegroundWorker,
+    },
+];
+
+pub fn classify_scheduler_slot(
+    is_control_plane_slot: bool,
+    base_role: ha_types::ConsoleAgentRole,
+    is_memory_background: bool,
+) -> SchedulerSlotClass {
+    let is_bg_role = is_background_maintenance_role(base_role);
+    appsdk_table_engine::find_rule(SCHEDULER_SLOT_CLASS_TABLE, |r| {
+        r.is_control_plane_slot
+            .is_none_or(|v| v == is_control_plane_slot)
+            && r.is_background_maintenance_role
+                .is_none_or(|v| v == is_bg_role)
+            && r.is_memory_background
+                .is_none_or(|v| v == is_memory_background)
+    })
+    .expect("SCHEDULER_SLOT_CLASS_TABLE must be mutually exclusive")
+    .expect("SCHEDULER_SLOT_CLASS_TABLE must cover all slot facts")
+    .class
+}

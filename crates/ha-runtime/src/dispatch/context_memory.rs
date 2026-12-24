@@ -1572,9 +1572,11 @@ pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .get_task(target_tid)
         .ok_or_else(|| format!("未找到目标任务 {target_tid}"))?;
     let caller_proj = ctx.caller_project_id();
-    if !ha_types::is_global_project(caller_proj)
-        && !ctx.rt.task_belongs_to_project(&target.snapshot, caller_proj)
-    {
+    let scope_verdict = ha_operators::fsm::evaluate_cross_project_task_scope(
+        ha_types::is_global_project(caller_proj),
+        ctx.rt.task_belongs_to_project(&target.snapshot, caller_proj),
+    );
+    if scope_verdict == ha_operators::fsm::CrossProjectTaskScopeVerdict::DenyCrossProject {
         return err_outcome(
             AgentErrorCode::CrossProjectAccessDenied,
             "跨项目封装红线：禁止切换其他项目任务的模型配置",
