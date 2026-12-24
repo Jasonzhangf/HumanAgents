@@ -3575,7 +3575,27 @@ button.group-item:hover {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  flex-wrap: nowrap;
   padding: 2px 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica .tree-branch.agent-row-wrap > .agent-row {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica .proj-children,
+.ha-ui-v2-shell.v1-replica .proj-node,
+.ha-ui-v2-shell.v1-replica .tree-children {
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-x: hidden;
 }
 .ha-ui-v2-shell.v1-replica .sidebar-session-list {
   margin-left: 8px;
@@ -15496,13 +15516,15 @@ details.live-zone[open] .live-zone-fold-hint {
 
 /* === Sidebar width resize & compact overflow-safe project tree === */
 .ha-ui-v2-shell.v1-replica {
-  --ha-sidebar-width: clamp(260px, 23vw, 360px);
+  --ha-sidebar-width: clamp(300px, 25vw, 420px);
 }
 .ha-ui-v2-shell.v1-replica > .sidebar {
   flex: 0 0 var(--ha-sidebar-width);
   width: var(--ha-sidebar-width);
-  min-width: 220px;
-  max-width: 480px;
+  min-width: 240px;
+  max-width: 520px;
+  /* Disable legacy legacy container queries that collapse rows at narrow widths. */
+  container-type: normal;
   transition: none;
   padding: 8px 8px 10px;
   gap: 6px;
@@ -15631,6 +15653,11 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar { transition: none !i
   overflow: hidden;
   flex: 1 1 auto;
 }
+.ha-ui-v2-shell.v1-replica .node-row > *,
+.ha-ui-v2-shell.v1-replica .node-main > * {
+  min-width: 0;
+  box-sizing: border-box;
+}
 .ha-ui-v2-shell.v1-replica .node-main > span:last-child {
   display: flex;
   flex-direction: column;
@@ -15681,10 +15708,30 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar { transition: none !i
 .ha-ui-v2-shell.v1-replica .sidebar-session-list {
   margin-left: 4px;
   padding-left: 6px;
+  width: calc(100% - 4px);
+  max-width: calc(100% - 4px);
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica .sidebar-session-row-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .ha-ui-v2-shell.v1-replica .sidebar-session-row {
   padding: 3px 5px;
   font-size: 11.5px;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica .sidebar-session-row-wrap .v2-sess-arch {
+  flex: 0 0 20px;
+  width: 20px;
+  min-width: 20px;
+  padding: 0;
 }
 @media (max-width: 719px) {
   .ha-ui-v2-shell.v1-replica > .sidebar-resizer { display: none !important; }
