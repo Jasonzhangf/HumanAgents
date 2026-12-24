@@ -192,6 +192,8 @@ impl KernelRuntime {
                         source_task_id: None,
                         target_id: Some(reason.to_string()),
                         scope_ids: Vec::new(),
+                        memory_review_trigger: None,
+                        reconcile_scope: None,
                     }),
                     task_category: Some(ha_types::TaskCategory::WakeupRelay),
                     ..Default::default()
@@ -224,6 +226,8 @@ impl KernelRuntime {
                     source_task_id: None,
                     target_id: Some(reason.to_string()),
                     scope_ids: Vec::new(),
+                    memory_review_trigger: None,
+                    reconcile_scope: None,
                 }),
                 task_category: Some(ha_types::TaskCategory::WakeupRelay),
                 ..Default::default()

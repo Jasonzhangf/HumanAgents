@@ -15,6 +15,7 @@ use crate::fsm::{format_agent_error, is_ticket_terminal, AgentErrorCode};
 use crate::provider_health_op::ProviderPoolHealthTier;
 use crate::task_ops::TaskCreateInput;
 use appsdk_chip_compiler::compile_chips;
+use ha_config::render_audit_prompt;
 use ha_types::{
     agent_key_for_project, canonical_project_id, reviewer_agent_for_project, BugKind, BugRecord,
     BugStatus, ConsoleAgentRole, SubagentRole, TaskCategory, TaskKind, TaskSnapshot, TicketRecord,
@@ -163,14 +164,14 @@ fn build_planned_auto_audit_task(
     active_bug_only_count: usize,
 ) -> PlannedAutoAuditTask {
     let base_title = format!("{} 框架架构与功能合规自动审计", proj.name);
-    let directive = format!(
-        "你是项目「{}」（{}）的独立只读审计员（触发原因：当前活跃 Bug 数为 {}，已低于/等于自动审计阈值 {}）。\n\
-         请对本项目执行框架架构合规性审计与核心功能缺陷审计：\n\
-         1. 检查是否违反项目 AGENTS.md 硬红线、唯一 owner、分层收口、状态机不变量及控制面/业务面隔离；\n\
-         2. 检查核心功能路径是否存在真实 Bug、竞态、静默吞错或资源泄漏；\n\
-         3. 对每项有源码/日志实证确认的违规或缺陷，直接调用 `bug.create`（projectId=\"{}\"）入账登记，严禁猜测或空报；\n\
-         4. 仅做只读排查与建单，不直接改代码，最后通过 `turn.end` 汇总本轮审计结论。",
-        proj.name, proj.id, active_bug_only_count, proj.auto_audit_bug_threshold, proj.id
+    let directive = render_audit_prompt(
+        ha_config::PROJECT_AUTO_AUDIT_PROMPT_TEMPLATE,
+        &[
+            ("project_name", &proj.name),
+            ("project_id", &proj.id),
+            ("active_bug_count", &active_bug_only_count.to_string()),
+            ("threshold", &proj.auto_audit_bug_threshold.to_string()),
+        ],
     );
     let canonical_pid = canonical_project_id(&proj.id).to_string();
     let resolved_cwd = parse_gate::first_non_empty(&[Some(proj.cwd.as_str())])
@@ -837,16 +838,18 @@ fn synthesize_bug_review_plan(ctx: &AuditTaskPlanContext<'_>) -> Result<Admitted
         |_| "（无）".to_string(),
         |ids| ids.join(", "),
     );
-    let directive = format!(
-        "[Bug 深度审计 · 只读 Auditor]\n请作为独立只读深度审计 Agent（Auditor），对照当前仓库真实源码与提交历史，深度审计以下已解决/已关闭 Bug 的修复效果与真实闭合情况（严禁修改代码或工单）：\n- Bug ID：{}\n- 标题：{}\n- 当前状态：{:?}\n- 关联 Ticket：{}\n- 结案说明：{}\n- 原始描述：\n{}\n- 最近证据记录：\n{}{}\n\n深度审计要求：\n1. 使用内置 `code.search` / `code.symbols` / `read_file` 或只读 `git log` / `git show` 核实源码中该缺陷是否已从根因真正修复（或确已过时不存在），绝不盲信结案说明。\n2. 核查是否存在遗漏入口、旁路补丁、未合入主干、回归风险或未验证的问题。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")`：审计通过则明确写明「审计通过，无需打回，可保持关闭」；若存在缺陷或伪闭合则写明「审计不通过，建议打回显式 Agent 整改」并列出具体 file:line 缺陷与整改建议。",
-        bug.bug_id,
-        bug.title,
-        bug.status,
-        tickets_line,
-        bug.resolution.as_deref().unwrap_or("（未填写）"),
-        bug.description,
-        evidence_block,
-        focus_line,
+    let directive = render_audit_prompt(
+        ha_config::BUG_REVIEW_PROMPT_TEMPLATE,
+        &[
+            ("bug_id", &bug.bug_id),
+            ("title", &bug.title),
+            ("status", &format!("{:?}", bug.status)),
+            ("tickets_line", &tickets_line),
+            ("resolution", bug.resolution.as_deref().unwrap_or("（未填写）")),
+            ("description", &bug.description),
+            ("evidence_block", &evidence_block),
+            ("focus_line", &focus_line),
+        ],
     );
     Ok(AdmittedAuditTaskPlan {
         task_input: make_deep_audit_input(
@@ -869,8 +872,13 @@ fn synthesize_project_code_review_plan(
     let cwd = ctx.workspace_cwd.expect("validated cwd").to_string();
     let reviewer_key = reviewer_agent_for_project(pid);
     let focus_line = format_opt_focus(ctx.focus_or_note, "\n- 用户重点关注：");
-    let directive = format!(
-        "[项目最新提交架构与冗余 Review · 独立只读 Reviewer]\n请作为独立只读架构审查者（Reviewer），审查项目 `{pid}`（工作目录：`{cwd}`）的最新提交代码（严禁修改任何文件或提交代码）：{focus_line}\n\n审查步骤：\n1. 在 `{cwd}` 下先执行只读 `git log -n 10 --oneline` 与 `git show --stat` / `git diff` 核查最近提交（默认重点审查最新 5 次提交及变更文件），并对照项目 `AGENTS.md` 核对架构边界。\n2. 围绕以下三项输出结构化报告：\n   - **一、架构一致性核查**：是否遵守单一入口/单一出口、唯一 owner、分层边界与控制面/业务隔离；是否存在越层穿透、旁路补丁、静默吞错或状态漂移。\n   - **二、代码冗余与消融审查**：是否存在同义重复实现、冗余包装/转发层、死代码、无消费的历史字段或可合并算子。\n   - **三、分级整改建议（P0 / P1 / P2）**：每条必须给出确切 `file:line` 锚点、问题根因与最小可执行消融/修复建议。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")` 返回完整 Markdown 审查报告与建议。"
+    let directive = render_audit_prompt(
+        ha_config::PROJECT_CODE_REVIEW_PROMPT_TEMPLATE,
+        &[
+            ("pid", pid),
+            ("cwd", &cwd),
+            ("focus_line", &focus_line),
+        ],
     );
     Ok(AdmittedAuditTaskPlan {
         task_input: TaskCreateInput {
@@ -934,33 +942,18 @@ fn synthesize_standalone_task_audit_plan(
     let extra_focus = format_opt_focus(ctx.focus_or_note, "\n\n## 用户补充审计关注点\n");
     let clean_title = parse_gate::truncate_chars(&snap.title, 72, "").0;
     let audit_title = format!("[独立 Review · 无关联 Bug/Feature] {clean_title}");
-    let directive = format!(
-        "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
-## 锚点说明（无关联 Bug / Feature）\n\
-- 该任务未关联任何 Bug 或 Feature 记录，本次独立按该任务自身的交付目标、摘要与代码变更进行 Review。\n\
-- 若该任务属于开发/修复/调试类工作（coding / develop / debug / feature）却未挂接 Bug 或 Feature，请在报告中明确指出以便验收把关。\n\n\
-## 被审计任务信息\n\
-- 任务 ID：{task_id}\n\
-- 标题：{title}\n\
-- 项目 ID：{proj}\n\
-- 工作目录：{cwd}\n\
-- 原始任务描述：\n{orig_directive}\n\n\
-- 交付摘要：\n{summary}\n\n\
-- 记录的变更文件：\n{files_block}{extra_focus}\n\n\
-## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
-1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则。\n\
-2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
-3. 真实完成度核验：对照原始任务描述与源码/git 证据核实是否真实完成。\n\
-4. 潜在风险评估：给出明确结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
-完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
-        task_id = snap.task_id,
-        title = snap.title,
-        proj = project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
-        cwd = snap.workspace_cwd.as_deref().unwrap_or("（未指定）"),
-        orig_directive = parse_gate::truncate_chars(&snap.directive, 2400, "").0,
-        summary = parse_gate::truncate_chars(summary_text, 1600, "").0,
-        files_block = files_block,
-        extra_focus = extra_focus,
+    let directive = render_audit_prompt(
+        ha_config::STANDALONE_TASK_AUDIT_PROMPT_TEMPLATE,
+        &[
+            ("task_id", &snap.task_id),
+            ("title", &snap.title),
+            ("proj", project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)),
+            ("cwd", snap.workspace_cwd.as_deref().unwrap_or("（未指定）")),
+            ("orig_directive", &parse_gate::truncate_chars(&snap.directive, 2400, "").0),
+            ("summary", &parse_gate::truncate_chars(summary_text, 1600, "").0),
+            ("files_block", &files_block),
+            ("extra_focus", &extra_focus),
+        ],
     );
     Ok(AdmittedAuditTaskPlan {
         task_input: make_deep_audit_input(
@@ -989,25 +982,18 @@ fn synthesize_ticket_audit_plan(ctx: &AuditTaskPlanContext<'_>) -> Result<Admitt
         project_id.as_str(),
     );
     let raw_res = ticket.resolution.as_deref().unwrap_or("（无结案摘要）");
-    let directive = format!(
-        "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已结案协作单及其代码交付进行严格审查（严禁修改生产代码）。\n\n\
-## 被审计 Ticket 信息\n\
-- Ticket ID：{ticket_id}\n\
-- 标题：{title}\n\
-- 状态：{status}\n\
-- 项目 ID：{proj}\n\
-- 工作目录：{cwd}\n\
-- 原始需求描述：\n{desc}\n\n\
-- 结案 / 交付摘要：\n{resolution}{extra_focus}\n\n\
-完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
-        ticket_id = ticket.ticket_id,
-        title = ticket.title,
-        status = format!("{:?}", ticket.status),
-        proj = proj_display,
-        cwd = ctx.workspace_cwd.unwrap_or("（未指定）"),
-        desc = parse_gate::truncate_chars(&ticket.description, 2400, "").0,
-        resolution = parse_gate::truncate_chars(raw_res, 2000, "").0,
-        extra_focus = extra_focus,
+    let directive = render_audit_prompt(
+        ha_config::TICKET_AUDIT_PROMPT_TEMPLATE,
+        &[
+            ("ticket_id", &ticket.ticket_id),
+            ("title", &ticket.title),
+            ("status", &format!("{:?}", ticket.status)),
+            ("proj", proj_display),
+            ("cwd", ctx.workspace_cwd.unwrap_or("（未指定）")),
+            ("desc", &parse_gate::truncate_chars(&ticket.description, 2400, "").0),
+            ("resolution", &parse_gate::truncate_chars(raw_res, 2000, "").0),
+            ("extra_focus", &extra_focus),
+        ],
     );
     let has_proj = logic::not(project_id.is_empty());
     Ok(AdmittedAuditTaskPlan {
@@ -1061,19 +1047,15 @@ fn synthesize_audit_rework_plan(ctx: &AuditTaskPlanContext<'_>) -> Result<Admitt
     let user_note = format_opt_focus(ctx.focus_or_note, "\n\n## 用户补充打回意见\n");
     let clean_title = parse_gate::truncate_chars(&snap.title, 68, "").0;
     let rework_title = format!("[审计打回整改] {clean_title}");
-    let directive = format!(
-        "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
-## 原审计任务标题\n{orig_title}\n- {bug_anchor_line}\n\n\
-## 独立深度审计结论与意见\n{report}{user_note}\n\n\
-## 整改要求\n\
-1. 作为项目负责人，请立即逐条核查上述审计发现；\n\
-2. 携带有效 `bugIds` 调用 `task.create(taskKind=\"debug\"|\"dev\", bugIds=[...])` 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
-3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。",
-        audit_id = snap.task_id,
-        orig_title = snap.title,
-        bug_anchor_line = bug_anchor_line,
-        report = parse_gate::truncate_chars(audit_report, 4000, "").0,
-        user_note = user_note,
+    let directive = render_audit_prompt(
+        ha_config::AUDIT_REWORK_PROMPT_TEMPLATE,
+        &[
+            ("audit_id", &snap.task_id),
+            ("orig_title", &snap.title),
+            ("bug_anchor_line", &bug_anchor_line),
+            ("report", &parse_gate::truncate_chars(audit_report, 4000, "").0),
+            ("user_note", &user_note),
+        ],
     );
     Ok(AdmittedAuditTaskPlan {
         task_input: TaskCreateInput {

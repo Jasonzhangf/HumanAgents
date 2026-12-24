@@ -6,6 +6,35 @@ use ha_operators::memory_lifecycle_op::{
 };
 use ha_types::{BugKind, MemoryReconcileConflict, MemoryReconcileRun};
 
+/// Resolves `(run_id, scope)` for a `MemoryReconcile` dispatch purpose.
+///
+/// New dispatches carry `reconcile_scope` and a colon-free `target_id` (the run id). Legacy
+/// journal entries encoded the scope as a `<run_id>:global|<project_id>` suffix, so a missing
+/// typed field falls back to one explicit legacy parse. This is the single compatibility point.
+fn resolve_reconcile_target(d: &ha_types::DispatchPurpose) -> Option<(String, Option<String>)> {
+    let raw = d.target_id.as_deref().map(str::trim)?;
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(scope) = d.reconcile_scope.as_ref() {
+        return Some((
+            raw.to_string(),
+            match scope {
+                ha_types::ReconcileScope::Global => None,
+                ha_types::ReconcileScope::Project(pid) => Some(pid.clone()),
+            },
+        ));
+    }
+    let (run_id, scope_tag) = raw.split_once(':')?;
+    let run_id = run_id.trim();
+    if run_id.is_empty() {
+        return None;
+    }
+    let scope_tag = scope_tag.trim();
+    let proj = (!scope_tag.is_empty() && scope_tag != "global").then(|| scope_tag.to_string());
+    Some((run_id.to_string(), proj))
+}
+
 impl KernelRuntime {
     fn reconcile_journal_path(&self) -> PathBuf {
         self.config.data_root.join("memory").join("reconcile.jsonl")
@@ -195,8 +224,14 @@ impl KernelRuntime {
                 dispatch_purpose: Some(ha_types::DispatchPurpose {
                     kind: ha_types::DispatchPurposeKind::MemoryReconcile,
                     source_task_id: None,
-                    target_id: Some(format!("{run_id}:{scope_tag}")),
+                    target_id: Some(run_id.clone()),
                     scope_ids: Vec::new(),
+                    memory_review_trigger: None,
+                    reconcile_scope: Some(
+                        clean_pid
+                            .clone()
+                            .map_or(ha_types::ReconcileScope::Global, ha_types::ReconcileScope::Project),
+                    ),
                 }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
@@ -241,24 +276,13 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let Some(rest) = snap
+        let Some((run_id, proj_opt)) = snap
             .dispatch_purpose
             .as_ref()
             .filter(|d| d.kind == ha_types::DispatchPurposeKind::MemoryReconcile)
-            .and_then(|d| d.target_id.as_deref())
+            .and_then(resolve_reconcile_target)
         else {
             return false;
-        };
-        let mut parts = rest.splitn(2, ':');
-        let run_id = parts.next().unwrap_or("").trim();
-        let scope_tag = parts.next().unwrap_or("global").trim();
-        if run_id.is_empty() {
-            return false;
-        }
-        let proj_opt = if scope_tag.is_empty() || scope_tag == "global" {
-            None
-        } else {
-            Some(scope_tag.to_string())
         };
 
         let now = chrono::Utc::now().to_rfc3339();
@@ -546,5 +570,51 @@ impl KernelRuntime {
             "linkedTaskId": linked_task_id,
             "resolvedAt": now,
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_reconcile_target;
+    use ha_types::{DispatchPurpose, DispatchPurposeKind, ReconcileScope};
+
+    fn purpose(target_id: Option<&str>, reconcile_scope: Option<ReconcileScope>) -> DispatchPurpose {
+        DispatchPurpose {
+            kind: DispatchPurposeKind::MemoryReconcile,
+            source_task_id: None,
+            target_id: target_id.map(str::to_string),
+            scope_ids: Vec::new(),
+            memory_review_trigger: None,
+            reconcile_scope,
+        }
+    }
+
+    #[test]
+    fn legacy_reconcile_scope_suffix_is_parsed() {
+        assert_eq!(
+            resolve_reconcile_target(&purpose(Some("mrec-abc:global"), None)),
+            Some(("mrec-abc".to_string(), None))
+        );
+        assert_eq!(
+            resolve_reconcile_target(&purpose(Some("mrec-abc:proj-x"), None)),
+            Some(("mrec-abc".to_string(), Some("proj-x".to_string())))
+        );
+    }
+
+    #[test]
+    fn typed_reconcile_scope_wins_over_target_id() {
+        assert_eq!(
+            resolve_reconcile_target(&purpose(
+                Some("mrec-abc"),
+                Some(ReconcileScope::Project("proj-x".into()))
+            )),
+            Some(("mrec-abc".to_string(), Some("proj-x".to_string())))
+        );
+        assert_eq!(
+            resolve_reconcile_target(&purpose(Some("mrec-abc"), Some(ReconcileScope::Global))),
+            Some(("mrec-abc".to_string(), None))
+        );
+        assert_eq!(resolve_reconcile_target(&purpose(Some(""), None)), None);
+        assert_eq!(resolve_reconcile_target(&purpose(None, None)), None);
     }
 }

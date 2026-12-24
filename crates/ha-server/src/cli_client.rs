@@ -54,19 +54,19 @@ fn parse_send_args(args: &[String], stdin_piped: bool) -> (String, String) {
         (Some(p), Some(m)) => (p, m),
         (Some(p), None) => (p, pos.join(" ")),
         (None, Some(m)) => {
-            let p = pos.first().cloned().unwrap_or_else(|| "ceo".to_string());
+            let p = pos.first().cloned().unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
             (p, m)
         }
         (None, None) => {
             if (use_stdin || has_file) && pos.len() <= 1 {
-                let p = pos.first().cloned().unwrap_or_else(|| "ceo".to_string());
+                let p = pos.first().cloned().unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                 (p, String::new())
             } else if pos.len() >= 2 {
                 (pos[0].clone(), pos[1..].join(" "))
             } else if pos.len() == 1 {
-                ("ceo".to_string(), pos[0].clone())
+                (ha_types::DEFAULT_CEO_AGENT_KEY.to_string(), pos[0].clone())
             } else {
-                ("ceo".to_string(), String::new())
+                (ha_types::DEFAULT_CEO_AGENT_KEY.to_string(), String::new())
             }
         }
     }
@@ -137,20 +137,10 @@ fn resolve_base_url(args: &[String]) -> String {
 /// Validates that an agent key strictly refers to an Explicit / CEO agent.
 /// External callers are NEVER allowed to address `:implicit` or `:memory` agents.
 pub fn ensure_explicit_only_target(raw_target: &str) -> Result<(), String> {
-    let trimmed = raw_target.trim();
-    if trimmed.is_empty() {
-        return Err("必须通过 --project 指定目标项目（projectId、项目名或交互 Agent Key）。".into());
-    }
-    if trimmed.contains(':') {
-        let Ok(canonical) = ha_types::parse_canonical_agent_key(trimmed) else {
-            return Err(format!("外部 CLI 边界拒绝：目标 Agent Key 形状不合法（{trimmed}）。"));
-        };
-        if !ha_operators::status_projection_op::is_user_facing_role(canonical.role) {
-            return Err(format!(
-                "外部 CLI 边界拒绝：外部通道只能与项目的交互 Agent（:explicit 或 {}）沟通，禁止直接访问非交互 Agent（{trimmed}）。",
-                ha_types::DEFAULT_CEO_AGENT_KEY
-            ));
-        }
+    let canonical = ha_types::parse_canonical_agent_key(raw_target)
+        .map_err(|err| format!("外部 CLI 边界拒绝：{err}"))?;
+    if !ha_operators::fsm::is_external_inbound_role_allowed(canonical.role) {
+        return Err(format!("外部 CLI 边界拒绝：禁止直接访问非交互 Agent（{}）。", canonical.canonical));
     }
     Ok(())
 }
@@ -251,13 +241,33 @@ fn normalize_cli_cwd(raw: &str) -> String {
     }
 }
 
+/// `true` when the needle addresses an agent (canonical `<project>:<role>` or a bare role alias)
+/// instead of a project selector.
+///
+/// Shape detection is delegated to the canonical agent-key operators:
+/// - the canonical key grammar (`parse_canonical_agent_key`) decides what an agent key looks like,
+///   including the `:` separators, so no caller re-derives the shape by scanning for `':'`;
+/// - `AGENT_ROLE_IDENTITY_TABLE` + `SUBAGENT_ROLE_KEYS` (`AGENT_ROLE_DISPLAY_TABLE`) decide what a
+///   bare role alias is (`implicit` / `memory` / `worker` / `patrol` / `auditor` / ...).
+///
+/// A bare alias never passes `parse_canonical_agent_key`, so the caller must hand both cases to
+/// `ensure_explicit_only_target`, which fails closed on them.
+fn targets_agent_identity(needle: &str) -> bool {
+    let is_agent_key = ha_types::parse_canonical_agent_key(needle).is_ok();
+    let is_role_alias = ha_types::lookup_agent_role_identity_by_segment(needle).is_some()
+        || ha_types::task_projection_core::resolve_role_display_row(needle).is_some();
+    is_agent_key || is_role_alias
+}
+
 /// Resolves `--project <id|name|explicitKey|cwd>` strictly to a registered project's Explicit/CEO agent.
 pub fn resolve_project_target(
     projects: &[ExternalProjectInfo],
     raw_target: &str,
 ) -> Result<ExternalProjectInfo, String> {
-    ensure_explicit_only_target(raw_target)?;
     let needle = raw_target.trim();
+    if targets_agent_identity(needle) {
+        ensure_explicit_only_target(needle)?;
+    }
     let lower = needle.to_ascii_lowercase();
     let norm_cwd = if needle.starts_with('/') {
         Some(normalize_cli_cwd(needle))

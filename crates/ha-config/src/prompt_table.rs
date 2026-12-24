@@ -432,6 +432,36 @@ pub const STANDALONE_PROMPT_TABLE: &[StandalonePromptSpec] = &[
         rel_path: "prompts/tech_master_periodic_retrospective.md",
         max_bytes: 1_900,
     },
+    StandalonePromptSpec {
+        id: "project_auto_audit",
+        rel_path: "prompts/project_auto_audit.md",
+        max_bytes: 900,
+    },
+    StandalonePromptSpec {
+        id: "bug_review",
+        rel_path: "prompts/bug_review.md",
+        max_bytes: 1_300,
+    },
+    StandalonePromptSpec {
+        id: "project_code_review",
+        rel_path: "prompts/project_code_review.md",
+        max_bytes: 1_400,
+    },
+    StandalonePromptSpec {
+        id: "standalone_task_audit",
+        rel_path: "prompts/standalone_task_audit.md",
+        max_bytes: 1_600,
+    },
+    StandalonePromptSpec {
+        id: "ticket_audit",
+        rel_path: "prompts/ticket_audit.md",
+        max_bytes: 700,
+    },
+    StandalonePromptSpec {
+        id: "audit_rework",
+        rel_path: "prompts/audit_rework.md",
+        max_bytes: 800,
+    },
 ];
 
 /// Pure table lookup returning the role-scoped `routed_skills` list declared in

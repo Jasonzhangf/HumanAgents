@@ -1178,6 +1178,8 @@ fn synthesize_ceo_provider_repair_directive(
                     source_task_id: Some(r.task_id.clone()),
                     target_id: Some(r.provider_id.clone()),
                     scope_ids: Vec::new(),
+                    memory_review_trigger: None,
+                    reconcile_scope: None,
                 },
                 agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
             });

@@ -168,6 +168,8 @@ impl KernelRuntime {
                         source_task_id: None,
                         target_id: Some("memory_rejection_reflection".into()),
                         scope_ids: Vec::new(),
+                        memory_review_trigger: None,
+                        reconcile_scope: None,
                     }),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key),

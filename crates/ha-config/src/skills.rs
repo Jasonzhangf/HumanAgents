@@ -160,6 +160,34 @@ pub fn routed_skills_for_agent(
 /// Separate one-shot inspection, never composed into ordinary role contexts.
 pub const BOOT_GRAPH_CHECK_PROMPT: &str = include_str!("../prompts/boot_graph_check.md");
 
+pub const PROJECT_AUTO_AUDIT_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/project_auto_audit.md");
+pub const BUG_REVIEW_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/bug_review.md");
+pub const PROJECT_CODE_REVIEW_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/project_code_review.md");
+pub const STANDALONE_TASK_AUDIT_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/standalone_task_audit.md");
+pub const TICKET_AUDIT_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/ticket_audit.md");
+pub const AUDIT_REWORK_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/audit_rework.md");
+
+/// Read tokens only from the template: user text is never reinterpreted as a binding.
+pub fn render_audit_prompt(template: &str, params: &[(&str, &str)]) -> String {
+    let mut parts = template.trim_end().split("{{");
+    let mut rendered = parts.next().expect("template prefix").to_owned();
+    for part in parts {
+        let (key, tail) = part.split_once("}}").expect("unterminated audit prompt token");
+        let (_, value) = appsdk_table_engine::find_rule(params, |(name, _)| *name == key)
+            .expect("duplicate audit prompt binding")
+            .unwrap_or_else(|| panic!("missing audit prompt binding: {key}"));
+        rendered.push_str(value);
+        rendered.push_str(tail);
+    }
+    rendered
+}
+
 /// Cold prompt template for dead-upstream read-only Auditor dispatches.
 pub const DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE: &str =
     include_str!("../prompts/dead_upstream_audit.md");

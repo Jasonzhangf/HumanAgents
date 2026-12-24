@@ -513,17 +513,26 @@ impl KernelRuntime {
                 if t.parent_task_id.as_deref() == Some(pid.as_str())
                     && seen.insert(t.task_id.clone())
                 {
-                    let is_live = st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
-                        || matches!(
-                            t.status,
-                            TaskStatus::Running
-                                | TaskStatus::Queued
-                                | TaskStatus::Created
-                                | TaskStatus::Waiting
-                                | TaskStatus::Blocked
-                        );
-                    if is_live {
+                    // Descendant liveness and resume terminality share the single Task FSM
+                    // `Resume` decision: a descendant is live only when the FSM still admits
+                    // `Resume` for it and the scheduler holds it (active / queued / live status).
+                    let resume_admitted = ha_operators::fsm::evaluate_task_transition(
+                        t,
+                        ha_operators::fsm::TaskOp::Resume,
+                        &ha_operators::fsm::TaskOpContext::default(),
+                    )
+                    .is_ok();
+                    let scheduled = st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id);
+                    let live_status = matches!(
+                        t.status,
+                        TaskStatus::Running
+                            | TaskStatus::Queued
+                            | TaskStatus::Created
+                            | TaskStatus::Waiting
+                            | TaskStatus::Blocked
+                    );
+                    if resume_admitted && (scheduled || live_status) {
                         descendants.push(t.task_id.clone());
                     }
                     bfs.push_back(t.task_id.clone());

@@ -27,8 +27,8 @@ use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, is_global_project, reviewer_agent_for_project, ConsoleAgentRole,
     DeliveryOutcome, DispatchPurpose, DispatchPurposeKind, JournalEntry, MemoryApprovalStatus,
-    MemoryAuditTriggerMode, MemoryEntry, MemoryReviewAdvice, MemoryTargetScope, TaskSnapshot,
-    TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
+    MemoryAuditTriggerMode, MemoryEntry, MemoryReviewAdvice, MemoryReviewTrigger, MemoryTargetScope,
+    TaskSnapshot, TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, fold, mux};
@@ -225,6 +225,8 @@ pub fn build_daily_project_memory_audit_plan_pure(
             source_task_id: None,
             target_id: Some(format!("daily:{project_id}:{day_key}")),
             scope_ids: vec![project_id.to_string()],
+            memory_review_trigger: None,
+            reconcile_scope: None,
         },
         workspace_cwd: workspace_cwd.map(ToString::to_string),
     }
@@ -467,7 +469,6 @@ pub fn plan_memory_independent_review_pure(
         .to_string();
     let reviewer_key = reviewer_agent_for_project(&pid);
     let scope_label = lookup_memory_scope_spec(entry.scope.clone()).audit_label;
-    let auto_flag = mux::mux2(auto_reject, "auto", "manual");
     let directive = format!(
         "[记忆提案独立审计 · 只读 Reviewer]\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，建议直接批准入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
         entry.title, entry.content
@@ -483,8 +484,14 @@ pub fn plan_memory_independent_review_pure(
         dispatch_purpose: DispatchPurpose {
             kind: DispatchPurposeKind::MemoryReview,
             source_task_id: None,
-            target_id: Some(format!("{id}:{auto_flag}")),
+            target_id: Some(id.to_string()),
             scope_ids: Vec::new(),
+            memory_review_trigger: Some(mux::mux2(
+                auto_reject,
+                MemoryReviewTrigger::Auto,
+                MemoryReviewTrigger::Manual,
+            )),
+            reconcile_scope: None,
         },
         initial_reason,
     })
@@ -500,6 +507,24 @@ pub struct CompletedMemoryReviewPlan {
     pub close_journal_data: BTreeMap<String, Value>,
 }
 
+/// Resolves `(memory_id, auto_reject)` for a `MemoryReview` dispatch purpose.
+///
+/// New dispatches carry `memory_review_trigger` and a colon-free `target_id`. Legacy journal
+/// entries (written before the typed field existed) encoded the trigger as a `<id>:auto|manual`
+/// suffix, so a missing typed field falls back to one explicit legacy parse. This is the single
+/// compatibility point for that shape; nothing else may re-derive it.
+fn resolve_memory_review_target(d: &DispatchPurpose) -> Option<(String, bool)> {
+    let raw = d.target_id.as_deref().map(str::trim)?;
+    let typed = d
+        .memory_review_trigger
+        .map(|t| (raw, t == MemoryReviewTrigger::Auto));
+    let parsed = raw
+        .split_once(':')
+        .map(|(mem_id, trigger)| (mem_id.trim(), trigger.trim() == "auto"));
+    let (mem_id, auto_reject) = typed.or(parsed)?;
+    (!mem_id.is_empty()).then(|| (mem_id.to_string(), auto_reject))
+}
+
 /// Pure callback planner for `complete_memory_independent_review` driven by
 /// `MEMORY_REVIEW_VERDICT_DECISION_TABLE`.
 pub fn plan_complete_memory_independent_review_pure(
@@ -507,15 +532,12 @@ pub fn plan_complete_memory_independent_review_pure(
     outcome: &str,
     summary_note: &str,
 ) -> Option<CompletedMemoryReviewPlan> {
-    let rest = snap
-        .dispatch_purpose
-        .as_ref()
-        .filter(|d| d.kind == DispatchPurposeKind::MemoryReview)
-        .and_then(|d| d.target_id.as_deref())?;
-    let mut parts = rest.splitn(2, ':');
-    let mem_id = parts.next().unwrap_or("").trim();
-    let auto_reject = parts.next().unwrap_or("manual").trim() == "auto";
-    (!mem_id.is_empty()).then(|| {
+    let (mem_id, auto_reject) = resolve_memory_review_target(
+        snap.dispatch_purpose
+            .as_ref()
+            .filter(|d| d.kind == DispatchPurposeKind::MemoryReview)?,
+    )?;
+    Some({
         let (rule, reason) = evaluate_memory_review_verdict(outcome, summary_note, auto_reject);
         let mut close_journal_data = BTreeMap::new();
         close_journal_data.insert("outcome".into(), Value::String(outcome.to_string()));
@@ -528,7 +550,7 @@ pub fn plan_complete_memory_independent_review_pure(
             Value::String("framework-memory-reviewer".into()),
         );
         CompletedMemoryReviewPlan {
-        memory_id: mem_id.to_string(),
+        memory_id: mem_id,
         should_auto_reject: rule.should_auto_reject,
         advice_status: rule.advice_status,
             verdict_code: rule.verdict_code,
@@ -749,6 +771,8 @@ fn synthesize_memory_audit_inbox_and_task_plan(
             source_task_id: Some(closed.task_id.clone()),
             target_id: Some(closed.task_id.clone()),
             scope_ids: Vec::new(),
+            memory_review_trigger: None,
+            reconcile_scope: None,
         },
         workspace_cwd: ctx.resolved_cwd.map(ToString::to_string),
     };

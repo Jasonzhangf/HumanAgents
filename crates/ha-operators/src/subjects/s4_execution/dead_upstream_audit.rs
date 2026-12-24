@@ -284,6 +284,8 @@ fn plan_fresh_dead_upstream_audit_dispatch(
                 source_task_id: None,
                 target_id: Some(scope.project_id),
                 scope_ids: scope.audited_task_ids.clone(),
+                memory_review_trigger: None,
+                reconcile_scope: None,
             },
             audited_task_ids: scope.audited_task_ids,
             dead_upstream_ids: scope.dead_upstream_ids,

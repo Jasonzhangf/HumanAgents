@@ -126,6 +126,8 @@ fn build_dead_upstream_cleanup_task(
                         source_task_id: Some(gate.audit_task_id.clone()),
                         target_id: Some(gate.project_id),
                         scope_ids: gate.scope_ids,
+                        memory_review_trigger: None,
+                        reconcile_scope: None,
                     },
                     audit_task_id: gate.audit_task_id,
                 }),

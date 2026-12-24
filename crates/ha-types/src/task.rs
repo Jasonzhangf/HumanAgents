@@ -88,6 +88,24 @@ pub enum DispatchPurposeKind {
     TechMasterRetrospective,
 }
 
+/// Typed control parameter for framework-spawned memory independent review dispatches.
+/// Replaces the legacy `<memory_id>:auto|manual` encoding inside `DispatchPurpose::target_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryReviewTrigger {
+    Auto,
+    Manual,
+}
+
+/// Typed scope for framework-spawned memory reconcile dispatches.
+/// Replaces the legacy `<run_id>:global|<project_id>` encoding inside `DispatchPurpose::target_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconcileScope {
+    Global,
+    Project(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchPurpose {
@@ -98,6 +116,12 @@ pub struct DispatchPurpose {
     pub target_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_ids: Vec<String>,
+    /// Typed memory-review trigger; absent only on legacy journal entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_review_trigger: Option<MemoryReviewTrigger>,
+    /// Typed memory-reconcile scope; absent only on legacy journal entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconcile_scope: Option<ReconcileScope>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

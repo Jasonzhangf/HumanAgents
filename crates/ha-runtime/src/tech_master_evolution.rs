@@ -1314,6 +1314,8 @@ impl KernelRuntime {
                         source_task_id: None,
                         target_id: Some(format!("daily-retrospective:{today_cst}")),
                         scope_ids: Vec::new(),
+                        memory_review_trigger: None,
+                        reconcile_scope: None,
                     }),
                     ..Default::default()
                 },
