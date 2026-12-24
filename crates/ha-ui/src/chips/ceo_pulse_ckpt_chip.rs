@@ -10,7 +10,7 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_empty_group_notice, render_planar_group_box,
+    render_empty_group_notice, render_planar_group_box,
     render_sec_label_raw, render_sec_label_spaced, PlanarGroupRow,
 };
 use crate::ops::{

@@ -17,7 +17,6 @@ use crate::chips::{
     render_model_picker_drawer_chip, render_project_global_panels_chip, render_space_index_chip,
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
-use crate::micro_chips::render_status_dot;
 use crate::ops::{
     escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind,
     PrimaryScene, ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard,

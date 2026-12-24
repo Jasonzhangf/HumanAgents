@@ -13,7 +13,7 @@
 
 use crate::icons::{lookup_icon_by_key, render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_empty_group_notice,
+    render_empty_group_notice,
     render_live_task_tree_html_with_runtime,
 };
 use crate::ops::{
@@ -73,8 +73,6 @@ pub struct SpaceProjectTreeNodeVm {
     pub is_global: bool,
     pub cwd: String,
     pub menu_open: bool,
-    pub running_count: usize,
-    pub waiting_count: usize,
     pub pending_approvals: usize,
     pub peeks_html: String,
 }
@@ -82,13 +80,10 @@ pub struct SpaceProjectTreeNodeVm {
 #[derive(Debug, Clone)]
 pub struct SpaceIndexViewModel {
     pub account_pill_label: String,
-    pub conn_icon: IconId,
-    pub conn_dot: DotSemantic,
     pub global_paused: bool,
     pub projects: Vec<SpaceProjectTreeNodeVm>,
     pub live_hydrating: bool,
     pub total_approvals_count: usize,
-    pub memory_pending_count: usize,
     pub online_hosts_count: usize,
 }
 
@@ -319,8 +314,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         is_global: true,
         cwd: String::new(),
         menu_open: false,
-        running_count: global_working_count,
-        waiting_count: global_waiting_count,
         pending_approvals: global_pending_count,
         peeks_html: global_peeks_html,
     });
@@ -469,8 +462,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             is_global: false,
             cwd: proj.cwd.clone(),
             menu_open,
-            running_count: working_count,
-            waiting_count,
             pending_approvals,
             peeks_html,
         });
@@ -481,13 +472,10 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
 
     Ok(SpaceIndexViewModel {
         account_pill_label,
-        conn_icon: store.conn.profile.icon(),
-        conn_dot: store.conn.status_dot(),
         global_paused: store.remote_flags.global_paused,
         projects,
         live_hydrating: store.live_hydrating,
         total_approvals_count: store.total_projected_approval_count(),
-        memory_pending_count: store.memory_candidates.len(),
         online_hosts_count: store.hosts.iter().filter(|h| h.online).count().max(1),
     })
 }
@@ -899,8 +887,6 @@ mod tests {
             is_global: true,
             cwd: String::new(),
             menu_open: false,
-            running_count: 0,
-            waiting_count: 0,
             pending_approvals: 0,
             peeks_html: String::new(),
         };
