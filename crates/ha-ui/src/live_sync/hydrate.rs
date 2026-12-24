@@ -1264,12 +1264,24 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     }
     store.task_runtime_status = next_task_rt;
     store.live_tasks_hydrated = true;
-    pipeline_runtime::operators::mux::mux2_lazy(
-        is_active_slice,
-        (parsed, &mut store.sse_store),
-        |(p, sse)| sse.reconcile_active_tasks(seq, p),
-        |(p, sse)| sse.replace_all_tasks(seq, p),
-    );
+    let truncated_task_page = val
+        .get("tasksHasMore")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || val
+            .get("tasksTotal")
+            .and_then(Value::as_u64)
+            .is_some_and(|total| total > parsed.len() as u64);
+    if is_active_slice {
+        store.sse_store.reconcile_active_tasks(seq, parsed);
+    } else if truncated_task_page {
+        // `/api/runtime/status?includeTasks=true&limit=150` returns only the latest page.
+        // Wiping absent tasks drops older waiting tasks and makes pending-approval UI flicker
+        // between present and empty as concurrent snapshot/runtime responses land.
+        store.sse_store.merge_tasks(seq, parsed);
+    } else {
+        store.sse_store.replace_all_tasks(seq, parsed);
+    }
     recompute_project_task_counts(store);
     let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
     on_some(pending_agent, |pending_ak| {
