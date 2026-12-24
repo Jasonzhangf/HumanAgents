@@ -95,6 +95,13 @@ test('V2 live zone shows one animated semantic command line and expands into V1-
   });
   const closedHtml = closed.payload.shellHtml;
   assert.ok(closedHtml.includes('class="v2-live-stream"'), 'live zone must render a concise live stream block');
+  assert.ok(closedHtml.includes('class="v2-task-dock"'), 'active executors render as a top icon dock');
+  assert.ok(closedHtml.includes('v2-task-dock-icon is-live'), 'running executor icons animate');
+  assert.ok(!closedHtml.includes('v2-task-dock-label'), 'top dock stays executor-icon only without per-task text rows');
+  const feedStart = closedHtml.indexOf('class="chat-feed"');
+  const liveZoneStart = closedHtml.indexOf('id="active-tasks"');
+  assert.ok(feedStart >= 0 && liveZoneStart > feedStart, 'session chat feed stays separate from live zone');
+  assert.ok(!closedHtml.slice(feedStart, liveZoneStart).includes('v2-task-mini-card'), 'task cards do not mix into the conversation feed');
   assert.ok(closedHtml.includes('v2-live-stream-title is-shimmer'), 'executing command line must shimmer dynamically');
   assert.ok(closedHtml.includes('v2-live-step-svg is-spinning'), 'running state must show a spinning icon');
   assert.ok(closedHtml.includes('执行命令 · git push origin fix/bug0043'), 'headline must show the live command semantics');
@@ -112,7 +119,7 @@ test('V2 live zone shows one animated semantic command line and expands into V1-
   assert.ok(openHtml.includes('执行命令 · gh pr checks 919'), 'expanded steps show the actual command');
   assert.ok(openHtml.includes('checks passed'), 'expanded step detail includes tool output');
   assert.ok(openHtml.includes('CI 已通过，准备合并 PR #919'), 'model reasoning is preserved in live turn steps');
-  assert.ok(!openHtml.includes('aria-expanded="false"'), 'expanded headline reflects open state');
+  assert.ok(!/v2-live-stream-head[^>]*aria-expanded="false"/.test(openHtml), 'expanded headline reflects open state');
 
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   assert.ok(css.includes('@keyframes ha-live-spin'), 'spinner animation must ship in generated CSS');
