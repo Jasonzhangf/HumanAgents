@@ -2131,7 +2131,11 @@ fn render_turn_block(
         (),
         |_| String::new(),
         |_| {
-            let bubble_cls = mux::mux2(incoming.is_some(), "user-bubble is-from-agent", "user-bubble");
+            let bubble_cls = mux::mux2(
+                incoming.is_some(),
+                "user-bubble msg-user-bubble is-from-agent",
+                "user-bubble msg-user-bubble",
+            );
             mux::mux2_lazy(
                 ui_rule.show_edit_card && incoming.is_none(),
                 (),
@@ -2188,8 +2192,8 @@ fn render_turn_block(
     if has_user_prompt {
         let user_cls = mux::mux2(
             incoming.is_some(),
-            "stream-turn-block msg user is-user-clean msg-side-right from-agent-msg",
-            "stream-turn-block msg user is-user-clean msg-side-right",
+            "stream-turn-block msg user is-user-clean is-plain-user msg-side-right from-agent-msg",
+            "stream-turn-block msg user is-user-clean is-plain-user msg-side-right",
         );
         rendered.push_str(&format!(
             r#"<article class="{user_cls}{}" data-turn-id="{tid}">{user_zone}"#,
@@ -2206,7 +2210,7 @@ fn render_turn_block(
     }
     if has_assistant || has_traces || has_deliverables || (has_pending && !pending_on_user) {
         rendered.push_str(&format!(
-            r#"<article class="stream-turn-block msg assistant msg-side-left{}" data-turn-id="{tid}">"#,
+            r#"<article class="stream-turn-block msg assistant msg-task-conclusion is-succeeded msg-side-left{}" data-turn-id="{tid}">"#,
             ui_rule.block_cls,
         ));
         let fold_key = format!("trace:{}", turn.turn_id);
@@ -2219,7 +2223,7 @@ fn render_turn_block(
                 let agent_lbl = escape_html(&vm.header_title);
                 let ts_lbl = escape_html(&turn.timestamp_label);
                 format!(
-                    r#"<div class="task-conclusion-banner msg-meta-row"><div class="task-conclusion-banner-left"><span class="msg-agent-badge">{agent_lbl}</span><span class="task-conclusion-stamp">✓ 任务已完成</span><span class="msg-meta-sub">任务结论{ts_lbl}</span></div></div><div class="md-body">{}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
+                    r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">✓ 任务已完成 · 正式结案</span></div></div><div class="md-body">{}</div><div class="task-conclusion-footer">— ✓ 本轮任务已正式结案 —</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
                     render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url),
                     render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
                 )

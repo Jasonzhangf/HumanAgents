@@ -3262,20 +3262,48 @@ button.group-item:hover {
 .ha-ui-v2-shell.v1-replica {
   display: flex !important;
   flex-direction: row !important;
+  /* Bind every legacy V2 token to the exact V1 neutral palette. */
+  --bg-0: var(--bg);
+  --bg-1: var(--bg);
+  --bg-2: var(--surface);
+  --bg-3: var(--surface-2);
+  --bg-4: #26262a;
+  --line-1: var(--divider);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --text-0: var(--text);
+  --text-1: var(--text);
+  --text-2: var(--muted);
+  --text-3: var(--muted);
   background: var(--bg, #0b0b0c);
   color: var(--text, #f2f2f3);
 }
 .ha-ui-v2-shell.v1-replica > .sidebar {
-  flex: 0 0 264px;
-  width: 264px;
+  flex: 0 0 clamp(216px, 16vw, 310px);
+  width: clamp(216px, 16vw, 310px);
+  min-width: 176px;
   height: 100dvh;
   max-height: 100dvh;
   overflow-y: auto;
+  overflow-x: hidden;
   position: relative;
-  padding: 12px 10px;
+  padding: 10px 8px;
+  gap: 8px;
   background: var(--surface, #141416);
-  border-right: 1px solid var(--divider, #26262a);
+  border-right: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
   box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index .section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 .ha-ui-v2-shell.v1-replica > .sidebar.collapsed {
   display: none !important;
@@ -3349,30 +3377,20 @@ button.group-item:hover {
   overscroll-behavior: contain;
 }
 .ha-ui-v2-shell.v1-replica .chat-feed {
-  max-width: 920px;
+  max-width: none;
   margin: 0 auto;
   gap: 10px;
 }
 .ha-ui-v2-shell.v1-replica .stream-turn-block {
-  margin: 0 0 10px !important;
-  max-width: none !important;
+  margin: 0 !important;
   box-sizing: border-box;
-}
-.ha-ui-v2-shell.v1-replica .stream-turn-block.msg {
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--surface, #141416);
-}
-.ha-ui-v2-shell.v1-replica .msg.msg-task-conclusion {
-  border-left: 3px solid rgba(34, 197, 94, .72);
-  background: linear-gradient(180deg, rgba(22, 163, 74, .08), rgba(15, 23, 42, .25));
 }
 .ha-ui-v2-shell.v1-replica .msg-meta-row {
   padding: 6px 10px;
   margin-bottom: 8px;
   border-radius: 8px;
-  background: rgba(15, 23, 42, .55);
-  border: 1px solid rgba(148, 163, 184, .2);
+  background: var(--surface, #141416);
+  border: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
 }
 .ha-ui-v2-shell.v1-replica .msg-agent-badge {
   display: inline-flex;
@@ -3380,13 +3398,13 @@ button.group-item:hover {
   padding: 1px 7px;
   border-radius: 5px;
   background: var(--surface-2, #1c1c1f);
-  border: 1px solid var(--divider, #26262a);
+  border: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
   font-size: 11px;
   color: var(--text, #f2f2f3);
 }
 .ha-ui-v2-shell.v1-replica .msg-meta-sub {
   font-size: 11px;
-  color: var(--muted, #8a8a90);
+  color: var(--muted, #8e8e93);
 }
 .ha-ui-v2-shell.v1-replica .active-tasks {
   max-width: 860px;
@@ -3493,7 +3511,7 @@ button.group-item:hover {
 @media (max-width: 720px) {
   .ha-ui-v2-shell.v1-replica .msg.user,
   .ha-ui-v2-shell.v1-replica .msg.assistant {
-    max-width: 100% !important;
+    max-width: 90%;
   }
 }
 .ha-ui-v2-shell.v1-replica #ha-scroll-jump-pill {

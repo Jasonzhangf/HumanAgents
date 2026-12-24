@@ -13,7 +13,7 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_empty_group_notice, render_icon_whisper_pill,
+    render_count_pill, render_empty_group_notice,
     render_live_task_tree_html_with_runtime,
 };
 use crate::ops::{
@@ -389,7 +389,7 @@ fn emit_chat_sessions_sublist_html(
 ) {
     out.push_str(r#"<div class="sidebar-session-list v2-sess-list">"#);
     for s in sessions {
-        let act_cls = mux::mux2(s.is_active, " is-active", "");
+        let act_cls = mux::mux2(s.is_active, " is-active active", "");
         let dot_cls = mux::mux2(s.has_live_task, "live", "idle");
         let arch = mux::mux2_lazy(
             s.can_archive,
@@ -404,7 +404,7 @@ fn emit_chat_sessions_sublist_html(
             |_| String::new(),
         );
         out.push_str(&format!(
-            r#"<div class="sidebar-session-row-wrap v2-sess-row"><button type="button" class="sidebar-session-row v2-sess-btn{act_cls}" data-select-chat-session="{}" data-chat-agent-key="{}"><span class="dot {dot_cls}"></span><span class="v2-sess-title">{}</span></button>{arch}</div>"#,
+            r#"<div class="sidebar-session-row-wrap v2-sess-row"><button type="button" class="sidebar-session-row v2-sess-btn{act_cls}" data-select-chat-session="{}" data-chat-agent-key="{}"><span class="rt-dot {dot_cls}"></span><span class="sidebar-session-title v2-sess-title">{}</span></button>{arch}</div>"#,
             escape_html(&s.session_id),
             escape_html(&s.agent_key),
             escape_html(&s.title),
@@ -418,7 +418,7 @@ fn emit_chat_sessions_sublist_html(
 }
 
 fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
-    let active_cls = mux::mux2(role.is_active, " is-active", "");
+    let active_cls = mux::mux2(role.is_active, " is-active active", "");
     let state_html = mux::mux2_lazy(
         role.status_text.is_empty(),
         role,
@@ -451,122 +451,126 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
     out.push_str("</div>");
 }
 
-fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
-    let conn_pill = render_icon_whisper_pill(
-        vm.conn_icon,
-        vm.conn_dot,
-        &vm.account_pill_label,
-        Some(("data-route", "nav.settings.client")),
+fn emit_project_node_html(proj: &SpaceProjectTreeNodeVm, _online_hosts_count: usize) -> String {
+    let mut html = String::new();
+    let selected_cls = mux::mux2(proj.is_selected, " selected-proj", "");
+    let busy_cls = mux::mux2(
+        proj.dot_cls == "live" || proj.dot_cls == "alert",
+        " is-busy",
+        "",
     );
-    let brake_pill = mux::mux2_owned(
-        vm.global_paused,
-        render_count_pill("已急停 · 恢复", DotSemantic::Abnormal),
-        render_count_pill("正常 · 急停", DotSemantic::Normal),
+    let expanded_cls = mux::mux2(proj.is_expanded, " expanded", " collapsed");
+    let caret = mux::mux2(proj.is_expanded, "▾", "▸");
+    let fold_key = format!("space_proj:{}", proj.id);
+    let esc_id = escape_html(&proj.id);
+    let esc_name = escape_html(&proj.name);
+    let proj_state_html = mux::mux2_lazy(
+        proj.state_text.is_empty(),
+        proj,
+        |_| String::new(),
+        |proj| {
+            format!(
+                r#"<span class="proj-busy-badge waiting node-state{}">{}</span>"#,
+                proj.state_cls,
+                escape_html(&proj.state_text)
+            )
+        },
     );
-
-    let mut out = String::with_capacity(4800);
-    out.push_str(&format!(
-        r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引"><div class="section-head rail-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">{conn_pill}<button type="button" class="brake-btn" data-ui-act="toggle-global-pause">{brake_pill}</button></div><div class="sidebar-scroll rail-scroll">"#
+    html.push_str(&format!(
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state_html}</span></div>"#,
+        escape_html(&fold_key),
+        proj.is_expanded,
+        proj.dot_cls
     ));
+    html.push_str(&mux::mux2_lazy(
+        proj.is_expanded,
+        proj,
+        |proj| {
+            let mut children = String::from(r#"<div class="proj-children tree-children">"#);
+            for role in &proj.roles {
+                emit_role_branch_html(&mut children, role);
+            }
+            children.push_str(&mux::mux2_owned(
+                proj.orphan_task_tree_html.is_empty(),
+                String::new(),
+                proj.orphan_task_tree_html.clone(),
+            ));
+            if proj.is_global {
+                children.push_str(
+                    r#"<button type="button" class="history-row" data-goto-panel="history"><span>任务历史</span></button><button type="button" class="history-row" data-goto-panel="memory"><span>记忆中心</span></button>"#,
+                );
+            }
+            children.push_str("</div>");
+            children
+        },
+        |_| String::new(),
+    ));
+    html.push_str("</div>");
+    html
+}
 
+fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
+    let brake_text = mux::mux2(
+        vm.global_paused,
+        "▶ 恢复全部运行",
+        "■ 长按全部停止",
+    );
+    let brake_cls = mux::mux2(
+        vm.global_paused,
+        "brake-all-btn compact",
+        "brake-all-btn compact hot",
+    );
     let ap_badge = mux::mux2_lazy(
         vm.total_approvals_count > 0,
         vm.total_approvals_count,
-        |n| format!(r#"<span class="node-state is-alert">{n} 待审</span>"#),
-        |_| "<span>›</span>".to_string(),
+        |n| format!(r#"<span class="proj-busy-badge waiting">{n}</span>"#),
+        |_| String::new(),
+    );
+    let mut out = String::with_capacity(4800);
+    out.push_str(r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引">"#);
+    out.push_str(r#"<div class="section-head"><span>GLOBAL</span></div><div class="proj-list" id="global-proj-list">"#);
+    out.push_str(&format!(
+        r#"<div class="account-entry-card logged-in"><div class="account-entry-info"><span class="acct-dot ok"></span><div class="account-entry-text"><div class="account-entry-title">{}</div><div class="muted" style="font-size:10px;">跨机在线 {}</div></div></div><button type="button" class="subtle-btn" data-route="nav.settings.client" style="white-space:nowrap;">账号</button></div>"#,
+        escape_html(&vm.account_pill_label),
+        vm.online_hosts_count,
+    ));
+    let pulse_html = mux::mux2(
+        vm.global_paused,
+        "",
+        r#"<span class="pulse-dot"></span>"#,
     );
     out.push_str(&format!(
-        r#"<div class="rail-approval-entry" style="padding:2px 6px 6px;"><button type="button" class="history-row rail-role-btn is-link" data-open-drawer="approvals"><span>审批收件箱</span>{ap_badge}</button></div>"#
+        r#"<div class="agent-stop-panel{}"><div class="agent-stop-panel-meta" style="gap:6px;flex-wrap:wrap;"><span class="agent-stop-title">本机 · {pulse_html}活跃推理</span><button type="button" class="{}" data-ui-act="toggle-global-pause" title="暂停或恢复本机全部推理">{}</button></div></div>"#,
+        mux::mux2(vm.global_paused, " has-live", ""),
+        brake_cls,
+        brake_text,
     ));
-
+    let (global_projects, workspace_projects): (Vec<_>, Vec<_>) =
+        vm.projects.into_iter().partition(|p| p.is_global);
+    for proj in &global_projects {
+        out.push_str(&emit_project_node_html(proj, vm.online_hosts_count));
+    }
+    out.push_str(&format!(
+        r#"<div class="proj-node needs-attention" style="margin-top:6px;"><button type="button" class="history-row needs-attention" data-open-drawer="approvals"><span><strong>审批收件箱</strong></span>{ap_badge}</button></div>"#
+    ));
     out.push_str(
-        r#"<div class="section-head rail-section-label"><span>WORKSPACES</span><button type="button" class="subtle-btn rail-add-ws-btn" data-goto-panel="workspaces">+ Workspace</button></div>"#,
+        r#"<div class="proj-node" style="margin-top:6px;"><button type="button" class="history-row" data-goto-panel="overview"><span><strong>全局 Dashboard</strong></span></button></div><div class="proj-node" style="margin-top:6px;"><button type="button" class="history-row" data-goto-panel="stats"><span><strong>监控与用量</strong></span></button></div><div class="proj-node" style="margin-top:6px;"><button type="button" class="history-row" data-goto-panel="nodes"><span><strong>远程节点监控</strong></span></button></div>"#,
     );
-    let online_hosts_count = vm.online_hosts_count;
-    let on_global_project = vm.projects.iter().any(|p| p.is_global && p.is_selected);
-    out.push_str(&mux::mux2_lazy(
-        vm.projects.is_empty(),
-        (&vm.projects, vm.live_hydrating),
-        |(_, live_hydrating)| {
-            render_empty_group_notice(mux::mux2(
-                live_hydrating,
-                "正在同步守护进程真实工作区与项目...",
-                "当前暂无已注册项目 · 点击上方「+ Workspace」添加",
-            ))
-        },
-        |(projects, _)| {
-            let mut projects_html = String::new();
-            for proj in projects {
-                let head_cls = mux::mux2(proj.is_selected, " is-active", "");
-                let caret = mux::mux2(proj.is_expanded, "▾", "▸");
-                let fold_key = format!("space_proj:{}", proj.id);
-                let esc_id = escape_html(&proj.id);
-                let esc_name = escape_html(&proj.name);
-                let proj_state_html = mux::mux2_lazy(
-                    proj.state_text.is_empty(),
-                    proj,
-                    |_| String::new(),
-                    |proj| {
-                        format!(
-                            r#"<span class="node-state{}">{}</span>"#,
-                            proj.state_cls,
-                            escape_html(&proj.state_text)
-                        )
-                    },
-                );
-                projects_html.push_str(&format!(
-                    r#"<div class="proj-node rail-proj-wrap{head_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span>{proj_state_html}</div>"#,
-                    escape_html(&fold_key),
-                    proj.is_expanded,
-                    proj.dot_cls
-                ));
-                projects_html.push_str(&mux::mux2_lazy(
-                    proj.is_expanded,
-                    proj,
-                    |proj| {
-                        let mut children = String::from(r#"<div class="proj-children tree-children">"#);
-                        for role in &proj.roles {
-                            emit_role_branch_html(&mut children, role);
-                        }
-                        children.push_str(&mux::mux2_owned(
-                            proj.orphan_task_tree_html.is_empty(),
-                            String::new(),
-                            proj.orphan_task_tree_html.clone(),
-                        ));
-                        let project_links = mux::mux2_owned(
-                            proj.is_global,
-                            format!(
-                                r#"<div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({online_hosts_count})</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div>"#
-                            ),
-                            r#"<div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="memory"><span>记忆中心</span><span>›</span></button></div></div>"#.to_string()
-                        );
-                        children.push_str(&project_links);
-                        children
-                    },
-                    |_| String::new(),
-                ));
-                projects_html.push_str("</div>");
-            }
-            projects_html
-        },
-    ));
-    out.push_str("</div>");
-
-    let mem_hint = mux::mux2_lazy(
-        vm.memory_pending_count > 0,
-        vm.memory_pending_count,
-        |n| format!("记忆 ({n})"),
-        |_| "记忆".to_string(),
-    );
-    out.push_str(&format!(
-        r#"<div class="space-foot"><button type="button" class="foot-mini" data-goto-panel="memory"><span>{}</span></button><button type="button" class="foot-mini" data-goto-panel="patrol"><span>巡检</span></button><button type="button" class="foot-mini" data-route="nav.settings.client" aria-label="系统配置">{}<span>设置</span></button></div></aside>"#,
-        escape_html(&mem_hint),
-        render_icon_svg(
-            IconId::SysGear,
-            13,
-            mux::mux2(on_global_project, DotSemantic::None, DotSemantic::Normal)
-        ),
-    ));
+    out.push_str(r#"</div><div class="section-head"><span>WORKSPACES</span><button type="button" class="subtle-btn" data-goto-panel="workspaces">+ Workspace</button></div><div id="workspace-tree" class="ws-tree"><div class="proj-list ws-flat-list">"#);
+    if workspace_projects.is_empty() && vm.live_hydrating {
+        out.push_str(&render_empty_group_notice(
+            "正在同步守护进程真实工作区与项目...",
+        ));
+    } else if workspace_projects.is_empty() {
+        out.push_str(&render_empty_group_notice(
+            "当前暂无已注册项目 · 点击上方「+ Workspace」添加",
+        ));
+    } else {
+        for proj in &workspace_projects {
+            out.push_str(&emit_project_node_html(proj, vm.online_hosts_count));
+        }
+    }
+    out.push_str(r#"</div></div></aside>"#);
     Ok(out)
 }
 

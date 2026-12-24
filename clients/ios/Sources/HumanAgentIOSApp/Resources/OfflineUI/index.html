@@ -283,6 +283,99 @@
       }
     }
 
+
+    // Stable DOM reconciliation for live shell updates. Replacing innerHTML on every
+    // live tick caused the top bar and sidebar to flicker and reset their scroll
+    // position. Keep existing nodes (and their scroll/focus identity) and patch only
+    // changed attributes/text/children.
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act'];
+    function morphKeyOf(node) {
+      if (!node || node.nodeType !== 1) return null;
+      if (node.id) return `#${node.id}`;
+      for (const attr of MORPH_KEY_ATTRS) {
+        const v = node.getAttribute(attr);
+        if (v) return `${attr}:${v}`;
+      }
+      return null;
+    }
+    function morphChildren(curEl, nxtEl) {
+      const curKids = Array.from(curEl.childNodes);
+      const nxtKids = Array.from(nxtEl.childNodes);
+      const keyed = new Map();
+      for (const c of curKids) {
+        const k = morphKeyOf(c);
+        if (k && !keyed.has(k)) keyed.set(k, c);
+      }
+      const used = new Set();
+      let cursor = curEl.firstChild;
+      for (const nk of nxtKids) {
+        if (nk.nodeType === 3) {
+          while (cursor && (cursor.nodeType !== 3 || used.has(cursor))) cursor = cursor.nextSibling;
+          if (cursor) {
+            if (cursor.nodeValue !== nk.nodeValue) cursor.nodeValue = nk.nodeValue;
+            used.add(cursor);
+            cursor = cursor.nextSibling;
+          } else {
+            curEl.appendChild(nk.cloneNode(true));
+          }
+          continue;
+        }
+        if (nk.nodeType !== 1) continue;
+        const k = morphKeyOf(nk);
+        let match = (k && keyed.get(k) && !used.has(keyed.get(k))) ? keyed.get(k) : null;
+        if (!match && cursor && cursor.nodeType === 1 && cursor.tagName === nk.tagName && !used.has(cursor)) {
+          match = cursor;
+        }
+        if (!match) {
+          // Linear search for a same-tag unused node later in the list.
+          match = curKids.find(c => c.nodeType === 1 && c.tagName === nk.tagName && !used.has(c)) || null;
+        }
+        if (match && match.tagName === nk.tagName) {
+          used.add(match);
+          morphNode(match, nk);
+          if (match !== cursor) {
+            curEl.insertBefore(match, cursor);
+          } else {
+            cursor = cursor.nextSibling;
+          }
+        } else {
+          const fresh = nk.cloneNode(true);
+          curEl.insertBefore(fresh, cursor);
+          used.add(fresh);
+        }
+      }
+      for (const c of Array.from(curEl.childNodes)) {
+        if (!used.has(c)) curEl.removeChild(c);
+      }
+    }
+    function morphNode(curEl, nxtEl) {
+      if (curEl.nodeType !== nxtEl.nodeType) {
+        if (curEl.parentNode) curEl.parentNode.replaceChild(nxtEl.cloneNode(true), curEl);
+        return;
+      }
+      if (curEl.nodeType === 3) {
+        if (curEl.nodeValue !== nxtEl.nodeValue) curEl.nodeValue = nxtEl.nodeValue;
+        return;
+      }
+      if (curEl.nodeType !== 1) return;
+      if (curEl.tagName !== nxtEl.tagName) {
+        if (curEl.parentNode) curEl.parentNode.replaceChild(nxtEl.cloneNode(true), curEl);
+        return;
+      }
+      for (const a of Array.from(curEl.attributes)) {
+        if (a.name.startsWith('data-scroll-bound') || a.name.startsWith('data-scroll-guards')) continue;
+        if (!nxtEl.hasAttribute(a.name)) curEl.removeAttribute(a.name);
+      }
+      for (const a of Array.from(nxtEl.attributes)) {
+        if (curEl.getAttribute(a.name) !== a.value) curEl.setAttribute(a.name, a.value);
+      }
+      morphChildren(curEl, nxtEl);
+    }
+    function morphInto(curEl, nxtEl) {
+      if (!curEl || !nxtEl) return;
+      morphNode(curEl, nxtEl);
+    }
+
     function mountShellHtml(shellHtml, isUserAction = true) {
       if (!shellHtml) return;
       bindRootScrollGuards();
@@ -355,9 +448,9 @@
           if (!isUserAction && isContainerActivelyScrolling('left')) {
             deferredAny = true;
           } else {
-            curLeft.innerHTML = nextLeftHtml;
+            morphInto(curLeft, nxtLeft);
             scrollState.lastHtml.leftHtml = nextLeftHtml;
-            restoreScrollTopAfterSwap(curLeft, leftTop, 'left', leftScrollTsBefore);
+            if (curLeft.scrollTop !== leftTop) curLeft.scrollTop = leftTop;
           }
         }
       }
@@ -370,8 +463,7 @@
         if (curTop && nxtTop) {
           const nextTopHtml = nxtTop.innerHTML;
           if (nextTopHtml !== scrollState.lastHtml.topHtml) {
-            curTop.className = nxtTop.className;
-            curTop.innerHTML = nextTopHtml;
+            morphInto(curTop, nxtTop);
             scrollState.lastHtml.topHtml = nextTopHtml;
           }
         }
@@ -388,7 +480,7 @@
             if (!isUserAction && (isContainerActivelyScrolling('stream') || isEditingStreamInput(activeEl))) {
               deferredAny = true;
             } else {
-              curStream.innerHTML = nextStreamHtml;
+              morphInto(curStream, nxtStream);
               scrollState.lastHtml.streamHtml = nextStreamHtml;
               const nextIsDrill = Boolean(curStream.querySelector('[data-drill-view]'));
               if (pendingPrependAnchor && !nextIsDrill) {
@@ -415,7 +507,7 @@
         } else if (curDock && nxtDock && activeId !== 'ha-composer-input') {
           const nextDockHtml = nxtDock.innerHTML;
           if (curDock.innerHTML !== nextDockHtml) {
-            curDock.innerHTML = nextDockHtml;
+            morphInto(curDock, nxtDock);
           }
         } else if (curDock && nxtDock && activeId === 'ha-composer-input') {
           const curPopup = curDock.querySelector('.slash-popup');
