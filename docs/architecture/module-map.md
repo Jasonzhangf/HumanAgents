@@ -192,7 +192,7 @@ flowchart TD
 | `node_proxy/remote_mgmt.rs` | Remote command/rescue/upgrade management | `node_proxy/mod.rs` 内部 |
 | `node_proxy/sse_proxy.rs` | SSE、release 与 UI bundle proxy | `node_proxy/mod.rs` 内部 |
 | `acp.rs` | ACP RPC/SSE endpoint 与 metadata | 公开 `acp` module |
-| `auth.rs` | AuthPolicy、身份标记和 middleware | 公开 `auth` module |
+| `auth.rs` | AuthPolicy、身份标记和 middleware（本地单用户信任模型与路由权限矩阵定位见 `docs/architecture/transport-auth-trust-model.md`） | 公开 `auth` module |
 | `cli_client.rs` | External CLI 对 runtime API 的访问 | 公开 `cli_client` module |
 | `macos_tcc.rs` | macOS TCC helper 边界 | 公开 `macos_tcc` module，平台条件编译 |
 
