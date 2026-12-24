@@ -601,35 +601,39 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
 }
 
 fn render_live_detail_body(d: &TaskDetailView, is_open: bool) -> String {
-    if !is_open {
-        return String::new();
-    }
-    let mut out = String::new();
-    out.push_str(&mux::mux2_lazy(
-        d.live_prose.trim().is_empty(),
-        &d.live_prose,
-        |_| String::new(),
-        |prose| {
-            format!(
-                r#"<div class="v2-live-prose md-prose">{}</div>"#,
-                render_safe_markdown_html(prose)
-            )
+    mux::mux2_lazy(
+        is_open,
+        d,
+        |d| {
+            let mut out = String::new();
+            out.push_str(&mux::mux2_lazy(
+                d.live_prose.trim().is_empty(),
+                &d.live_prose,
+                |_| String::new(),
+                |prose| {
+                    format!(
+                        r#"<div class="v2-live-prose md-prose">{}</div>"#,
+                        render_safe_markdown_html(prose)
+                    )
+                },
+            ));
+            out.push_str(&mux::mux2_lazy(
+                d.live_steps.is_empty(),
+                &d.live_steps,
+                |_| String::new(),
+                |steps| {
+                    let mut block = String::from(r#"<div class="v2-live-step-list">"#);
+                    for step in steps.as_slice() {
+                        block.push_str(&render_live_turn_step_html(step));
+                    }
+                    block.push_str("</div>");
+                    block
+                },
+            ));
+            out
         },
-    ));
-    out.push_str(&mux::mux2_lazy(
-        d.live_steps.is_empty(),
-        &d.live_steps,
         |_| String::new(),
-        |steps| {
-            let mut block = String::from(r#"<div class="v2-live-step-list">"#);
-            for step in steps.as_slice() {
-                block.push_str(&render_live_turn_step_html(step));
-            }
-            block.push_str("</div>");
-            block
-        },
-    ));
-    out
+    )
 }
 
 fn render_live_turn_block_html(
@@ -878,13 +882,19 @@ fn render_live_stream_block_html(
             )
         },
     );
-    let head_icon = if is_running {
-        render_live_step_svg("spinner", true)
-    } else if is_abnormal {
-        render_live_step_svg("error", false)
-    } else {
-        render_live_step_svg("check", false)
-    };
+    let head_icon = mux::mux2_lazy(
+        is_running,
+        (),
+        |_| render_live_step_svg("spinner", true),
+        |_| {
+            mux::mux2_lazy(
+                is_abnormal,
+                (),
+                |_| render_live_step_svg("error", false),
+                |_| render_live_step_svg("check", false),
+            )
+        },
+    );
     let title_cls = mux::mux2(
         is_running,
         "v2-live-stream-title is-shimmer",
@@ -893,15 +903,19 @@ fn render_live_stream_block_html(
     let chevron = mux::mux2(is_open, "▾", "›");
     let body_html = mux::mux2_lazy(is_open, steps, |steps| {
         let mut body = String::from(r#"<div class="v2-live-stream-body">"#);
-        if steps.is_empty() {
-            body.push_str(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#);
-        } else {
-            body.push_str(r#"<div class="v2-live-stream-steps">"#);
-            for step in steps {
-                body.push_str(&render_live_turn_step_html(step));
-            }
-            body.push_str("</div>");
-        }
+        body.push_str(&mux::mux2_lazy(
+            steps.is_empty(),
+            steps,
+            |_| r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#.to_string(),
+            |steps| {
+                let mut s = String::from(r#"<div class="v2-live-stream-steps">"#);
+                for step in steps {
+                    s.push_str(&render_live_turn_step_html(step));
+                }
+                s.push_str("</div>");
+                s
+            },
+        ));
         let prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
         let prose_html = mux::mux2_lazy(
             prose.is_empty(),
@@ -931,24 +945,21 @@ fn render_live_stream_rows_html(
     detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
     folds: &FoldSet,
 ) -> String {
-    let mut out = String::new();
-    let mut shown = 0usize;
-    for task in tasks.iter().copied() {
-        if shown >= 3 {
-            break;
-        }
-        if task.archived || (!task.status.is_live() && task.status != ha_types::TaskStatus::Blocked) {
-            continue;
-        }
-        out.push_str(&render_live_stream_block_html(
-            task,
-            tele_map.get(&task.task_id),
-            detail_map.get(&task.task_id),
-            folds,
-        ));
-        shown += 1;
-    }
-    out
+    tasks
+        .iter()
+        .copied()
+        .filter(|task| !task.archived && (task.status.is_live() || task.status == ha_types::TaskStatus::Blocked))
+        .take(3)
+        .map(|task| {
+            render_live_stream_block_html(
+                task,
+                tele_map.get(&task.task_id),
+                detail_map.get(&task.task_id),
+                folds,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 #[derive(Debug, Clone, Copy)]

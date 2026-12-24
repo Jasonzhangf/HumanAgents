@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-borderless-chip-zero-branch-20261224",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0158",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "python3 -c 'import json,subprocess,sys; d=json.loads(subprocess.check_output([\"/Users/fanzhang/.local/bin/chip-netlist\",\"build\",\"--root\",\".\"])); errs=[e for e in d[\"zero_branch_errors\"] if e[\"file\"]==\"crates/ha-ui/src/chips/borderless_stream_chip.rs\"]; print(\"borderless_zero_branch_errors=\", len(errs)); sys.exit(0 if not errs else 1)'",
+    "exit_code": 1,
+    "stdout_tail": "borderless_zero_branch_errors= 6\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:21:55Z"
+  },
+  "blackbox_repro": {
+    "cmd": "/Users/fanzhang/.local/bin/chip-netlist build --root . --strict",
+    "exit_code": 2,
+    "stdout_tail": " \"HANDWRITTEN_BRANCH_IN_CHIP\",\n      \"file\": \"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\n      \"line\": 937,\n      \"keyword\": \"if\",\n      \"detail\": \"@chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:937' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators\"\n    },\n    {\n      \"kind\": \"HANDWRITTEN_BRANCH_IN_CHIP\",\n      \"file\": \"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\n      \"line\": 940,\n      \"keyword\": \"if\",\n      \"detail\": \"@chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:940' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators\"\n    }\n  ],\n  \"spec_warnings\": [],\n  \"summary\": {\n    \"files_scanned\": 533,\n    \"circuits\": 119,\n    \"chips\": 260,\n    \"registered_chips\": 125,\n    \"circuit_pure_files\": 155,\n    \"objects\": 32,\n    \"relations\": 21,\n    \"transitions\": 299,\n    \"permissions\": 231,\n    \"sealed_refs\": 8,\n    \"indexed_files\": 257,\n    \"reused_step_fns\": 2,\n    \"single_chip_circuits\": 0,\n    \"empty_cold_circuits\": 0,\n    \"topology_errors\": 0,\n    \"registry_errors\": 0,\n    \"reuse_errors\": 0,\n    \"zero_branch_errors\": 6,\n    \"spec_warnings\": 0\n  }\n}\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:21:59Z"
+  },
+  "whitebox_green": {
+    "cmd": "python3 -c 'import json,subprocess,sys; d=json.loads(subprocess.check_output([\"/Users/fanzhang/.local/bin/chip-netlist\",\"build\",\"--root\",\".\"])); errs=[e for e in d[\"zero_branch_errors\"] if e[\"file\"]==\"crates/ha-ui/src/chips/borderless_stream_chip.rs\"]; print(\"borderless_zero_branch_errors=\", len(errs)); sys.exit(0 if not errs else 1)'",
+    "exit_code": 0,
+    "stdout_tail": "borderless_zero_branch_errors= 0\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:23:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "/Users/fanzhang/.local/bin/chip-netlist build --root . --strict",
+    "exit_code": 0,
+    "stdout_tail": "ables\": [\n        \"decisions:UiV2AssetExt\"\n      ],\n      \"wasm_chips\": []\n    },\n    \"crates/ha-ui/src/ops/task_fsm_gate_op.rs\": {\n      \"kind\": \"table\",\n      \"circuits\": [],\n      \"tables\": [\n        \"decisions:TaskRuntimeWorking\",\n        \"decisions:SpaceProjectHeaderState\",\n        \"decisions:SpaceRoleHeaderState\",\n        \"decisions:TaskStatusShortLabel\"\n      ],\n      \"wasm_chips\": []\n    },\n    \"crates/ha-ui/src/store.rs\": {\n      \"kind\": \"table\",\n      \"circuits\": [],\n      \"tables\": [\n        \"decisions:UiV2ProviderScope\"\n      ],\n      \"wasm_chips\": []\n    }\n  },\n  \"topology_errors\": [],\n  \"registry_errors\": [],\n  \"reuse_errors\": [],\n  \"zero_branch_errors\": [],\n  \"spec_warnings\": [],\n  \"summary\": {\n    \"files_scanned\": 533,\n    \"circuits\": 119,\n    \"chips\": 260,\n    \"registered_chips\": 125,\n    \"circuit_pure_files\": 155,\n    \"objects\": 32,\n    \"relations\": 21,\n    \"transitions\": 299,\n    \"permissions\": 231,\n    \"sealed_refs\": 8,\n    \"indexed_files\": 257,\n    \"reused_step_fns\": 2,\n    \"single_chip_circuits\": 0,\n    \"empty_cold_circuits\": 0,\n    \"topology_errors\": 0,\n    \"registry_errors\": 0,\n    \"reuse_errors\": 0,\n    \"zero_branch_errors\": 0,\n    \"spec_warnings\": 0\n  }\n}\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-24T12:23:04Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 533,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 231,
+    "sealed_refs": 8,
+    "indexed_files": 257,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-24T12:23:07Z",
+  "bug_bound_at": "2026-12-24T12:21:59Z",
+  "verified_at": "2026-12-24T12:23:07Z"
+}
