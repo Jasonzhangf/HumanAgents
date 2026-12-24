@@ -23,7 +23,7 @@ Preconditions:
 
 - **Verify projection endpoints.** Run `verify-humanagent.sh drive --run-dir <run_dir> --evidence-dir <ev_dir>`. `workspaces.json`, `swarm_board.json` (`GET /api/projects/global/swarm-board`) and `state_snapshot.json` (`GET /api/state/snapshot`) each return HTTP `200` with parsed JSON bodies.
 - **Verify UI bundle sync and ABI.** Run `pnpm run test:ui:design` to confirm `docs/ui/v2/ha_ui.wasm` matches the iOS `OfflineUI` copy and executes the WASM ABI dispatch path.
-- **Verify full browser flow.** Run `pnpm run e2e:ui:v2` to drive the shipped `/v2/` WASM shell in Playwright against an isolated fake-provider server (composer submit, task conclusion rendering, plain-progress gating).
+- **Verify full browser flow.** Run `pnpm run e2e:ui:v2` to drive the shipped `/v2/` WASM shell in Playwright against an isolated fake-provider server: composer submit, task conclusion rendering, plain-progress gating, HITL ask reply, approvals drawer, workspace create/rename, and sidebar panel navigation (`history` / `memory` / `overview` / `stats` / `nodes` / `workspaces`).
 
 ## Gotchas
 

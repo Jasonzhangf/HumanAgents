@@ -204,6 +204,19 @@ try {
     assert.ok(cardFlat.includes(action), `inline approval card must expose the "${action}" action: ${cardFlat.slice(0, 160)}`);
   }
 
+  // The approvals inbox drawer (sidebar entry) must surface the same pending ask item and close cleanly.
+  await page.locator('[data-open-drawer="approvals"]').first().click();
+  const drawer = page.locator('#ha-active-drawer');
+  await drawer.waitFor({ state: 'visible', timeout: 10000 });
+  const drawerText = (await drawer.innerText()).replace(/\s+/g, ' ');
+  assert.match(drawerText, /待审批收件箱/, `approvals drawer must show its heading: ${drawerText.slice(0, 120)}`);
+  assert.match(drawerText, /请确认输出格式/, `approvals drawer must list the pending ask: ${drawerText.slice(0, 200)}`);
+  await drawer.locator('[data-ui-act="close-overlays"]').first().click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#ha-active-drawer');
+    return !el || el.hasAttribute('hidden');
+  }, null, { timeout: 10000 });
+
   const askInput = page.locator(`.v2-ask-custom-input[data-approval-custom-input="${mainTaskId}"]`);
   await askInput.fill('JSON 格式');
   await page.locator(`.v2-ask-custom-send[data-approval-custom-submit="${mainTaskId}"]`).click();
@@ -279,6 +292,26 @@ try {
   );
   rmSync(wsDir, { recursive: true, force: true });
 
+  // Sidebar panel navigation must render each projected panel inside the V2 stage without page errors.
+  const panelMarkers = {
+    history: /当前作用域暂无已完成任务历史|已完成与已归档任务|请向我确认输出格式/,
+    memory: /触发长期记忆全量对账与冲突归并/,
+    overview: /当前活跃会话/,
+    stats: /今日 Token 用量与缓存统计/,
+    nodes: /远程节点监控/,
+    workspaces: /注册新工作空间/,
+  };
+  for (const [panel, marker] of Object.entries(panelMarkers)) {
+    await page.locator(`[data-goto-panel="${panel}"]`).first().click();
+    await page.waitForFunction(
+      (key) => document.querySelector('#ha-stream-scroll')?.getAttribute('data-center-stage-tab') === key,
+      panel,
+      { timeout: 10000 },
+    );
+    const panelText = await page.locator('#ha-stream-scroll').innerText();
+    assert.match(panelText, marker, `panel "${panel}" did not render its expected content: ${panelText.slice(0, 160)}`);
+  }
+
   assert.deepEqual(pageErrors, [], `page errors during V2 UI drive: ${pageErrors.join(' | ')}`);
 
   await page.screenshot({ path: join(evidenceDir, 'v2_ui_screenshot.png'), fullPage: false });
@@ -301,7 +334,9 @@ try {
         plainProgressHasNoConclusionChrome: true,
         stoppedConclusionOutcomeChrome: true,
         hitlAskWaitingAndCustomReply: true,
+        approvalInboxDrawerShowsPendingAsk: true,
         workspaceCreateAndRename: true,
+        sidebarPanelNavigation: true,
       },
       hitlTaskId: mainTaskId,
       workspaceId: createdWs.id,
