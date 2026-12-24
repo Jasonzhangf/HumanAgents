@@ -159,6 +159,25 @@ pub fn is_high_density_mux_operator(name: &str) -> bool {
     HIGH_DENSITY_MUX_OPERATORS.contains(&name)
 }
 
+/// Resolves a double-underscore mux alias (`fs__op`, `exec__op`, `swarm__op`, ...) to its
+/// canonical mux operator (`fs.op`, `exec.op`, `swarm.op`) strictly from the single-source
+/// `HIGH_DENSITY_MUX_OPERATORS` registry. Returns `None` when no registered mux operator
+/// derives `name`, so unknown names are never invented into a real tool.
+pub fn lookup_high_density_mux_alias(name: &str) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(HIGH_DENSITY_MUX_OPERATORS, |op| {
+        op.replace('.', "__") == name
+    })
+    .expect("HIGH_DENSITY_MUX_OPERATORS must be unique")
+    .copied()
+}
+
+/// Canonical mux operator name for `name`; names that are not a registered alias pass through
+/// unchanged (canonical names already match `HIGH_DENSITY_MUX_OPERATORS`, and unknown names
+/// keep their original spelling for downstream error text).
+pub fn normalize_high_density_mux_alias(name: &str) -> &str {
+    lookup_high_density_mux_alias(name).unwrap_or(name)
+}
+
 pub fn lookup_high_density_target(mux_op: &str, action: &str) -> Option<&'static str> {
     appsdk_table_engine::find_rule(HIGH_DENSITY_OP_LOWERING_TABLE, |r| {
         r.mux_op == mux_op && r.action == action
@@ -172,7 +191,8 @@ pub fn lookup_high_density_target(mux_op: &str, action: &str) -> Option<&'static
 /// Accepts arguments either flat at top level or nested inside `params: { ... }` (merging both,
 /// and mapping `subAction` -> `action` for underlying ops that take their own `action` field).
 pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
-    if !is_high_density_mux_operator(&call.name) {
+    let mux_op = normalize_high_density_mux_alias(&call.name);
+    if !is_high_density_mux_operator(mux_op) {
         return Ok(call.clone());
     }
     let action = call
@@ -188,7 +208,7 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
             )
         })?;
 
-    let Some(mut target_op) = lookup_high_density_target(&call.name, action) else {
+    let Some(mut target_op) = lookup_high_density_target(mux_op, action) else {
         return Err(denied_result(
             call,
             &format!("unknown action `{action}` for `{}`", call.name),
