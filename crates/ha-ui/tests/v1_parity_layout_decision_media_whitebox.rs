@@ -380,11 +380,10 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         "top bar must show current session identity instead of a global CEO shortcut: {shell}"
     );
 
-    // 1. Left Sidebar: CEO global is a regular project node parallel to WORKSPACES, with no
-    //    separate GLOBAL section label and no wasteful double footer.
+    // 1. Left Sidebar mirrors V1: GLOBAL section first, then WORKSPACES, with no extra footer.
     let c2 = render_surface_html("c2");
     assert!(
-        !c2.contains(">GLOBAL<")
+        c2.contains(">GLOBAL<")
             && c2.contains("WORKSPACES")
             && c2.contains("+ Workspace")
             && c2.contains("审批收件箱")

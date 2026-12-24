@@ -169,26 +169,25 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
 
     let total_pending_cnt = store.total_projected_approval_count();
     let active_identity = store.session_display_label(&store.active_agent_key);
-    let approval_btn = mux::mux2_lazy(
-        total_pending_cnt > 0,
-        total_pending_cnt,
-        |n| {
-            format!(
-                r#"<button type="button" class="subtle-btn" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;">{}<span>待审批 · {n}</span></button>"#,
-                render_status_dot(DotSemantic::Abnormal)
-            )
-        },
-        |_| String::new(),
-    );
-    let voice_dot = mux::mux2(
-        store.voice_listening,
-        DotSemantic::Normal,
-        DotSemantic::None,
+    let header_title = mux::mux2_owned(
+        store.is_ceo_agent_key(&store.active_agent_key),
+        "全局总控处理中心 / CEO".to_string(),
+        active_identity.clone(),
     );
     let _gear_dot = mux::mux2(
         store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false),
         DotSemantic::Abnormal,
         DotSemantic::None,
+    );
+    let approval_btn = mux::mux2_lazy(
+        total_pending_cnt > 0,
+        total_pending_cnt,
+        |n| {
+            format!(
+                r#"<button type="button" class="subtle-btn" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待审批 · {n}</span></button>"#
+            )
+        },
+        |_| String::new(),
     );
 
     let v1_href = escape_html(&store.v1_switch_href());
@@ -202,8 +201,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         },
         String::new,
     );
-    let active_identity_esc = escape_html(&active_identity);
-    let active_identity_title = active_identity_esc.clone();
+    let header_title_esc = escape_html(&header_title);
     let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
     let status_dot_cls = mux::mux2(
         store.conn.status_dot() == DotSemantic::Normal,
@@ -214,6 +212,11 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         store.conn.status_dot() == DotSemantic::Normal,
         "在线",
         "连接中",
+    );
+    let status_line_html = mux::mux2_owned(
+        total_pending_cnt > 0,
+        approval_btn.clone(),
+        format!(r#"<span id="liveness-badge">{status_text}</span>"#),
     );
     let mobile_space_btn = mux::mux2_lazy(
         proj.show_top_left_trigger,
@@ -227,8 +230,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         |_| String::new(),
     );
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}<strong id="header-title">{active_identity_esc}</strong></div><div class="status-line" id="header-status"><span class="{status_dot_cls}"></span><span id="liveness-badge">{status_text}</span></div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" data-ui-act="refresh-live" title="立即同步后端最新状态">↻ 刷新</button><button type="button" class="subtle-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button>{approval_btn}<span class="subtle-btn" id="btn-tr-session-identity" title="{active_identity_title}" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{active_identity_esc}</span><a class="subtle-btn" href="{v1_href}" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;">切回 V1</a><button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div></header>"#,
-        render_icon_svg(IconId::VoiceWave, 15, voice_dot),
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status"><span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" data-ui-act="refresh-live" title="立即同步后端最新状态">↻ 刷新</button><a class="subtle-btn" href="{v1_href}" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;">V2 切回 V1 ↗</a><button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div></header>"#,
     );
 
     let left_space_html = render_space_index_chip(store)?;
