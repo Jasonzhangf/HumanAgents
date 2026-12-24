@@ -545,14 +545,6 @@ impl KernelRuntime {
         self.dispatch_bugs_inner(bug_ids, actor, false, force)
     }
 
-    pub fn dispatch_bugs_to_implicit(
-        self: &std::sync::Arc<Self>,
-        bug_ids: &[String],
-        actor: &str,
-    ) -> Result<Value, KernelError> {
-        self.dispatch_bugs_inner(bug_ids, actor, true, false)
-    }
-
     fn dispatch_bugs_inner(
         self: &std::sync::Arc<Self>,
         bug_ids: &[String],

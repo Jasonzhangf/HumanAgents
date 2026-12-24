@@ -16,7 +16,6 @@ use crate::fsm::{
     HotOverrideKind, PromptOverrideMode,
 };
 use crate::subjects::s9_edge_channels::{BrowserControlPlanMode, BrowserTakeoverPlanAction};
-use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterLeaseTickAction {
@@ -822,38 +821,6 @@ pub fn parse_cluster_ticket_report_op(raw: &str) -> Option<CrossMachineTicketOp>
     })
     .expect("CLUSTER_TICKET_REPORT_STATUS_TABLE aliases must be unique")
     .map(|rule| rule.op)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HumanTimeoutEscalationStageRule {
-    pub stage: HumanTimeoutEscalationStage,
-    pub stage_label: &'static str,
-    pub inbox_prefix: &'static str,
-    pub wake_source: &'static str,
-}
-
-// @table:decisions object=HumanTimeoutEscalationStageRule module=runtime_policy_tables
-const HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE: &[HumanTimeoutEscalationStageRule] = &[
-    HumanTimeoutEscalationStageRule {
-        stage: HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser,
-        stage_label: "first_qq_reminder",
-        inbox_prefix: "交互超时 QQ 提醒用户",
-        wake_source: "human_wait_timeout_qq",
-    },
-    HumanTimeoutEscalationStageRule {
-        stage: HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision,
-        stage_label: "second_qq_reminder",
-        inbox_prefix: "交互二次超时再次 QQ 提醒",
-        wake_source: "human_wait_second_timeout_qq",
-    },
-];
-
-pub fn human_timeout_escalation_stage_rule(
-    stage: HumanTimeoutEscalationStage,
-) -> &'static HumanTimeoutEscalationStageRule {
-    find_rule(HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE, |rule| rule.stage == stage)
-        .expect("HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE stages must be unique")
-        .expect("HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE covers every escalation stage")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
