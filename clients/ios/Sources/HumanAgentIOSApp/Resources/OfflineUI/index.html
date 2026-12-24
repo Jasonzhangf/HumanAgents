@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="92c7a440c2189f86" />
+  <meta name="ha-ui-build-id" content="23722e1b7777082a" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1203,8 +1203,7 @@
       label.appendChild(cb);
       label.appendChild(text);
       const alt = bar.querySelector('.composer-alt-mode-btn');
-      if (alt) bar.insertBefore(label, alt);
-      else bar.appendChild(label);
+      if (alt) alt.parentElement.insertBefore(label, alt);
     }
 
     function dispatchAction(action, includeShell = true) {
