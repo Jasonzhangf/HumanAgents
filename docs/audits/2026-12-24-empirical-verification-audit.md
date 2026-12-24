@@ -73,3 +73,9 @@
     - 在 workspace 改名后依次点击侧栏 `history` / `memory` / `overview` / `stats` / `nodes` / `workspaces`，逐项断言 `#ha-stream-scroll[data-center-stage-tab]` 已切换且面板文本命中预期标记，全程零 `pageerror`；共 10 项检查全部通过。
 11. **drive manifest 精确区分实证与契约测试**
     - `verify-humanagent.sh drive` 的 `task-and-approval-lifecycle.featureChecks` 把 `hitl-interrupt-ask-user` 从 `contractTestsOnly` 移入新增的 `browserEmpiricalChecks`（已在 `e2e:ui:v2` 真实浏览器驱动），仅 `single-owner-lease` 保留在 `contractTestsOnly`；同步更新 `SKILL.md` 与 `task-and-approval-lifecycle.md`、`ui-v2-wasm-shell.md`、`project-center-and-projection.md` 三份 feature 文档。
+
+12. **HITL 驳回（reject）浏览器实证**
+    - `tests/e2e/v2-ui-empirical.mjs` 在批准流程后追加第二次 `[ask]` → 等待同一主任务进入 `waiting` → 点击内联审批卡 `[data-task-act="reject"]`（`驳回`）→ 断言任务转为 `failed`、页面渲染 `.msg-task-conclusion.is-failed` 且包含「审批被 human 明确拒绝」、审批卡消失、聊天历史存在 `isTaskConclusion=true, taskOutcome=failed` 记录、收件箱清零；共 11 项检查。
+
+13. **CLI `status` 实证补齐**
+    - `verify-humanagent.sh drive` 新增 `humanagent-rs status --project global --url <base_url> --json` 调用，落盘 `cli_status.json` / `cli_status.exit` 并在 manifest 断言 `cliStatusExit == 0`、`ok: true`、`project.projectId == "global"`；`daemon-health-and-cli` featureChecks 增加 `cliStatusExit`。
