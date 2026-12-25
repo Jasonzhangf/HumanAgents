@@ -1153,12 +1153,35 @@ impl KernelRuntime {
         serde_json::from_str::<LiveTurnContext>(&raw).ok()
     }
 
-    /// Clears persisted live turn context (called ONLY when a task ends terminally: Closed/Succeeded/Failed).
+    /// Returns `true` if `task_id` currently has a warm `LiveTurnContext` in memory or on disk.
+    pub fn has_live_turn_context(&self, task_id: &str) -> bool {
+        if self
+            .live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(task_id)
+        {
+            return true;
+        }
+        self.live_turn_context_path(task_id).is_file()
+    }
+
+    /// Returns `true` if `task_id` currently holds an active execution slot.
+    pub fn is_task_active(&self, task_id: &str) -> bool {
+        self.read_scheduler().active.contains(task_id)
+    }
+
+    /// Clears persisted live turn context and stale per-task input-token usage
+    /// whenever a turn ends terminally or folds into a newly committed Checkpoint.
     pub(crate) fn clear_live_turn_context(&self, task_id: &str) {
         self.live_turn_contexts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
+        self.latest_usage_input_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(tid, _), _| tid != task_id);
         let ltc_path = self.live_turn_context_path(task_id);
         if let Err(err) = std::fs::remove_file(&ltc_path) {
             if err.kind() != std::io::ErrorKind::NotFound {

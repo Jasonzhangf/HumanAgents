@@ -120,16 +120,17 @@ impl KernelRuntime {
             let status_row = ha_operators::status_projection_op::classify_task_status(rebuilt.status);
             let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
                 || status_row.ended_terminally_by_status;
-            let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
-            let retain_warm_main_ctx =
-                ha_operators::subjects::s5_turn_settlement::should_retain_warm_context(
-                    is_shared_main,
-                    rebuilt.archived,
-                    rebuilt.status == ha_types::TaskStatus::Failed,
+            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
+            let committed_new_checkpoint = live_turn_out
+                .as_ref()
+                .is_some_and(|ctx| rebuilt_ckpt_count > ctx.checkpoint_count);
+            let retain_live_turn_ctx =
+                ha_operators::subjects::s5_turn_settlement::should_retain_live_turn_context(
+                    ended_terminally,
+                    committed_new_checkpoint,
                 );
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
-            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
             let mut to_store = rebuilt;
             if ended_terminally {
                 Self::slim_cold_task_snapshot(&mut to_store);
@@ -139,15 +140,15 @@ impl KernelRuntime {
                 .tasks
                 .insert(task_id.to_string(), Arc::new(to_store));
             self.bump_tasks_version();
-            if ended_terminally && !retain_warm_main_ctx {
-                // Dedicated task ended terminally (or shared main session archived/Failed):
-                // clear live turn context so disk never retains cold task histories.
+            if !retain_live_turn_ctx {
+                // Turn ended terminally (`task.close` / `Succeeded` / `Failed`) OR committed a new
+                // Checkpoint (`turn.end`): always clear raw live turn history and stale peak usage
+                // (including shared Explicit/CEO sessions) so idle context resets to
+                // System + Tools + Checkpoints only.
                 self.clear_live_turn_context(task_id);
             } else if let Some(mut ctx) = live_turn_out {
-                // Non-terminal pause OR shared Explicit/CEO Main Session completing a turn
-                // (`turn.end` / `task.close` -> reopened on next chat/ticket): persist warm
-                // prefix so subsequent turns resume byte-identically (`can_resume_live = true`),
-                // clamping `seen_journal_len` before any mid-turn external `task.input` arrival.
+                // Mid-turn pause WITHOUT a newly committed checkpoint (e.g. mid-turn wait/abort):
+                // retain live prefix so resumption can continue without losing uncommitted steps.
                 ctx.checkpoint_count = rebuilt_ckpt_count;
                 ctx.seen_journal_len =
                     self.compute_next_seen_journal_len(task_id, ctx.seen_journal_len);
@@ -840,6 +841,177 @@ impl KernelRuntime {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod finalize_live_turn_context_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn make_temp_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
+        let dir = PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/ha-finalize-ctx-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, false), dir)
+    }
+
+    fn make_sample_live_ctx(holder: &str, ckpt_count: usize) -> crate::LiveTurnContext {
+        crate::LiveTurnContext {
+            inbox: None,
+            holder: holder.to_string(),
+            role: ha_types::ConsoleAgentRole::Explicit,
+            workspace_cwd: None,
+            checkpoint_count: ckpt_count,
+            seen_journal_len: 1,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
+            messages: vec![ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: "huge raw tool output placeholder".to_string(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_main_task_close_clears_live_turn_context_and_usage() {
+        let (rt, dir) = make_temp_runtime("close");
+        let agent_key = "proj-ctx:explicit";
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "main chat".into(),
+                    directive: "hello".into(),
+                    project_id: Some("proj-ctx".into()),
+                    creator_id: Some(agent_key.into()),
+                    initial_owner: Some(agent_key.into()),
+                    agent_key: Some(agent_key.into()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id;
+        let ctx = make_sample_live_ctx(agent_key, 0);
+        rt.save_live_turn_context(&tid, ctx.clone());
+        rt.latest_usage_input_tokens
+            .write()
+            .unwrap()
+            .insert((tid.clone(), agent_key.to_string()), 201_200);
+        assert!(rt.has_live_turn_context(&tid));
+
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &tid,
+            agent_key,
+            &[ha_types::TaskAuthorityRole::Executor, ha_types::TaskAuthorityRole::Creator],
+            "succeeded",
+            Some("done"),
+        )
+        .unwrap();
+
+        rt.finalize_turn(&tid, Some(ctx));
+        assert!(!rt.has_live_turn_context(&tid));
+        assert!(!rt.live_turn_context_path(&tid).is_file());
+        assert_eq!(rt.latest_task_usage_input_tokens(&tid, agent_key), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shared_main_turn_end_with_new_checkpoint_clears_live_turn_context_and_usage() {
+        let (rt, dir) = make_temp_runtime("turn-end-ckpt");
+        let agent_key = "proj-ctx:explicit";
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "main chat".into(),
+                    directive: "do work".into(),
+                    project_id: Some("proj-ctx".into()),
+                    creator_id: Some(agent_key.into()),
+                    initial_owner: Some(agent_key.into()),
+                    agent_key: Some(agent_key.into()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id;
+        let ctx = make_sample_live_ctx(agent_key, 0);
+        rt.save_live_turn_context(&tid, ctx.clone());
+        rt.latest_usage_input_tokens
+            .write()
+            .unwrap()
+            .insert((tid.clone(), agent_key.to_string()), 201_200);
+
+        ha_operators::checkpoint_op::commit_checkpoint(
+            &rt.store,
+            &tid,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".to_string(),
+                summary: "folded summary".to_string(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+
+        rt.finalize_turn(&tid, Some(ctx));
+        assert!(!rt.has_live_turn_context(&tid));
+        assert!(!rt.live_turn_context_path(&tid).is_file());
+        assert_eq!(rt.latest_task_usage_input_tokens(&tid, agent_key), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mid_turn_pause_without_new_checkpoint_retains_live_turn_context() {
+        let (rt, dir) = make_temp_runtime("mid-turn-pause");
+        let agent_key = "proj-ctx:explicit";
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "main chat".into(),
+                    directive: "working".into(),
+                    project_id: Some("proj-ctx".into()),
+                    creator_id: Some(agent_key.into()),
+                    initial_owner: Some(agent_key.into()),
+                    agent_key: Some(agent_key.into()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id;
+        let ctx = make_sample_live_ctx(agent_key, 0);
+        rt.latest_usage_input_tokens
+            .write()
+            .unwrap()
+            .insert((tid.clone(), agent_key.to_string()), 42_000);
+
+        rt.finalize_turn(&tid, Some(ctx));
+        assert!(rt.has_live_turn_context(&tid));
+        assert!(rt.live_turn_context_path(&tid).is_file());
+        assert_eq!(
+            rt.latest_task_usage_input_tokens(&tid, agent_key),
+            Some(42_000)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

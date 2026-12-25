@@ -460,13 +460,15 @@ fn compute_agent_context_budget(
         .map(|t| rt.build_task_checkpoints_context(&t.snapshot))
         .unwrap_or_default();
     let ckpt_tokens = estimate(&history);
+    let has_active_or_live_turn = latest.is_some_and(|t| {
+        rt.is_task_active(&t.snapshot.task_id) || rt.has_live_turn_context(&t.snapshot.task_id)
+    });
     let matching_ledger_usage = latest
-        .filter(|_| !has_req_override)
+        .filter(|_| !has_req_override && has_active_or_live_turn)
         .and_then(|t| rt.latest_task_usage_input_tokens(&t.snapshot.task_id, key))
         .map(|v| v as usize);
     let (usage_source, observed) =
         usage_observation(has_req_override, requested_usage, matching_ledger_usage);
-    let live_turn_tokens = observed.unwrap_or(0);
     let ws_bd = include_workspace_breakdown
         .then(|| rt.inspect_workspace_instructions(proj.effective_cwd.as_deref()));
     let (agents_md_tokens, skills_tokens) = ws_bd
@@ -475,11 +477,19 @@ fn compute_agent_context_budget(
         .unwrap_or((0, 0));
     let window_tokens = rt.context_window_tokens().max(1);
     // The rendered system prompt already includes role and workspace instructions.
-    let estimate_tokens = sys_tokens
-        + tools_tokens
-        + ckpt_tokens
-        + latest.map_or(0, |t| estimate(&t.snapshot.directive));
-    let used_tokens = observed.unwrap_or(estimate_tokens);
+    let base_tokens = sys_tokens + tools_tokens + ckpt_tokens;
+    let estimate_tokens = base_tokens + latest.map_or(0, |t| estimate(&t.snapshot.directive));
+    let (used_tokens, live_turn_tokens) = match observed {
+        Some(obs) => (obs, obs.saturating_sub(base_tokens)),
+        None => (
+            if has_active_or_live_turn {
+                estimate_tokens
+            } else {
+                base_tokens
+            },
+            0,
+        ),
+    };
     let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
     let context_budget = json!({
         "taskId": latest.map(|t| t.snapshot.task_id.as_str()),
