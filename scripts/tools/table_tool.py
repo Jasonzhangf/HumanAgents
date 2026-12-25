@@ -677,10 +677,12 @@ def map_extracted_entry(
     if kind == "transitions":
         guard = "-"
         emit = "-"
-        if kv and {"from", "op", "to"}.issubset(kv.keys()):
-            frm, op, to = kv["from"], kv["op"], kv["to"]
+        if kv and "from" in kv and "to" in kv and ("op" in kv or "on" in kv):
+            frm, op, to = kv["from"], kv.get("op", kv.get("on", "")), kv["to"]
             guard = kv.get("guard", kv.get("cond", "-")) or "-"
-            emit = kv.get("emit", kv.get("event", kv.get("effect", "-"))) or "-"
+            emit = kv.get(
+                "emit", kv.get("event", kv.get("effect", kv.get("action", "-")))
+            ) or "-"
         elif len(args) == 3:
             frm, op, to = args[0], args[1], args[2]
         elif len(args) == 4:
