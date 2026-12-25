@@ -83,7 +83,8 @@ fn repeat_tool_guard_tables_and_chain_behavior() {
     let long_canon = ha_operators::fsm::canonicalize_tool_arguments(&long_args);
     let mut long_chain = RepeatToolChain::default();
     for _ in 0..4 {
-        let _ = evaluate_repeat_tool_call(&mut long_chain, "exec_command", &long_canon, true);
+        let _reminder =
+            evaluate_repeat_tool_call(&mut long_chain, "exec_command", &long_canon, true);
     }
     let long_detailed = evaluate_repeat_tool_call(&mut long_chain, "exec_command", &long_canon, true)
         .expect("5th long repeat emits detailed reminder");

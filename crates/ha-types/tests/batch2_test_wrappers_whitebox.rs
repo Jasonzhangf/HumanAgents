@@ -31,7 +31,7 @@ fn batch2_test_only_wrappers_are_removed_and_production_entries_remain() {
     assert!(CIRCUIT_FSM.contains("pub fn evaluate_circuit_cooldown_window("));
 
     assert!(!STALL_WATCHDOG.contains("pub const fn internal_blocked("));
-    assert!(STALL_WATCHDOG.contains("pub fn evaluate_zombie_coord_step("));
+    assert!(STALL_WATCHDOG.contains("pub fn evaluate_stall_watchdog_step("));
 
     assert!(!TURN_FSM.contains("pub fn error_decision("));
     assert!(TURN_FSM.contains("pub fn error_plan("));

@@ -8,6 +8,87 @@ stateDiagram-v2
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Holding: "HeldInputs.PopMoreUp"
     M_HeldInputs_S_Idle --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
+    [*] --> M_CircuitBreaker_S_Unknown
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.RouteRequest, false, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.RouteRequest, false, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.RouteRequest, true, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.RouteRequest, true, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Open: "CircuitBreaker.RecordFailure, true, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RecordFailure, true, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, true)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, false)"
+    M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RouteRequest, false, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RouteRequest, false, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RouteRequest, true, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RouteRequest, true, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Open: "CircuitBreaker.RecordFailure, true, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RecordFailure, true, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, true)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, false)"
+    M_CircuitBreaker_S_Healthy --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RouteRequest, false, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RouteRequest, false, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RouteRequest, true, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RouteRequest, true, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Open: "CircuitBreaker.RecordFailure, true, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RecordFailure, true, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, true)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, false)"
+    M_CircuitBreaker_S_Degraded --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Open: "CircuitBreaker.RecordFailure, true, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RecordFailure, true, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Open: "CircuitBreaker.ProbeCooldown, false, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.ProbeCooldown, false, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Open: "CircuitBreaker.ProbeCooldown, true, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.ProbeCooldown, true, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, true)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, false)"
+    M_CircuitBreaker_S_Open --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RouteRequest, false, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RouteRequest, false, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RouteRequest, true, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RouteRequest, true, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, false, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Healthy: "CircuitBreaker.RecordSuccess, true, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Degraded: "CircuitBreaker.RecordFailure, false, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Open: "CircuitBreaker.RecordFailure, true, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_HalfOpen: "CircuitBreaker.RecordFailure, true, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, false, true)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, false)"
+    M_CircuitBreaker_S_HalfOpen --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.ResetToUnknown, true, true)"
     [*] --> M_CrossMachineTicket_S_Dispatched
     M_CrossMachineTicket_S_Dispatched --> M_CrossMachineTicket_S_Accepted: "CrossMachineTicket.Accept"
     M_CrossMachineTicket_S_Dispatched --> M_CrossMachineTicket_S_Completed: "CrossMachineTicket.Complete"
@@ -156,6 +237,17 @@ stateDiagram-v2
     M_InboxItem_S_Claimed --> M_InboxItem_S_Queued: "InboxItem.Release"
     M_InboxItem_S_Claimed --> M_InboxItem_S_Done: "InboxItem.Complete"
     M_InboxItem_S_Claimed --> M_InboxItem_S_Dismissed: "InboxItem.Dismiss"
+    [*] --> M_ManagedExecTransition_S_Running
+    M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_Succeeded: "ManagedExecTransition.Succeeded"
+    M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_Failed: "ManagedExecTransition.Failed"
+    M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_TimedOut: "ManagedExecTransition.TimedOut"
+    M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_Cancelled: "ManagedExecTransition.Cancelled"
+    M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_InterruptedByRestart: "ManagedExecTransition.InterruptedByRestart"
+    M_ManagedExecTransition_S_Cancelled --> [*]
+    M_ManagedExecTransition_S_Failed --> [*]
+    M_ManagedExecTransition_S_InterruptedByRestart --> [*]
+    M_ManagedExecTransition_S_Succeeded --> [*]
+    M_ManagedExecTransition_S_TimedOut --> [*]
     [*] --> M_MemoryReconcile_S_Running
     M_MemoryReconcile_S_Running --> M_MemoryReconcile_S_Completed: "MemoryReconcile.Complete"
     M_MemoryReconcile_S_Running --> M_MemoryReconcile_S_Failed: "MemoryReconcile.Fail"
@@ -192,6 +284,19 @@ stateDiagram-v2
     M_PlanStep_S_Done --> [*]
     M_PlanStep_S_Removed --> [*]
     M_PlanStep_S_Skipped --> [*]
+    [*] --> M_RepeatToolTransition_S_Track
+    M_RepeatToolTransition_S_Exclude --> M_RepeatToolTransition_S_Exclude: "RepeatToolTransition.(false, false)"
+    M_RepeatToolTransition_S_Exclude --> M_RepeatToolTransition_S_Exclude: "RepeatToolTransition.(false, true)"
+    M_RepeatToolTransition_S_Exclude --> M_RepeatToolTransition_S_Exclude: "RepeatToolTransition.(true, false)"
+    M_RepeatToolTransition_S_Exclude --> M_RepeatToolTransition_S_Exclude: "RepeatToolTransition.(true, true)"
+    M_RepeatToolTransition_S_RestartAfterSuccess --> M_RepeatToolTransition_S_RestartAfterSuccess: "RepeatToolTransition.(true, false)"
+    M_RepeatToolTransition_S_RestartAfterSuccess --> M_RepeatToolTransition_S_RestartAfterSuccess: "RepeatToolTransition.(true, true)"
+    M_RepeatToolTransition_S_RestartAfterSuccess --> M_RepeatToolTransition_S_RestartAfterSuccess: "RepeatToolTransition.(false, true)"
+    M_RepeatToolTransition_S_RestartAfterSuccess --> M_RepeatToolTransition_S_RestartAfterSuccess: "RepeatToolTransition.(false, false)"
+    M_RepeatToolTransition_S_Track --> M_RepeatToolTransition_S_Track: "RepeatToolTransition.(false, true)"
+    M_RepeatToolTransition_S_Track --> M_RepeatToolTransition_S_Track: "RepeatToolTransition.(true, true)"
+    M_RepeatToolTransition_S_Track --> M_RepeatToolTransition_S_Track: "RepeatToolTransition.(false, false)"
+    M_RepeatToolTransition_S_Track --> M_RepeatToolTransition_S_Track: "RepeatToolTransition.(true, false)"
     [*] --> M_Task_S_Created
     [*] --> M_Task_S_ReadyForReview
     M_Task_S_ClosedSucceeded --> M_Task_S_Archived: "Task.Archive"
@@ -341,6 +446,43 @@ stateDiagram-v2
     M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Active: "CheckpointCursor.Deny"
     M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Reloading: "CheckpointCursor.CommitBranch"
     M_CheckpointCursor_S_Reloading --> M_CheckpointCursor_S_Active: "CheckpointCursor.CommitBranch"
+    [*] --> M_V2MessageTransition_S_Idle
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Selected: "V2MessageTransition.SelectToggle, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Selected: "V2MessageTransition.SelectToggle, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SelectToggle, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Selected: "V2MessageTransition.SelectToggle, false)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Editing: "V2MessageTransition.SelectToggle, true)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Selected: "V2MessageTransition.SelectToggle, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Editing: "V2MessageTransition.EnterEdit, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Editing: "V2MessageTransition.EnterEdit, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Editing: "V2MessageTransition.EnterEdit, false)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Editing: "V2MessageTransition.EnterEdit, true)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Editing: "V2MessageTransition.EnterEdit, false)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Editing: "V2MessageTransition.EnterEdit, true)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Idle: "V2MessageTransition.CancelEdit, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Idle: "V2MessageTransition.CancelEdit, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.CancelEdit, false)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.CancelEdit, true)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Idle: "V2MessageTransition.CancelEdit, false)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Idle: "V2MessageTransition.CancelEdit, true)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SubmitEdit, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SubmitEdit, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SubmitEdit, false)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SubmitEdit, true)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SubmitEdit, false)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Idle: "V2MessageTransition.SubmitEdit, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Selected: "V2MessageTransition.ToggleMore, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Selected: "V2MessageTransition.ToggleMore, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Selected: "V2MessageTransition.ToggleMore, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Selected: "V2MessageTransition.ToggleMore, true)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Selected: "V2MessageTransition.ToggleMore, false)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Selected: "V2MessageTransition.ToggleMore, true)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Idle: "V2MessageTransition.Clear, false)"
+    M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Idle: "V2MessageTransition.Clear, true)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.Clear, false)"
+    M_V2MessageTransition_S_Selected --> M_V2MessageTransition_S_Idle: "V2MessageTransition.Clear, true)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Idle: "V2MessageTransition.Clear, false)"
+    M_V2MessageTransition_S_Editing --> M_V2MessageTransition_S_Idle: "V2MessageTransition.Clear, true)"
 ```
 
 ## Execution Netlist Graph
@@ -2630,36 +2772,6 @@ flowchart LR
     TGT_ZTERM_SSE_EVENT_TOPIC[("ZTERM_SSE_EVENT_TOPIC")]
     ACT_cluster_peer -->|"zterm_envelope"| PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|"allow"| TGT_ZTERM_SSE_EVENT_TOPIC
-    ACT_Actor(["Actor"])
-    PERM____deny{"*->deny"}
-    TGT_Target[("Target")]
-    ACT_Actor -->|"*"| PERM____deny
-    PERM____deny -->|"deny"| TGT_Target
-    ACT_Actor(["Actor"])
-    PERM____deny{"*->deny"}
-    TGT_Target[("Target")]
-    ACT_Actor -->|"*"| PERM____deny
-    PERM____deny -->|"deny"| TGT_Target
-    ACT_Actor(["Actor"])
-    PERM____deny{"*->deny"}
-    TGT_Target[("Target")]
-    ACT_Actor -->|"*"| PERM____deny
-    PERM____deny -->|"deny"| TGT_Target
-    ACT_Actor(["Actor"])
-    PERM____deny{"*->deny"}
-    TGT_Target[("Target")]
-    ACT_Actor -->|"*"| PERM____deny
-    PERM____deny -->|"deny"| TGT_Target
-    ACT_Actor(["Actor"])
-    PERM____deny{"*->deny"}
-    TGT_Target[("Target")]
-    ACT_Actor -->|"*"| PERM____deny
-    PERM____deny -->|"deny"| TGT_Target
-    ACT_Actor(["Actor"])
-    PERM____deny{"*->deny"}
-    TGT_Target[("Target")]
-    ACT_Actor -->|"*"| PERM____deny
-    PERM____deny -->|"deny"| TGT_Target
     ACT_Actor(["Actor"])
     PERM____deny{"*->deny"}
     TGT_Target[("Target")]

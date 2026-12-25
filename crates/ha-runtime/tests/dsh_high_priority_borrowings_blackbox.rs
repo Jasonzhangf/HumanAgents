@@ -196,7 +196,7 @@ where
                     sse.len(),
                     sse
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
+                socket.write_all(resp.as_bytes()).await.expect("write mock sse response");
             });
         }
     });

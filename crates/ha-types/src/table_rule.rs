@@ -37,7 +37,6 @@ macro_rules! __ha_table_rule_parse {
         }
 
         impl $name {
-            #[allow(dead_code)]
             pub const fn dflt() -> Self {
                 Self { $($init)* }
             }

@@ -261,7 +261,10 @@ pub fn resolve_role_default_config<'a>(
     }) {
         Ok((_, legacy)) => Some(*legacy),
         Err("TABLE_NO_MATCH") => None,
-        Err(error) => panic!("LEGACY_ROLE_DEFAULT_ALIAS_TABLE must be conflict free: {error}"),
+        Err(error) => {
+            eprintln!("[provider_routing_op] LEGACY_ROLE_DEFAULT_ALIAS_TABLE duplicate keys: {error}");
+            None
+        }
     };
     subagent_defaults
         .get(role_key)
@@ -704,7 +707,10 @@ pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
     match pipeline_runtime::lut::lookup_unique(THINKING_EFFORT_ALIAS_TABLE, |(alias, _)| *alias == s) {
         Ok((_, canonical)) => Some(*canonical),
         Err("TABLE_NO_MATCH") => None,
-        Err(error) => panic!("THINKING_EFFORT_ALIAS_TABLE must be conflict free: {error}"),
+        Err(error) => {
+            eprintln!("[provider_routing_op] THINKING_EFFORT_ALIAS_TABLE duplicate aliases: {error}");
+            None
+        }
     }
 }
 
@@ -717,7 +723,10 @@ pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> 
     }) {
         Ok((_, effort)) => Some(*effort),
         Err("TABLE_NO_MATCH") => None,
-        Err(error) => panic!("ROLE_DEFAULT_THINKING_EFFORT_TABLE must be conflict free: {error}"),
+        Err(error) => {
+            eprintln!("[provider_routing_op] ROLE_DEFAULT_THINKING_EFFORT_TABLE duplicate keys: {error}");
+            None
+        }
     }
 }
 

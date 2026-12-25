@@ -943,12 +943,17 @@ mod active_turn_timeout_tests {
     use std::path::PathBuf;
 
     fn make_running(label: &str) -> (PathBuf, Arc<KernelRuntime>, String) {
-        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+        let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = base.join(format!(
             "active_turn_ut_{label}_{}",
             uuid::Uuid::new_v4().simple()
         ));
         let ws = dir.join("ws");
-        std::fs::create_dir_all(&ws).expect("create ws");
+        ha_store::ensure_dir_exists(&ws).expect("create ws");
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -1000,7 +1005,7 @@ mod active_turn_timeout_tests {
         rt1.record_task_real_progress(&tid1, "tool.result", Some(true), &progress_10, None);
         assert!(rt1.enforce_deterministic_deadlines_at(now).is_empty());
         assert_eq!(rt1.get_task(&tid1).unwrap().snapshot.status, TaskStatus::Running);
-        let _ = std::fs::remove_dir_all(&d1);
+        ha_store::remove_dir_all_if_exists(&d1).expect("cleanup temp dir");
 
         // 2. True silence 1807s -> fail inactivity timeout.
         let (d2, rt2, tid2) = make_running("silence");
@@ -1013,7 +1018,7 @@ mod active_turn_timeout_tests {
         let s2 = rt2.get_task(&tid2).unwrap().snapshot;
         assert_eq!(s2.status, TaskStatus::Failed);
         assert!(s2.error.unwrap().message.contains("静默超时上限 1800"));
-        let _ = std::fs::remove_dir_all(&d2);
+        ha_store::remove_dir_all_if_exists(&d2).expect("cleanup temp dir");
 
         // 3. Ongoing progress at 14405s (4h+) -> fail absolute ceiling.
         let (d3, rt3, tid3) = make_running("abs");
@@ -1028,6 +1033,6 @@ mod active_turn_timeout_tests {
         let s3 = rt3.get_task(&tid3).unwrap().snapshot;
         assert_eq!(s3.status, TaskStatus::Failed);
         assert!(s3.error.unwrap().message.contains("14400"));
-        let _ = std::fs::remove_dir_all(&d3);
+        ha_store::remove_dir_all_if_exists(&d3).expect("cleanup temp dir");
     }
 }

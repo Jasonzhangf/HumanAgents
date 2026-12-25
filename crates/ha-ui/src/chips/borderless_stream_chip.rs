@@ -2980,7 +2980,7 @@ mod tests {
         store.scene = PrimaryScene::CeoOriginHome;
         store.active_agent_key = "global:ceo".into();
         let task = test_live_task("task-thinking", "思考流式渲染", ha_types::TaskStatus::Running);
-        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        let _outcome = store.sse_store.upsert_task_snapshot(None, task);
         store.task_details.insert(
             "task-thinking".into(),
             TaskDetailView {
@@ -3042,7 +3042,7 @@ mod tests {
         store.scene = PrimaryScene::CeoOriginHome;
         store.active_agent_key = "global:ceo".into();
         let task = test_live_task("task-stream", "流式思考", ha_types::TaskStatus::Running);
-        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        let _outcome = store.sse_store.upsert_task_snapshot(None, task);
         store.task_details.insert(
             "task-stream".into(),
             TaskDetailView {
@@ -3076,7 +3076,7 @@ mod tests {
             ("task-succeeded", "已完成任务", ha_types::TaskStatus::Succeeded),
             ("task-offline", "离线任务", ha_types::TaskStatus::Running),
         ] {
-            let _ = store
+            let _outcome = store
                 .sse_store
                 .upsert_task_snapshot(None, test_live_task(tid, title, status));
         }

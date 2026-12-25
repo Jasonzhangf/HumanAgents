@@ -29,6 +29,27 @@ pub fn write_json_document<T: serde::Serialize + ?Sized>(
     write_file_atomic(path, &raw)
 }
 
+/// Ensures `path` exists as a directory, delegating direct filesystem effects to `ha-store`.
+pub fn ensure_dir_exists(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+/// Removes a file if present; a missing file is treated as already clean.
+pub fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Removes a directory tree if present; a missing directory is treated as already clean.
+pub fn remove_dir_all_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 pub(crate) fn read_json_document_unlocked<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> std::io::Result<Option<T>> {

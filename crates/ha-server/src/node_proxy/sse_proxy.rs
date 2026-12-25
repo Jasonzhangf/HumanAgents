@@ -855,7 +855,7 @@ pub async fn post_daemon_update_pull(
                 Ok(true) => Some(ui_temp.display().to_string()),
                 Ok(false) => None,
                 Err(err) => {
-                    let _ = std::fs::remove_dir_all(&ui_temp);
+                    super::cleanup_ui_temp(&ui_temp, "sse_proxy");
                     return crate::routes::api_error(
                         StatusCode::BAD_GATEWAY,
                         format!("failed to fetch matching UI bundle: {err}"),
@@ -877,7 +877,7 @@ pub async fn post_daemon_update_pull(
             }),
         )
         .await;
-        let _ = std::fs::remove_dir_all(&ui_temp);
+        super::cleanup_ui_temp(&ui_temp, "sse_proxy");
         return resp;
     }
 
@@ -1057,7 +1057,7 @@ pub async fn run_wifi_ota_auto_download_once(
             Ok(false) => None,
             Err(err) => {
                 eprintln!("[ha-server][sse_proxy] wifi ota ui bundle skipped: {err}");
-                let _ = std::fs::remove_dir_all(&ui_temp);
+                super::cleanup_ui_temp(&ui_temp, "sse_proxy");
                 if let Err(rm_err) = std::fs::remove_file(&tmp_bin) {
                     if rm_err.kind() != std::io::ErrorKind::NotFound {
                         eprintln!("[ha-server][sse_proxy] remove temp wifi ota binary failed: {rm_err}");
@@ -1082,7 +1082,7 @@ pub async fn run_wifi_ota_auto_download_once(
             eprintln!("[ha-server][sse_proxy] remove temp wifi ota binary failed: {err}");
         }
     }
-    let _ = std::fs::remove_dir_all(&ui_temp);
+    super::cleanup_ui_temp(&ui_temp, "sse_proxy");
     if let Ok(entry) = staged {
         runtime.broadcast_update(
             "daemon.update_ready",
@@ -1351,7 +1351,7 @@ pub async fn apply_daemon_update_restart(st: AppState, body: Value) -> Response 
                 "freeze": freeze,
             }),
         );
-        let _ = crate::daemon::trigger_daemon_self_restart();
+        crate::daemon::trigger_daemon_self_restart();
     });
     Json(json!({
         "ok": true,

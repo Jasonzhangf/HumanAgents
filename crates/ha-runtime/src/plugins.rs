@@ -597,16 +597,18 @@ impl KernelRuntime {
         prompt: Option<&TransientPrompt>,
     ) -> Result<RotationResult, RetryError> {
         self.commit_rotated_checkpoint_and_rebuild_context(
-            task_id,
-            snap,
-            holder,
-            role,
-            endpoint,
-            tools,
-            turn_file_changes,
-            rot,
-            summary_text,
-            prompt,
+            crate::turn_loop::context::RotatedCheckpointCommitParams {
+                task_id,
+                snap,
+                holder,
+                role,
+                endpoint,
+                tools,
+                turn_file_changes,
+                rot,
+                summary_text,
+                prompt,
+            },
         )
     }
 

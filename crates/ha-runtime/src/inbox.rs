@@ -107,21 +107,32 @@ fn is_inbox_item_ttl_expired(it: &AgentInboxItem, now_ts: i64) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) struct InboxReconcileSets<'a> {
+    pub terminal_task_ids: &'a HashSet<String>,
+    pub terminal_ticket_ids: &'a HashSet<String>,
+    pub active_ticket_ids: &'a HashSet<String>,
+    pub live_or_resuming_task_ids: &'a HashSet<String>,
+    pub resuming_task_ids: &'a HashSet<String>,
+    pub paused_ids: &'a HashSet<String>,
+}
+
 /// Single-owner InboxItem boot rehydration transition helper (`crates/ha-runtime/src/inbox.rs`):
 /// delegates disposition strictly to `ha_operators::fsm::INBOX_RECONCILE_TABLE` (handling legacy
 /// `dedupe_key` references, unconsumable subagent slots, TTL-expired zombies, and orphan claims),
 /// then trims excess historical terminal items.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn rehydrate_boot_inbox_items(
     items: &mut Vec<AgentInboxItem>,
-    terminal_task_ids: &HashSet<String>,
-    terminal_ticket_ids: &HashSet<String>,
-    active_ticket_ids: &HashSet<String>,
-    live_or_resuming_task_ids: &HashSet<String>,
-    resuming_task_ids: &HashSet<String>,
-    paused_ids: &HashSet<String>,
+    sets: InboxReconcileSets<'_>,
     now: &str,
 ) -> (usize, usize, bool) {
+    let InboxReconcileSets {
+        terminal_task_ids,
+        terminal_ticket_ids,
+        active_ticket_ids,
+        live_or_resuming_task_ids,
+        resuming_task_ids,
+        paused_ids,
+    } = sets;
     let now_ts = chrono::DateTime::parse_from_rfc3339(now)
         .map(|dt| dt.timestamp())
         .unwrap_or_else(|_| chrono::Utc::now().timestamp());
@@ -679,12 +690,14 @@ impl KernelRuntime {
                 .collect();
             let (auto_done, requeued, dirty) = rehydrate_boot_inbox_items(
                 &mut next_inbox,
-                &terminal_task_ids,
-                &terminal_ticket_ids,
-                &active_ticket_ids,
-                &live_ids,
-                &empty_set,
-                &paused_ids,
+                InboxReconcileSets {
+                    terminal_task_ids: &terminal_task_ids,
+                    terminal_ticket_ids: &terminal_ticket_ids,
+                    active_ticket_ids: &active_ticket_ids,
+                    live_or_resuming_task_ids: &live_ids,
+                    resuming_task_ids: &empty_set,
+                    paused_ids: &paused_ids,
+                },
                 &now,
             );
             if !dirty {

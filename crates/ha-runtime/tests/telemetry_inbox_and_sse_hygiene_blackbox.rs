@@ -154,7 +154,7 @@ async fn spawn_mock_model_server() -> (
                     sse.len(),
                     sse
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
+                socket.write_all(resp.as_bytes()).await.expect("write mock sse response");
             });
         }
     });
@@ -272,8 +272,8 @@ async fn boot_reconciles_unconsumable_reviewer_zombie_and_legacy_dedupe_refs() {
 
     // Re-boot fresh runtime reading seeded `agent-inbox.json`.
     let rt2 = KernelRuntime::new(cfg, false);
-    let _ = rt2.rehydrate_runtime_topology(&HashSet::new());
-    let _ = rt2.reclaim_stale_claimed_inbox_items();
+    rt2.rehydrate_runtime_topology(&HashSet::new());
+    rt2.reclaim_stale_claimed_inbox_items();
 
     let raw = std::fs::read_to_string(tmp.path.join("agent-inbox.json")).expect("read inbox");
     let items: Vec<ha_types::AgentInboxItem> = serde_json::from_str(&raw).expect("parse inbox");
