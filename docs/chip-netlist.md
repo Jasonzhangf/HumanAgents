@@ -105,13 +105,13 @@
 | `S9ClusterRoute` | BrowserOpBackendPolicy, BrowserTakeoverPolicy, ClusterDispatchRoute, QqbotInboundDispatch | `S9ClusterRoutePolicyTable` | cluster_route_request -> `ValidateClusterTarget`(validated_cluster_target) -> `AdjudicateClusterDispatch`(admitted_cluster_route) | Pure | - | `crates/ha-operators/src/subjects/s9_edge_channels.rs:602` |
 | `S9BrowserOpPlan` | BrowserOpBackendPolicy, BrowserTakeoverPolicy, ClusterDispatchRoute, QqbotInboundDispatch | `S9BrowserOpPolicyTable` | browser_op_plan_request -> `NormalizeBrowserOpRequest`(validated_browser_op_request) -> `ResolveBrowserBackend`(browser_op_plan) | Pure | - | `crates/ha-operators/src/subjects/s9_edge_channels.rs:738` |
 | `S9BrowserTakeoverPlan` | BrowserOpBackendPolicy, BrowserTakeoverPolicy, ClusterDispatchRoute, QqbotInboundDispatch | `S9BrowserTakeoverPolicyTable` | browser_takeover_plan_request -> `ValidateBrowserTakeoverIntent`(validated_browser_takeover) -> `PlanBrowserTakeoverTransition`(browser_takeover_plan) | Pure | - | `crates/ha-operators/src/subjects/s9_edge_channels.rs:855` |
-| `UiV2AppShellCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(shell_layout_plan) -> `AssembleAppShellSlots`(assembled_shell_slots) -> `ui_l0_dom_projection`(app_shell_html) | Pure | - | `crates/ha-ui/src/chips/app_shell_chip.rs:505` |
-| `UiV2BorderlessStreamCircuit` | UiV2CompactCardChildBadge, UiV2CompactCardScroll, UiV2CompactCardStatus, UiV2ConclusionOutcome, UiV2MessageInteraction, V2MessageTransition | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(stream_canvas_vm) -> `ui_l0_dom_projection`(borderless_stream_html) | Pure | - | `crates/ha-ui/src/chips/borderless_stream_chip.rs:3053` |
+| `UiV2AppShellCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(shell_layout_plan) -> `AssembleAppShellSlots`(assembled_shell_slots) -> `ui_l0_dom_projection`(app_shell_html) | Pure | - | `crates/ha-ui/src/chips/app_shell_chip.rs:507` |
+| `UiV2BorderlessStreamCircuit` | UiV2CompactCardChildBadge, UiV2CompactCardScroll, UiV2CompactCardStatus, UiV2ConclusionOutcome, UiV2MessageInteraction, V2MessageTransition | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(stream_canvas_vm) -> `ui_l0_dom_projection`(borderless_stream_html) | Pure | - | `crates/ha-ui/src/chips/borderless_stream_chip.rs:3132` |
 | `UiV2CeoPulseCkptCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(ceo_pulse_vm) -> `ui_l0_dom_projection`(ceo_pulse_html) | Pure | - | `crates/ha-ui/src/chips/ceo_pulse_ckpt_chip.rs:201` |
 | `UiV2ComposerInjectCircuit` | UiV2BusyInputSecondary, UiV2SubmitMode | `UiV2ChipPolicyTable` | composer_surface_req -> `ui_l0_view_guard`(composer_surface_vm) -> `ui_l0_dom_projection`(composer_surface_html) | Pure | - | `crates/ha-ui/src/chips/composer_inject_chip.rs:550` |
 | `UiV2DualLayerSettingsCircuit` | UiV2ProviderEffectiveEffort, UiV2ProviderEffectiveFallback, UiV2ProviderEffectiveRoute, UiV2ProviderEffort, UiV2ProviderFallbackDisplay, UiV2ProviderRole, UiV2ProviderSubTab | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(dual_settings_vm) -> `ui_l0_dom_projection`(dual_settings_html) | Pure | - | `crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1853` |
-| `UiV2ProjectGlobalPanelsCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(project_panels_vm) -> `ui_l0_dom_projection`(project_panels_html) | Pure | - | `crates/ha-ui/src/chips/project_global_panels_chip.rs:2260` |
-| `UiV2SpaceIndexCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(space_index_vm) -> `ui_l0_dom_projection`(space_index_html) | Pure | - | `crates/ha-ui/src/chips/space_index_chip.rs:451` |
+| `UiV2ProjectGlobalPanelsCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(project_panels_vm) -> `ui_l0_dom_projection`(project_panels_html) | Pure | - | `crates/ha-ui/src/chips/project_global_panels_chip.rs:2274` |
+| `UiV2SpaceIndexCircuit` | - | `UiV2ChipPolicyTable` | ui_v2_store_ref -> `ui_l0_view_guard`(space_index_vm) -> `ui_l0_dom_projection`(space_index_html) | Pure | - | `crates/ha-ui/src/chips/space_index_chip.rs:493` |
 | `UiV2ActionBarCardChip` | - | `UiV2ChipPolicyTable` | action_bar_card_req -> `ui_l0_view_guard`(validated_action_bar_card) -> `ui_l0_dom_projection`(action_bar_card_html) | Pure | - | `crates/ha-ui/src/micro_chips/action_bar_card.rs:135` |
 | `UiV2BatchTriageListChip` | - | `UiV2ChipPolicyTable` | batch_triage_req -> `ui_l0_view_guard`(validated_batch_triage) -> `ui_l0_dom_projection`(batch_triage_html) | Pure | - | `crates/ha-ui/src/micro_chips/batch_triage_list.rs:54` |
 | `UiV2BentoGridPickerChip` | - | `UiV2ChipPolicyTable` | bento_grid_req -> `ui_l0_view_guard`(validated_bento_grid) -> `ui_l0_dom_projection`(bento_grid_html) | Pure | - | `crates/ha-ui/src/micro_chips/bento_grid_picker.rs:49` |
@@ -128,4 +128,31 @@
 
 ## Registry & Reuse Metrics
 
-- Registered chips: 125 (L0: 2, L1: 26, L2: 97)  |  Reused step fns: 2  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 158  |  Zero-branch errors: 0
+- Registered chips: 125 (L0: 2, L1: 26, L2: 97)  |  Reused step fns: 2  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 158  |  Zero-branch errors: 24
+
+## Zero-Branch Errors
+
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:975' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:981' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:987' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:988' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1002' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1008' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1019' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1026' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1228' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1230' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1237' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/borderless_stream_chip.rs:1251' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/space_index_chip.rs:100' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/space_index_chip.rs:354' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/hydrate.rs:468' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:633' contains handwritten 'match' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:634' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:642' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:650' contains handwritten 'match' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:651' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:673' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:692' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:694' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/task_detail.rs:704' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators

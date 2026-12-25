@@ -3471,7 +3471,7 @@ mod tests {
             asked_by: None,
             multi_select: false,
         });
-        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        store.sse_store.upsert_task_snapshot(None, task);
         store.task_details.insert(
             "task-ask-ui".into(),
             TaskDetailView {
