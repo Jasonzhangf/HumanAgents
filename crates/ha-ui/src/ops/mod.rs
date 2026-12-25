@@ -5,6 +5,7 @@
 //! selection sets, scroll anchors, or task status branches.
 
 pub mod client_bridge_op;
+pub mod context_inspection_op;
 pub mod dom_signal_op;
 pub mod drawer_sheet_op;
 pub mod endpoint_keyring_op;
@@ -17,6 +18,7 @@ pub mod task_fsm_gate_op;
 pub mod typed_chip_pipe_op;
 
 pub use client_bridge_op::*;
+pub use context_inspection_op::*;
 pub use dom_signal_op::*;
 pub use drawer_sheet_op::*;
 pub use endpoint_keyring_op::*;

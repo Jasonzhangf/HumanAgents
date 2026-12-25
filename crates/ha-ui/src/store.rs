@@ -161,6 +161,85 @@ pub struct CheckpointNodeEntry {
     pub lesson_note: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextLayerRow {
+    pub order: u64,
+    pub layer: String,
+    pub role: String,
+    pub bytes: u64,
+    pub summary: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugRequestIndexRow {
+    pub index: usize,
+    pub request_id: String,
+    pub phase: String,
+    pub model: String,
+    pub ts: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextMessageRow {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextRequestView {
+    pub index: usize,
+    pub request_id: String,
+    pub phase: String,
+    pub model: String,
+    pub ts: String,
+    pub layers: Vec<DebugContextLayerRow>,
+    pub messages: Vec<DebugContextMessageRow>,
+    pub tools: Vec<String>,
+    pub response_text: String,
+    pub response_tool_calls: Vec<String>,
+    pub usage_line: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextLiveRoleStat {
+    pub role: String,
+    pub count: u64,
+    pub chars: u64,
+    pub estimated_tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextLiveMessageRow {
+    pub index: usize,
+    pub role: String,
+    pub chars: u64,
+    pub estimated_tokens: u64,
+    pub truncated: bool,
+    pub preview: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextLiveContext {
+    pub message_count: usize,
+    pub total_chars: u64,
+    pub estimated_tokens: u64,
+    pub by_role: Vec<DebugContextLiveRoleStat>,
+    pub messages: Vec<DebugContextLiveMessageRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextSnapshot {
+    pub task_layers: Vec<DebugContextLayerRow>,
+    pub request_index: Vec<DebugRequestIndexRow>,
+    pub active_index: Option<usize>,
+    pub selected_index: Option<usize>,
+    pub active_request: Option<DebugContextRequestView>,
+    pub total_requests: usize,
+    pub live_context: Option<DebugContextLiveContext>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BugLedgerItem {
     pub id: String,
@@ -513,6 +592,9 @@ pub enum UiV2Action {
     SetDebugMode {
         on: bool,
     },
+    SelectDebugRequest {
+        index: usize,
+    },
     RaiseSystemDanger {
         message: String,
     },
@@ -723,6 +805,12 @@ impl UiV2Action {
             "toggle_freshness" => Ok(Self::ToggleFreshness),
             "set_debug_mode" => Ok(Self::SetDebugMode {
                 on: v.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            }),
+            "select_debug_request" => Ok(Self::SelectDebugRequest {
+                index: v
+                    .get("req_index")
+                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+                    .unwrap_or(0) as usize,
             }),
             "raise_system_danger" => Ok(Self::RaiseSystemDanger {
                 message: str_field("message"),
@@ -1000,6 +1088,7 @@ pub struct UiV2AppStore {
     pub approval_multi_selected: BTreeMap<String, Vec<String>>,
     pub checkpoints: Vec<CheckpointNodeEntry>,
     pub context_layers: Vec<(String, String)>,
+    pub debug_context: DebugContextSnapshot,
     pub bugs: Vec<BugLedgerItem>,
     pub auto_dispatch_status: BTreeMap<String, AutoDispatchStatusEntry>,
     pub memory_candidates: Vec<MemoryReviewItem>,
@@ -1133,6 +1222,7 @@ impl UiV2AppStore {
             approval_multi_selected: BTreeMap::new(),
             checkpoints: Vec::new(),
             context_layers: Vec::new(),
+            debug_context: DebugContextSnapshot::default(),
             bugs: Vec::new(),
             auto_dispatch_status: BTreeMap::new(),
             memory_candidates: Vec::new(),
@@ -1562,6 +1652,7 @@ impl UiV2AppStore {
             approval_multi_selected: BTreeMap::new(),
             checkpoints,
             context_layers: Vec::new(),
+            debug_context: DebugContextSnapshot::default(),
             bugs,
             auto_dispatch_status: BTreeMap::new(),
             memory_candidates,
@@ -2431,6 +2522,9 @@ impl UiV2AppStore {
                         ) {
                             live_sync::on_composer_inject_opened(self);
                         }
+                        if kind == DrawerKind::ContextLayers {
+                            live_sync::on_context_drawer_opened(self);
+                        }
                         self.drawer.open_drawer(kind, false);
                     }
                     RouteTarget::Settings(layer) => {
@@ -2640,6 +2734,10 @@ impl UiV2AppStore {
             }
             UiV2Action::SetDebugMode { on } => {
                 self.debug_mode = on;
+            }
+            UiV2Action::SelectDebugRequest { index } => {
+                self.debug_context.selected_index = Some(index);
+                live_sync::on_debug_request_selected(self, index);
             }
             UiV2Action::RaiseSystemDanger { message } => {
                 let clean = message.trim().to_string();

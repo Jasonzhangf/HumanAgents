@@ -5,8 +5,9 @@
 
 use crate::ops::escape_html;
 use crate::store::{
-    DebugContextLayerRow, DebugContextMessageRow, DebugContextRequestView, DebugContextSnapshot,
-    DebugRequestIndexRow, UiV2AppStore,
+    DebugContextLayerRow, DebugContextLiveContext, DebugContextLiveMessageRow,
+    DebugContextLiveRoleStat, DebugContextMessageRow, DebugContextRequestView,
+    DebugContextSnapshot, DebugRequestIndexRow, UiV2AppStore,
 };
 use serde_json::Value;
 
@@ -201,6 +202,56 @@ fn format_tokens_k(t: u64) -> String {
     }
 }
 
+fn parse_live_context(val: Option<&Value>) -> Option<DebugContextLiveContext> {
+    let lc = val?;
+    if !lc.is_object() {
+        return None;
+    }
+    let by_role = lc
+        .get("byRole")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|r| DebugContextLiveRoleStat {
+                    role: r.get("role").and_then(Value::as_str).unwrap_or("msg").to_string(),
+                    count: r.get("count").and_then(Value::as_u64).unwrap_or(0),
+                    chars: r.get("chars").and_then(Value::as_u64).unwrap_or(0),
+                    estimated_tokens: r.get("estimatedTokens").and_then(Value::as_u64).unwrap_or(0),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let messages = lc
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(pos, m)| DebugContextLiveMessageRow {
+                    index: m.get("index").and_then(Value::as_u64).map(|v| v as usize).unwrap_or(pos),
+                    role: m.get("role").and_then(Value::as_str).unwrap_or("msg").to_string(),
+                    chars: m.get("chars").and_then(Value::as_u64).unwrap_or(0),
+                    estimated_tokens: m.get("estimatedTokens").and_then(Value::as_u64).unwrap_or(0),
+                    truncated: m.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+                    preview: m.get("preview").and_then(Value::as_str).unwrap_or("").to_string(),
+                    content: m.get("content").map(value_text).unwrap_or_default(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(DebugContextLiveContext {
+        message_count: lc
+            .get("messageCount")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or(messages.len()),
+        total_chars: lc.get("totalChars").and_then(Value::as_u64).unwrap_or(0),
+        estimated_tokens: lc.get("estimatedTokens").and_then(Value::as_u64).unwrap_or(0),
+        by_role,
+        messages,
+    })
+}
+
 pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
     let view = val.get("view").unwrap_or(val);
     let task_layers = val
@@ -263,6 +314,11 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
         .and_then(Value::as_u64)
         .map(|v| v as usize)
         .unwrap_or(request_index.len());
+    let live_context = parse_live_context(
+        val.get("liveContext")
+            .or_else(|| view.get("liveContext"))
+            .or_else(|| view.get("contextBudget").and_then(|cb| cb.get("liveContext"))),
+    );
     DebugContextSnapshot {
         task_layers,
         request_index,
@@ -270,6 +326,7 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
         selected_index: active_index,
         active_request,
         total_requests,
+        live_context,
     }
 }
 
@@ -356,6 +413,71 @@ fn render_request_view_body(req: &DebugContextRequestView) -> String {
     out
 }
 
+fn format_chars(n: u64) -> String {
+    if n >= 1000 {
+        format!("{:.1}K", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn render_live_context(ctx: &DebugContextLiveContext) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">当前活跃上下文消息</span><span class="ctx-inspect-meta">{} 条 · 约 {} tokens · {} 字符</span></div>"#,
+        ctx.message_count,
+        format_tokens_k(ctx.estimated_tokens),
+        format_chars(ctx.total_chars)
+    ));
+    if !ctx.by_role.is_empty() {
+        out.push_str(r#"<div class="ctx-role-stats">"#);
+        for stat in &ctx.by_role {
+            if stat.count == 0 {
+                continue;
+            }
+            out.push_str(&format!(
+                r#"<span class="ctx-role-stat"><b>{}</b> · {} 条 · 约 {} tokens</span>"#,
+                escape_html(&stat.role),
+                stat.count,
+                format_tokens_k(stat.estimated_tokens)
+            ));
+        }
+        out.push_str("</div>");
+    }
+    if ctx.messages.is_empty() {
+        out.push_str(r#"<div class="ctx-empty-line">当前没有活跃 live 消息</div>"#);
+        return out;
+    }
+    out.push_str(r#"<div class="ctx-live-list">"#);
+    for msg in &ctx.messages {
+        let role_lower = msg.role.to_ascii_lowercase();
+        let role_cls = match role_lower.as_str() {
+            "system" => "ctx-role-system",
+            "user" => "ctx-role-user",
+            "assistant" => "ctx-role-assistant",
+            "tool" => "ctx-role-tool",
+            _ => "ctx-role-msg",
+        };
+        let preview = escape_html(&msg.preview);
+        let content = escape_html(&msg.content);
+        let trunc_mark = if msg.truncated { " · 已截断" } else { "" };
+        out.push_str(&format!(
+            r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head"><span class="ctx-msg-index">#{num}</span><span class="ctx-msg-role {role_cls}">{role}</span><span class="ctx-msg-tokens">约 {tok} tokens · {chars} 字符{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
+            idx = msg.index,
+            num = msg.index + 1,
+            role = escape_html(&msg.role),
+            role_cls = role_cls,
+            tok = format_tokens_k(msg.estimated_tokens),
+            chars = format_chars(msg.chars),
+            trunc_mark = trunc_mark,
+            preview = preview,
+            content = content,
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
 pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     let ctx = &store.debug_context;
     let mut out = String::with_capacity(8000);
@@ -368,12 +490,22 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
         format_tokens_k(u64::from(store.provider_model.context_limit_tokens))
     ));
     out.push_str(r#"</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>"#);
+    if !store.provider_model.context_layer_summary.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="ctx-budget-strip" data-ctx-budget="1">{}</div>"#,
+            escape_html(&store.provider_model.context_layer_summary)
+        ));
+    }
     if ctx.task_layers.is_empty() {
         out.push_str(r#"<div class="ctx-empty-line">当前会话暂无上下文分层记录</div>"#);
     } else {
         out.push_str(r#"<div class="ctx-layer-list">"#);
         out.push_str(&render_layer_nodes(&ctx.task_layers));
         out.push_str("</div>");
+    }
+
+    if let Some(live) = ctx.live_context.as_ref() {
+        out.push_str(&render_live_context(live));
     }
 
     out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">请求上下文（最新优先）</span><span class="ctx-inspect-meta">"#);
@@ -476,6 +608,19 @@ mod tests {
                 {"order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": 200, "summary": "agent=proj", "content": "role body"},
                 {"order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 100, "summary": "skeleton", "content": "system body"}
             ],
+            "liveContext": {
+                "messageCount": 2,
+                "totalChars": 420,
+                "estimatedTokens": 130,
+                "byRole": [
+                    {"role": "user", "count": 1, "chars": 100, "estimatedTokens": 40},
+                    {"role": "tool", "count": 1, "chars": 320, "estimatedTokens": 90}
+                ],
+                "messages": [
+                    {"index": 0, "role": "user", "chars": 100, "estimatedTokens": 40, "truncated": false, "preview": "user live msg", "content": "user live body"},
+                    {"index": 1, "role": "tool", "chars": 320, "estimatedTokens": 90, "truncated": false, "preview": "tool live msg", "content": "tool live body"}
+                ]
+            },
             "view": {
                 "contextBudget": {"usedTokens": 1200, "windowTokens": 262144}
             }
@@ -496,6 +641,7 @@ mod tests {
         store.debug_context = snap;
         store.provider_model.context_used_tokens = 1200;
         store.provider_model.context_limit_tokens = 262144;
+        store.provider_model.context_layer_summary = "总计 1.2K / 262.1K · 系统 0.4K · 工具 0.2K · Checkpoints 0.1K · 活跃消息 0.5K".to_string();
         let html = render_context_inspection_drawer(&store);
         let layer1 = html.find("data-ctx-layer=\"1\"").unwrap();
         let layer2 = html.find("data-ctx-layer=\"2\"").unwrap();
@@ -509,6 +655,12 @@ mod tests {
         assert!(html.contains("final answer"));
         assert!(html.contains("查看这一轮上下文"));
         assert!(html.contains("role body"));
+        assert!(html.contains("总计 1.2K / 262.1K"));
+        assert!(html.contains("当前活跃上下文消息"));
+        assert!(html.contains("user live body"));
+        assert!(html.contains("tool live body"));
+        assert!(html.contains("data-ctx-live-msg=\"0\""));
+        assert!(html.contains("data-ctx-live-msg=\"1\""));
     }
 
     #[test]

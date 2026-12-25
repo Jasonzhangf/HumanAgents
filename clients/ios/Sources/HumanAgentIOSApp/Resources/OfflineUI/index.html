@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="25c14c7538663935" />
+  <meta name="ha-ui-build-id" content="d4d1e3669403a15e" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -785,6 +785,8 @@
             else curStream.removeAttribute('data-center-stage-tab');
           }
           const nextStreamHtml = nxtStream.innerHTML;
+          const curIsPanelStage = Boolean(curStream.getAttribute('data-center-stage-tab'));
+          const nextIsPanelStage = Boolean(nxtStream.getAttribute('data-center-stage-tab'));
           if (!streamClassFits || nextStreamHtml !== scrollState.lastHtml.streamHtml) {
             if (!isUserAction && (isContainerActivelyScrolling('stream') || isEditingStreamInput(activeEl))) {
               deferredAny = true;
@@ -804,6 +806,14 @@
                 setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
               } else if (nextIsDrill && !inDrillView) {
                 setProgrammaticScrollTop(scrollTarget, 0, 'stream');
+              } else if (nextIsPanelStage) {
+                // Panel stages (Board/History/Graph) reuse #ha-stream-scroll; reset the
+                // previous session's scrollTop so the panel is never left above the viewport.
+                streamStickyBottom = false;
+                setProgrammaticScrollTop(scrollTarget, 0, 'stream');
+              } else if (curIsPanelStage && !nextIsPanelStage) {
+                streamStickyBottom = true;
+                setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
               } else if (!nextIsDrill && inDrillView) {
                 streamStickyBottom = true;
                 setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
@@ -2150,6 +2160,19 @@
         if (ds.uiAct === 'open-paths-modal') {
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'route', action_key: 'nav.drawer.paths' });
+        }
+        if (ds.uiAct === 'debug-pick-req') {
+          const idx = Number(ds.reqIndex);
+          if (Number.isFinite(idx) && idx >= 0) {
+            blurDrawerInputOnUserCommit();
+            return void dispatchAction({ act: 'select_debug_request', req_index: idx });
+          }
+          return;
+        }
+        if (ds.uiAct === 'ctx-collapse-all') {
+          const root = document.querySelector('.ctx-inspect');
+          if (root) root.querySelectorAll('details').forEach((d) => { d.open = false; });
+          return;
         }
         if (ds.uiAct === 'toggle-voice') {
           blurDrawerInputOnUserCommit();
