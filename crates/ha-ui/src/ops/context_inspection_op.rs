@@ -811,7 +811,8 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     let ctx = &store.debug_context;
     let mut out = String::with_capacity(10000);
     out.push_str(r#"<div class="ctx-inspect" data-ctx-inspect="1">"#);
-    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">上下文分层与占用</span><span class="ctx-inspect-meta">"#);
+    out.push_str(r#"<section class="ctx-request-frame" data-ctx-request-frame="1">"#);
+    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">本次请求上下文</span><span class="ctx-inspect-meta">"#);
     let (used, window) = ctx
         .budget
         .as_ref()
@@ -851,6 +852,7 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     if !rendered_any {
         out.push_str(r#"<div class="ctx-empty-line">当前会话暂无上下文分层记录</div>"#);
     }
+    out.push_str("</section>");
 
     out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">历史请求（最新优先）</span><span class="ctx-inspect-meta">"#);
     out.push_str(&format!("{} 个请求", ctx.total_requests));
@@ -1076,6 +1078,13 @@ mod tests {
         let mut store = UiV2AppStore::new(1440);
         store.debug_context = parse_debug_context(&sample_debug_context());
         let html = render_context_inspection_drawer(&store);
+        assert!(html.contains("data-ctx-request-frame=\"1\""));
+        let frame_start = html.find("data-ctx-request-frame=\"1\"").unwrap();
+        let frame_end = html.find("历史请求（最新优先）").unwrap();
+        let frame = &html[frame_start..frame_end];
+        assert!(frame.contains("本次请求上下文"));
+        assert!(frame.contains("data-ctx-treemap=\"1\""));
+        assert!(frame.contains("data-ctx-live-context=\"1\""));
         assert!(html.contains("data-ctx-treemap=\"1\""));
         assert!(html.contains("ctx-treemap-cell"));
         let cell1 = html.find("data-layer-order=\"1\"").unwrap();

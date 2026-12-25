@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="5f1350b8d357cdca" />
+  <meta name="ha-ui-build-id" content="534c03ed41c83a0e" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1510,10 +1510,35 @@
       }
 
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       const ds = btn.dataset;
+
+      if (ds.ctxLiveStep) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const box = btn.closest('.ctx-treemap-live');
+        if (!box) return;
+        const panes = Array.from(box.querySelectorAll('.ctx-live-step-pane'));
+        if (!panes.length) return;
+        let active = panes.findIndex((p) => p.classList.contains('is-active'));
+        if (active < 0) active = panes.length - 1;
+        const step = ds.ctxLiveStep === 'prev' ? -1 : 1;
+        const next = Math.max(0, Math.min(panes.length - 1, active + step));
+        if (next === active) return;
+        panes.forEach((p, i) => {
+          p.classList.toggle('is-active', i === next);
+          p.hidden = i !== next;
+        });
+        const counter = box.querySelector('.ctx-live-step-counter');
+        if (counter) counter.textContent = `第 ${next + 1} / ${panes.length} 条`;
+        const prevBtn = box.querySelector('[data-ctx-live-step="prev"]');
+        const nextBtn = box.querySelector('[data-ctx-live-step="next"]');
+        if (prevBtn) prevBtn.disabled = next <= 0;
+        if (nextBtn) nextBtn.disabled = next >= panes.length - 1;
+        return;
+      }
 
       if (ds.uiAct === 'toggle-theme') {
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
@@ -2175,6 +2200,15 @@
           const order = Number(ds.layerOrder);
           if (Number.isFinite(order) && order > 0) {
             return void dispatchAction({ act: 'select_context_layer', layer_order: order });
+          }
+          return;
+        }
+        if (ds.uiAct === 'ctx-live-detail') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const idx = Number(ds.liveIndex);
+          if (Number.isFinite(idx) && idx >= 0) {
+            return void dispatchAction({ act: 'select_context_live_msg', live_index: idx });
           }
           return;
         }
