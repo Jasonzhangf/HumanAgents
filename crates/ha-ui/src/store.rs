@@ -3802,6 +3802,7 @@ impl UiV2AppStore {
                 turn_id,
                 chosen_option,
             } => {
+                let task_id = turn_id.strip_prefix("task-").unwrap_or(&turn_id).to_string();
                 live_sync::on_ask_user_resolved(self, &turn_id, &chosen_option);
                 for turns in std::iter::once(&mut self.ceo_turns)
                     .chain(self.project_turns.values_mut())
@@ -3814,6 +3815,16 @@ impl UiV2AppStore {
                             }
                         }
                     }
+                }
+                self.approval_items.retain(|it| it.id != task_id);
+                self.approval_selection.remove(&task_id);
+                self.approval_audit_advice.remove(&task_id);
+                self.approval_multi_selected.remove(&task_id);
+                let _cleared = self
+                    .sse_store
+                    .clear_task_pending_decision_in_place(&task_id, Some(TaskStatus::Running));
+                if let Some(detail) = self.task_details.get_mut(&task_id) {
+                    detail.waiting_question = None;
                 }
             }
             UiV2Action::TaskOp { task_id, op } => {
