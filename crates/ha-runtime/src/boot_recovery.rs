@@ -7,13 +7,16 @@ pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 pub(crate) const STARTUP_STORM_THRESHOLD: usize = 10; // >= 10 starts within 5 minutes -> single global gate
 
 /// Returns `true` when a persisted `live-turn-context.json` from a prior daemon run is stale
-/// and safe to sweep on boot (terminal task, or idle checkpoint-settled task not waiting on
-/// human `ask.user` and with no unfinished inbound turn).
+/// and safe to sweep on boot (archived task, terminal task, or idle checkpoint-settled task not
+/// waiting on human `ask.user` and with no unfinished inbound turn).
 #[doc(hidden)]
 pub fn should_sweep_stale_live_turn_context_on_boot(
     snap: &TaskSnapshot,
     has_unfinished_inbound: bool,
 ) -> bool {
+    if snap.archived {
+        return true;
+    }
     if snap.pending_approval.is_some() {
         return false;
     }

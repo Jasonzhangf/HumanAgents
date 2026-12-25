@@ -20,7 +20,8 @@ user-invocable: true
 - 联网检索与浏览器：按需读取 `web-search` Skill。
 
 ## 2. 上下文检查点与分支回溯（`Context Checkpointing & Branching`）
-- `checkpoint.op(action="save", title, conclusion)`：持久化已验证里程碑并清理当前轮现场，配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）释放窗口。
+- **何时主动 Check-in**：每当一个工作阶段告一段落（如调研/定位完成准备动代码、完成一轮代码修改准备集中验收、或长链路切换独立子目标前），主动调用 `checkpoint.op(action="save", title, conclusion, verifiedFacts?, nextGoal?)` 提交里程碑并即时折叠当前轮上下文；1–2 步简单问答或只读查询无需额外 save，直接 `turn.end`/`task.close` 收口即可。
+- `checkpoint.op(action="save", title, conclusion, verifiedFacts?, nextGoal?)`：持久化已验证里程碑并立即清理当前轮现场，配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）自动兜底释放窗口。
 - `checkpoint.op(action="tree")` / `checkpoint.op(action="rollback", checkpointId, reason, lessonLearned, reclaimChildren?)`（兼容旧别名 `"load"`）：探索受阻时标记旧分支为 `Abandoned` 并从祖先节点分出新分支；仅注入精简 `<abandoned-branches>` 教训（最近 12 条），不自动回滚工作区磁盘文件，需配合 `git diff` 对齐。
 - `checkpoint.read(checkpointId, includeTrace=true)`：只读回溯历史分支工具轨迹（支持 `.pack.jsonl.idx` 冷归档透明回读）。
 

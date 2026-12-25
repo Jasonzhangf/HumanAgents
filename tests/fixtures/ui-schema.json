@@ -3788,7 +3788,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Checkpoint spine & tree rollback.",
+          "description": "Milestone checkpoint check-in, spine inspect & branch rollback.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -3815,6 +3815,9 @@
               "lessonLearned": {
                 "type": "string"
               },
+              "nextGoal": {
+                "type": "string"
+              },
               "params": {
                 "type": "object"
               },
@@ -3826,6 +3829,12 @@
               },
               "title": {
                 "type": "string"
+              },
+              "verifiedFacts": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
