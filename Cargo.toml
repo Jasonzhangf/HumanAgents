@@ -21,8 +21,8 @@ license = "MIT"
 [workspace.dependencies]
 # Single binding for the local checkout and the pinned AppSDK Table Engine v1.
 appsdk-table-engine = { git = "https://github.com/Jasonzhangf/routecodex.git", rev = "c1a255e95c34f57a87df61ed36e4897f766c4b09" }
-pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "98423b0932bf9527bf110dc0e2a3032ff232329c" }
-appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "98423b0932bf9527bf110dc0e2a3032ff232329c" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "0b2a141194f3f787cccb6f4d8907be781be07a70" }
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "0b2a141194f3f787cccb6f4d8907be781be07a70" }
 wasmtime = { version = "49.0.4", default-features = false, features = ["runtime", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
