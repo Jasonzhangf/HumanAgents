@@ -2,16 +2,16 @@
   "uiVersion": "2.0.0-wasm",
   "apiVersion": "1.1.0",
   "compatibleApiRange": ">=1.0.0 <2.0.0",
-  "buildId": "c44e42961ef37e77",
+  "buildId": "f3b4be6f85552023",
   "bundleAssets": {
     "index.html": {
-      "bytes": 121718
+      "bytes": 122417
     },
     "styles.css": {
       "bytes": 241359
     },
     "ha_ui.wasm": {
-      "bytes": 1791829
+      "bytes": 1793572
     }
   }
 }

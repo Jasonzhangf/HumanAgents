@@ -338,7 +338,7 @@ fn emit_endpoint_account_chip(
         None,
         "App 客户端版本检查",
         None,
-        "v0.3.1-wasm · 检查更新 ›",
+        "v0.3.2-wasm · 检查更新 ›",
         "data-ui-act",
         "client-check-update",
     ));
