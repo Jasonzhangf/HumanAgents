@@ -4,6 +4,13 @@ use super::*;
 // 3. Member Dual-Axis Status Tables: BusinessStatus vs RuntimeStatus
 // ---------------------------------------------------------------------------
 
+macro_rules! rule_row {
+    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
+        $ty { $($f: $v,)* ..$ty::dflt() }
+    };
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberBusinessStatus {
@@ -37,216 +44,153 @@ pub struct MemberBusinessStatusRule {
     pub business_status: MemberBusinessStatus,
 }
 
+impl MemberBusinessStatusRule {
+    const fn dflt() -> Self { Self { has_task: false, is_closed: None, status: None, has_unsatisfied_dependency: None, awaits_review: None, has_error: None, business_status: MemberBusinessStatus::Executing } }
+}
+
 // @table:decisions object=MemberBusinessStatus module=project_center_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 pub const MEMBER_BUSINESS_STATUS_TABLE: &[MemberBusinessStatusRule] = &[
-    MemberBusinessStatusRule {
-        has_task: false,
-        is_closed: None,
-        status: None,
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
-        business_status: MemberBusinessStatus::Idle,
-    },
-    MemberBusinessStatusRule {
+    rule_row!(MemberBusinessStatusRule { business_status: MemberBusinessStatus::Idle }),
+    rule_row!(MemberBusinessStatusRule { has_task: true, status: Some(TaskStatus::Failed), business_status: MemberBusinessStatus::Failed }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
-        is_closed: None,
-        status: Some(TaskStatus::Failed),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
-        business_status: MemberBusinessStatus::Failed,
-    },
-    MemberBusinessStatusRule {
-        has_task: true,
-        is_closed: None,
         status: Some(TaskStatus::Stopped),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
         has_error: Some(true),
         business_status: MemberBusinessStatus::Failed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
-        is_closed: None,
         status: Some(TaskStatus::Stopped),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
         has_error: Some(false),
         business_status: MemberBusinessStatus::Idle,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
-        is_closed: None,
         status: Some(TaskStatus::Succeeded),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(true),
         status: Some(TaskStatus::Created),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(true),
         status: Some(TaskStatus::Queued),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(true),
         status: Some(TaskStatus::Running),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(true),
         status: Some(TaskStatus::Waiting),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(true),
         status: Some(TaskStatus::Blocked),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(true),
         status: Some(TaskStatus::ReadyForReview),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Completed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Running),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Executing,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Created),
         has_unsatisfied_dependency: Some(true),
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::WaitingDependency,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Created),
         has_unsatisfied_dependency: Some(false),
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Idle,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Queued),
         has_unsatisfied_dependency: Some(true),
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::WaitingDependency,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Queued),
         has_unsatisfied_dependency: Some(false),
-        awaits_review: None,
-        has_error: None,
         business_status: MemberBusinessStatus::Idle,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::ReadyForReview),
-        has_unsatisfied_dependency: None,
         awaits_review: Some(true),
-        has_error: None,
         business_status: MemberBusinessStatus::PendingReview,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::ReadyForReview),
-        has_unsatisfied_dependency: None,
         awaits_review: Some(false),
-        has_error: None,
         business_status: MemberBusinessStatus::Submitted,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Waiting),
-        has_unsatisfied_dependency: None,
         awaits_review: Some(true),
-        has_error: None,
         business_status: MemberBusinessStatus::PendingReview,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Waiting),
         has_unsatisfied_dependency: Some(true),
         awaits_review: Some(false),
-        has_error: None,
         business_status: MemberBusinessStatus::WaitingDependency,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Waiting),
         has_unsatisfied_dependency: Some(false),
         awaits_review: Some(false),
-        has_error: None,
         business_status: MemberBusinessStatus::WaitingDependency,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Blocked),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
         has_error: Some(true),
         business_status: MemberBusinessStatus::Failed,
-    },
-    MemberBusinessStatusRule {
+    }),
+    rule_row!(MemberBusinessStatusRule {
         has_task: true,
         is_closed: Some(false),
         status: Some(TaskStatus::Blocked),
-        has_unsatisfied_dependency: None,
-        awaits_review: None,
         has_error: Some(false),
         business_status: MemberBusinessStatus::WaitingDependency,
-    },
+    }),
 ];
 
 pub fn evaluate_member_business_status(
@@ -289,33 +233,25 @@ pub struct MemberRuntimeStatusRule {
     pub runtime_status: MemberRuntimeStatus,
 }
 
+impl MemberRuntimeStatusRule {
+    const fn dflt() -> Self { Self { agent_offline: false, in_active_pool: None, has_ever_run: None, runtime_status: MemberRuntimeStatus::Running } }
+}
+
 // @table:decisions object=MemberRuntimeStatus module=project_center_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 pub const MEMBER_RUNTIME_STATUS_TABLE: &[MemberRuntimeStatusRule] = &[
-    MemberRuntimeStatusRule {
-        agent_offline: true,
-        in_active_pool: None,
-        has_ever_run: None,
-        runtime_status: MemberRuntimeStatus::Offline,
-    },
-    MemberRuntimeStatusRule {
-        agent_offline: false,
-        in_active_pool: Some(true),
-        has_ever_run: None,
-        runtime_status: MemberRuntimeStatus::Running,
-    },
-    MemberRuntimeStatusRule {
-        agent_offline: false,
+    rule_row!(MemberRuntimeStatusRule { agent_offline: true, runtime_status: MemberRuntimeStatus::Offline }),
+    rule_row!(MemberRuntimeStatusRule { in_active_pool: Some(true), runtime_status: MemberRuntimeStatus::Running }),
+    rule_row!(MemberRuntimeStatusRule {
         in_active_pool: Some(false),
         has_ever_run: Some(true),
         runtime_status: MemberRuntimeStatus::Released,
-    },
-    MemberRuntimeStatusRule {
-        agent_offline: false,
+    }),
+    rule_row!(MemberRuntimeStatusRule {
         in_active_pool: Some(false),
         has_ever_run: Some(false),
         runtime_status: MemberRuntimeStatus::NotStarted,
-    },
+    }),
 ];
 
 pub fn evaluate_member_runtime_status(
