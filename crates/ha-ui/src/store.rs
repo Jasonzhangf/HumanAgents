@@ -3930,6 +3930,7 @@ impl UiV2AppStore {
                 );
             }
             UiV2Action::RefreshLiveState => {
+                self.sse_store.reset_stream_cursor();
                 live_sync::queue_full_hydration(self);
             }
             UiV2Action::ToggleGlobalPause => {

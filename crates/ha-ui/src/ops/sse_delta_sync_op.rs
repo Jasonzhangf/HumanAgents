@@ -11,9 +11,13 @@ pub enum SseMergeOutcome {
 }
 
 /// Monotonic sequence & task snapshot store preventing out-of-order SSE replays from regressing UI state.
+///
+/// `last_applied_seq` tracks the SSE event stream cursor exclusively, while `last_tasks_version`
+/// tracks HTTP snapshot/status `tasksVersion` watermarks so the two monotonic counters never collide.
 #[derive(Debug, Default, Clone)]
 pub struct SseDeltaStore {
     last_applied_seq: u64,
+    last_tasks_version: u64,
     tasks: BTreeMap<String, TaskSnapshot>,
 }
 
@@ -28,6 +32,11 @@ impl SseDeltaStore {
 
     pub fn get_task(&self, task_id: &str) -> Option<&TaskSnapshot> {
         self.tasks.get(task_id)
+    }
+
+    /// Resets the SSE stream sequence watermark (e.g. after a server restart or resync snapshot).
+    pub fn reset_stream_cursor(&mut self) {
+        self.last_applied_seq = 0;
     }
 
     /// Checks and advances the stream sequence watermark; rejects duplicate/replayed frames (`seq <= watermark`).
@@ -71,7 +80,6 @@ impl SseDeltaStore {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return false;
         };
-        self.last_applied_seq = self.last_applied_seq.saturating_add(1);
         task.owner_epoch = task.owner_epoch.saturating_add(1);
         task.turn_count = task.turn_count.saturating_add(1);
         task.status = next_status;
@@ -87,7 +95,6 @@ impl SseDeltaStore {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return false;
         };
-        self.last_applied_seq = self.last_applied_seq.saturating_add(1);
         task.owner_epoch = task.owner_epoch.saturating_add(1);
         task.turn_count = task.turn_count.saturating_add(1);
         task.pending_approval = None;
@@ -100,13 +107,13 @@ impl SseDeltaStore {
     }
 
     /// Replaces the entire task table from an authoritative backend snapshot.
-    pub fn replace_all_tasks<I>(&mut self, seq: Option<u64>, snapshots: I)
+    pub fn replace_all_tasks<I>(&mut self, tasks_version: Option<u64>, snapshots: I)
     where
         I: IntoIterator<Item = TaskSnapshot>,
     {
-        if let Some(s) = seq {
-            if s > self.last_applied_seq {
-                self.last_applied_seq = s;
+        if let Some(v) = tasks_version {
+            if v > self.last_tasks_version {
+                self.last_tasks_version = v;
             }
         }
         self.tasks.clear();
@@ -119,13 +126,13 @@ impl SseDeltaStore {
     /// `tasksHasMore=true`) without wiping tasks absent from the page. Older waiting/approval
     /// tasks may fall outside the latest-N window and must stay visible until authoritative
     /// state or a terminal event updates them.
-    pub fn merge_tasks<I>(&mut self, seq: Option<u64>, snapshots: I)
+    pub fn merge_tasks<I>(&mut self, tasks_version: Option<u64>, snapshots: I)
     where
         I: IntoIterator<Item = TaskSnapshot>,
     {
-        if let Some(s) = seq {
-            if s > self.last_applied_seq {
-                self.last_applied_seq = s;
+        if let Some(v) = tasks_version {
+            if v > self.last_tasks_version {
+                self.last_tasks_version = v;
             }
         }
         for snap in snapshots {
@@ -135,13 +142,13 @@ impl SseDeltaStore {
 
     /// Reconciles the active task slice from `/api/state/snapshot` without wiping terminal history.
     /// Upserts all incoming active snapshots and evicts only stale non-terminal entries absent from the slice.
-    pub fn reconcile_active_tasks<I>(&mut self, seq: Option<u64>, active_snapshots: I)
+    pub fn reconcile_active_tasks<I>(&mut self, tasks_version: Option<u64>, active_snapshots: I)
     where
         I: IntoIterator<Item = TaskSnapshot>,
     {
-        if let Some(s) = seq {
-            if s > self.last_applied_seq {
-                self.last_applied_seq = s;
+        if let Some(v) = tasks_version {
+            if v > self.last_tasks_version {
+                self.last_tasks_version = v;
             }
         }
         let incoming: Vec<TaskSnapshot> = active_snapshots.into_iter().collect();
@@ -251,5 +258,31 @@ mod tests {
             SseMergeOutcome::StaleTaskEpoch
         );
         assert_eq!(store.get_task("t-1").unwrap().owner_epoch, 2);
+    }
+
+    #[test]
+    fn tasks_version_and_reset_stream_cursor_do_not_block_sse_seq() {
+        let mut store = SseDeltaStore::new();
+        let mk = |id: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": id,
+                "title": id,
+                "directive": "test",
+                "ownerEpoch": 1,
+                "status": "running",
+                "createdAt": "2026-12-25T00:00:00Z",
+                "updatedAt": "2026-12-25T00:01:00Z"
+            }))
+            .unwrap()
+        };
+        store.reconcile_active_tasks(Some(5000), [mk("t-active")]);
+        store.merge_tasks(Some(5001), [mk("t-page")]);
+        assert!(store.admit_seq(Some(10)), "HTTP tasksVersion must not poison SSE seq watermark");
+
+        assert!(store.admit_seq(Some(10_000)));
+        assert!(!store.admit_seq(Some(1)), "stale seq rejected before reset");
+        store.reset_stream_cursor();
+        assert!(store.admit_seq(Some(1)), "low seq admitted after reset_stream_cursor");
+        assert!(store.admit_seq(Some(2)));
     }
 }

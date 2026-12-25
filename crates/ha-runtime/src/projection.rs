@@ -411,6 +411,11 @@ impl KernelRuntime {
         self.relay_handles.event_tx.subscribe()
     }
 
+    /// Process-lifetime identity emitted in SSE handshakes so reconnecting clients detect restarts.
+    pub fn boot_id(&self) -> &str {
+        &self.boot_id
+    }
+
     pub fn sse_latest_seq(&self) -> u64 {
         self.relay_handles
             .replay_ring
