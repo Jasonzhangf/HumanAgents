@@ -65,6 +65,8 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let mut live_steps: Vec<LiveJournalStep> = Vec::new();
     let mut latest_model_text = String::new();
     let mut latest_reasoning = String::new();
+    let mut live_prose_acc = String::new();
+    let mut live_thinking_acc = String::new();
     on_some(val.get("journal").and_then(Value::as_array), |jarr| { for (idx, entry) in jarr.iter().enumerate() {
             let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
             let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
@@ -229,10 +231,12 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             when(is_model_text, || {
                 on_some(str_or(data, "text", "content"), |txt| {
                     latest_model_text = txt.to_string();
+                    append_live_markdown_block(&mut live_prose_acc, txt);
                 });
             });
             when(is_model_reasoning, || {
                 on_some(str_or(data, "text", "summary"), |txt| {
+                    append_live_markdown_block(&mut live_thinking_acc, txt);
                     let snippet: String = txt.chars().take(160).collect();
                     latest_reasoning = snippet.clone();
                     journal_events.push((format!("思考 · {}", short_ts(ts)), snippet.clone()));
@@ -309,8 +313,9 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 ));
             });
         } });
-    let live_prose = latest_model_text.clone();
-    when(output_markdown.trim().is_empty() && !latest_model_text.trim().is_empty(), || { output_markdown = latest_model_text; });
+    let live_prose = live_prose_acc;
+    let live_thinking = live_thinking_acc;
+    when(output_markdown.trim().is_empty() && !latest_model_text.trim().is_empty(), || { output_markdown = latest_model_text.clone(); });
     let tele_ref = store.task_live_telemetry.get(task_id);
     let semantic_stage = str_or(task_val, "semanticStage", "semantic_stage")
         .or_else(|| str_or(snap_val, "semanticStage", "semantic_stage"))
@@ -396,12 +401,28 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             live_steps: keep_steps,
             latest_headline,
             live_prose,
+            live_thinking,
             started_at,
             last_activity_at,
             semantic_stage,
             loading: false,
         },
     );
+}
+
+fn append_live_markdown_block(acc: &mut String, raw: &str) {
+    let block = raw.trim();
+    if block.is_empty() {
+        return;
+    }
+    let already_contains = acc.rsplit("\n\n").next().is_some_and(|tail| tail.trim() == block);
+    if already_contains {
+        return;
+    }
+    if !acc.trim().is_empty() {
+        acc.push_str("\n\n");
+    }
+    acc.push_str(block);
 }
 
 pub(crate) fn short_ts(raw: &str) -> &str {
@@ -651,7 +672,11 @@ pub(crate) fn hydrate_chat_history(
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let Some(()) = (!is_internal_noise_message(content)).then_some(()) else { continue; };
+        let is_conclusion_record = data
+            .get("isTaskConclusion")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let Some(()) = (!is_internal_noise_message(content) || is_conclusion_record).then_some(()) else { continue; };
         let raw_ts = entry
             .get("ts")
             .or_else(|| entry.get("timestamp"))
@@ -690,6 +715,8 @@ pub(crate) fn hydrate_chat_history(
                 deliverables: Vec::new(),
                 pending_ask: None,
                 conclusion_outcome: None,
+                conclusion_title: String::new(),
+                conclusion_summary: String::new(),
             });
         });
         when(is_assistant_msg, || {
@@ -703,7 +730,7 @@ pub(crate) fn hydrate_chat_history(
                     deliverables.push(candidate.clone());
                 });
             }
-            let Some(()) = (!(content.is_empty() && deliverables.is_empty()))
+            let Some(()) = (!(content.is_empty() && deliverables.is_empty()) || is_conclusion_record)
                 .then_some(())
             else {
                 return;
@@ -714,9 +741,7 @@ pub(crate) fn hydrate_chat_history(
             // Only real task-conclusion records (isTaskConclusion=true, written by task.close)
             // carry conclusion chrome; ordinary progress replies stay plain assistant prose.
             let conclusion_outcome = mux2_lazy(
-                data.get("isTaskConclusion")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                is_conclusion_record,
                 || {
                     Some(
                         data.get("taskOutcome")
@@ -729,6 +754,26 @@ pub(crate) fn hydrate_chat_history(
                 },
                 || None,
             );
+            let conclusion_title = mux2_lazy(
+                is_conclusion_record,
+                || {
+                    str_or(data, "taskTitle", "task_title")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                },
+                String::new,
+            );
+            let conclusion_summary = mux2_lazy(
+                is_conclusion_record,
+                || {
+                    str_or(data, "conclusionSummary", "conclusion_summary")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                },
+                String::new,
+            );
             turns.push(ConversationTurnEntry {
                 turn_id: format!("live-seq-{seq}"),
                 seq: (seq > 0).then_some(seq),
@@ -739,6 +784,8 @@ pub(crate) fn hydrate_chat_history(
                 deliverables,
                 pending_ask: None,
                 conclusion_outcome,
+                conclusion_title,
+                conclusion_summary,
             });
         });
     }
@@ -819,6 +866,8 @@ pub(crate) fn hydrate_chat_history(
                         deliverables: Vec::new(),
                         pending_ask: card_opt.take(),
                         conclusion_outcome: None,
+                        conclusion_title: String::new(),
+                        conclusion_summary: String::new(),
                     });
                 });
             });
@@ -868,6 +917,8 @@ pub(crate) fn hydrate_chat_history(
                         deliverables: Vec::new(),
                         pending_ask: None,
                         conclusion_outcome: None,
+                        conclusion_title: String::new(),
+                        conclusion_summary: String::new(),
                     });
                 turns.push(preserved);
             });

@@ -96,6 +96,8 @@ pub struct ConversationTurnEntry {
     /// `Some(outcome)` only for real task-conclusion chat records (`isTaskConclusion=true`);
     /// plain progress/assistant replies keep `None` so they never render conclusion chrome.
     pub conclusion_outcome: Option<String>,
+    pub conclusion_title: String,
+    pub conclusion_summary: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -420,6 +422,7 @@ pub struct TaskDetailView {
     pub live_steps: Vec<LiveJournalStep>,
     pub latest_headline: String,
     pub live_prose: String,
+    pub live_thinking: String,
     pub started_at: String,
     pub last_activity_at: String,
     pub semantic_stage: String,
@@ -1307,6 +1310,8 @@ impl UiV2AppStore {
             }],
             pending_ask: None,
             conclusion_outcome: None,
+            conclusion_title: String::new(),
+            conclusion_summary: String::new(),
         }];
 
         let ha_turns = vec![ConversationTurnEntry {
@@ -1331,6 +1336,8 @@ impl UiV2AppStore {
                 resolved_choice: None,
             }),
             conclusion_outcome: None,
+            conclusion_title: String::new(),
+            conclusion_summary: String::new(),
         }];
 
         let mut project_turns = BTreeMap::new();
@@ -2613,6 +2620,8 @@ impl UiV2AppStore {
                         self.folds.open(fold_key);
                     }
                 } else if fold_key.starts_with("live_stream:") {
+                    self.folds.toggle_or(&fold_key, false);
+                } else if fold_key.starts_with("live_thinking:") {
                     self.folds.toggle_or(&fold_key, true);
                 } else {
                     self.folds.toggle(&fold_key);
@@ -3125,6 +3134,8 @@ impl UiV2AppStore {
                     deliverables: Vec::new(),
                     pending_ask: None,
                     conclusion_outcome: None,
+                    conclusion_title: String::new(),
+                    conclusion_summary: String::new(),
                 };
                 self.session_turns
                     .entry(slot_key)

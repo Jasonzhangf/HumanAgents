@@ -92,7 +92,12 @@ fn render_with_journal(status: &str, journal: Value) -> String {
     }));
     dispatch(json!({
         "cmd": "dispatch_action",
-        "action": { "act": "toggle_fold", "key": "live_stream:task-c0693522" },
+        "action": { "act": "toggle_fold", "fold_key": "task_dock:task-c0693522" },
+        "include_shell_html": true
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "live_stream:task-c0693522" },
         "include_shell_html": true
     }))["payload"]["shellHtml"]
         .as_str()

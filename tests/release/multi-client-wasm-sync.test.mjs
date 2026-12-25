@@ -729,9 +729,9 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   for (const leaked of ['(explicit)', '(implicit)', '[Agent]', 'Turn #']) {
     assert.ok(!projC3.includes(leaked) && !projSel.payload.shellHtml.includes(leaked), `Project Session must not leak ${leaked}`);
   }
-  assert.ok(projC3.includes('v2-task-mini-grid') && projC3.includes('v2-task-mini-card'), 'Project Session must render compact 2-card strip');
-  assert.ok(projC3.includes('data-role-icon="agent_implicit"') && projC3.includes('data-role-icon="agent_worker"'), 'Compact cards must render Codex Implicit and Worker icons');
-  assert.ok(projC3.includes('v2-task-ticker') && projC3.includes('rn-root-live') && projC3.includes('rn-worker-live'), 'Compact cards must show clickable Lead/Worker cards with scrolling ticker');
+  assert.ok(projC3.includes('v2-task-dock') && projC3.includes('v2-task-dock-icon'), 'Project Session must render the executor icon dock');
+  assert.ok(projC3.includes('data-icon="agent_implicit"') && projC3.includes('data-icon="agent_worker"'), 'Executor dock must render Implicit and Worker icons');
+  assert.ok(projC3.includes('v2-task-dock-icon is-live'), 'Executor dock must animate the running executor icon');
   assert.ok(!projC3.includes('stream_live_strip'), 'Project Session must NOT inline the bulky expanded stream_live_strip tree');
   assert.ok(!projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Project Session main stream must exclude completed history tasks');
   assert.equal((projC3.match(/data-goto-panel="history"/g) || []).length, 1, 'Project Session must have a single history footer link');

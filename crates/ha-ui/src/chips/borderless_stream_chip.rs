@@ -790,7 +790,7 @@ fn render_live_stream_block_html(
     let tid = escape_html(&task.task_id);
     let fold_key = format!("live_stream:{}", task.task_id);
     let is_running = task.status == ha_types::TaskStatus::Running;
-    let is_open = folds.is_open_or(&fold_key, true);
+    let is_open = folds.is_open_or(&fold_key, false);
     let is_abnormal = matches!(
         task.status,
         ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
@@ -938,25 +938,87 @@ fn render_live_stream_block_html(
     )
 }
 
-fn render_live_stream_rows_html(
-    tasks: &[&TaskSnapshot],
-    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
-    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
-    folds: &FoldSet,
+fn render_live_inline_turn_html(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
 ) -> String {
+    let Some(detail) = vm.task_details.get(&task.task_id) else {
+        return String::new();
+    };
+    let prose = detail.live_prose.trim();
+    let thinking = detail.live_thinking.trim();
+    if prose.is_empty() && thinking.is_empty() {
+        return String::new();
+    }
+    let tid = escape_html(&task.task_id);
+    let is_abnormal = matches!(
+        task.status,
+        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+    );
+    let dot_cls = mux::mux2(
+        is_abnormal,
+        "v2-live-breathe-dot is-alert",
+        "v2-live-breathe-dot",
+    );
+    let title = mux::mux2_lazy(
+        task.title.trim().is_empty(),
+        (),
+        |_| "执行中".to_string(),
+        |_| escape_html(task.title.trim()),
+    );
+    let thinking_html = mux::mux2_lazy(
+        thinking.is_empty(),
+        thinking,
+        |_| String::new(),
+        |thinking| {
+            let fold_key = format!("live_thinking:{}", task.task_id);
+            let is_open = vm.folds.is_open_or(&fold_key, true);
+            let body = mux::mux2_lazy(
+                is_open,
+                thinking,
+                |thinking| {
+                    format!(
+                        r#"<div class="v2-live-thinking-body md-prose">{}</div>"#,
+                        render_safe_markdown_html(thinking)
+                    )
+                },
+                |_| String::new(),
+            );
+            let chevron = mux::mux2(is_open, "▾", "›");
+            format!(
+                r#"<section class="v2-live-thinking"><button type="button" class="v2-live-thinking-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-thinking-title">思考中</span><span class="v2-live-thinking-chevron" aria-hidden="true">{chevron}</span></button>{body}</section>"#,
+                escape_html(&fold_key),
+            )
+        },
+    );
+    let prose_html = mux::mux2_lazy(
+        prose.is_empty(),
+        prose,
+        |_| String::new(),
+        |prose| {
+            format!(
+                r#"<div class="md-body v2-live-inline-prose">{}</div>"#,
+                render_safe_markdown_html(prose)
+            )
+        },
+    );
+    format!(
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{thinking_html}{prose_html}</article>"#
+    )
+}
+
+fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
+    let tasks: &[&TaskSnapshot] = match vm.scene {
+        PrimaryScene::CeoOriginHome => vm.ceo_global_active_tasks.as_slice(),
+        PrimaryScene::ProjectExplicitSession => vm.project_active_tasks.as_slice(),
+        _ => &[],
+    };
     tasks
         .iter()
         .copied()
-        .filter(|task| !task.archived && (task.status.is_live() || task.status == ha_types::TaskStatus::Blocked))
+        .filter(|task| !task.archived && task.status.is_live())
         .take(3)
-        .map(|task| {
-            render_live_stream_block_html(
-                task,
-                tele_map.get(&task.task_id),
-                detail_map.get(&task.task_id),
-                folds,
-            )
-        })
+        .map(|task| render_live_inline_turn_html(vm, task))
         .collect::<Vec<_>>()
         .join("")
 }
@@ -1470,15 +1532,9 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
         vm.ceo_global_active_tasks.as_slice(),
         vm.project_active_tasks.as_slice(),
     );
-    let live_rows = render_live_stream_rows_html(
-        active_tasks,
-        vm.task_live_telemetry,
-        vm.task_details,
-        vm.folds,
-    );
+    let _ = active_tasks;
     let has_content = vm.pending_submission.is_some()
-        || !vm.session_active_intakes.is_empty()
-        || !live_rows.is_empty();
+        || !vm.session_active_intakes.is_empty();
     mux::mux2_lazy(has_content, (), |_| {
             let mut out = String::from(r#"<section class="v2-live-zone" aria-label="实时运行状态">"#);
             out.push_str(&mux::mux2_lazy(
@@ -1487,7 +1543,6 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
                 |_| render_pending_submission_row(vm),
                 |_| render_intake_rows(vm),
             ));
-            out.push_str(&live_rows);
             out.push_str("</section>");
             out
         }, |_| String::new())
@@ -2172,6 +2227,11 @@ fn render_turn_block(
     let has_traces = !turn.tool_traces.is_empty();
     let has_deliverables = !turn.deliverables.is_empty();
     let has_pending = turn.pending_ask.is_some();
+    let conclusion_meta = turn
+        .conclusion_outcome
+        .as_deref()
+        .map(resolve_conclusion_outcome_visual);
+    let has_conclusion = conclusion_meta.is_some();
     let mut rendered = String::new();
     let pending_on_user = has_user_prompt && !has_assistant && !has_deliverables && !has_traces;
     mux::mux2_lazy(
@@ -2203,12 +2263,8 @@ fn render_turn_block(
         },
         |_| {},
     );
-    let conclusion_meta = turn
-        .conclusion_outcome
-        .as_deref()
-        .map(resolve_conclusion_outcome_visual);
     mux::mux2_lazy(
-        has_assistant || has_traces || has_deliverables || (has_pending && !pending_on_user),
+        has_assistant || has_traces || has_deliverables || has_conclusion || (has_pending && !pending_on_user),
         &mut rendered,
         |buf| {
             let article_cls = mux::mux2_lazy(
@@ -2234,22 +2290,67 @@ fn render_turn_block(
             let fold_key = format!("trace:{}", turn.turn_id);
             buf.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
             buf.push_str(&mux::mux2_lazy(
-                turn.assistant_markdown.trim().is_empty(),
+                !has_assistant && !has_conclusion,
                 (),
                 |_| String::new(),
                 |_| {
                     let agent_lbl = escape_html(&vm.header_title);
                     let ts_lbl = escape_html(&turn.timestamp_label);
                     let copy_icon = render_icon_svg(IconId::ActCopy, 15, DotSemantic::None);
-                    let md = render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url);
+                    let conclusion_title = turn.conclusion_title.trim();
+                    let conclusion_summary = turn.conclusion_summary.trim();
+                    let fallback_source = mux::mux2_lazy(
+                        !conclusion_summary.is_empty(),
+                        conclusion_summary,
+                        |summary| summary.to_string(),
+                        |_| {
+                            mux::mux2_lazy(
+                                !conclusion_title.is_empty(),
+                                conclusion_title,
+                                |title| format!("任务「{title}」已结束。"),
+                                |_| "任务已结束。".to_string(),
+                            )
+                        },
+                    );
+                    let body_src = mux::mux2_lazy(
+                        has_assistant,
+                        &turn.assistant_markdown,
+                        |md| md.clone(),
+                        |_| fallback_source.clone(),
+                    );
+                    let md = render_markdown_with_base(&body_src, vm.daemon_base_url);
+                    let title_html = mux::mux2_lazy(
+                        has_conclusion && !conclusion_title.is_empty(),
+                        conclusion_title,
+                        |title| {
+                            format!(
+                                r#"<div class="task-conclusion-task">{}</div>"#,
+                                escape_html(title)
+                            )
+                        },
+                        |_| String::new(),
+                    );
+                    let summary_html = mux::mux2_lazy(
+                        has_conclusion
+                            && !conclusion_summary.is_empty()
+                            && !turn.assistant_markdown.contains(conclusion_summary),
+                        conclusion_summary,
+                        |summary| {
+                            format!(
+                                r#"<div class="task-conclusion-summary md-prose">{}</div>"#,
+                                render_markdown_with_base(summary, vm.daemon_base_url)
+                            )
+                        },
+                        |_| String::new(),
+                    );
                     mux::mux2_lazy(
-                        conclusion_meta.is_some(),
+                        has_conclusion,
                         (),
                         |_| {
                             let meta = conclusion_meta
                                 .unwrap_or(&CONCLUSION_OUTCOME_VISUAL_TABLE[0]);
                             format!(
-                                r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div><div class="md-body">{md}</div><div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
+                                r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div>{title_html}<div class="md-body">{md}</div>{summary_html}<div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
                                 stamp = meta.stamp,
                                 footer = meta.footer,
                             )
@@ -2376,6 +2477,7 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
     for turn in vm.turns {
         out.push_str(&render_turn_block(vm, turn));
     }
+    out.push_str(&render_active_live_inline_turns(vm));
     for qp in vm.queued_prompts {
         let qid = escape_html(&qp.id);
         out.push_str(&format!(
@@ -2595,8 +2697,8 @@ mod tests {
         assert!(!proj_html.contains("v2-task-dock-label"));
         assert!(!proj_html.contains("[Worker]"));
         assert!(!proj_html.contains("(explicit)"));
-        assert!(proj_html.contains("v2-live-zone"));
-        assert!(proj_html.contains("v2-live-stream"));
+        assert!(!proj_html.contains("v2-live-zone"));
+        assert!(!proj_html.contains("v2-live-stream"));
 
         store
             .apply_action(UiV2Action::ToggleFold {
@@ -2605,6 +2707,7 @@ mod tests {
             .unwrap();
         let dock_html = render_borderless_stream_chip(&store).unwrap();
         assert!(dock_html.contains("v2-task-dock-popover"));
+        assert!(dock_html.contains("v2-live-stream"));
         assert!(dock_html.contains("Worker"));
 
         store
@@ -2675,6 +2778,8 @@ mod tests {
             deliverables: Vec::new(),
             pending_ask: None,
             conclusion_outcome: None,
+            conclusion_title: String::new(),
+            conclusion_summary: String::new(),
         });
         turns.push(ConversationTurnEntry {
             turn_id: "live-seq-1580".into(),
@@ -2686,6 +2791,8 @@ mod tests {
             deliverables: Vec::new(),
             pending_ask: None,
             conclusion_outcome: Some("stopped".into()),
+            conclusion_title: String::new(),
+            conclusion_summary: String::new(),
         });
         store.session_turns.insert(key, turns);
 
