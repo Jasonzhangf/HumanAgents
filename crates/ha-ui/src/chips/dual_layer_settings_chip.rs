@@ -2341,13 +2341,50 @@ fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
     out
 }
 
+fn render_quick_provider_entry_card(store: &UiV2AppStore) -> String {
+    let enabled_count = store.provider_pool.iter().filter(|p| p.enabled).count();
+    let default_id = store.default_provider_id.trim();
+    let default_label = if default_id.is_empty() {
+        "未配置默认 Provider".to_string()
+    } else {
+        let model = store.default_model_id.trim();
+        let entry_label = store
+            .provider_pool
+            .iter()
+            .find(|p| p.id == default_id)
+            .map(|p| p.label.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_id);
+        if model.is_empty() {
+            entry_label.to_string()
+        } else {
+            format!("{entry_label} · {model}")
+        }
+    };
+    let dot = mux::mux2(default_id.is_empty(), DotSemantic::Abnormal, DotSemantic::Normal);
+    let mut out = render_sec_label(
+        "模型与 Provider 配置（RCC / BYOM / 默认模型）",
+        &format!("已启用 {enabled_count}"),
+    );
+    out.push_str(&render_planar_group_box(&[PlanarGroupRow::interactive(
+        Some((IconId::SysProvider, dot)),
+        format!("当前默认：{default_label}"),
+        Some("点击进入 Provider 管理页：新增/编辑 RCC、OpenAI 兼容或 Anthropic 接口及 API Key".to_string()),
+        "配置 Provider ›",
+        "data-server-tab",
+        "providers",
+    )]));
+    out
+}
+
 fn render_settings_client(store: &UiV2AppStore) -> String {
-    let mut out = render_endpoint_account_chip_with_bootstrap(
+    let mut out = render_quick_provider_entry_card(store);
+    out.push_str(&render_endpoint_account_chip_with_bootstrap(
         &store.conn,
         &store.hosts,
         store.auth_issue,
         Some(&store.bootstrap),
-    );
+    ));
     out.push_str(&render_zterm_remote_card(store));
     out.push_str(&render_vscreen_security_card(store));
     out.push_str(&mux::mux2_lazy(
@@ -2550,6 +2587,8 @@ mod tests {
         store.android_storage_policy.writable_allowlist =
             vec!["/storage/emulated/0/Download".to_string()];
         let android_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(android_html.contains("模型与 Provider 配置"));
+        assert!(android_html.contains(r#"data-server-tab="providers""#));
         assert!(android_html.contains("本机手机"));
         assert!(android_html.contains("Android 存储读写策略"));
         assert!(android_html.contains("已授权所有文件访问"));

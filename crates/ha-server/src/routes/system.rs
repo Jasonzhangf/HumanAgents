@@ -343,6 +343,26 @@ fn serialize_android_storage_policy_view(
     })
 }
 
+fn probe_android_external_storage_access() -> (bool, bool) {
+    #[cfg(target_os = "android")]
+    {
+        let root_ok = std::fs::read_dir(
+            ha_operators::android_storage_policy_op::ANDROID_EXTERNAL_STORAGE_ROOT,
+        )
+        .is_ok();
+        let dl_ok = std::fs::read_dir(format!(
+            "{}/Download",
+            ha_operators::android_storage_policy_op::ANDROID_EXTERNAL_STORAGE_ROOT
+        ))
+        .is_ok();
+        (root_ok || dl_ok, dl_ok)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (false, false)
+    }
+}
+
 pub async fn get_android_storage_policy(State(st): State<AppState>) -> Response {
     let path = android_storage_policy_path(st.runtime.data_root());
     let config = match std::fs::read_to_string(&path) {
@@ -369,9 +389,12 @@ pub async fn get_android_storage_policy(State(st): State<AppState>) -> Response 
         }
     };
     let defaults = ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default();
+    let (permission_granted, download_readable) = probe_android_external_storage_access();
     Json(json!({
         "ok": true,
         "policyPath": path.display().to_string(),
+        "permissionGranted": permission_granted,
+        "downloadReadable": download_readable,
         "config": serialize_android_storage_policy_view(&config),
         "defaults": serialize_android_storage_policy_view(&defaults),
     }))
@@ -402,9 +425,12 @@ pub async fn put_android_storage_policy(
         "android.storage_policy.updated",
         json!({ "config": config_view }),
     );
+    let (permission_granted, download_readable) = probe_android_external_storage_access();
     Json(json!({
         "ok": true,
         "policyPath": path.display().to_string(),
+        "permissionGranted": permission_granted,
+        "downloadReadable": download_readable,
         "config": config_view,
     }))
     .into_response()
