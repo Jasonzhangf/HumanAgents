@@ -251,4 +251,59 @@
             Some("第一步思考 第二步思考")
         );
     }
+
+    #[test]
+    fn ask_user_journal_renders_structured_ask_steps_and_user_reply_prose_without_raw_tool_rows() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_ask"), None);
+        store.pending_http_effects.clear();
+        let payload = serde_json::json!({
+            "task": {
+                "taskId": "task-ask",
+                "title": "《旧时》下一步",
+                "status": "waiting"
+            },
+            "journal": [
+                { "kind": "model.text", "ts": "2026-12-25T07:51:07Z", "data": { "text": "答复正文内容" } },
+                { "kind": "tool.call", "ts": "2026-12-25T07:51:07Z", "data": { "name": "user.reply", "arguments": { "message": "答复正文内容" } } },
+                { "kind": "tool.result", "ts": "2026-12-25T07:51:08Z", "data": { "name": "user.reply", "ok": true, "output": "{}" } },
+                { "kind": "tool.call", "ts": "2026-12-25T07:51:08Z", "data": { "name": "ask.user", "arguments": {
+                    "mode": "spec_confirm", "title": "《旧时》下一步", "question": "《旧时》下一步怎么走？我的建议是第一个。",
+                    "options": ["改正文", "不改正文", "只补设计卡", "先别动"]
+                } } },
+                { "kind": "tool.result", "ts": "2026-12-25T07:51:08Z", "data": { "name": "ask.user", "ok": false, "output": "缺少必填的结构化要素：specSummary、executionPlan、acceptanceCriteria" } },
+                { "kind": "tool.call", "ts": "2026-12-25T07:51:21Z", "data": { "name": "ask.user", "arguments": {
+                    "mode": "spec_confirm", "title": "《旧时》下一步", "question": "《旧时》下一步怎么走？我的建议是第一个。",
+                    "options": ["改正文", "不改正文", "只补设计卡", "先别动"],
+                    "specSummary": "《旧时》当前状态说明", "executionPlan": "路径 A", "acceptanceCriteria": "验收标准"
+                } } },
+                { "kind": "tool.result", "ts": "2026-12-25T07:51:21Z", "data": { "name": "ask.user", "ok": true, "output": "{\"question\":\"[需求规格与开工确认] 《旧时》下一步怎么走？我的建议是第一个。\",\"options\":[\"改正文\",\"不改正文\",\"只补设计卡\",\"先别动\"]}" } },
+                { "kind": "task.waiting", "ts": "2026-12-25T07:51:21Z", "data": {
+                    "question": "[需求规格与开工确认] 《旧时》下一步怎么走？我的建议是第一个。\n\n1. 需求规格复述：《旧时》当前状态说明",
+                    "options": [{ "label": "改正文" }, { "label": "不改正文" }, { "label": "只补设计卡" }, { "label": "先别动" }]
+                } }
+            ]
+        });
+        ingest_http_response(&mut store, "live_journal:task-ask", 200, "application/json", &payload.to_string());
+        let detail = store.task_details.get("task-ask").expect("task detail hydrated");
+        assert_eq!(detail.live_prose, "答复正文内容");
+        assert!(
+            !detail.live_steps.iter().any(|s| s.title.contains("user.reply") || s.title == "ask.user"),
+            "raw tool names must not leak into session steps: {:?}",
+            detail.live_steps
+        );
+        let ask_steps: Vec<_> = detail.live_steps.iter().filter(|s| s.kind == "ask_user").collect();
+        assert_eq!(ask_steps.len(), 2);
+        assert_eq!(ask_steps[0].status, "fail");
+        assert!(ask_steps[0].title.contains("需求规格与开工确认"));
+        assert!(ask_steps[0].detail.contains("缺少必填的结构化要素"));
+        assert_eq!(ask_steps[1].status, "waiting");
+        let ask = ask_steps[1].ask.as_ref().expect("structured ask payload");
+        assert!(ask.question.contains("[需求规格与开工确认]"));
+        assert_eq!(ask.options.len(), 4);
+        assert!(
+            !detail.live_steps.iter().any(|s| s.kind == "tool" && s.title.contains("执行工具调用")),
+            "ask.user must not fall through generic tool parsing"
+        );
+    }
 }
