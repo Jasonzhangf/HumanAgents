@@ -338,7 +338,7 @@ async fn normal_run_spills_large_output_skips_read_tool_and_reminds_on_repeat_ca
     // Request #3 follows the 3rd identical exec_command -> must contain Gentle repeat reminder.
     let req3 = reqs[3].to_string();
     assert!(
-        req3.contains("重复") && req3.contains("timer.schedule"),
+        req3.contains("重复") && req3.contains("schedule.op"),
         "3rd identical exec_command must inject non-blocking Gentle repeat reminder in req #3"
     );
 

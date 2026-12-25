@@ -2,7 +2,7 @@ use super::*;
 
 pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
     format!(
-        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint。最近 {retained_steps} 轮按原样保留。请结合交接和后续原始记录，从尚未完成的下一步继续执行原任务，不重复已完成的工作。\n</checkpoint-resume>"
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请沿交接与后续原始记录继续执行，不重复已完成的工作；若摘要缺精确行号、命令或报错原文，按需调用 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查原始轨迹，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
     )
 }
 

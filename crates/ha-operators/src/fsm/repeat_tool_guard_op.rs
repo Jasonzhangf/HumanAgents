@@ -178,7 +178,7 @@ fn format_reminder(tier: RepeatReminderTier, tool_name: &str, count: u32, canoni
         (),
         |_| {
             Some(
-                "你正在用完全相同的参数重复调用同一工具。请先仔细分析上一次结果：若任务未完成，请更换方法或参数，不要原地重复调用；若在等待异步任务/CI，请用 timer.schedule 或 turn.end 让出执行权。"
+                "你正在用完全相同的参数重复调用同一工具。请先仔细分析上一次结果并更换方法或参数（代码检索优先用 `code.op` / `read_file` 批量操作）；若当前排查路径已走入死胡同，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退推理主干；若在等待异步任务/CI，请用 `schedule.op(action=\"timer\", ...)` 或 `turn.end` 让出执行权。"
                     .to_string(),
             )
         },
@@ -186,7 +186,7 @@ fn format_reminder(tier: RepeatReminderTier, tool_name: &str, count: u32, canoni
             is_detailed.then(|| {
                 let preview = preview_arguments(canonical_args, REPEAT_ARG_PREVIEW_MAX_CHARS);
                 format!(
-                    "检测到重复工具调用：\n- tool: {tool_name}\n- consecutive_calls: {count}\n- arguments: {preview}\n重复调用没有产生新进展。请停止使用完全相同的参数再次调用该工具，检查最新结果并更换方案，或确认证据已足够后收口。"
+                    "检测到重复工具调用：\n- tool: {tool_name}\n- consecutive_calls: {count}\n- arguments: {preview}\n重复调用没有产生新进展。请停止使用完全相同的参数再次调用该工具：若当前路线已证实走不通，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退主干避免污染后续上下文；若证据已足够，请调 `checkpoint.op(action=\"save\", ...)` 沉淀结论或收口。"
                 )
             })
         },

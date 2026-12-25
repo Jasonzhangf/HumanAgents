@@ -277,7 +277,7 @@ pub(crate) fn render_references<'a>(
     let mut input_cursor = 0usize;
     let hp = layers::HISTORY;
     let mut out = String::from(
-        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。",
+        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。缺精确行号、报错原文或早期索引详情时，调用 `checkpoint.op(action=\"read\", checkpointId=\"...\", includeTrace=true)` 或 `checkpoint.op(action=\"search\", keyword=\"...\")` 按需回查。",
     );
     for (i, c) in iter.enumerate() {
         let ckpt_seq = ckpt_seqs.get(c.checkpoint_id.as_str()).copied();

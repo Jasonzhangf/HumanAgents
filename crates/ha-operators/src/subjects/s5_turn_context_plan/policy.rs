@@ -21,7 +21,7 @@ pub struct TurnContextPolicyTable {
 pub const DEFAULT_AUXILIARY_EXCERPT_LADDER: &[usize] = &[8192, 4096, 2048, 1024, 512, 256, 128];
 
 /// Canonical notice replacing pre-typed legacy mail wake bodies in live context.
-pub const LEGACY_WAKE_NOTICE: &str = "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
+pub const LEGACY_WAKE_NOTICE: &str = "收到协作消息。请用 escalate.op(action=\"comm_inbox\", params={\"includeRead\":true}) 查看原文。";
 
 // Policy defaults for TurnContextPolicy (single constant struct; not a row table).
 pub const DEFAULT_TURN_CONTEXT_POLICY_TABLE: TurnContextPolicyTable = TurnContextPolicyTable {
