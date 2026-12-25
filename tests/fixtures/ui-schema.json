@@ -962,7 +962,7 @@
       "httpUiOps": 122,
       "modelTools": 118,
       "operations": 236,
-      "permissions": 180,
+      "permissions": 186,
       "toolDisplay": 120
     },
     "events": [
@@ -2162,6 +2162,30 @@
       {
         "guard": "human_only_law",
         "path": "/api/android/storage-policy"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/zterm/status"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/zterm/login"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/zterm/logout"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/zterm/machines"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/zterm/exec"
+      },
+      {
+        "guard": "zterm_peer_exec_auth_gate",
+        "path": "/api/zterm/peer-exec"
       },
       {
         "guard": "auth_middleware_readonly",
@@ -13432,6 +13456,48 @@
         "effect": "allow",
         "guard": "human_only_law",
         "target": "/api/android/storage-policy"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/zterm/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/zterm/login"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/zterm/logout"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/zterm/machines"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/zterm/exec"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "zterm_peer_exec_auth_gate",
+        "target": "/api/zterm/peer-exec"
       },
       {
         "actor": "http_client",

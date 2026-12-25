@@ -22,7 +22,9 @@ use crate::ops::{
     escape_html, is_storage_bridge_client, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer,
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use crate::store::{ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore};
+use crate::store::{
+    ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore, ZTermAuthMode,
+};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::mux;
@@ -1848,6 +1850,186 @@ fn render_android_storage_policy_section(store: &UiV2AppStore) -> String {
     out
 }
 
+fn zterm_mode_badge(mode: ZTermAuthMode) -> (&'static str, DotSemantic) {
+    let is_relay = mode == ZTermAuthMode::StandaloneRelay;
+    let is_daemon = mode == ZTermAuthMode::Daemon;
+    let label = mux::mux2(
+        is_relay,
+        "ZTerm Relay",
+        mux::mux2(is_daemon, "Local Daemon", "Logged Out"),
+    );
+    let dot = mux::mux2(
+        is_relay || is_daemon,
+        DotSemantic::Normal,
+        DotSemantic::Abnormal,
+    );
+    (label, dot)
+}
+
+fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
+    let zt = &store.zterm_state;
+    let (badge_label, badge_dot) = zterm_mode_badge(zt.auth_mode);
+    let badge_cls = mux::mux2(
+        badge_dot == DotSemantic::Normal,
+        "status-dot is-ok",
+        "status-dot is-warn",
+    );
+    let mut out = render_sec_label("Remote Machines / ZTerm Exec", badge_label);
+    let auth_err_html = mux::mux2_lazy(
+        !zt.auth_error.is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div style="font-size:11.5px;color:#f87171;margin-top:6px;">{}</div>"#,
+                escape_html(&zt.auth_error)
+            )
+        },
+        |_| String::new(),
+    );
+    let logged_out_body = || {
+        let relay_esc = escape_html(&zt.relay_base_url);
+        let user_esc = escape_html(&zt.username);
+        format!(
+            r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{badge_cls}"></span><span>{badge_label} · 独立中继登录</span></span><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新</button></div><input type="text" id="input-zterm-relay-url" class="mono-input" value="{relay_esc}" placeholder="Relay URL（可选，默认官方中继）" autocomplete="off" /><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-zterm-username" class="mono-input" style="margin-top:0;flex:1;" value="{user_esc}" placeholder="ZTerm 用户名" autocomplete="username" /><input type="password" id="input-zterm-password" class="mono-input" style="margin-top:0;flex:1;" placeholder="密码" autocomplete="current-password" /></div>{auth_err_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="zterm-login" style="background:var(--text);color:var(--bg);font-weight:650;">登录 ZTerm</button></div></div></div>"#
+        )
+    };
+    let logged_in_body = || {
+        let user_lbl = mux::mux2_lazy(
+            !zt.username.is_empty(),
+            (),
+            |_| escape_html(&zt.username),
+            |_| "已登录".to_string(),
+        );
+        let source_lbl = mux::mux2_lazy(
+            zt.auth_mode == ZTermAuthMode::StandaloneRelay && !zt.relay_base_url.is_empty(),
+            (),
+            |_| escape_html(&zt.relay_base_url),
+            |_| badge_label.to_string(),
+        );
+        let header_html = format!(
+            r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{badge_cls}"></span><strong style="font-size:12px;">{badge_label}</strong><span style="color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{user_lbl} · {source_lbl}</span></span><span style="display:inline-flex;gap:8px;flex-shrink:0;"><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新</button><button type="button" class="text-link-mini" data-bop="zterm:local:logout">退出</button></span></div></div></div>"#
+        );
+        let online_count = zt.machines.iter().filter(|m| m.online).count();
+        let machine_rows: String = zt
+            .machines
+            .iter()
+            .map(|m| {
+                let is_sel = !zt.selected_device_id.is_empty()
+                    && zt.selected_device_id == m.device_id;
+                let dot_cls = mux::mux2(m.online, "status-dot is-ok", "status-dot is-muted");
+                let sel_style = mux::mux2(
+                    is_sel,
+                    "border:1px solid var(--text);background:rgba(255,255,255,0.06);",
+                    "",
+                );
+                let id_esc = escape_html(&m.device_id);
+                let name_esc = escape_html(&m.device_name);
+                let plat_lbl = mux::mux2_lazy(
+                    !m.platform.is_empty(),
+                    (),
+                    |_| escape_html(&m.platform),
+                    |_| escape_html(&m.shell_kind),
+                );
+                let ep_lbl = mux::mux2_lazy(
+                    !m.endpoint_url.is_empty(),
+                    (),
+                    |_| format!(" · {}", escape_html(&m.endpoint_url)),
+                    |_| String::new(),
+                );
+                let tag_txt = mux::mux2(is_sel, "已选", mux::mux2(m.online, "在线", "离线"));
+                format!(
+                    r#"<button type="button" class="group-item" style="{sel_style}" data-bop="zterm:{id_esc}:select_target"><div style="min-width:0;text-align:left;"><div style="display:flex;align-items:center;gap:6px;font-weight:550;font-size:12px;"><span class="{dot_cls}"></span><span>{name_esc}</span><span style="font-family:var(--mono);font-size:11px;color:var(--text-3);">{id_esc}</span></div><div style="font-size:11px;color:var(--text-3);margin-top:2px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{plat_lbl}{ep_lbl}</div></div><span style="font-size:11.5px;color:var(--text-2);flex-shrink:0;">{tag_txt}</span></button>"#
+                )
+            })
+            .collect();
+        let machines_box = mux::mux2_lazy(
+            machine_rows.is_empty(),
+            (),
+            |_| {
+                r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row" style="font-size:11.5px;color:var(--text-3);">暂无可用远端机器，点击「刷新」重试</div></div>"#
+                    .to_string()
+            },
+            |_| {
+                format!(
+                    r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row" style="font-size:11px;color:var(--text-3);padding-bottom:2px;">目标机器（在线 {online_count} / {}）</div>{machine_rows}</div>"#,
+                    zt.machines.len()
+                )
+            },
+        );
+        let cmd_esc = escape_html(&zt.last_command);
+        let sel_lbl = mux::mux2_lazy(
+            !zt.selected_device_id.is_empty(),
+            (),
+            |_| escape_html(&zt.selected_device_id),
+            |_| "未选择目标".to_string(),
+        );
+        let run_lbl = mux::mux2(zt.exec_in_flight, "执行中...", "执行");
+        let exec_output_html = zt.last_exec.as_ref().map_or_else(String::new, |ex| {
+            let code_txt = ex
+                .exit_code
+                .map_or_else(|| "?".to_string(), |c| c.to_string());
+            let route_txt = mux::mux2_lazy(
+                !ex.route_used.is_empty(),
+                (),
+                |_| format!(" · route={}", escape_html(&ex.route_used)),
+                |_| String::new(),
+            );
+            let dur_txt = ex
+                .duration_ms
+                .map_or_else(String::new, |ms| format!(" · {ms}ms"));
+            let status_color = mux::mux2(ex.ok, "#4ade80", "#f87171");
+            let stdout_html = mux::mux2_lazy(
+                !ex.stdout.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(0,0,0,0.28);font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto;">{}</pre>"#,
+                        escape_html(&ex.stdout)
+                    )
+                },
+                |_| String::new(),
+            );
+            let stderr_html = mux::mux2_lazy(
+                !ex.stderr.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(248,113,113,0.12);color:#fca5a5;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto;">{}</pre>"#,
+                        escape_html(&ex.stderr)
+                    )
+                },
+                |_| String::new(),
+            );
+            let msg_html = mux::mux2_lazy(
+                !ex.message.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<div style="margin-top:4px;font-size:11px;color:var(--text-3);">{}</div>"#,
+                        escape_html(&ex.message)
+                    )
+                },
+                |_| String::new(),
+            );
+            format!(
+                r#"<div style="margin-top:8px;padding-top:6px;border-top:1px solid var(--border);"><div style="font-family:var(--mono);font-size:11px;color:{status_color};">{} · exit={code_txt}{route_txt}{dur_txt}</div>{stdout_html}{stderr_html}{msg_html}</div>"#,
+                escape_html(&ex.device)
+            )
+        });
+        let exec_box = format!(
+            r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">单次远端执行 · 目标：<span style="font-family:var(--mono);color:var(--text-2);">{sel_lbl}</span></div><div style="display:flex;gap:6px;"><input type="text" id="input-zterm-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="zterm-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></div>"#
+        );
+        format!("{header_html}{machines_box}{exec_box}")
+    };
+    out.push_str(&mux::mux2_lazy(
+        zt.logged_in,
+        (),
+        |_| logged_in_body(),
+        |_| logged_out_body(),
+    ));
+    out
+}
+
 fn render_settings_client(store: &UiV2AppStore) -> String {
     let mut out = render_endpoint_account_chip_with_bootstrap(
         &store.conn,
@@ -1855,6 +2037,7 @@ fn render_settings_client(store: &UiV2AppStore) -> String {
         store.auth_issue,
         Some(&store.bootstrap),
     );
+    out.push_str(&render_zterm_remote_card(store));
     out.push_str(&mux::mux2_lazy(
         is_storage_bridge_client(&store.bootstrap),
         (),
@@ -2122,5 +2305,156 @@ mod tests {
         assert!(byom_html.contains("BYOM"));
         assert!(byom_html.contains("RCC"));
         assert!(byom_html.contains("chat-completions"));
+    }
+
+    #[test]
+    fn zterm_standalone_login_target_selection_and_exec_output_projection() {
+        let mut store = UiV2AppStore::new(392);
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+
+        let logged_out_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(logged_out_html.contains("Remote Machines / ZTerm Exec"));
+        assert!(logged_out_html.contains("Logged Out"));
+        assert!(logged_out_html.contains("data-bop-form=\"zterm-login\""));
+        assert!(logged_out_html.contains("id=\"input-zterm-relay-url\""));
+        assert!(logged_out_html.contains("id=\"input-zterm-username\""));
+        assert!(logged_out_html.contains("id=\"input-zterm-password\""));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "zterm_status" && e.request.url.ends_with("/api/zterm/status")));
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "zterm_machines" && e.request.url.ends_with("/api/zterm/machines")));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "zterm",
+            "local",
+            "login",
+            "https://relay.example.com",
+            "alice",
+            "s3cr3t",
+        );
+        let login_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:zterm.login")
+            .expect("login effect");
+        assert!(login_eff.request.url.ends_with("/api/zterm/login"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:zterm.login",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"standalone_relay","loggedIn":true,"relayBaseUrl":"https://relay.example.com","user":{"username":"alice"}}"#,
+        );
+        assert_eq!(store.zterm_state.auth_mode, ZTermAuthMode::StandaloneRelay);
+        assert!(store.zterm_state.logged_in);
+        assert_eq!(store.zterm_state.username, "alice");
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "zterm_machines",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"standalone_relay","daemonAvailable":false,"loggedIn":true,"localDeviceId":"android-1","machines":[{"deviceId":"android-1","deviceName":"Phone","platform":"android","shellKind":"sh","online":true,"isLocal":true},{"deviceId":"mac-studio","deviceName":"Mac Studio","platform":"darwin","shellKind":"zsh","online":true,"isLocal":false,"tailscaleUrl":"http://100.88.1.2:10086"},{"deviceId":"linux-box","deviceName":"Linux Box","platform":"linux","shellKind":"bash","online":true,"isLocal":false,"lanUrl":"http://192.168.1.9:10086"}]}"#,
+        );
+        assert_eq!(store.zterm_state.selected_device_id, "mac-studio");
+        assert_eq!(store.zterm_state.selected_device_name, "Mac Studio");
+
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "zterm",
+            "linux-box",
+            "select_target",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.zterm_state.selected_device_id, "linux-box");
+        assert_eq!(store.zterm_state.selected_device_name, "Linux Box");
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "zterm",
+            "",
+            "run_exec",
+            "uname -a",
+            "30",
+            "",
+        );
+        assert!(store.zterm_state.exec_in_flight);
+        let exec_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:zterm.exec")
+            .expect("exec effect");
+        assert!(exec_eff.request.url.ends_with("/api/zterm/exec"));
+        let exec_body = exec_eff.request.body_json.as_deref().unwrap_or("");
+        assert!(exec_body.contains("\"device\":\"linux-box\""));
+        assert!(exec_body.contains("\"command\":\"uname -a\""));
+        assert!(exec_body.contains("\"timeoutSecs\":30"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:zterm.exec",
+            200,
+            "application/json",
+            r#"{"ok":true,"device":"linux-box","exitCode":0,"timedOut":false,"durationMs":42,"stdout":"Linux box 6.8","stderr":"warn line","routeUsed":"direct_peer_http"}"#,
+        );
+        assert!(!store.zterm_state.exec_in_flight);
+        let last = store.zterm_state.last_exec.as_ref().expect("last_exec");
+        assert!(last.ok);
+        assert_eq!(last.exit_code, Some(0));
+        assert_eq!(last.route_used, "direct_peer_http");
+        assert_eq!(last.stdout, "Linux box 6.8");
+        assert_eq!(last.stderr, "warn line");
+
+        let logged_in_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(logged_in_html.contains("ZTerm Relay"));
+        assert!(logged_in_html.contains("alice"));
+        assert!(logged_in_html.contains("Mac Studio"));
+        assert!(logged_in_html.contains("Linux Box"));
+        assert!(logged_in_html.contains("http://100.88.1.2:10086"));
+        assert!(logged_in_html.contains("Linux box 6.8"));
+        assert!(logged_in_html.contains("warn line"));
+        assert!(logged_in_html.contains("exit=0"));
+        assert!(logged_in_html.contains("route=direct_peer_http"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "zterm_status",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"daemon","daemonAvailable":true,"loggedIn":true,"username":"bob"}"#,
+        );
+        let daemon_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(daemon_html.contains("Local Daemon"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:zterm.logout",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"logged_out","loggedIn":false}"#,
+        );
+        assert!(!store.zterm_state.logged_in);
+        assert_eq!(store.zterm_state.auth_mode, ZTermAuthMode::LoggedOut);
+        assert!(store.zterm_state.machines.is_empty());
+        assert!(store.zterm_state.last_exec.is_none());
     }
 }

@@ -605,6 +605,28 @@ pub fn ingest_http_response(
         let detail = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
+        when(tag == "op:zterm.login", || {
+            store.zterm_state.auth_error = detail
+                .clone()
+                .unwrap_or_else(|| format!("ZTerm 登录失败 (HTTP {status_code})"));
+        });
+        when(tag == "op:zterm.exec", || {
+            store.zterm_state.exec_in_flight = false;
+            store.zterm_state.last_exec = Some(ZTermExecResultState {
+                ok: false,
+                device: store.zterm_state.selected_device_id.clone(),
+                command: store.zterm_state.last_command.clone(),
+                stdout: String::new(),
+                stderr: detail
+                    .clone()
+                    .unwrap_or_else(|| format!("HTTP {status_code}")),
+                exit_code: None,
+                route_used: String::new(),
+                duration_ms: None,
+                timed_out: false,
+                message: format!("请求失败 (HTTP {status_code})"),
+            });
+        });
         store.remote_flags.status_notice = Some(mux_opt_lazy(
             detail,
             |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
@@ -664,6 +686,11 @@ pub fn ingest_http_response(
         tag == "android_storage_policy" || tag == "put:android_storage_policy",
         || hydrate_android_storage_policy(store, &val),
     );
+    when(tag == "zterm_status", || hydrate_zterm_status(store, &val));
+    when(tag == "zterm_machines", || hydrate_zterm_machines(store, &val));
+    when(tag == "op:zterm.login", || hydrate_zterm_auth_result(store, &val, false));
+    when(tag == "op:zterm.logout", || hydrate_zterm_auth_result(store, &val, true));
+    when(tag == "op:zterm.exec", || hydrate_zterm_exec_result(store, &val));
     when(tag == "daemon_permissions", || {
         hydrate_daemon_permissions(store, &val)
     });
@@ -971,6 +998,9 @@ pub fn ingest_sse_event(
             on_some(ev_tid, |tid| {
                 store.task_live_reasoning_stream.remove(&tid);
             });
+        });
+        when(kind == "zterm.auth_changed", || {
+            queue_zterm_hydration(store);
         });
         when(kind.starts_with("intake."), || {
             let d = val.get("data").unwrap_or(&val);

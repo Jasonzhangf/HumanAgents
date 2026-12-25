@@ -63,6 +63,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.daemon_permissions_any_needs_restart = false;
     store.safety_guard_raw_config = None;
     store.android_storage_policy = AndroidStoragePolicyState::default();
+    store.zterm_state = ZTermRemoteState::default();
     store.browser_state = BrowserLiveState::default();
     store.startup_gate_reason = None;
 
@@ -581,6 +582,12 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     queue_session_hydration(store, &ak);
 }
 
+pub fn queue_zterm_hydration(store: &mut UiV2AppStore) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    push_get_effect(store, "zterm_status", "api/zterm/status");
+    push_get_effect(store, "zterm_machines", "api/zterm/machines");
+}
+
 pub fn on_settings_opened(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     push_get_effect(store, "providers_config", "api/providers");
@@ -592,6 +599,7 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
     when(is_storage_bridge_client(&store.bootstrap), || {
         push_get_effect(store, "android_storage_policy", "api/android/storage-policy");
     });
+    queue_zterm_hydration(store);
     queue_mcp_hydration(store);
 }
 

@@ -940,7 +940,8 @@ pub fn lookup_zterm_topic_route(topic: &str) -> Option<&'static ZTermTopicRouteR
 }
 
 pub use crate::zterm_shell_wrap_policy_op::{
-    ZTermCommandShape, ZTermCommandWrapMode, ZTermShellKind, ZTermShellWrapPolicyRow,
+    select_zterm_exec_route, ZTermCommandShape, ZTermCommandWrapMode, ZTermExecMode,
+    ZTermExecRouteRow, ZTermShellKind, ZTermShellWrapPolicyRow, ZTERM_EXEC_ROUTE_TABLE,
     ZTERM_SHELL_WRAP_POLICY_TABLE,
 };
 
@@ -1277,6 +1278,906 @@ pub fn check_zterm_cli_auth_ready(home: Option<&str>) -> bool {
         return false;
     };
     check_zterm_cli_auth_ready_in_config_json(&raw)
+}
+
+pub fn is_zterm_cli_binary_available(path: &std::path::Path) -> bool {
+    is_executable_file(path)
+}
+
+// ============================================================================
+// Pure-Rust Standalone ZTerm Relay Client (Android / daemon-less hosts)
+// ============================================================================
+
+pub const ZTERM_STANDALONE_AUTH_FILENAME: &str = "zterm-standalone-auth.json";
+pub const ZTERM_DEFAULT_RELAY_URL: &str = "https://relay.zterm.internal";
+pub const ZTERM_PEER_EXEC_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+pub const ZTERM_DEFAULT_PEER_HTTP_PORT: u64 = 10086;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneZTermWsUrls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+}
+
+/// Persisted standalone ZTerm Account Center credentials (`<data_root>/zterm-standalone-auth.json`,
+/// mode `0600` on Unix/Android). `Debug` redacts `access_token`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandaloneZTermAuth {
+    pub relay_base_url: String,
+    pub access_token: String,
+    pub user_id: String,
+    pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws: Option<StandaloneZTermWsUrls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+impl std::fmt::Debug for StandaloneZTermAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StandaloneZTermAuth")
+            .field("relay_base_url", &self.relay_base_url)
+            .field(
+                "access_token",
+                &if self.access_token.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("user_id", &self.user_id)
+            .field("username", &self.username)
+            .field("device_id", &self.device_id)
+            .field("device_name", &self.device_name)
+            .field("ws", &self.ws)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+impl StandaloneZTermAuth {
+    /// Safe JSON projection excluding `accessToken`.
+    pub fn redacted_view(&self) -> Value {
+        json!({
+            "relayBaseUrl": self.relay_base_url,
+            "loggedIn": !self.access_token.trim().is_empty(),
+            "hasAccessToken": !self.access_token.trim().is_empty(),
+            "userId": self.user_id,
+            "username": self.username,
+            "user": {
+                "id": self.user_id,
+                "username": self.username,
+            },
+            "deviceId": self.device_id,
+            "deviceName": self.device_name,
+            "ws": self.ws,
+            "updatedAt": self.updated_at,
+        })
+    }
+}
+
+/// Result returned by `relay_auth_login`. `access_token` is retained in memory for immediate
+/// persistence, but skipped during serialization and redacted in `Debug`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermRelayAuthResult {
+    pub relay_base_url: String,
+    #[serde(default, skip_serializing)]
+    pub access_token: String,
+    pub has_access_token: bool,
+    pub user: Value,
+    pub directory: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws: Option<StandaloneZTermWsUrls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Value>,
+}
+
+impl std::fmt::Debug for ZTermRelayAuthResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZTermRelayAuthResult")
+            .field("relay_base_url", &self.relay_base_url)
+            .field(
+                "access_token",
+                &if self.access_token.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("has_access_token", &self.has_access_token)
+            .field("user", &self.user)
+            .field("directory", &self.directory)
+            .field("ws", &self.ws)
+            .field("turn", &self.turn)
+            .finish()
+    }
+}
+
+pub fn standalone_zterm_auth_path(data_root: &std::path::Path) -> PathBuf {
+    data_root.join(ZTERM_STANDALONE_AUTH_FILENAME)
+}
+
+pub fn load_standalone_zterm_auth(data_root: &std::path::Path) -> Option<StandaloneZTermAuth> {
+    let path = standalone_zterm_auth_path(data_root);
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut auth: StandaloneZTermAuth = serde_json::from_str(&raw).ok()?;
+    auth.relay_base_url = normalize_zterm_relay_base_url(&auth.relay_base_url).ok()?;
+    if auth.access_token.trim().is_empty()
+        || auth.access_token.contains(['\r', '\n'])
+        || auth.user_id.trim().is_empty()
+    {
+        return None;
+    }
+    Some(auth)
+}
+
+pub fn save_standalone_zterm_auth(
+    data_root: &std::path::Path,
+    auth: &StandaloneZTermAuth,
+) -> Result<(), String> {
+    let normalized_url = normalize_zterm_relay_base_url(&auth.relay_base_url)?;
+    if auth.access_token.trim().is_empty() || auth.access_token.contains(['\r', '\n']) {
+        return Err("standalone ZTerm auth requires a valid accessToken".to_string());
+    }
+    if auth.user_id.trim().is_empty() {
+        return Err("standalone ZTerm auth requires non-empty userId".to_string());
+    }
+    let mut to_save = auth.clone();
+    to_save.relay_base_url = normalized_url;
+    let body = serde_json::to_string_pretty(&to_save)
+        .map_err(|e| format!("failed to serialize standalone ZTerm auth: {e}"))?;
+    let path = standalone_zterm_auth_path(data_root);
+    ha_types::atomic_write_bytes_with_mode(&path, body.as_bytes(), Some(0o600))
+        .map_err(|e| format!("failed to persist {}: {e}", path.display()))
+}
+
+pub fn delete_standalone_zterm_auth(data_root: &std::path::Path) -> Result<bool, String> {
+    let path = standalone_zterm_auth_path(data_root);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("failed to remove {}: {err}", path.display())),
+    }
+}
+
+/// Normalizes and validates an HTTP/HTTPS ZTerm Relay or Peer base URL.
+pub fn normalize_zterm_relay_base_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("ZTerm Relay URL must not be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("ZTerm Relay URL must not contain whitespace or control characters".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("invalid ZTerm Relay URL `{trimmed}`: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!(
+                "unsupported ZTerm Relay URL scheme `{other}` (expected http or https)"
+            ));
+        }
+    }
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        return Err("ZTerm Relay URL must include a host".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("ZTerm Relay URL must not embed user credentials".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("ZTerm Relay URL must not include query or fragment".to_string());
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+fn validate_bearer_token(access_token: &str) -> Result<&str, String> {
+    let trimmed = access_token.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return Err("missing valid ZTerm Bearer access token".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn extract_ws_urls(val: Option<&Value>) -> Option<StandaloneZTermWsUrls> {
+    let obj = val?.as_object()?;
+    let pick = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let ws = StandaloneZTermWsUrls {
+        devices: pick("devices"),
+        host: pick("host"),
+        client: pick("client"),
+    };
+    if ws.devices.is_some() || ws.host.is_some() || ws.client.is_some() {
+        Some(ws)
+    } else {
+        None
+    }
+}
+
+fn format_relay_http_error(stage: &str, status: reqwest::StatusCode, body: &str) -> String {
+    let parsed_msg = serde_json::from_str::<Value>(body).ok().and_then(|v| {
+        v.get("message")
+            .or_else(|| v.get("error").and_then(Value::as_str).map(|_| &v["error"]))
+            .or_else(|| v.get("error").and_then(|e| e.get("message")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+    match status.as_u16() {
+        401 | 403 => parsed_msg
+            .map(|m| format!("zterm relay {stage} auth failed (HTTP {}): {m}", status.as_u16()))
+            .unwrap_or_else(|| format!("zterm relay {stage} auth failed (HTTP {})", status.as_u16())),
+        _ => parsed_msg
+            .map(|m| format!("zterm relay {stage} failed (HTTP {}): {m}", status.as_u16()))
+            .unwrap_or_else(|| format!("zterm relay {stage} failed (HTTP {})", status.as_u16())),
+    }
+}
+
+/// Logs in against ZTerm Account Center (`POST /api/auth/login`).
+pub async fn relay_auth_login(
+    client: &Client,
+    relay_base_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<ZTermRelayAuthResult, String> {
+    let base = normalize_zterm_relay_base_url(relay_base_url)?;
+    let user_trimmed = username.trim();
+    if user_trimmed.is_empty() {
+        return Err("ZTerm login requires non-empty username".to_string());
+    }
+    if password.is_empty() {
+        return Err("ZTerm login requires non-empty password".to_string());
+    }
+    let url = format!("{base}/api/auth/login");
+    let resp = client
+        .post(&url)
+        .header("accept", "application/json")
+        .timeout(std::time::Duration::from_secs(15))
+        .json(&json!({
+            "username": user_trimmed,
+            "password": password,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("zterm relay login network failure: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("zterm relay login read body failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format_relay_http_error("login", status, &text));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("zterm relay login returned invalid JSON: {e}"))?;
+    let access_token = val
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+        .ok_or_else(|| "zterm relay login response missing valid accessToken".to_string())?
+        .to_string();
+    let user = val
+        .get("user")
+        .cloned()
+        .filter(Value::is_object)
+        .ok_or_else(|| "zterm relay login response missing user object".to_string())?;
+    let directory = val
+        .get("directory")
+        .cloned()
+        .unwrap_or_else(|| json!({ "schemaVersion": 1, "devices": [] }));
+    let ws = extract_ws_urls(val.get("ws"));
+    let turn = val.get("turn").cloned().filter(|v| !v.is_null());
+    Ok(ZTermRelayAuthResult {
+        relay_base_url: base,
+        has_access_token: true,
+        access_token,
+        user,
+        directory,
+        ws,
+        turn,
+    })
+}
+
+/// Validates the current Bearer session against ZTerm Account Center (`GET /api/auth/me`).
+pub async fn relay_auth_me(
+    client: &Client,
+    relay_base_url: &str,
+    access_token: &str,
+) -> Result<Value, String> {
+    let base = normalize_zterm_relay_base_url(relay_base_url)?;
+    let token = validate_bearer_token(access_token)?;
+    let url = format!("{base}/api/auth/me");
+    let resp = client
+        .get(&url)
+        .header("accept", "application/json")
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("zterm relay me network failure: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("zterm relay me read body failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format_relay_http_error("me", status, &text));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("zterm relay me returned invalid JSON: {e}"))?;
+    Ok(val)
+}
+
+/// Optional token refresh (`POST /api/auth/refresh`). Returns `Ok(None)` when unsupported (`404`/`405`/`501`).
+pub async fn relay_auth_refresh(
+    client: &Client,
+    relay_base_url: &str,
+    access_token: &str,
+) -> Result<Option<String>, String> {
+    let base = normalize_zterm_relay_base_url(relay_base_url)?;
+    let token = validate_bearer_token(access_token)?;
+    let url = format!("{base}/api/auth/refresh");
+    let resp = client
+        .post(&url)
+        .header("accept", "application/json")
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("zterm relay refresh network failure: {e}"))?;
+    let status = resp.status();
+    if matches!(status.as_u16(), 404 | 405 | 501) {
+        return Ok(None);
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("zterm relay refresh read body failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format_relay_http_error("refresh", status, &text));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("zterm relay refresh returned invalid JSON: {e}"))?;
+    let refreshed = val
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+        .map(ToString::to_string);
+    Ok(refreshed)
+}
+
+/// Fetches account device directory (`GET /api/directory`).
+pub async fn relay_fetch_directory(
+    client: &Client,
+    relay_base_url: &str,
+    access_token: &str,
+) -> Result<Value, String> {
+    let base = normalize_zterm_relay_base_url(relay_base_url)?;
+    let token = validate_bearer_token(access_token)?;
+    let url = format!("{base}/api/directory");
+    let resp = client
+        .get(&url)
+        .header("accept", "application/json")
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("zterm relay directory network failure: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("zterm relay directory read body failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format_relay_http_error("directory", status, &text));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("zterm relay directory returned invalid JSON: {e}"))?;
+    Ok(val)
+}
+
+/// Pure extractor converting ZTerm `/api/directory` or `/v1/directory` JSON into machine cards.
+pub fn project_standalone_machines_from_directory(
+    dir_json: &Value,
+    local_device_id: Option<&str>,
+) -> Vec<Value> {
+    let devices = dir_json
+        .get("directory")
+        .and_then(|d| d.get("devices"))
+        .or_else(|| dir_json.get("devices"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    devices
+        .into_iter()
+        .filter_map(|dev| {
+            let device_id = dev
+                .get("deviceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let raw_name = dev
+                .get("deviceName")
+                .or_else(|| dev.get("displayName"))
+                .and_then(Value::as_str)
+                .unwrap_or(&device_id)
+                .to_string();
+            let platform = dev.get("platform").and_then(Value::as_str);
+            let device_name = raw_name
+                .split('|')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&device_id)
+                .to_string();
+            let daemon = dev.get("daemon").and_then(Value::as_object);
+            let daemon_connected = daemon
+                .and_then(|d| d.get("presence"))
+                .and_then(|p| p.get("connected"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let client_connected = dev
+                .get("client")
+                .and_then(|c| c.get("connected"))
+                .and_then(Value::as_bool)
+                .or_else(|| dev.get("online").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let online = daemon_connected || client_connected;
+            let apps = daemon
+                .and_then(|d| d.get("apps"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let ha_app = apps
+                .iter()
+                .find(|a| a.get("appId").and_then(Value::as_str) == Some(HUMANAGENT_APP_ID));
+            let has_humanagent = ha_app
+                .and_then(|a| a.get("status").and_then(Value::as_str))
+                .map(|s| s != "offline")
+                .unwrap_or(false);
+            let ha_port = ha_app
+                .and_then(|a| a.get("metadata"))
+                .and_then(|m| m.get("port"))
+                .and_then(Value::as_u64)
+                .unwrap_or(ZTERM_DEFAULT_PEER_HTTP_PORT);
+            let endpoints = daemon
+                .and_then(|d| d.get("endpoints"))
+                .or_else(|| dev.get("endpoints"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let pick_host = |kind: &str| -> Option<String> {
+                endpoints.iter().find_map(|ep| {
+                    if ep.get("kind").and_then(Value::as_str) == Some(kind) {
+                        ep.get("host")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|h| !h.is_empty() && *h != "127.0.0.1" && *h != "localhost")
+                            .map(ToString::to_string)
+                    } else {
+                        None
+                    }
+                })
+            };
+            let tailscale_ip = pick_host("tailscale");
+            let lan_ip = pick_host("lan");
+            let app_meta = ha_app.and_then(|a| a.get("metadata"));
+            let meta_ts_url = app_meta
+                .and_then(|m| m.get("tailscaleUrl"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let meta_lan_url = app_meta
+                .and_then(|m| m.get("lanUrl"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let tailscale_url = meta_ts_url.or_else(|| {
+                if has_humanagent {
+                    tailscale_ip.as_deref().map(|h| format!("http://{h}:{ha_port}"))
+                } else {
+                    None
+                }
+            });
+            let lan_url = meta_lan_url.or_else(|| {
+                if has_humanagent {
+                    lan_ip.as_deref().map(|h| format!("http://{h}:{ha_port}"))
+                } else {
+                    None
+                }
+            });
+            let endpoint_url = tailscale_url.clone().or_else(|| lan_url.clone());
+            let remote_projects = if has_humanagent {
+                app_meta
+                    .and_then(|m| m.get("projects"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([]))
+            } else {
+                json!([])
+            };
+            let shell_kind = detect_zterm_shell_kind(Some(&raw_name), platform);
+            let is_local = local_device_id.is_some_and(|lid| lid == device_id);
+            let has_daemon = daemon.is_some();
+            if !has_daemon && !has_humanagent && endpoint_url.is_none() {
+                // Skip pure web/mobile viewer entries without daemon or peer endpoint.
+                return None;
+            }
+            Some(json!({
+                "deviceId": device_id,
+                "deviceName": device_name,
+                "rawDeviceName": raw_name,
+                "platform": platform.unwrap_or(""),
+                "isLocal": is_local,
+                "online": online,
+                "hasHumanAgent": has_humanagent,
+                "ztermExecAvailable": daemon_connected || (online && endpoint_url.is_some()),
+                "shellKind": shell_kind.as_str(),
+                "tailscaleIp": tailscale_ip,
+                "lanIp": lan_ip,
+                "lanUrl": lan_url,
+                "tailscaleUrl": tailscale_url,
+                "endpointUrl": endpoint_url,
+                "projects": remote_projects,
+            }))
+        })
+        .collect()
+}
+
+pub struct RelayPeerExecRequest<'a> {
+    pub peer_base_url: &'a str,
+    pub command: &'a str,
+    pub cwd: Option<&'a str>,
+    pub timeout_secs: u64,
+    pub bearer_token: Option<&'a str>,
+    pub cluster_secret: Option<&'a str>,
+    pub source_node_id: Option<&'a str>,
+}
+
+/// Pure parser normalizing peer-exec JSON responses from `POST /api/zterm/peer-exec`.
+pub fn parse_peer_exec_response(
+    http_status: u16,
+    raw_body: &str,
+    fallback_device: &str,
+    route_used: &str,
+) -> Result<Value, String> {
+    let parsed: Option<Value> = serde_json::from_str(raw_body).ok();
+    if !(200..300).contains(&http_status) {
+        let msg = parsed
+            .as_ref()
+            .and_then(|v| {
+                v.get("error")
+                    .or_else(|| v.get("message"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("peer-exec failed (HTTP {http_status})"));
+        return Err(msg);
+    }
+    let val = parsed.ok_or_else(|| {
+        format!("peer-exec returned invalid JSON (HTTP {http_status})")
+    })?;
+    let exit_code = val.get("exitCode").and_then(Value::as_i64).map(|c| c as i32);
+    let timed_out = val.get("timedOut").and_then(Value::as_bool).unwrap_or(false);
+    let ok = val
+        .get("ok")
+        .and_then(Value::as_bool)
+        .unwrap_or(!timed_out && exit_code == Some(0));
+    let device_id = val
+        .get("deviceId")
+        .or_else(|| val.get("device"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_device);
+    let stdout = val.get("stdout").and_then(Value::as_str).unwrap_or("");
+    let stderr = val.get("stderr").and_then(Value::as_str).unwrap_or("");
+    Ok(json!({
+        "ok": ok,
+        "device": val.get("device").and_then(Value::as_str).unwrap_or(fallback_device),
+        "deviceId": device_id,
+        "cwd": val.get("cwd").cloned().unwrap_or(Value::Null),
+        "shell": val.get("shell").cloned().unwrap_or(Value::Null),
+        "shellKind": val.get("shellKind").and_then(Value::as_str).unwrap_or("posix"),
+        "exitCode": exit_code,
+        "timedOut": timed_out,
+        "truncated": val.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+        "durationMs": val.get("durationMs").and_then(Value::as_u64).unwrap_or(0),
+        "stdout": stdout,
+        "stderr": stderr,
+        "routeUsed": route_used,
+        "message": val.get("message").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// Calls a peer HumanAgent daemon's `POST /api/zterm/peer-exec` endpoint directly over HTTP(S).
+pub async fn relay_peer_exec_http(
+    client: &Client,
+    req: &RelayPeerExecRequest<'_>,
+) -> Result<Value, String> {
+    let base = normalize_zterm_relay_base_url(req.peer_base_url)?;
+    let cmd = req.command.trim();
+    if cmd.is_empty() {
+        return Err("peer-exec requires non-empty command".to_string());
+    }
+    let bounded_timeout = req.timeout_secs.clamp(1, 300);
+    let url = format!("{base}/api/zterm/peer-exec");
+    let mut payload = json!({
+        "command": cmd,
+        "timeoutSecs": bounded_timeout,
+    });
+    if let Some(cwd) = parse_gate::first_non_empty(&[req.cwd]) {
+        payload["cwd"] = Value::String(cwd.to_string());
+    }
+    let mut builder = client
+        .post(&url)
+        .header("accept", "application/json")
+        .timeout(std::time::Duration::from_secs(bounded_timeout.saturating_add(10)))
+        .json(&payload);
+    if let Some(tok) = req.bearer_token.map(str::trim).filter(|s| !s.is_empty() && !s.contains(['\r', '\n'])) {
+        builder = builder.bearer_auth(tok);
+    }
+    if let Some(secret) = req.cluster_secret.map(str::trim).filter(|s| !s.is_empty() && !s.contains(['\r', '\n'])) {
+        builder = builder.header("x-ha-cluster-secret", secret);
+    }
+    if let Some(node_id) = req.source_node_id.map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.header("x-ha-node-id", node_id);
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| format!("peer-exec request to `{base}` failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("peer-exec read body from `{base}` failed: {e}"))?;
+    parse_peer_exec_response(status, &text, &base, ZTermExecMode::DirectPeerHttp.as_str())
+}
+
+/// Constant-time byte slice comparison for bearer tokens and cluster secrets.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Truncates a UTF-8 string to at most `max_bytes` without splitting a codepoint.
+pub fn truncate_utf8_capped(s: &str, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].to_string(), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zterm_exec_route_table_is_exhaustive_and_conflict_free() {
+        for is_android in [false, true] {
+            for daemon_available in [false, true] {
+                for cli_available in [false, true] {
+                    for has_peer_http in [false, true] {
+                        for has_cluster in [false, true] {
+                            let res = select_zterm_exec_route(
+                                is_android,
+                                daemon_available,
+                                cli_available,
+                                has_peer_http,
+                                has_cluster,
+                            );
+                            assert!(
+                                res.is_ok(),
+                                "route table conflict/gap for android={is_android} daemon={daemon_available} cli={cli_available} peer={has_peer_http} cluster={has_cluster}: {res:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            select_zterm_exec_route(false, true, true, true, true).unwrap().0,
+            Some(ZTermExecMode::LocalDaemonCli)
+        );
+        assert_eq!(
+            select_zterm_exec_route(true, true, true, true, true).unwrap().0,
+            Some(ZTermExecMode::DirectPeerHttp)
+        );
+        assert_eq!(
+            select_zterm_exec_route(true, false, false, false, true).unwrap().0,
+            Some(ZTermExecMode::MultiPathCluster)
+        );
+        assert_eq!(
+            select_zterm_exec_route(true, false, false, false, false).unwrap().0,
+            None
+        );
+        assert_eq!(
+            select_zterm_exec_route(false, false, false, true, false).unwrap().0,
+            Some(ZTermExecMode::DirectPeerHttp)
+        );
+        assert_eq!(
+            select_zterm_exec_route(false, true, false, false, true).unwrap().0,
+            Some(ZTermExecMode::MultiPathCluster)
+        );
+    }
+
+    #[test]
+    fn normalize_relay_url_validates_and_trims() {
+        assert_eq!(
+            normalize_zterm_relay_base_url("  https://relay.example.com:8443/  ").unwrap(),
+            "https://relay.example.com:8443"
+        );
+        assert_eq!(
+            normalize_zterm_relay_base_url("http://100.77.11.8:10086").unwrap(),
+            "http://100.77.11.8:10086"
+        );
+        assert!(normalize_zterm_relay_base_url("").is_err());
+        assert!(normalize_zterm_relay_base_url("ftp://relay.example.com").is_err());
+        assert!(normalize_zterm_relay_base_url("https://user:pass@relay.example.com").is_err());
+        assert!(normalize_zterm_relay_base_url("https://relay.example.com?foo=bar").is_err());
+        assert!(normalize_zterm_relay_base_url("https://relay example.com").is_err());
+    }
+
+    #[test]
+    fn standalone_auth_redacts_secrets_in_debug_and_views() {
+        let auth = StandaloneZTermAuth {
+            relay_base_url: "https://relay.example.com".into(),
+            access_token: "super-secret-jwt-token".into(),
+            user_id: "u-123".into(),
+            username: "alice".into(),
+            device_id: Some("dev-android-1".into()),
+            device_name: Some("Pixel".into()),
+            ws: Some(StandaloneZTermWsUrls {
+                devices: Some("wss://relay.example.com/ws/devices".into()),
+                host: None,
+                client: None,
+            }),
+            updated_at: Some("1700000000".into()),
+        };
+        let dbg = format!("{auth:?}");
+        assert!(!dbg.contains("super-secret-jwt-token"));
+        assert!(dbg.contains("[REDACTED]"));
+        let view = auth.redacted_view().to_string();
+        assert!(!view.contains("super-secret-jwt-token"));
+        assert!(view.contains("\"loggedIn\":true"));
+        assert!(view.contains("\"username\":\"alice\""));
+
+        let res = ZTermRelayAuthResult {
+            relay_base_url: "https://relay.example.com".into(),
+            access_token: "another-secret-token".into(),
+            has_access_token: true,
+            user: json!({ "id": "u-123", "username": "alice" }),
+            directory: json!({ "schemaVersion": 1, "devices": [] }),
+            ws: None,
+            turn: None,
+        };
+        let serialized = serde_json::to_string(&res).unwrap();
+        let res_dbg = format!("{res:?}");
+        assert!(!serialized.contains("another-secret-token"));
+        assert!(!res_dbg.contains("another-secret-token"));
+        assert!(serialized.contains("\"hasAccessToken\":true"));
+    }
+
+    #[test]
+    fn parse_peer_exec_response_handles_ok_and_errors() {
+        let ok_body = json!({
+            "ok": true,
+            "deviceId": "mac-studio",
+            "exitCode": 0,
+            "timedOut": false,
+            "stdout": "hello\n",
+            "stderr": "",
+            "durationMs": 42,
+            "shellKind": "posix",
+        })
+        .to_string();
+        let parsed = parse_peer_exec_response(200, &ok_body, "fallback", "direct_peer_http").unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["deviceId"], "mac-studio");
+        assert_eq!(parsed["exitCode"], 0);
+        assert_eq!(parsed["stdout"], "hello\n");
+        assert_eq!(parsed["routeUsed"], "direct_peer_http");
+
+        let err_body = json!({ "ok": false, "error": "unauthorized" }).to_string();
+        assert_eq!(
+            parse_peer_exec_response(401, &err_body, "fallback", "direct_peer_http").unwrap_err(),
+            "unauthorized"
+        );
+        assert!(parse_peer_exec_response(200, "not-json", "fallback", "direct_peer_http").is_err());
+    }
+
+    #[test]
+    fn project_standalone_machines_extracts_endpoints_and_filters_viewers() {
+        let dir = json!({
+            "directory": {
+                "schemaVersion": 1,
+                "devices": [
+                    {
+                        "deviceId": "dev-mac",
+                        "deviceName": "Mac Studio|zsh",
+                        "platform": "darwin",
+                        "daemon": {
+                            "presence": { "connected": true },
+                            "endpoints": [
+                                { "kind": "tailscale", "host": "100.64.0.10" },
+                                { "kind": "lan", "host": "192.168.1.20" }
+                            ],
+                            "apps": [
+                                {
+                                    "appId": "humanagent",
+                                    "status": "online",
+                                    "metadata": { "port": 10086, "projects": [] }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "deviceId": "dev-web",
+                        "deviceName": "Web Viewer",
+                        "platform": "web",
+                        "client": { "connected": true },
+                        "daemon": null
+                    }
+                ]
+            }
+        });
+        let machines = project_standalone_machines_from_directory(&dir, Some("dev-android"));
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0]["deviceId"], "dev-mac");
+        assert_eq!(machines[0]["online"], true);
+        assert_eq!(machines[0]["tailscaleUrl"], "http://100.64.0.10:10086");
+        assert_eq!(machines[0]["lanUrl"], "http://192.168.1.20:10086");
+        assert_eq!(machines[0]["endpointUrl"], "http://100.64.0.10:10086");
+        assert_eq!(machines[0]["shellKind"], "posix");
+    }
+
+    #[test]
+    fn constant_time_eq_and_utf8_truncation_work() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreu"));
+        assert!(!constant_time_eq(b"secret", b"secret1"));
+
+        let s = "你好世界"; // 12 UTF-8 bytes
+        let (cut, truncated) = truncate_utf8_capped(s, 7);
+        assert!(truncated);
+        assert_eq!(cut, "你好");
+        let (full, truncated_full) = truncate_utf8_capped(s, 12);
+        assert!(!truncated_full);
+        assert_eq!(full, s);
+    }
 }
 
 

@@ -594,7 +594,12 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",
         cfg.max_concurrent_tasks, cfg.context_window_tokens
     );
-    if let Err(err) = axum::serve(listener, app).await {
+    if let Err(err) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    {
         eprintln!("humanagent-rs startup failed: axum server failed: {err}");
         std::process::exit(1);
     }

@@ -209,3 +209,154 @@ pub async fn get_patrol_events(
     Json(json!({ "ok": true, "events": events })).into_response()
 }
 
+pub async fn get_zterm_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_status().await)
+}
+
+pub async fn get_zterm_machines(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_list_machines().await)
+}
+
+pub async fn post_zterm_login(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let relay_url = body.get("relayBaseUrl").and_then(Value::as_str);
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    match st.runtime.zterm_login(relay_url, username, password).await {
+        Ok(val) => {
+            let _req_count = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+pub async fn post_zterm_logout(State(st): State<AppState>) -> Response {
+    match st.runtime.zterm_logout().await {
+        Ok(val) => {
+            let _req_count = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+pub async fn post_zterm_exec(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let device = body
+        .get("device")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let command = body
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if device.is_empty() || command.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "zterm exec requires non-empty `device` and `command`",
+        );
+    }
+    let session = body.get("session").and_then(Value::as_str);
+    let cwd = body.get("cwd").and_then(Value::as_str);
+    let ttl = body.get("ttl").and_then(Value::as_str);
+    let timeout_secs = body
+        .get("timeoutSecs")
+        .or_else(|| body.get("timeoutSec"))
+        .and_then(Value::as_u64);
+    let use_sudo = body
+        .get("useSudo")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match st
+        .runtime
+        .zterm_exec_direct(&device, &command, session, cwd, ttl, timeout_secs, use_sudo)
+        .await
+    {
+        Ok(val) => {
+            let _req_count = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermPeerExecBody {
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
+/// Peer-authenticated execution endpoint (`POST /api/zterm/peer-exec`).
+/// Fail-closed: non-loopback or proxied calls must present a matching Bearer token
+/// (cluster secret, standalone ZTerm `accessToken`, or daemon `local_token`) or
+/// `X-HA-Cluster-Secret`.
+pub async fn post_zterm_peer_exec(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ZTermPeerExecBody>,
+) -> Response {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim_start().strip_prefix("Bearer "));
+    let cluster_secret_hdr = headers
+        .get("x-ha-cluster-secret")
+        .and_then(|v| v.to_str().ok());
+    let has_proxy_header = headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-real-ip")
+        || headers.contains_key("x-ha-proxy-hop");
+    let is_strict_loopback =
+        !has_proxy_header && connect_info.is_some_and(|ci| ci.0.ip().is_loopback());
+
+    let auth_method = match st
+        .runtime
+        .verify_peer_exec_auth(bearer, cluster_secret_hdr, is_strict_loopback)
+    {
+        Ok(method) => method,
+        Err(code) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "error": "peer-exec authentication failed",
+                    "code": code,
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    match st
+        .runtime
+        .zterm_handle_peer_exec(
+            &body.command,
+            body.cwd.as_deref(),
+            body.timeout_secs.or(body.timeout_sec),
+        )
+        .await
+    {
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("authMethod".into(), json!(auth_method));
+            }
+            let _req_count = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+

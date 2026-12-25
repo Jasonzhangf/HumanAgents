@@ -441,6 +441,57 @@ impl Default for AndroidStoragePolicyState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZTermAuthMode {
+    #[default]
+    LoggedOut,
+    Daemon,
+    StandaloneRelay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZTermMachineEntry {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub shell_kind: String,
+    pub online: bool,
+    pub is_local: bool,
+    pub endpoint_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZTermExecResultState {
+    pub ok: bool,
+    pub device: String,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub route_used: String,
+    pub duration_ms: Option<u64>,
+    pub timed_out: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZTermRemoteState {
+    pub loaded: bool,
+    pub auth_mode: ZTermAuthMode,
+    pub daemon_available: bool,
+    pub logged_in: bool,
+    pub username: String,
+    pub relay_base_url: String,
+    pub local_device_id: String,
+    pub selected_device_id: String,
+    pub selected_device_name: String,
+    pub last_command: String,
+    pub exec_in_flight: bool,
+    pub auth_error: String,
+    pub machines: Vec<ZTermMachineEntry>,
+    pub last_exec: Option<ZTermExecResultState>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserLiveState {
     pub device: String,
@@ -1150,6 +1201,7 @@ pub struct UiV2AppStore {
     pub daemon_permissions_any_needs_restart: bool,
     pub safety_guard_raw_config: Option<serde_json::Value>,
     pub android_storage_policy: AndroidStoragePolicyState,
+    pub zterm_state: ZTermRemoteState,
     pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
     pub live_sync_enabled: bool,
@@ -1286,6 +1338,7 @@ impl UiV2AppStore {
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
+            zterm_state: ZTermRemoteState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1718,6 +1771,7 @@ impl UiV2AppStore {
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
+            zterm_state: ZTermRemoteState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,

@@ -411,6 +411,124 @@ pub fn on_generic_backend_op(
             );
         });
     });
+    when(resource == "zterm" && op == "refresh", || {
+        store.remote_flags.status_notice = Some("正在刷新 ZTerm 状态与在线机器列表...".to_string());
+        queue_zterm_hydration(store);
+    });
+    when(resource == "zterm" && op == "login", || {
+        let relay = arg1.trim();
+        let username = arg2.trim();
+        let password = arg3;
+        let missing = username.is_empty() || password.is_empty();
+        when(missing, || {
+            store.zterm_state.auth_error = "请输入 ZTerm 用户名与密码".to_string();
+        });
+        when(!missing, || {
+            store.zterm_state.auth_error.clear();
+            when(!relay.is_empty(), || {
+                store.zterm_state.relay_base_url = relay.to_string();
+            });
+            store.zterm_state.username = username.to_string();
+            store.remote_flags.status_notice = Some("正在登录 ZTerm Relay...".to_string());
+            when(store.live_sync_enabled, || {
+                let mut body = String::from("{");
+                when(!relay.is_empty(), || {
+                    body.push_str(&format!("\"relayBaseUrl\":{},", q(relay)));
+                });
+                body.push_str(&format!(
+                    "\"username\":{},\"password\":{}}}",
+                    q(username),
+                    q(password)
+                ));
+                push_post_raw(
+                    store,
+                    "op:zterm.login",
+                    "api/zterm/login",
+                    "zterm.login",
+                    body,
+                );
+            });
+        });
+    });
+    when(resource == "zterm" && op == "logout", || {
+        store.remote_flags.status_notice = Some("正在退出 ZTerm...".to_string());
+        when(store.live_sync_enabled, || {
+            push_post_raw(
+                store,
+                "op:zterm.logout",
+                "api/zterm/logout",
+                "zterm.logout",
+                "{}".to_string(),
+            );
+        });
+        when(!store.live_sync_enabled, || {
+            store.zterm_state.logged_in = false;
+            store.zterm_state.username.clear();
+            store.zterm_state.auth_mode = ZTermAuthMode::LoggedOut;
+            store.zterm_state.machines.clear();
+            store.zterm_state.selected_device_id.clear();
+            store.zterm_state.selected_device_name.clear();
+            store.zterm_state.last_exec = None;
+        });
+    });
+    when(resource == "zterm" && op == "select_target", || {
+        let desired = mux2_lazy(
+            target_id.trim().is_empty() || target_id.trim() == "local",
+            || arg1.trim(),
+            || target_id.trim(),
+        );
+        when(!desired.is_empty(), || {
+            let matched = store
+                .zterm_state
+                .machines
+                .iter()
+                .find(|m| m.device_id == desired)
+                .map(|m| (m.device_id.clone(), m.device_name.clone()));
+            let (dev_id, dev_name) =
+                matched.unwrap_or_else(|| (desired.to_string(), desired.to_string()));
+            store.zterm_state.selected_device_id = dev_id.clone();
+            store.zterm_state.selected_device_name = dev_name.clone();
+            store.remote_flags.status_notice =
+                Some(format!("已选择 ZTerm 目标机器：{dev_name} ({dev_id})"));
+        });
+    });
+    when(resource == "zterm" && op == "run_exec", || {
+        let device = mux2_lazy(
+            target_id.trim().is_empty() || target_id.trim() == "local",
+            || store.zterm_state.selected_device_id.trim().to_string(),
+            || target_id.trim().to_string(),
+        );
+        let cmd = arg1.trim();
+        let timeout_secs = arg2.trim().parse::<u64>().ok().filter(|n| *n > 0);
+        let invalid = device.is_empty() || cmd.is_empty();
+        when(invalid, || {
+            store.remote_flags.status_notice =
+                Some("请先选择目标机器并输入待执行命令".to_string());
+        });
+        when(!invalid, || {
+            store.zterm_state.last_command = cmd.to_string();
+            store.zterm_state.exec_in_flight = true;
+            store.remote_flags.status_notice = Some(format!("正在 `{device}` 执行命令..."));
+            when(store.live_sync_enabled, || {
+                let mut body = format!(
+                    "{{\"device\":{},\"command\":{}",
+                    q(&device),
+                    q(cmd)
+                );
+                on_some(timeout_secs, |ts| {
+                    body.push_str(&format!(",\"timeoutSecs\":{ts}"));
+                });
+                body.push('}');
+                push_post_raw(
+                    store,
+                    "op:zterm.exec",
+                    "api/zterm/exec",
+                    "zterm.exec",
+                    body,
+                );
+            });
+        });
+    });
     when(resource == "mcp" && op == "toggle_select", || {
         let name = target_id.trim();
         when(!name.is_empty(), || {

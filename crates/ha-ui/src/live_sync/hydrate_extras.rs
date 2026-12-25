@@ -454,6 +454,262 @@ pub(crate) fn hydrate_android_storage_policy(store: &mut UiV2AppStore, val: &Val
     );
 }
 
+fn infer_zterm_auth_mode(
+    raw_mode: Option<&str>,
+    daemon_available: bool,
+    logged_in: bool,
+) -> ZTermAuthMode {
+    let mode_lc = raw_mode.unwrap_or("").trim().to_ascii_lowercase();
+    let is_explicit_relay =
+        matches!(mode_lc.as_str(), "standalone_relay" | "standalonerelay" | "relay");
+    let is_explicit_daemon = matches!(mode_lc.as_str(), "daemon" | "local_daemon" | "localdaemon");
+    let is_explicit_out = matches!(mode_lc.as_str(), "logged_out" | "loggedout" | "none");
+    pipeline_runtime::operators::mux::mux2(
+        is_explicit_out || !logged_in,
+        ZTermAuthMode::LoggedOut,
+        pipeline_runtime::operators::mux::mux2(
+            is_explicit_relay,
+            ZTermAuthMode::StandaloneRelay,
+            pipeline_runtime::operators::mux::mux2(
+                is_explicit_daemon || daemon_available,
+                ZTermAuthMode::Daemon,
+                ZTermAuthMode::StandaloneRelay,
+            ),
+        ),
+    )
+}
+
+pub(crate) fn sync_zterm_selected_target(state: &mut ZTermRemoteState) {
+    let current = state.selected_device_id.trim().to_string();
+    let existing = state
+        .machines
+        .iter()
+        .find(|m| !current.is_empty() && m.device_id == current)
+        .cloned();
+    let chosen = existing
+        .or_else(|| state.machines.iter().find(|m| m.online && !m.is_local).cloned())
+        .or_else(|| state.machines.iter().find(|m| m.online).cloned())
+        .or_else(|| state.machines.first().cloned());
+    on_some(chosen.as_ref(), |m| {
+        state.selected_device_id = m.device_id.clone();
+        state.selected_device_name = m.device_name.clone();
+    });
+    when(chosen.is_none(), || {
+        state.selected_device_id.clear();
+        state.selected_device_name.clear();
+    });
+}
+
+pub(crate) fn hydrate_zterm_status(store: &mut UiV2AppStore, val: &Value) {
+    let zt = &mut store.zterm_state;
+    let auth_obj = val.get("auth");
+    let user_obj = auth_obj
+        .and_then(|a| a.get("user"))
+        .or_else(|| val.get("user"));
+    zt.loaded = true;
+    on_some(val.get("daemonAvailable").and_then(Value::as_bool), |da| {
+        zt.daemon_available = da;
+    });
+    let logged_in = val
+        .get("loggedIn")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            auth_obj
+                .and_then(|a| a.get("loggedIn"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    zt.logged_in = logged_in;
+    on_some(
+        str_or(val, "relayBaseUrl", "relayUrl")
+            .or_else(|| auth_obj.and_then(|a| str_or(a, "relayBaseUrl", "relayUrl"))),
+        |url| {
+            zt.relay_base_url = url.trim().to_string();
+        },
+    );
+    on_some(
+        str_or(val, "username", "account")
+            .or_else(|| auth_obj.and_then(|a| str_or(a, "username", "account")))
+            .or_else(|| user_obj.and_then(|u| str_or(u, "username", "email"))),
+        |user| {
+            zt.username = user.trim().to_string();
+        },
+    );
+    on_some(str_or(val, "deviceId", "localDeviceId"), |did| {
+        zt.local_device_id = did.trim().to_string();
+    });
+    zt.auth_mode = infer_zterm_auth_mode(
+        str_or(val, "authMode", "mode"),
+        zt.daemon_available,
+        zt.logged_in,
+    );
+    when(zt.logged_in, || {
+        zt.auth_error.clear();
+    });
+}
+
+pub(crate) fn hydrate_zterm_machines(store: &mut UiV2AppStore, val: &Value) {
+    let zt = &mut store.zterm_state;
+    zt.loaded = true;
+    on_some(val.get("daemonAvailable").and_then(Value::as_bool), |da| {
+        zt.daemon_available = da;
+    });
+    on_some(val.get("loggedIn").and_then(Value::as_bool), |li| {
+        zt.logged_in = li;
+    });
+    on_some(str_or(val, "localDeviceId", "deviceId"), |did| {
+        zt.local_device_id = did.trim().to_string();
+    });
+    on_some(val.get("relayBaseUrl").and_then(Value::as_str), |url| {
+        when(!url.trim().is_empty(), || {
+            zt.relay_base_url = url.trim().to_string();
+        });
+    });
+    on_some(val.get("machines").and_then(Value::as_array), |arr| {
+        let mut parsed = Vec::with_capacity(arr.len());
+        for dev in arr {
+            let Some(device_id) = str_or(dev, "deviceId", "id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let device_name = str_or(dev, "deviceName", "name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(device_id)
+                .to_string();
+            let shell_kind = str_or(dev, "shellKind", "shell")
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let platform = str_or(dev, "platform", "os")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| shell_kind.clone());
+            let online = dev.get("online").and_then(Value::as_bool).unwrap_or(false);
+            let is_local = dev.get("isLocal").and_then(Value::as_bool).unwrap_or(false);
+            let endpoint_url = str_or(dev, "tailscaleUrl", "endpointUrl")
+                .or_else(|| str_or(dev, "lanUrl", "url"))
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            parsed.push(ZTermMachineEntry {
+                device_id: device_id.to_string(),
+                device_name,
+                platform,
+                shell_kind,
+                online,
+                is_local,
+                endpoint_url,
+            });
+        }
+        zt.machines = parsed;
+        sync_zterm_selected_target(zt);
+    });
+    zt.auth_mode = infer_zterm_auth_mode(
+        str_or(val, "authMode", "mode"),
+        zt.daemon_available,
+        zt.logged_in,
+    );
+}
+
+pub(crate) fn hydrate_zterm_auth_result(store: &mut UiV2AppStore, val: &Value, is_logout: bool) {
+    when(is_logout, || {
+        let zt = &mut store.zterm_state;
+        zt.logged_in = false;
+        zt.username.clear();
+        zt.auth_mode = ZTermAuthMode::LoggedOut;
+        zt.auth_error.clear();
+        zt.machines.clear();
+        zt.selected_device_id.clear();
+        zt.selected_device_name.clear();
+        zt.last_exec = None;
+        zt.exec_in_flight = false;
+        store.remote_flags.status_notice = Some("已退出 ZTerm 账号".to_string());
+    });
+    when(!is_logout, || {
+        let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+        let zt = &mut store.zterm_state;
+        zt.logged_in = ok;
+        when(ok, || {
+            zt.auth_error.clear();
+            on_some(str_or(val, "relayBaseUrl", "relayUrl"), |url| {
+                zt.relay_base_url = url.trim().to_string();
+            });
+            on_some(
+                str_or(val, "username", "account").or_else(|| {
+                    val.get("user")
+                        .and_then(|u| str_or(u, "username", "email"))
+                }),
+                |u| {
+                    zt.username = u.trim().to_string();
+                },
+            );
+            zt.auth_mode = infer_zterm_auth_mode(
+                str_or(val, "authMode", "mode"),
+                zt.daemon_available,
+                true,
+            );
+            store.remote_flags.status_notice = Some("ZTerm 登录成功，正在刷新机器列表...".to_string());
+        });
+        when(!ok, || {
+            zt.auth_error = str_or(val, "error", "message")
+                .unwrap_or("ZTerm 登录失败")
+                .to_string();
+        });
+    });
+    queue_zterm_hydration(store);
+}
+
+pub(crate) fn hydrate_zterm_exec_result(store: &mut UiV2AppStore, val: &Value) {
+    let fallback_device = store.zterm_state.selected_device_id.clone();
+    let command = store.zterm_state.last_command.clone();
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let device = str_or(val, "device", "deviceId")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback_device)
+        .to_string();
+    let stdout = val
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let stderr = val
+        .get("stderr")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let exit_code = val
+        .get("exitCode")
+        .and_then(Value::as_i64)
+        .and_then(|c| i32::try_from(c).ok());
+    let route_used = str_or(val, "routeUsed", "execMode")
+        .or_else(|| val.get("route").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let duration_ms = val.get("durationMs").and_then(Value::as_u64);
+    let timed_out = val.get("timedOut").and_then(Value::as_bool).unwrap_or(false);
+    let message = str_or(val, "message", "error").unwrap_or("").to_string();
+    store.zterm_state.exec_in_flight = false;
+    store.zterm_state.last_exec = Some(ZTermExecResultState {
+        ok,
+        device: device.clone(),
+        command,
+        stdout,
+        stderr,
+        exit_code,
+        route_used,
+        duration_ms,
+        timed_out,
+        message,
+    });
+    let code_lbl = mux_opt_lazy(exit_code, |c| format!("exit {c}"), || "exit ?".to_string());
+    store.remote_flags.status_notice = Some(format!("远端命令已完成（{device} · {code_lbl}）"));
+}
+
 pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
     store.daemon_permissions_any_needs_restart = val
         .get("anyNeedsRestart")
