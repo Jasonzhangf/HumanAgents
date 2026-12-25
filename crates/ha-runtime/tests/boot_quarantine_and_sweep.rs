@@ -4,7 +4,13 @@ use ha_types::TaskStatus;
 use std::collections::BTreeMap;
 
 fn test_cfg(label: &str) -> (std::path::PathBuf, ha_config::KernelRuntimeConfig) {
-    let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+    let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let base = if base.is_dir() {
+        base
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base.join(format!(
         "boot-quarantine-{label}-{}",
         uuid::Uuid::new_v4().simple()
     ));
