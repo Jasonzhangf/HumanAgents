@@ -148,3 +148,22 @@ test('shipped V2 WASM danger modal renders only for a real alert and dismisses c
   });
   assert.ok(!dismissed.payload.shellHtml.includes('ha-danger-modal'), 'danger alert clears after dismiss');
 });
+
+test('session stream region wraps subview tabs and panes so incremental shell updates refresh live counts and panes', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
+  const sessionHtml = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  const regionAt = sessionHtml.indexOf('id="ha-stream-region"');
+  const toolbarAt = sessionHtml.indexOf('class="session-view-toolbar"');
+  const scrollAt = sessionHtml.indexOf('id="ha-stream-scroll"');
+  assert.ok(regionAt >= 0, 'session stream region wrapper exists');
+  assert.ok(toolbarAt > regionAt, 'subview toolbar lives inside stream region');
+  assert.ok(scrollAt > toolbarAt, 'chat scroll container stays inside subview toolbar/panes');
+
+  const shellSource = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
+  assert.ok(
+    shellSource.includes("curStage.querySelector('#ha-stream-region, #ha-stream-scroll')"),
+    'mountShellHtml morphs the whole session stream region instead of only chat-feed scroll',
+  );
+});

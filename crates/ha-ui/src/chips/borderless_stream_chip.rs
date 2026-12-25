@@ -2523,6 +2523,7 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
 
 fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(9600);
+    out.push_str(r#"<div class="session-stream-region" id="ha-stream-region">"#);
     let show_session_views = vm.scene != PrimaryScene::ImplicitReadonlyDrill;
     if show_session_views {
         out.push_str(r#"<div class="session-view-toolbar">"#);
@@ -2663,7 +2664,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             render_session_workers_pane(&vm),
         ));
     }
-    out.push_str("</div>");
+    out.push_str("</div></div>");
     Ok(out)
 }
 
