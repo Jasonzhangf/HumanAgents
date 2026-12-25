@@ -114,9 +114,10 @@ pub const HA_MISSING_TOOL_NOTE_TEMPLATE: &str =
     "[tool={name} ok=false] skipped or interrupted before tool output was recorded";
 pub const HA_OMIT_NOTICE_TEMPLATE: &str =
     "\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill}] ...\n\n";
-pub const HA_SPILL_NOTICE_TEMPLATE: &str = "; 完整输出已落盘: {path}（可用 read_file 分段读取）";
+pub const HA_SPILL_NOTICE_TEMPLATE: &str =
+    "; 完整输出已落盘: {path}（优先用 code.op 或 read_file 按行局部读取；阶段结论落定后可调 checkpoint.op(action=\"save\") 清场）";
 pub const HA_SPIN_REASON_TEMPLATE: &str =
-    "工具 {tool} 已连续失败 {count} 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。";
+    "工具 {tool} 已连续失败 {count} 次。请停止重复相同调用：若当前路线走不通请调 checkpoint.op(action=\"load\", ...) 回退主干，核对参数与报错后重试，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。";
 
 /// HumanAgent cold hygiene policy table passed to native `inference-hygiene-chip@0.1.0`.
 pub fn ha_hygiene_policy(max_tool_chars: usize, spin_failure_threshold: u8) -> HygienePolicyTable {

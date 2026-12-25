@@ -521,7 +521,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             } else {
                 // A wake is stored in task.created or task.input. Only an explicit
                 // mailbox read should put the sender's message into model history.
-                "收到新的协作消息。请用 comm.inbox 查看正文，用 inbox.list 查看待办。".to_owned()
+                "收到新的协作消息。请用 escalate.op(action=\"comm_inbox\") 查看正文，用 escalate.op(action=\"inbox\") 查看待办。".to_owned()
             };
             let explicit_delivery_id = ctx
                 .args

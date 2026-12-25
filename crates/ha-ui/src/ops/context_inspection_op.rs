@@ -364,7 +364,7 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
 
 fn layer_scope(role: &str) -> (&'static str, &'static str) {
     match role {
-        "system" | "tools" | "persona" => ("lifetime", "LIFETIME"),
+        "system" | "tools" | "persona" => ("lifetime", "PREFIX"),
         "directive" | "memory" => ("task", "TASK"),
         "checkpoints" | "pointer" => ("history", "HISTORY"),
         "live" => ("turn", "TURN"),
@@ -374,7 +374,7 @@ fn layer_scope(role: &str) -> (&'static str, &'static str) {
 
 fn group_meta(key: &str) -> (&'static str, &'static str, &'static str) {
     match key {
-        "lifetime" => ("LIFETIME", "会话固定前缀", "会话期间固定 · 跨请求复用 / Prompt Cache 前缀"),
+        "lifetime" => ("PREFIX", "会话固定前缀", "会话期间固定 · 跨请求复用 / Prompt Cache 前缀"),
         "task" => ("TASK", "任务上下文", "任务生命周期内稳定，任务变更时更新"),
         "history" => ("HISTORY", "持久化历史", "append-only Checkpoints 与尾部指针"),
         "turn" => ("TURN", "当前轮动态", "每轮请求重建，不属于固定缓存前缀"),
@@ -436,6 +436,180 @@ fn render_layer_group(key: &str, layers: &[&DebugContextLayerRow]) -> String {
     out
 }
 
+fn live_effective_tokens(ctx: &DebugContextSnapshot) -> u64 {
+    let budget_tokens = ctx
+        .budget
+        .as_ref()
+        .map(|b| b.live_turn_tokens)
+        .unwrap_or(0);
+    if budget_tokens > 0 {
+        return budget_tokens;
+    }
+    ctx.live_context
+        .as_ref()
+        .map(|lc| {
+            lc.estimated_tokens.max(
+                lc.messages
+                    .iter()
+                    .map(|m| m.estimated_tokens)
+                    .sum::<u64>(),
+            )
+        })
+        .unwrap_or(0)
+}
+
+fn format_delta_i64(delta: i64, unit: &str) -> String {
+    let num = if delta > 0 {
+        format!("+{delta}")
+    } else if delta < 0 {
+        format!("{delta}")
+    } else {
+        "±0".to_string()
+    };
+    if unit.is_empty() {
+        num
+    } else {
+        format!("{num} {unit}")
+    }
+}
+
+fn live_message_diff_text(
+    cur: &DebugContextLiveMessageRow,
+    prev: Option<&DebugContextLiveMessageRow>,
+) -> String {
+    let Some(prev) = prev else {
+        return "首条 · 无上一轮对比".to_string();
+    };
+    let mut parts = vec![format!(
+        "Δtok {} · Δ字 {}",
+        format_delta_i64(cur.estimated_tokens as i64 - prev.estimated_tokens as i64, ""),
+        format_delta_i64(cur.chars as i64 - prev.chars as i64, ""),
+    )];
+    if !cur.role.eq_ignore_ascii_case(&prev.role) {
+        parts.push(format!(
+            "{}→{}",
+            role_label(&prev.role),
+            role_label(&cur.role)
+        ));
+    }
+    if cur.content == prev.content {
+        parts.push("内容无变化".to_string());
+    } else {
+        let a: Vec<char> = prev.content.chars().collect();
+        let b: Vec<char> = cur.content.chars().collect();
+        let mut prefix = 0;
+        while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < a.len().saturating_sub(prefix)
+            && suffix < b.len().saturating_sub(prefix)
+            && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let removed = a.len().saturating_sub(prefix + suffix);
+        let added = b.len().saturating_sub(prefix + suffix);
+        parts.push(format!("内容 +{added}字 / -{removed}字"));
+    }
+    parts.join(" · ")
+}
+
+fn render_live_treemap_cell(
+    live: &DebugContextLiveContext,
+    live_tokens: u64,
+    total_tokens: u64,
+) -> String {
+    let pct = (live_tokens as f64 / total_tokens as f64) * 100.0;
+    let height = ((pct / 100.0 * 340.0).round() as u64).max(120);
+    let size = format!("~{} tok", format_tokens_k(live_tokens));
+    let n = live.messages.len();
+    let mut panes = String::new();
+    for (pos, msg) in live.messages.iter().enumerate() {
+        let is_last = pos + 1 == n;
+        let prev = pos.checked_sub(1).and_then(|i| live.messages.get(i));
+        let diff = escape_html(&live_message_diff_text(msg, prev));
+        let raw_preview = if msg.preview.trim().is_empty() {
+            msg.content.as_str()
+        } else {
+            msg.preview.as_str()
+        };
+        let preview = escape_html(&friendly_preview(raw_preview));
+        let active_cls = if is_last { " is-active" } else { "" };
+        let hidden_attr = if is_last { "" } else { " hidden" };
+        panes.push_str(&format!(
+            r#"<div class="ctx-live-step-pane{active_cls}" data-live-pane="{pos}"{hidden_attr}><button type="button" class="ctx-live-step-main" data-ui-act="ctx-live-detail" data-live-index="{pos}"><span class="ctx-live-step-meta"><span class="ctx-msg-role">{role}</span><span class="ctx-live-step-size">~{tok} tok · {chars} 字</span></span><span class="ctx-live-step-preview">{preview}</span></button><span class="ctx-live-step-diff" data-live-diff="{pos}">较上一轮：{diff}</span></div>"#,
+            pos = pos,
+            role = role_label(&msg.role),
+            tok = format_tokens_k(msg.estimated_tokens),
+            chars = format_chars(msg.chars),
+            preview = preview,
+            diff = diff,
+        ));
+    }
+    if panes.is_empty() {
+        panes.push_str(r#"<div class="ctx-live-step-empty">当前无活跃消息</div>"#);
+    }
+    let prev_disabled = if n <= 1 { " disabled" } else { "" };
+    let next_disabled = " disabled";
+    let nav = if n == 0 {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="ctx-live-step-nav"><button type="button" class="ctx-live-step-btn" data-ctx-live-step="prev"{prev_disabled}>‹ 上一条（旧）</button><span class="ctx-live-step-counter">第 {n} / {n} 条</span><button type="button" class="ctx-live-step-btn" data-ctx-live-step="next"{next_disabled}>下一条（新） ›</button></div>"#,
+        )
+    };
+    format!(
+        r#"<div class="ctx-treemap-cell is-turn ctx-treemap-live" data-ctx-live-treemap="1" style="height:{height}px"><div class="ctx-treemap-row"><span class="ctx-life-badge is-turn">TURN</span><span class="ctx-treemap-name">当前轮消息</span><span class="ctx-treemap-size">{size}</span><span class="ctx-treemap-pct">{pct:.1}%</span></div><div class="ctx-live-step-panes">{panes}</div>{nav}</div>"#
+    )
+}
+
+fn render_layer_treemap(ctx: &DebugContextSnapshot) -> String {
+    let mut layers: Vec<&DebugContextLayerRow> = ctx
+        .task_layers
+        .iter()
+        .filter(|layer| layer.bytes > 0)
+        .collect();
+    layers.sort_by_key(|layer| layer.order);
+    let live = ctx
+        .live_context
+        .as_ref()
+        .filter(|lc| !lc.messages.is_empty() || lc.estimated_tokens > 0);
+    let live_tokens = live_effective_tokens(ctx);
+    if layers.is_empty() && live.is_none() {
+        return r#"<div class="ctx-treemap-empty">暂无可展示的分层占用</div>"#.to_string();
+    }
+    let layer_tokens: u64 = layers
+        .iter()
+        .map(|layer| (layer.bytes / 4).max(1))
+        .sum();
+    let total_tokens: u64 = layer_tokens.saturating_add(live_tokens).max(1);
+    let mut out = String::from(r#"<div class="ctx-treemap" data-ctx-treemap="1">"#);
+    for layer in layers {
+        let est_tokens = (layer.bytes / 4).max(1);
+        let pct = (est_tokens as f64 / total_tokens as f64) * 100.0;
+        let height = ((pct / 100.0 * 340.0).round() as u64).max(30);
+        let (group, badge) = layer_scope(&layer.role);
+        let title = escape_html(&layer.layer);
+        let size = format!("~{} tok", format_tokens_k(est_tokens));
+        let summary = escape_html(&layer.summary);
+        let summary_html = if height >= 54 && !layer.summary.trim().is_empty() {
+            format!(r#"<span class="ctx-treemap-summary">{summary}</span>"#)
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            r#"<button type="button" class="ctx-treemap-cell is-{group}" style="height:{height}px" data-ui-act="ctx-layer-detail" data-layer-order="{order}" title="{title} · {size} · {pct:.1}%"><span class="ctx-treemap-row"><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-treemap-name">{title}</span><span class="ctx-treemap-size">{size}</span><span class="ctx-treemap-pct">{pct:.1}%</span></span>{summary_html}</button>"#,
+            order = layer.order,
+        ));
+    }
+    if let Some(live) = live {
+        out.push_str(&render_live_treemap_cell(live, live_tokens.max(1), total_tokens));
+    }
+    out.push_str("</div>");
+    out
+}
+
 fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> String {
     let b = ctx.budget.as_ref();
     let used = b
@@ -466,7 +640,7 @@ fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> St
         "按最近一次请求输入中的活跃消息切片".to_string()
     };
     format!(
-        r#"<div class="ctx-budget-card" data-ctx-budget="1"><div class="ctx-budget-top"><span class="ctx-budget-title">窗口占用</span><b class="ctx-budget-used">{used_k} / {win_k}</b><span class="ctx-budget-pct">{pct:.1}%</span><span class="ctx-budget-source">{source}</span></div><div class="ctx-budget-bar"><i style="width:{bar_pct:.1}%"></i></div><div class="ctx-budget-segs"><div class="ctx-budget-seg is-lifetime"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-lifetime">LIFETIME</span><span class="ctx-budget-seg-name">固定前缀</span><span class="ctx-budget-seg-val">{life_k} tok</span></div><div class="ctx-budget-seg-note">系统提示 {sys_k}（含角色/规则） · 工具清单 {tools_k}</div></div><div class="ctx-budget-seg is-history"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-history">HISTORY</span><span class="ctx-budget-seg-name">检查点</span><span class="ctx-budget-seg-val">{ckpt_k} tok</span></div><div class="ctx-budget-seg-note">append-only 历史摘要</div></div><div class="ctx-budget-seg is-turn"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-turn">TURN</span><span class="ctx-budget-seg-name">当前轮消息</span><span class="ctx-budget-seg-val">{live_k} tok</span></div><div class="ctx-budget-seg-note">{live_note}</div></div></div></div>"#,
+        r#"<div class="ctx-budget-card" data-ctx-budget="1"><div class="ctx-budget-top"><span class="ctx-budget-title">窗口占用</span><b class="ctx-budget-used">{used_k} / {win_k}</b><span class="ctx-budget-pct">{pct:.1}%</span><span class="ctx-budget-source">{source}</span></div><div class="ctx-budget-bar"><i style="width:{bar_pct:.1}%"></i></div><div class="ctx-budget-segs"><div class="ctx-budget-seg is-lifetime"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-lifetime">PREFIX</span><span class="ctx-budget-seg-name">固定前缀</span><span class="ctx-budget-seg-val">{life_k} tok</span></div><div class="ctx-budget-seg-note">系统提示 {sys_k}（含角色/规则） · 工具清单 {tools_k}</div></div><div class="ctx-budget-seg is-history"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-history">HISTORY</span><span class="ctx-budget-seg-name">检查点</span><span class="ctx-budget-seg-val">{ckpt_k} tok</span></div><div class="ctx-budget-seg-note">append-only 历史摘要</div></div><div class="ctx-budget-seg is-turn"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-turn">TURN</span><span class="ctx-budget-seg-name">当前轮消息</span><span class="ctx-budget-seg-val">{live_k} tok</span></div><div class="ctx-budget-seg-note">{live_note}</div></div></div></div>"#,
         used_k = format_tokens_k(used),
         win_k = format_tokens_k(window),
         pct = pct,
@@ -637,7 +811,8 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     let ctx = &store.debug_context;
     let mut out = String::with_capacity(10000);
     out.push_str(r#"<div class="ctx-inspect" data-ctx-inspect="1">"#);
-    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">上下文分层与占用</span><span class="ctx-inspect-meta">"#);
+    out.push_str(r#"<section class="ctx-request-frame" data-ctx-request-frame="1">"#);
+    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">本次请求上下文</span><span class="ctx-inspect-meta">"#);
     let (used, window) = ctx
         .budget
         .as_ref()
@@ -654,7 +829,7 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     ));
     out.push_str(r#"</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>"#);
     out.push_str(&render_context_budget(ctx, store));
-    out.push_str(r#"<div class="ctx-relation-flow" data-ctx-relation-flow="1"><span class="ctx-flow-label">装配关系（从上到下）</span><span class="ctx-flow-chip">LIFETIME 固定前缀</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">TASK 任务上下文</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">HISTORY 持久化历史</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">TURN 当前轮动态</span></div>"#);
+    out.push_str(&render_layer_treemap(ctx));
 
     let group_order = ["lifetime", "task", "history", "turn", "other"];
     let mut rendered_any = false;
@@ -677,6 +852,7 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     if !rendered_any {
         out.push_str(r#"<div class="ctx-empty-line">当前会话暂无上下文分层记录</div>"#);
     }
+    out.push_str("</section>");
 
     out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">历史请求（最新优先）</span><span class="ctx-inspect-meta">"#);
     out.push_str(&format!("{} 个请求", ctx.total_requests));
@@ -727,7 +903,33 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     out
 }
 
+fn render_live_message_detail_drawer(store: &UiV2AppStore, idx: usize) -> Option<String> {
+    let live = store.debug_context.live_context.as_ref()?;
+    let msg = live.messages.get(idx)?;
+    let prev = idx.checked_sub(1).and_then(|i| live.messages.get(i));
+    let diff = escape_html(&live_message_diff_text(msg, prev));
+    let total = live.messages.len();
+    let (_, _, group_meta) = group_meta("turn");
+    let size = format!("~{} tok", format_tokens_k(msg.estimated_tokens));
+    Some(format!(
+        r#"<div class="ctx-detail-overlay" data-ctx-detail="1"><button type="button" class="ctx-detail-backdrop" data-ui-act="ctx-layer-detail-close" aria-label="关闭详情"></button><aside class="ctx-detail-drawer" role="dialog" aria-label="当前轮消息详情"><div class="ctx-detail-head"><div class="ctx-detail-title-wrap"><span class="ctx-life-badge is-turn">TURN</span><b class="ctx-detail-title">当前轮消息 · {role} · 第 {pos} / {total} 条</b></div><button type="button" class="subtle-btn" data-ui-act="ctx-layer-detail-close">关闭</button></div><div class="ctx-detail-meta"><span>关系：当前轮动态 · {group_meta}</span><span>生命周期：TURN</span><span>大小：{size} · {chars} 字</span><span>角色：{role}</span></div><div class="ctx-detail-summary">较上一轮：{diff}</div><pre class="ctx-detail-content">{content}</pre></aside></div>"#,
+        role = role_label(&msg.role),
+        pos = idx + 1,
+        total = total,
+        group_meta = escape_html(group_meta),
+        size = size,
+        chars = format_chars(msg.chars),
+        diff = diff,
+        content = escape_html(&msg.content),
+    ))
+}
+
 fn render_layer_detail_drawer(store: &UiV2AppStore) -> String {
+    if let Some(idx) = store.selected_context_live_msg {
+        if let Some(html) = render_live_message_detail_drawer(store, idx) {
+            return html;
+        }
+    }
     let Some(order) = store.selected_context_layer else {
         return String::new();
     };
@@ -859,7 +1061,8 @@ mod tests {
         assert!(html.contains("final answer"));
         assert!(html.contains("查看这一轮上下文"));
         assert!(html.contains("role body"));
-        assert!(html.contains("LIFETIME"));
+        assert!(html.contains("PREFIX"));
+        assert!(!html.contains("LIFETIME"));
         assert!(html.contains("会话固定前缀"));
         assert!(html.contains("窗口占用"));
         assert!(html.contains("1.2K / 262.1K"));
@@ -875,7 +1078,31 @@ mod tests {
         let mut store = UiV2AppStore::new(1440);
         store.debug_context = parse_debug_context(&sample_debug_context());
         let html = render_context_inspection_drawer(&store);
-        assert!(html.contains("ctx-relation-flow"));
+        assert!(html.contains("data-ctx-request-frame=\"1\""));
+        let frame_start = html.find("data-ctx-request-frame=\"1\"").unwrap();
+        let frame_end = html.find("历史请求（最新优先）").unwrap();
+        let frame = &html[frame_start..frame_end];
+        assert!(frame.contains("本次请求上下文"));
+        assert!(frame.contains("data-ctx-treemap=\"1\""));
+        assert!(frame.contains("data-ctx-live-context=\"1\""));
+        assert!(html.contains("data-ctx-treemap=\"1\""));
+        assert!(html.contains("ctx-treemap-cell"));
+        let cell1 = html.find("data-layer-order=\"1\"").unwrap();
+        let cell2 = html.find("data-layer-order=\"2\"").unwrap();
+        assert!(cell1 < cell2, "treemap cells follow top-to-bottom layer order");
+        let live_cell = html.find("data-ctx-live-treemap=\"1\"").unwrap();
+        assert!(cell2 < live_cell, "live turn cell sits below fixed layers");
+        assert!(html.contains("data-layer-order=\"1\""));
+        assert!(html.contains("12.2%"));
+        assert!(html.contains("24.4%"));
+        assert!(html.contains("63.4%"));
+        assert!(html.contains("data-live-pane=\"0\" hidden"));
+        assert!(html.contains("data-live-pane=\"1\">"));
+        assert!(html.contains("tool live msg"));
+        assert!(html.contains("较上一轮："));
+        assert!(html.contains("Δtok +50 · Δ字 +220 · 用户→工具"));
+        assert!(html.contains("data-ctx-live-step=\"prev\""));
+        assert!(html.contains("data-ctx-live-step=\"next\" disabled"));
         assert!(html.contains("data-ctx-group=\"lifetime\" open"));
         assert!(html.contains("data-ctx-layer=\"1\""));
         assert!(html.contains("ctx-layer-detail-btn"));
@@ -896,6 +1123,21 @@ mod tests {
         assert!(html.contains("关系："));
         assert!(html.contains("system body"));
 
+        store
+            .apply_action(crate::store::UiV2Action::SelectContextLayer { order: None })
+            .unwrap();
+        assert!(!render_context_inspection_drawer(&store).contains("data-ctx-detail"));
+
+        let action = crate::store::UiV2Action::from_json_value(
+            &json!({"act": "select_context_live_msg", "live_index": 1}),
+        )
+        .unwrap();
+        store.apply_action(action).unwrap();
+        assert_eq!(store.selected_context_live_msg, Some(1));
+        let html = render_context_inspection_drawer(&store);
+        assert!(html.contains("当前轮消息 · 工具 · 第 2 / 2 条"));
+        assert!(html.contains("较上一轮："));
+        assert!(html.contains("tool live body"));
         store
             .apply_action(crate::store::UiV2Action::SelectContextLayer { order: None })
             .unwrap();

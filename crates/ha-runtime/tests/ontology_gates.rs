@@ -2252,7 +2252,7 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
     let wake = journal.iter().find(|e| e.kind == "task.input" && e.data["source"] == "comm_send")
         .expect("coalescing should notify the live task");
     let notice = wake.data["text"].as_str().unwrap();
-    assert!(notice.contains("comm.inbox"));
+    assert!(notice.contains("comm_inbox"));
     assert!(!notice.contains("子任务新回执") && !notice.contains("补充通知"));
     assert!(rt.list_inbox_items(Some(&explicit_key), None, false).iter()
         .any(|item| item.title == "补充通知" && item.summary.contains("子任务新回执")));

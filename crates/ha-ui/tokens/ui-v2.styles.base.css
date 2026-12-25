@@ -2228,3 +2228,45 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 .v2-live-inline-turn .v2-live-stream-head{margin-left:0;padding:4px 7px;border-radius:7px;min-height:28px}
 .v2-live-inline-turn .v2-live-stream-title{font-size:12.5px;font-weight:500}
 .v2-live-inline-turn .v2-live-stream-chevron{opacity:.7}
+
+/* Context layers as a top-to-bottom proportional treemap container */
+.ctx-treemap{display:flex;flex-direction:column;gap:3px;padding:5px;border:1px solid var(--edge-strong);border-radius:11px;background:var(--bg)}
+.ctx-treemap-cell{display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;min-width:0;padding:4px 9px;border:1px solid transparent;border-radius:7px;background:color-mix(in srgb,var(--text) 7%,var(--surface));color:var(--text);text-align:left;cursor:pointer;overflow:hidden;flex:0 0 auto;box-sizing:border-box;transition:background 120ms ease,border-color 120ms ease}
+.ctx-treemap-cell:hover{border-color:var(--edge-strong);background:color-mix(in srgb,var(--text) 12%,var(--surface))}
+.ctx-treemap-cell:focus-visible{outline:2px solid color-mix(in srgb,var(--text) 45%,transparent);outline-offset:1px}
+.ctx-treemap-cell.is-lifetime{background:color-mix(in srgb,var(--text) 10%,var(--surface))}
+.ctx-treemap-cell.is-task{background:color-mix(in srgb,var(--text) 7%,var(--surface))}
+.ctx-treemap-cell.is-history{background:color-mix(in srgb,var(--text) 5%,var(--surface))}
+.ctx-treemap-cell.is-turn{background:color-mix(in srgb,var(--text) 4%,var(--surface));border-style:dashed}
+.ctx-treemap-cell.is-other{background:color-mix(in srgb,var(--text) 6%,var(--surface))}
+.ctx-treemap-row{display:flex;align-items:center;gap:6px;min-width:0}
+.ctx-treemap-name{flex:1 1 auto;min-width:0;font-size:12px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx-treemap-size{flex:0 0 auto;font-family:var(--font-mono);font-size:10.5px;color:var(--text-2);white-space:nowrap}
+.ctx-treemap-pct{flex:0 0 auto;min-width:40px;text-align:right;font-family:var(--font-mono);font-size:10px;color:var(--text-muted);white-space:nowrap}
+.ctx-treemap-summary{font-size:10.5px;line-height:1.35;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:1px}
+.ctx-treemap-empty{padding:10px;border:1px dashed var(--edge);border-radius:9px;font-size:11px;color:var(--text-muted);text-align:center}
+
+/* Live turn cell inside the context treemap */
+.ctx-treemap-live{justify-content:flex-start;gap:5px;padding:6px 8px;border-style:solid}
+.ctx-treemap-live>.ctx-treemap-row{flex:0 0 auto}
+.ctx-live-step-panes{flex:1 1 auto;min-height:0;display:flex}
+.ctx-live-step-pane{display:flex;flex-direction:column;gap:3px;min-height:0;min-width:0;flex:1 1 auto}
+.ctx-live-step-pane[hidden]{display:none!important}
+.ctx-live-step-main{display:flex;flex-direction:column;gap:3px;flex:1 1 auto;min-height:0;width:100%;padding:5px 7px;border:1px solid var(--edge);border-radius:7px;background:var(--surface-raised);color:var(--text);text-align:left;cursor:pointer;overflow:hidden;box-sizing:border-box}
+.ctx-live-step-main:hover{border-color:var(--edge-strong);background:color-mix(in srgb,var(--text) 9%,var(--surface))}
+.ctx-live-step-meta{display:flex;align-items:center;gap:6px;flex:0 0 auto;min-width:0;font-size:10.5px;color:var(--text-muted);white-space:nowrap}
+.ctx-live-step-size{font-family:var(--font-mono)}
+.ctx-live-step-preview{flex:1 1 auto;min-height:0;font-size:11px;line-height:1.45;color:var(--text-2);overflow:hidden;word-break:break-word}
+.ctx-live-step-diff{flex:0 0 auto;font-family:var(--font-mono);font-size:10px;line-height:1.4;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx-live-step-nav{flex:0 0 auto;display:flex;align-items:center;gap:6px}
+.ctx-live-step-btn{padding:2px 7px;border:1px solid var(--edge-strong);border-radius:6px;background:var(--surface);color:var(--text);font-size:10.5px;line-height:1.45;cursor:pointer;white-space:nowrap}
+.ctx-live-step-btn:hover:not(:disabled){background:color-mix(in srgb,var(--text) 9%,var(--surface))}
+.ctx-live-step-btn:disabled{opacity:.4;cursor:default}
+.ctx-live-step-counter{margin-left:auto;margin-right:auto;font-family:var(--font-mono);font-size:10px;color:var(--text-muted);white-space:nowrap}
+.ctx-live-step-empty{padding:8px;font-size:11px;color:var(--text-muted)}
+
+/* One-request context outer frame */
+.ctx-request-frame{display:flex;flex-direction:column;gap:9px;padding:11px;border:1px solid color-mix(in srgb,var(--text) 42%,var(--edge-strong));border-radius:12px;background:color-mix(in srgb,var(--text) 7%,var(--surface));box-shadow:inset 3px 0 0 color-mix(in srgb,var(--text) 30%,transparent),0 0 0 1px color-mix(in srgb,var(--text) 14%,transparent)}
+.ctx-request-frame>.ctx-inspect-head{margin-bottom:0;padding-bottom:7px;border-bottom:1px solid color-mix(in srgb,var(--text) 24%,var(--edge))}
+.ctx-request-frame>.ctx-inspect-head .ctx-inspect-title{font-weight:700;color:var(--text)}
+.ctx-request-frame .ctx-inspect-head{margin-top:2px}

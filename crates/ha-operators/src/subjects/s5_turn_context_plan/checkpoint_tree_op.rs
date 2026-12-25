@@ -513,7 +513,7 @@ pub fn format_checkpoint_load_reminder(
     .unwrap();
     writeln!(
         out,
-        "你已执行 `checkpoint.load`，推理主线已从 `{from_label}` 倒回并分叉到存档点 `{target_checkpoint_id}`。"
+        "你已执行 `checkpoint.op(action=\"load\")`，推理主线已从 `{from_label}` 倒回并分叉到存档点 `{target_checkpoint_id}`。"
     )
     .unwrap();
     writeln!(out, "- 本次回退原因：{reason}").unwrap();
@@ -538,7 +538,7 @@ pub fn format_checkpoint_load_reminder(
             .unwrap_or_default();
         writeln!(
             out,
-            "- 如需核查刚放弃分支的原始报错或工具输出，可按需调用 `checkpoint.read(checkpointId=\"{bid}\", includeTrace=true)`{seq_hint}。"
+            "- 如需核查刚放弃分支的原始报错或工具输出，可按需调用 `checkpoint.op(action=\"read\", checkpointId=\"{bid}\", includeTrace=true)`{seq_hint}。"
         )
         .unwrap();
     }
@@ -568,7 +568,7 @@ pub fn format_checkpoint_load_reminder(
     writeln!(out, "\n<workspace-diff>").unwrap();
     writeln!(
         out,
-        "注意：`checkpoint.load` 仅回退你的推理上下文与分叉指针，不会自动回滚磁盘文件！请先核对下方变更文件并自行用 `file.read` / `git diff` 对齐状态再继续修改："
+        "注意：`checkpoint.op(action=\"load\")` 仅回退你的推理上下文与分叉指针，不会自动回滚磁盘文件！请先核对下方变更文件并自行用 `read_file` / `git diff` 对齐状态再继续修改："
     )
     .unwrap();
     if diff.is_clean() {

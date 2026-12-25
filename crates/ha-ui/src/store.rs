@@ -819,6 +819,9 @@ pub enum UiV2Action {
     SelectContextLayer {
         order: Option<u64>,
     },
+    SelectContextLiveMessage {
+        index: Option<usize>,
+    },
     RaiseSystemDanger {
         message: String,
     },
@@ -1041,6 +1044,12 @@ impl UiV2Action {
                     .get("layer_order")
                     .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
                     .filter(|n| *n > 0),
+            }),
+            "select_context_live_msg" => Ok(Self::SelectContextLiveMessage {
+                index: v
+                    .get("live_index")
+                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+                    .map(|n| n as usize),
             }),
             "raise_system_danger" => Ok(Self::RaiseSystemDanger {
                 message: str_field("message"),
@@ -1320,6 +1329,7 @@ pub struct UiV2AppStore {
     pub context_layers: Vec<(String, String)>,
     pub debug_context: DebugContextSnapshot,
     pub selected_context_layer: Option<u64>,
+    pub selected_context_live_msg: Option<usize>,
     pub bugs: Vec<BugLedgerItem>,
     pub auto_dispatch_status: BTreeMap<String, AutoDispatchStatusEntry>,
     pub memory_candidates: Vec<MemoryReviewItem>,
@@ -1459,6 +1469,7 @@ impl UiV2AppStore {
             context_layers: Vec::new(),
             debug_context: DebugContextSnapshot::default(),
             selected_context_layer: None,
+            selected_context_live_msg: None,
             bugs: Vec::new(),
             auto_dispatch_status: BTreeMap::new(),
             memory_candidates: Vec::new(),
@@ -1894,6 +1905,7 @@ impl UiV2AppStore {
             context_layers: Vec::new(),
             debug_context: DebugContextSnapshot::default(),
             selected_context_layer: None,
+            selected_context_live_msg: None,
             bugs,
             auto_dispatch_status: BTreeMap::new(),
             memory_candidates,
@@ -2692,6 +2704,11 @@ impl UiV2AppStore {
         }
     }
 
+    fn collapse_live_folds(&mut self) {
+        self.folds.close_with_prefix("live_stream:");
+        self.folds.close_with_prefix("live_turn_steps:");
+    }
+
     pub fn apply_action(&mut self, action: UiV2Action) -> Result<Vec<DomPatch>, String> {
         let mut patches = Vec::new();
         match action {
@@ -2797,6 +2814,7 @@ impl UiV2AppStore {
                     None => format!("{clean_id}:explicit"),
                 };
                 self.active_project_id = clean_id.to_string();
+                self.collapse_live_folds();
                 self.folds.open(format!("space_proj:{clean_id}"));
                 if self.active_agent_key != explicit_ak {
                     self.queued_prompt_items.clear();
@@ -2835,6 +2853,7 @@ impl UiV2AppStore {
                 }
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
+                self.collapse_live_folds();
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
@@ -2876,6 +2895,7 @@ impl UiV2AppStore {
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 self.active_agent_key = clean_ak.clone();
                 self.active_session_id = sid.clone();
+                self.collapse_live_folds();
                 if !self.is_ceo_agent_key(&clean_ak) {
                     self.active_session_by_agent
                         .insert(clean_ak.clone(), sid.clone());
@@ -2949,6 +2969,7 @@ impl UiV2AppStore {
                     self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
+                self.collapse_live_folds();
                     self.drawer.drawer_open = false;
                 } else if norm == "approvals" {
                     self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
@@ -2986,6 +3007,11 @@ impl UiV2AppStore {
             }
             UiV2Action::SelectContextLayer { order } => {
                 self.selected_context_layer = order.filter(|n| *n > 0);
+                self.selected_context_live_msg = None;
+            }
+            UiV2Action::SelectContextLiveMessage { index } => {
+                self.selected_context_live_msg = index;
+                self.selected_context_layer = None;
             }
             UiV2Action::RaiseSystemDanger { message } => {
                 let clean = message.trim().to_string();
@@ -3005,6 +3031,7 @@ impl UiV2AppStore {
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
+                self.collapse_live_folds();
                 self.active_drill_task_id = Some(clean_tid.clone());
                 self.scene = PrimaryScene::ImplicitReadonlyDrill;
                 live_sync::on_task_drilled(self, &clean_tid);
@@ -3016,6 +3043,7 @@ impl UiV2AppStore {
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
+                self.collapse_live_folds();
                 self.active_drill_task_id = None;
                 if self.active_agent_key == self.ceo_agent_key {
                     self.scene = PrimaryScene::CeoOriginHome;
@@ -3037,6 +3065,7 @@ impl UiV2AppStore {
                 self.slash_menu_open = false;
                 self.skill_menu_open = false;
                 self.selected_context_layer = None;
+                self.selected_context_live_msg = None;
             }
             UiV2Action::ToggleDrawerFullscreen => {
                 self.drawer.drawer_fullscreen = !self.drawer.drawer_fullscreen;
@@ -4283,4 +4312,30 @@ mod tests {
             if selector == "#ha-composer-input" && value == "帮我用 $grill-me "
         )));
     }
+    #[test]
+    fn switching_session_or_drill_resets_live_turn_folds_closed() {
+        let mut store = UiV2AppStore::new(1360);
+        for key in ["live_stream:task-1", "live_turn_steps:task-1"] {
+            store
+                .apply_action(UiV2Action::ToggleFold { fold_key: key.into() })
+                .unwrap();
+            assert!(store.folds.is_open(key));
+        }
+        store
+            .apply_action(UiV2Action::DrillTask { task_id: "task-1".into() })
+            .unwrap();
+        assert!(!store.folds.is_open("live_stream:task-1"));
+        assert!(!store.folds.is_open("live_turn_steps:task-1"));
+
+        store
+            .apply_action(UiV2Action::ToggleFold { fold_key: "live_turn_steps:task-1".into() })
+            .unwrap();
+        assert!(store.folds.is_open("live_turn_steps:task-1"));
+        store
+            .apply_action(UiV2Action::SelectSession { agent_key: "humanagent:explicit".into() })
+            .unwrap();
+        assert!(!store.folds.is_open("live_turn_steps:task-1"));
+        assert!(!store.folds.is_open("live_stream:task-1"));
+    }
+
 }

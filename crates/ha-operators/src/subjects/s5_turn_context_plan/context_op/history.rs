@@ -117,6 +117,42 @@ pub(crate) fn write_human_timeline_item(out: &mut String, input: &TimelineHumanI
     write!(out, "\n> - [用户输入 | {ts}] {body}").unwrap();
 }
 
+/// Resolves the immutable journal sequence range `[from_seq, to_seq]` for a checkpoint.
+/// Uses explicit `journal_from_seq` / `journal_to_seq` when persisted, otherwise derives
+/// exact non-overlapping bounds from the checkpoint's journal entry and its preceding
+/// `checkpoint` / `checkpoint.branched` boundary.
+pub fn resolve_checkpoint_trace_seq_bounds(
+    checkpoint: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+) -> (u64, Option<u64>) {
+    if let (Some(from), Some(to)) = (checkpoint.journal_from_seq, checkpoint.journal_to_seq) {
+        return (from, Some(to));
+    }
+    let to_seq = checkpoint.journal_to_seq.or_else(|| {
+        entries.iter().find_map(|e| {
+            (e.kind == "checkpoint"
+                && e.data.get("checkpointId").and_then(|v| v.as_str())
+                    == Some(checkpoint.checkpoint_id.as_str()))
+            .then_some(e.seq)
+        })
+    });
+    let derived_from = match to_seq {
+        Some(hi) => {
+            let prev_boundary = entries
+                .iter()
+                .filter(|e| {
+                    e.seq < hi && matches!(e.kind.as_str(), "checkpoint" | "checkpoint.branched")
+                })
+                .map(|e| e.seq)
+                .max()
+                .unwrap_or(0);
+            prev_boundary.saturating_add(1).min(hi.max(1))
+        }
+        None => 1,
+    };
+    (checkpoint.journal_from_seq.unwrap_or(derived_from), to_seq)
+}
+
 /// Splits the active checkpoint lineage into an append-only historical reference block
 /// (stable prefix) and a compact tail pointer block (active handoff + abandoned branches).
 pub fn render_handoff_parts(
@@ -159,9 +195,13 @@ pub fn render_handoff_parts(
             history.push_str(between.trim_start_matches('\n'));
         }
     }
+    let trace_attr = match resolve_checkpoint_trace_seq_bounds(current, entries) {
+        (from, Some(to)) => format!(" trace=\"{from}..{to}\""),
+        (_, None) => String::new(),
+    };
     let mut pointer = format!(
-        "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
-        current.checkpoint_id, current.checkpoint_id, current.detail
+        "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\"{trace_attr}>\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。如需核对原始工具输出，调用 `checkpoint.op(action=\"read\", checkpointId=\"{}\", includeTrace=true)`。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.detail
     );
     append_abandoned_branches_tail(&mut pointer, &lineage);
     pointer.push_str("\n</checkpoint-pointer>");
@@ -277,7 +317,7 @@ pub(crate) fn render_references<'a>(
     let mut input_cursor = 0usize;
     let hp = layers::HISTORY;
     let mut out = String::from(
-        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。",
+        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。缺精确行号、报错原文或早期索引详情时，调用 `checkpoint.op(action=\"read\", checkpointId=\"...\", includeTrace=true)` 或 `checkpoint.op(action=\"search\", keyword=\"...\")` 按需回查。",
     );
     for (i, c) in iter.enumerate() {
         let ckpt_seq = ckpt_seqs.get(c.checkpoint_id.as_str()).copied();
@@ -297,16 +337,25 @@ pub(crate) fn render_references<'a>(
         let title: String = c.title.trim().chars().take(hp.title_chars).collect();
         let summary = c.summary.trim();
         let mode = layers::history_detail(&c.outcome, i < boundary, index_only);
+        let trace_note = match resolve_checkpoint_trace_seq_bounds(c, entries) {
+            (from, Some(to)) => format!(" | trace:{from}..{to}"),
+            (_, None) => String::new(),
+        };
         match mode {
             layers::HistoryDetail::ErrorTitle => {
-                write!(out, "\n> - [error-slot | {ts} | ref:{}] {title}", c.checkpoint_id).unwrap();
+                write!(
+                    out,
+                    "\n> - [error-slot | {ts} | ref:{}{trace_note}] {title}",
+                    c.checkpoint_id
+                )
+                .unwrap();
             }
             layers::HistoryDetail::Title
             | layers::HistoryDetail::Summary
             | layers::HistoryDetail::Expanded => {
                 write!(
                     out,
-                    "\n> - [ckpt #{} | {ts} | ref:{}] {title}",
+                    "\n> - [ckpt #{} | {ts} | ref:{}{trace_note}] {title}",
                     i + 1,
                     c.checkpoint_id
                 )
@@ -389,5 +438,112 @@ mod abandoned_branch_cap_tests {
                 "recent abandoned branch ab-{recent:02} must stay visible"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_seq_bounds_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn entry(seq: u64, kind: &str, ckpt_id: Option<&str>) -> ha_types::JournalEntry {
+        let mut data = BTreeMap::new();
+        if let Some(id) = ckpt_id {
+            data.insert("checkpointId".into(), serde_json::Value::String(id.into()));
+        }
+        ha_types::JournalEntry {
+            seq,
+            ts: "2026-12-25T00:00:00Z".into(),
+            kind: kind.into(),
+            data,
+        }
+    }
+
+    #[test]
+    fn explicit_bounds_are_preserved_verbatim() {
+        let ckpt = CheckpointData {
+            checkpoint_id: "ckpt-explicit".into(),
+            journal_from_seq: Some(10),
+            journal_to_seq: Some(25),
+            ..Default::default()
+        };
+        let entries = vec![entry(30, "checkpoint", Some("ckpt-explicit"))];
+        assert_eq!(
+            resolve_checkpoint_trace_seq_bounds(&ckpt, &entries),
+            (10, Some(25))
+        );
+    }
+
+    #[test]
+    fn missing_bounds_derive_non_overlapping_slices_across_checkpoints_and_branches() {
+        let entries = vec![
+            entry(1, "task.created", None),
+            entry(2, "tool.call", None),
+            entry(3, "tool.result", None),
+            entry(4, "checkpoint", Some("ckpt-1")),
+            entry(5, "tool.call", None),
+            entry(6, "checkpoint.branched", Some("ckpt-branch")),
+            entry(7, "tool.call", None),
+            entry(8, "tool.result", None),
+            entry(9, "checkpoint", Some("ckpt-2")),
+        ];
+        let ckpt1 = CheckpointData {
+            checkpoint_id: "ckpt-1".into(),
+            outcome: "succeeded".into(),
+            title: "turn 1".into(),
+            summary: "s1".into(),
+            detail: "d1".into(),
+            created_at: "2026-12-25T00:01:00Z".into(),
+            turn_count: 1,
+            ..Default::default()
+        };
+        let ckpt2 = CheckpointData {
+            checkpoint_id: "ckpt-2".into(),
+            outcome: "succeeded".into(),
+            title: "turn 2".into(),
+            summary: "s2".into(),
+            detail: "d2".into(),
+            created_at: "2026-12-25T00:02:00Z".into(),
+            turn_count: 2,
+            ..Default::default()
+        };
+        let ckpt_missing = CheckpointData {
+            checkpoint_id: "ckpt-unknown".into(),
+            outcome: "succeeded".into(),
+            title: "missing".into(),
+            summary: "sm".into(),
+            detail: "dm".into(),
+            created_at: "2026-12-25T00:03:00Z".into(),
+            turn_count: 3,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_checkpoint_trace_seq_bounds(&ckpt1, &entries),
+            (1, Some(4))
+        );
+        assert_eq!(
+            resolve_checkpoint_trace_seq_bounds(&ckpt2, &entries),
+            (7, Some(9))
+        );
+        assert_eq!(
+            resolve_checkpoint_trace_seq_bounds(&ckpt_missing, &entries),
+            (1, None)
+        );
+
+        let refs = render_references(&[ckpt1.clone(), ckpt2.clone(), ckpt_missing.clone()], 0, false, &entries);
+        assert!(refs.contains("ref:ckpt-1 | trace:1..4]"), "refs={refs}");
+        assert!(refs.contains("ref:ckpt-2 | trace:7..9]"), "refs={refs}");
+        assert!(refs.contains("ref:ckpt-unknown]"), "unknown ckpt must omit trace note: {refs}");
+
+        let (_, pointer) = render_handoff_parts(&[ckpt1, ckpt2.clone()], &ckpt2, &entries);
+        assert!(
+            pointer.contains("<current-checkpoint-handoff ref=\"ckpt-2\" trace=\"7..9\">"),
+            "pointer={pointer}"
+        );
+        assert!(
+            pointer.contains("checkpoint.op(action=\"read\", checkpointId=\"ckpt-2\", includeTrace=true)"),
+            "pointer={pointer}"
+        );
     }
 }
