@@ -558,9 +558,18 @@ fn classify_recoverable_inbound_direction(
     ctx: &RemoteTicketRecoveryContext<'_>,
     req: RemoteTicketRecoveryRequest,
 ) -> Result<ClassifiedRecoveryDirection, String> {
-    if !REMOTE_TICKET_REPORT_RECOVERY_STATES.contains(&ctx.remote.status) {
-        return Ok(ClassifiedRecoveryDirection::Skip);
-    }
+    mux::mux2_lazy(
+        REMOTE_TICKET_REPORT_RECOVERY_STATES.contains(&ctx.remote.status),
+        (ctx, req),
+        |(ctx, req)| classify_recoverable_inbound_direction_body(ctx, req),
+        |_| Ok(ClassifiedRecoveryDirection::Skip),
+    )
+}
+
+fn classify_recoverable_inbound_direction_body(
+    ctx: &RemoteTicketRecoveryContext<'_>,
+    req: RemoteTicketRecoveryRequest,
+) -> Result<ClassifiedRecoveryDirection, String> {
     let issuer_is_local = ctx.remote.issuer_node_id == ctx.local_node_id;
     let target_is_local = ctx.remote.target_node_id == ctx.local_node_id;
     let direction = find_rule(

@@ -165,7 +165,10 @@ def normalize_rel(root: Path, item: str) -> str:
             return p.resolve().relative_to(root.resolve()).as_posix()
         except ValueError:
             return p.as_posix()
-    return item.lstrip("./").replace("\\", "/")
+    rel = item.replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
 
 
 def git_changed_files(root: Path, mode: str, rev_range: str | None) -> list[str]:

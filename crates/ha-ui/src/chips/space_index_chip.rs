@@ -59,12 +59,12 @@ fn project_explicit_agent_key(project_id: &str) -> String {
 }
 
 fn is_worker_task(task: &TaskSnapshot, endpoint_agent_key: &str, store: &UiV2AppStore) -> bool {
-    if task.parent_task_id.is_some() || task.subagent_role.is_some() {
-        return true;
-    }
-    task.agent_key
-        .as_deref()
-        .is_some_and(|k| k != endpoint_agent_key && !store.is_ceo_agent_key(k))
+    task.parent_task_id.is_some()
+        || task.subagent_role.is_some()
+        || task
+            .agent_key
+            .as_deref()
+            .is_some_and(|k| k != endpoint_agent_key && !store.is_ceo_agent_key(k))
 }
 
 fn count_project_workers(
@@ -103,43 +103,35 @@ fn session_rows_for_agent(
         .into_iter()
         .map(|s| {
             let is_main = s.is_main || s.session_id == main_id;
-            let workers = if is_main {
-                worker_count
-            } else if s.has_live_task {
-                1
-            } else {
-                0
-            };
-            let pending = if is_main && !is_global_scope {
-                pending_count
-            } else {
-                0
-            };
-            let dot_cls = if pending > 0 {
-                "alert"
-            } else if workers > 0 || s.has_live_task {
-                "live"
-            } else {
-                "idle"
-            };
+            let workers = mux::mux2(
+                is_main,
+                worker_count,
+                mux::mux2(s.has_live_task, 1, 0),
+            );
+            let pending = mux::mux2(is_main && !is_global_scope, pending_count, 0);
+            let dot_cls = mux::mux2(
+                pending > 0,
+                "alert",
+                mux::mux2(workers > 0 || s.has_live_task, "live", "idle"),
+            );
             let preview_raw = s.last_message_preview.trim();
             let preview_short: String = preview_raw.chars().take(26).collect();
-            let preview = if preview_raw.chars().count() > 26 {
-                format!("{preview_short}…")
-            } else {
-                preview_short
-            };
+            let preview = mux::mux2_owned(
+                preview_raw.chars().count() > 26,
+                format!("{preview_short}…"),
+                preview_short,
+            );
             let is_active = store.active_agent_key == agent_key
                 && store.active_session_id == s.session_id
                 && store.active_center_tab != "board";
             SessionRowVm {
                 session_id: s.session_id,
                 agent_key: agent_key.to_string(),
-                title: if s.title.trim().is_empty() {
-                    "主会话".to_string()
-                } else {
-                    s.title.clone()
-                },
+                title: mux::mux2_owned(
+                    s.title.trim().is_empty(),
+                    "主会话".to_string(),
+                    s.title.clone(),
+                ),
                 preview,
                 is_active,
                 dot_cls,
@@ -154,11 +146,11 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let online_hosts_count = store.hosts.iter().filter(|h| h.online).count().max(1);
     let mut projects: Vec<ProjectSessionsVm> = Vec::with_capacity(store.projects.len() + 1);
 
-    let ceo_key = if store.ceo_agent_key.trim().is_empty() {
-        "global:ceo".to_string()
-    } else {
-        store.ceo_agent_key.clone()
-    };
+    let ceo_key = mux::mux2_owned(
+        store.ceo_agent_key.trim().is_empty(),
+        "global:ceo".to_string(),
+        store.ceo_agent_key.clone(),
+    );
     let ceo_pending = store.ceo_pending_approval_count();
     let ceo_sessions = session_rows_for_agent(store, &ceo_key, "global", 0, 0);
     projects.push(ProjectSessionsVm {
@@ -214,19 +206,31 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
 }
 
 fn project_state_html(proj: &ProjectSessionsVm) -> String {
-    if proj.worker_count > 0 {
-        return format!(
-            r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
-            proj.worker_count
-        );
-    }
-    if proj.pending_count > 0 {
-        return String::from(
-            r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot alert" aria-hidden="true"></span>待处理</span>"#,
-        );
-    }
-    String::from(
-        r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot idle" aria-hidden="true"></span>空闲</span>"#,
+    mux::mux2_lazy(
+        proj.worker_count > 0,
+        (),
+        |_| {
+            format!(
+                r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
+                proj.worker_count
+            )
+        },
+        |_| {
+            mux::mux2_lazy(
+                proj.pending_count > 0,
+                (),
+                |_| {
+                    String::from(
+                        r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot alert" aria-hidden="true"></span>待处理</span>"#,
+                    )
+                },
+                |_| {
+                    String::from(
+                        r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot idle" aria-hidden="true"></span>空闲</span>"#,
+                    )
+                },
+            )
+        },
     )
 }
 
@@ -266,23 +270,33 @@ fn emit_project_menu_html(proj: &ProjectSessionsVm) -> String {
 }
 
 fn render_session_worker_badge(row: &SessionRowVm) -> String {
-    if row.pending_count > 0 {
-        return format!(
-            r#"<span class="worker-badge is-wait"><span class="dot alert" aria-hidden="true"></span>{} 待审批</span>"#,
-            row.pending_count
-        );
-    }
-    if row.worker_count > 0 {
-        let text = if row.worker_count == 1 {
-            "1 worker".to_string()
-        } else {
-            format!("{} workers", row.worker_count)
-        };
-        return format!(
-            r#"<span class="worker-badge is-live"><span class="dot live" aria-hidden="true"></span>{text}</span>"#
-        );
-    }
-    String::from(r#"<span class="worker-badge is-zero">0 workers</span>"#)
+    mux::mux2_lazy(
+        row.pending_count > 0,
+        (),
+        |_| {
+            format!(
+                r#"<span class="worker-badge is-wait"><span class="dot alert" aria-hidden="true"></span>{} 待审批</span>"#,
+                row.pending_count
+            )
+        },
+        |_| {
+            mux::mux2_lazy(
+                row.worker_count > 0,
+                (),
+                |_| {
+                    let text = mux::mux2_owned(
+                        row.worker_count == 1,
+                        "1 worker".to_string(),
+                        format!("{} workers", row.worker_count),
+                    );
+                    format!(
+                        r#"<span class="worker-badge is-live"><span class="dot live" aria-hidden="true"></span>{text}</span>"#
+                    )
+                },
+                |_| String::from(r#"<span class="worker-badge is-zero">0 workers</span>"#),
+            )
+        },
+    )
 }
 
 fn session_row_html(row: &SessionRowVm) -> String {
@@ -337,19 +351,29 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         DotSemantic::None,
     );
     let mut sessions_html = String::new();
-    if proj.is_expanded {
-        sessions_html.push_str(r#"<div class="session-list">"#);
-        for row in &proj.sessions {
-            sessions_html.push_str(&session_row_html(row));
-        }
-        if proj.sessions.is_empty() {
-            sessions_html.push_str(&format!(
-                r#"<div class="session-empty">{}</div>"#,
-                render_empty_group_notice("暂无会话")
-            ));
-        }
-        sessions_html.push_str("</div>");
-    }
+    mux::mux2_lazy(
+        proj.is_expanded,
+        (),
+        |_| {
+            sessions_html.push_str(r#"<div class="session-list">"#);
+            for row in &proj.sessions {
+                sessions_html.push_str(&session_row_html(row));
+            }
+            mux::mux2_lazy(
+                proj.sessions.is_empty(),
+                (),
+                |_| {
+                    sessions_html.push_str(&format!(
+                        r#"<div class="session-empty">{}</div>"#,
+                        render_empty_group_notice("暂无会话")
+                    ))
+                },
+                |_| (),
+            );
+            sessions_html.push_str("</div>");
+        },
+        |_| (),
+    );
     format!(
         r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state}{pending_badge}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
         escape_html(&fold_key),

@@ -712,12 +712,18 @@ fn count_active_workers_under(
     let mut count = 0usize;
     while let Some(parent) = frontier.pop() {
         for t in tasks {
-            if t.parent_task_id.as_deref() == Some(parent.as_str()) && seen.insert(t.task_id.clone()) {
-                if is_task_currently_active(t) && store.is_task_actually_working(t) {
-                    count += 1;
-                }
-                frontier.push(t.task_id.clone());
-            }
+            let is_child = t.parent_task_id.as_deref() == Some(parent.as_str())
+                && seen.insert(t.task_id.clone());
+            mux::mux2_lazy(
+                is_child,
+                (),
+                |_| {
+                    let working = is_task_currently_active(t) && store.is_task_actually_working(t);
+                    mux::mux2_lazy(working, (), |_| count += 1, |_| ());
+                    frontier.push(t.task_id.clone());
+                },
+                |_| (),
+            );
         }
     }
     count
