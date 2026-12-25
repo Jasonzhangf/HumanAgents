@@ -40,4 +40,4 @@ user-invocable: true
 ## 4. 边界说明
 
 - `file.deliver` 仅推送本地已有文件，不会创建或修改图片内容。
-- 如当前角色未直接挂载冷工具，可先用 `tool.help(names=["file.deliver", "file.hub", "file.sync"])` 查看参数再通过 `tool.call` 调用。
+- `file.deliver` / `file.hub` / `file.sync` 为按需直调接口，无需经 `tool_help` 展开；未直接挂载时可通过 `exec.op` 调用对应 `zterm` 子命令或交由具备权限的执行角色处理。
