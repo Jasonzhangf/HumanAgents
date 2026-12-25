@@ -156,6 +156,7 @@ class LocalKernelService : Service() {
 
     private val lifecycleLock = Any()
     private val generation = AtomicInteger(0)
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     @Volatile
     private var childProcess: Process? = null
@@ -171,6 +172,16 @@ class LocalKernelService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
+        runCatching {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            wakeLock = pm?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "HumanAgent:LocalKernel",
+            )?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
         startForegroundCompat(buildNotification("正在初始化本地内核…"))
     }
 
@@ -203,6 +214,10 @@ class LocalKernelService : Service() {
 
     override fun onDestroy() {
         stopKernelProcess(broadcastStopped = true)
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
         super.onDestroy()
     }
 
@@ -239,6 +254,8 @@ class LocalKernelService : Service() {
         syncBundledUiAssets(dataRoot, logDir)
         VScreenPrivilegeManager.ensureDexExtracted(this)
         VScreenPrivilegeManager.ensureToken(this)
+        PRootSandboxManager.ensureBundledSandboxInstalled(this)
+        PRootSandboxManager.refreshDns(this)
         PRootSandboxManager.regenerateWrapper(this)
         val prootWrapper = PRootSandboxManager.resolveWrapperIfActive(this)
 
@@ -286,6 +303,7 @@ class LocalKernelService : Service() {
                     environment()["HOME"] = filesDir.absolutePath
                     environment()["TMPDIR"] = cacheDir.absolutePath
                     environment()["HUMANAGENT_DATA_ROOT"] = dataRoot.absolutePath
+                    environment()["HA_LOCAL_API_URL"] = LOCAL_ENDPOINT
                     environment()["HA_NODE_ID"] = DeviceNetworkInfo.deviceNodeId()
                     if (localIps.lanIp != null) {
                         environment()["HA_LOCAL_LAN_IP"] = localIps.lanIp

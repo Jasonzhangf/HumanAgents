@@ -97,8 +97,8 @@ android {
         applicationId = "ai.humanagent.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.3.6"
+        versionCode = 22
+        versionName = "0.4.0"
     }
 
     signingConfigs {
@@ -124,6 +124,10 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+
+    androidResources {
+        noCompress += listOf("tgz", "gz")
     }
 
     compileOptions {
