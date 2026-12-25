@@ -1,16 +1,12 @@
 //! Pure Ontology-Bound FSM Operator for Background Patrol (`PatrolJob` enablement, silence-window gating, and trigger decisions).
 
+use ha_types::{rule_row, table_rule, RuleTable};
 use super::table_engine::{
     declare_ontology_transitions, ontology_enabled_operations, TransitionRule,
 };
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
-macro_rules! rule_row {
-    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
-        $ty { $($f: $v,)* ..$ty::dflt() }
-    };
-}
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -138,25 +134,23 @@ pub enum PatrolScheduleGateDecision {
     RunNow,
 }
 
-#[derive(Clone, Copy)]
-struct PatrolScheduleGateRule {
-    id: &'static str,
-    enabled: Option<bool>,
-    manual: Option<bool>,
-    is_external_event: Option<bool>,
-    silenced: Option<bool>,
-    previous_task_active: Option<bool>,
-    previous_task_stale: Option<bool>,
-    decision: PatrolScheduleGateDecision,
-}
-
-impl PatrolScheduleGateRule {
-    const fn dflt() -> Self { Self { id: "", enabled: None, manual: None, is_external_event: None, silenced: None, previous_task_active: None, previous_task_stale: None, decision: PatrolScheduleGateDecision::SkipDisabled } }
+table_rule! {
+    #[derive(Clone, Copy)]
+    struct PatrolScheduleGateRule {
+        id: &'static str,
+        enabled: Option<bool>,
+        manual: Option<bool>,
+        is_external_event: Option<bool>,
+        silenced: Option<bool>,
+        previous_task_active: Option<bool>,
+        previous_task_stale: Option<bool>,
+        decision: PatrolScheduleGateDecision = PatrolScheduleGateDecision::SkipDisabled,
+    }
 }
 
 // @table:decisions object=PatrolScheduleGate module=patrol_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const PATROL_SCHEDULE_GATE_TABLE: &[PatrolScheduleGateRule] = &[
+const PATROL_SCHEDULE_GATE_TABLE: RuleTable<PatrolScheduleGateRule> = RuleTable::unique("PATROL_SCHEDULE_GATE_TABLE", &[
     rule_row!(PatrolScheduleGateRule {
         id: "skip_disabled_auto",
         enabled: Some(false),
@@ -242,11 +236,11 @@ const PATROL_SCHEDULE_GATE_TABLE: &[PatrolScheduleGateRule] = &[
         previous_task_active: Some(false),
         decision: PatrolScheduleGateDecision::RunNow,
     }),
-];
+]);
 
 pub fn evaluate_patrol_schedule_gate(facts: PatrolScheduleGateFacts) -> PatrolScheduleGateDecision {
     let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_SCHEDULE_GATE_TABLE, |r| {
+    let rule = PATROL_SCHEDULE_GATE_TABLE.find(|r| {
         opt_eq(r.enabled, facts.enabled)
             && opt_eq(r.manual, facts.manual)
             && opt_eq(r.is_external_event, facts.is_external_event)
@@ -296,7 +290,7 @@ struct PatrolRunFinalizationRule {
 
 // @table:decisions object=PatrolRunFinalization module=patrol_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
+const PATROL_RUN_FINALIZATION_TABLE: RuleTable<PatrolRunFinalizationRule> = RuleTable::unique("PATROL_RUN_FINALIZATION_TABLE", &[
     PatrolRunFinalizationRule {
         id: "non_terminal_still_running",
         outcome: PatrolRunOutcomeClass::NonTerminal,
@@ -427,13 +421,13 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
             auto_commit_delta_memory: false,
         },
     },
-];
+]);
 
 pub fn evaluate_patrol_run_finalization(
     facts: PatrolRunFinalizationFacts,
 ) -> PatrolRunFinalizationPlan {
     let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_RUN_FINALIZATION_TABLE, |r| {
+    let rule = PATROL_RUN_FINALIZATION_TABLE.find(|r| {
         r.outcome == facts.outcome
             && opt_eq(r.has_change, facts.has_change)
             && opt_eq(r.is_degraded, facts.is_degraded)
@@ -476,7 +470,7 @@ struct PatrolOverviewCardRule {
 
 // @table:decisions object=PatrolOverviewCard module=patrol_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
+const PATROL_OVERVIEW_CARD_TABLE: RuleTable<PatrolOverviewCardRule> = RuleTable::unique("PATROL_OVERVIEW_CARD_TABLE", &[
     PatrolOverviewCardRule {
         id: "live_running",
         is_live_running: Some(true),
@@ -561,7 +555,7 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
             highlight_in_global: false,
         },
     },
-];
+]);
 
 pub fn classify_patrol_overview_card(
     facts: PatrolOverviewCardFacts,
@@ -569,7 +563,7 @@ pub fn classify_patrol_overview_card(
     let has_alert = facts.check_status_alert || facts.last_status_failed;
     let has_change_or_action = facts.has_recent_change || facts.has_open_action_items;
     let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_OVERVIEW_CARD_TABLE, |r| {
+    let rule = PATROL_OVERVIEW_CARD_TABLE.find(|r| {
         opt_eq(r.is_live_running, facts.is_live_running)
             && opt_eq(r.has_alert, has_alert)
             && opt_eq(r.has_change_or_action, has_change_or_action)
@@ -587,7 +581,7 @@ struct PatrolRunnerRoleRule {
 }
 
 // @table:decisions object=PatrolRunnerRole module=patrol_fsm_op
-const PATROL_RUNNER_ROLE_WHITELIST_TABLE: &[PatrolRunnerRoleRule] = &[
+const PATROL_RUNNER_ROLE_WHITELIST_TABLE: RuleTable<PatrolRunnerRoleRule> = RuleTable::unique("PATROL_RUNNER_ROLE_WHITELIST_TABLE", &[
     PatrolRunnerRoleRule {
         role: ha_types::ConsoleAgentRole::Patrol,
     },
@@ -597,10 +591,10 @@ const PATROL_RUNNER_ROLE_WHITELIST_TABLE: &[PatrolRunnerRoleRule] = &[
     PatrolRunnerRoleRule {
         role: ha_types::ConsoleAgentRole::Ceo,
     },
-];
+]);
 
 pub fn is_allowed_patrol_runner_role(role: ha_types::ConsoleAgentRole) -> bool {
-    appsdk_table_engine::find_rule(PATROL_RUNNER_ROLE_WHITELIST_TABLE, |r| r.role == role)
+    PATROL_RUNNER_ROLE_WHITELIST_TABLE.find(|r| r.role == role)
         .expect("PATROL_RUNNER_ROLE_WHITELIST_TABLE unique")
         .is_some()
 }
@@ -613,7 +607,7 @@ struct PatrolTaskStatusActivityRule {
 }
 
 // @table:decisions object=PatrolTaskActivity module=patrol_fsm_op
-const PATROL_TASK_STATUS_ACTIVITY_TABLE: &[PatrolTaskStatusActivityRule] = &[
+const PATROL_TASK_STATUS_ACTIVITY_TABLE: RuleTable<PatrolTaskStatusActivityRule> = RuleTable::unique("PATROL_TASK_STATUS_ACTIVITY_TABLE", &[
     PatrolTaskStatusActivityRule {
         status: ha_types::TaskStatus::Created,
         active_for_slot: true,
@@ -639,7 +633,7 @@ const PATROL_TASK_STATUS_ACTIVITY_TABLE: &[PatrolTaskStatusActivityRule] = &[
         active_for_slot: true,
         live_running: false,
     },
-];
+]);
 
 pub fn is_patrol_task_active_status(
     archived: bool,
@@ -649,7 +643,7 @@ pub fn is_patrol_task_active_status(
     if archived || stage == Some(ha_types::TaskStage::Closed) {
         return false;
     }
-    appsdk_table_engine::find_rule(PATROL_TASK_STATUS_ACTIVITY_TABLE, |r| r.status == status)
+    PATROL_TASK_STATUS_ACTIVITY_TABLE.find(|r| r.status == status)
         .expect("PATROL_TASK_STATUS_ACTIVITY_TABLE unique")
         .is_some_and(|r| r.active_for_slot)
 }
@@ -662,7 +656,7 @@ pub fn is_patrol_task_live_running(
     if archived || stage == Some(ha_types::TaskStage::Closed) {
         return false;
     }
-    appsdk_table_engine::find_rule(PATROL_TASK_STATUS_ACTIVITY_TABLE, |r| r.status == status)
+    PATROL_TASK_STATUS_ACTIVITY_TABLE.find(|r| r.status == status)
         .expect("PATROL_TASK_STATUS_ACTIVITY_TABLE unique")
         .is_some_and(|r| r.live_running)
 }
@@ -675,7 +669,7 @@ struct PatrolTaskOutcomeClassRule {
 }
 
 // @table:decisions object=PatrolTaskOutcome module=patrol_fsm_op
-const PATROL_TASK_OUTCOME_CLASS_TABLE: &[PatrolTaskOutcomeClassRule] = &[
+const PATROL_TASK_OUTCOME_CLASS_TABLE: RuleTable<PatrolTaskOutcomeClassRule> = RuleTable::unique("PATROL_TASK_OUTCOME_CLASS_TABLE", &[
     PatrolTaskOutcomeClassRule {
         stage_is_closed: None,
         status: ha_types::TaskStatus::Failed,
@@ -741,14 +735,14 @@ const PATROL_TASK_OUTCOME_CLASS_TABLE: &[PatrolTaskOutcomeClassRule] = &[
         status: ha_types::TaskStatus::Blocked,
         outcome: PatrolRunOutcomeClass::NonTerminal,
     },
-];
+]);
 
 pub fn classify_patrol_task_outcome(
     stage: Option<ha_types::TaskStage>,
     status: ha_types::TaskStatus,
 ) -> PatrolRunOutcomeClass {
     let stage_is_closed = stage == Some(ha_types::TaskStage::Closed);
-    let rule = appsdk_table_engine::find_rule(PATROL_TASK_OUTCOME_CLASS_TABLE, |r| {
+    let rule = PATROL_TASK_OUTCOME_CLASS_TABLE.find(|r| {
         r.status == status && r.stage_is_closed.is_none_or(|c| c == stage_is_closed)
     })
     .expect("PATROL_TASK_OUTCOME_CLASS_TABLE unique")
@@ -779,22 +773,20 @@ pub enum PatrolExecutionTrackDecision {
     WakeGlobalPatrolActiveSweep,
 }
 
-#[derive(Clone, Copy)]
-struct PatrolExecutionTrackRule {
-    id: &'static str,
-    is_external_alert: Option<bool>,
-    has_script_command: Option<bool>,
-    manual: Option<bool>,
-    is_active_sweep_round: Option<bool>,
-    decision: PatrolExecutionTrackDecision,
-}
-
-impl PatrolExecutionTrackRule {
-    const fn dflt() -> Self { Self { id: "", is_external_alert: None, has_script_command: None, manual: None, is_active_sweep_round: None, decision: PatrolExecutionTrackDecision::WakeGlobalPatrolAlert } }
+table_rule! {
+    #[derive(Clone, Copy)]
+    struct PatrolExecutionTrackRule {
+        id: &'static str,
+        is_external_alert: Option<bool>,
+        has_script_command: Option<bool>,
+        manual: Option<bool>,
+        is_active_sweep_round: Option<bool>,
+        decision: PatrolExecutionTrackDecision = PatrolExecutionTrackDecision::WakeGlobalPatrolAlert,
+    }
 }
 
 // @table:decisions object=PatrolExecutionTrack module=patrol_fsm_op
-const PATROL_EXECUTION_TRACK_TABLE: &[PatrolExecutionTrackRule] = &[
+const PATROL_EXECUTION_TRACK_TABLE: RuleTable<PatrolExecutionTrackRule> = RuleTable::unique("PATROL_EXECUTION_TRACK_TABLE", &[
     rule_row!(PatrolExecutionTrackRule {
         id: "external_alert_direct_wake",
         is_external_alert: Some(true),
@@ -829,7 +821,7 @@ const PATROL_EXECUTION_TRACK_TABLE: &[PatrolExecutionTrackRule] = &[
         manual: Some(true),
         decision: PatrolExecutionTrackDecision::RunScriptThenWakeGlobalPatrolSweep,
     }),
-];
+]);
 
 pub fn is_patrol_active_sweep_round(
     round_cursor: u32,
@@ -849,7 +841,7 @@ pub fn evaluate_patrol_execution_track(
     facts: PatrolExecutionTrackFacts,
 ) -> PatrolExecutionTrackDecision {
     let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_EXECUTION_TRACK_TABLE, |r| {
+    let rule = PATROL_EXECUTION_TRACK_TABLE.find(|r| {
         opt_eq(r.is_external_alert, facts.is_external_alert)
             && opt_eq(r.has_script_command, facts.has_script_command)
             && opt_eq(r.manual, facts.manual)
@@ -888,7 +880,7 @@ struct PatrolScriptOutcomeRule {
 }
 
 // @table:decisions object=PatrolScriptOutcome module=patrol_fsm_op
-const PATROL_SCRIPT_OUTCOME_TABLE: &[PatrolScriptOutcomeRule] = &[
+const PATROL_SCRIPT_OUTCOME_TABLE: RuleTable<PatrolScriptOutcomeRule> = RuleTable::unique("PATROL_SCRIPT_OUTCOME_TABLE", &[
     PatrolScriptOutcomeRule {
         timed_out: Some(true),
         exit_ok: None,
@@ -922,13 +914,13 @@ const PATROL_SCRIPT_OUTCOME_TABLE: &[PatrolScriptOutcomeRule] = &[
         reported_alert_status: Some(false),
         decision: PatrolScriptOutcomeDecision::RecordSilentHealthyZeroToken,
     },
-];
+]);
 
 pub fn evaluate_patrol_script_outcome(
     facts: PatrolScriptOutcomeFacts,
 ) -> PatrolScriptOutcomeDecision {
     let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_SCRIPT_OUTCOME_TABLE, |r| {
+    let rule = PATROL_SCRIPT_OUTCOME_TABLE.find(|r| {
         opt_eq(r.timed_out, facts.timed_out)
             && opt_eq(r.exit_ok, facts.exit_ok)
             && opt_eq(r.reported_alert_status, facts.reported_alert_status)
@@ -946,27 +938,25 @@ pub enum PatrolReclassifyAction {
     AdoptIntoGlobalPatrol,
 }
 
-#[derive(Clone, Copy)]
-struct PatrolReclassifyModeRule {
-    alias: &'static str,
-    action: PatrolReclassifyAction,
-}
-
-impl PatrolReclassifyModeRule {
-    const fn dflt() -> Self { Self { alias: "", action: PatrolReclassifyAction::ConvertToProjectRecurringTimer } }
+table_rule! {
+    #[derive(Clone, Copy)]
+    struct PatrolReclassifyModeRule {
+        alias: &'static str,
+        action: PatrolReclassifyAction = PatrolReclassifyAction::ConvertToProjectRecurringTimer,
+    }
 }
 
 // @table:decisions object=PatrolReclassifyMode module=patrol_fsm_op
-const PATROL_RECLASSIFY_MODE_TABLE: &[PatrolReclassifyModeRule] = &[
+const PATROL_RECLASSIFY_MODE_TABLE: RuleTable<PatrolReclassifyModeRule> = RuleTable::unique("PATROL_RECLASSIFY_MODE_TABLE", &[
     rule_row!(PatrolReclassifyModeRule { alias: "project_timer", action: PatrolReclassifyAction::ConvertToProjectRecurringTimer }),
     rule_row!(PatrolReclassifyModeRule { alias: "timer", action: PatrolReclassifyAction::ConvertToProjectRecurringTimer }),
     rule_row!(PatrolReclassifyModeRule { alias: "global_patrol", action: PatrolReclassifyAction::AdoptIntoGlobalPatrol }),
     rule_row!(PatrolReclassifyModeRule { alias: "global", action: PatrolReclassifyAction::AdoptIntoGlobalPatrol }),
-];
+]);
 
 pub fn evaluate_patrol_reclassify_mode(raw: &str) -> Result<PatrolReclassifyAction, String> {
     let norm = raw.trim().to_ascii_lowercase();
-    appsdk_table_engine::find_rule(PATROL_RECLASSIFY_MODE_TABLE, |r| r.alias == norm)
+    PATROL_RECLASSIFY_MODE_TABLE.find(|r| r.alias == norm)
         .expect("PATROL_RECLASSIFY_MODE_TABLE unique")
         .map(|r| r.action)
         .ok_or_else(|| {

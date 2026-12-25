@@ -704,8 +704,7 @@ impl KernelRuntime {
                             }
                             ha_operators::fsm::QueueAdmissionDecision::Run => {}
                         }
-                        let priority_rule = appsdk_table_engine::find_rule(
-                            ha_operators::fsm::EXPLICIT_PRIORITY_TABLE,
+                        let priority_rule = ha_operators::fsm::EXPLICIT_PRIORITY_TABLE.find(
                             |rule| {
                                 rule.is_control_plane == is_control_plane
                                     && (!rule.is_control_plane

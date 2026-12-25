@@ -1,5 +1,6 @@
 //! Pure FSM Operator for `Bug / Feature` ledger lifecycle and enabled operations.
 
+use ha_types::{rule_row, table_rule, RuleTable};
 use super::object_coupling_table::ha_ontology;
 use super::EnabledOp;
 use ha_types::{BugRecord, BugStatus};
@@ -7,11 +8,6 @@ use pipeline_runtime::ontology::{CompositeChip, TransitionRule as OntologyTransi
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
-macro_rules! rule_row {
-    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
-        $ty { $($f: $v,)* ..$ty::dflt() }
-    };
-}
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -193,20 +189,18 @@ pub enum BugCloseAdjudicationAction {
     DenyMissingVerifiedDelivery,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BugCloseAdjudicationRule {
-    pub target_kind: Option<BugCloseTargetKind>,
-    pub discard: Option<bool>,
-    pub has_active_tickets: Option<bool>,
-    pub has_live_tasks: Option<bool>,
-    pub has_verified_delivery_after_reopen: Option<bool>,
-    pub has_unverified_code_delivery: Option<bool>,
-    pub has_explicit_resolution: Option<bool>,
-    pub action: BugCloseAdjudicationAction,
-}
-
-impl BugCloseAdjudicationRule {
-    const fn dflt() -> Self { Self { target_kind: None, discard: None, has_active_tickets: None, has_live_tasks: None, has_verified_delivery_after_reopen: None, has_unverified_code_delivery: None, has_explicit_resolution: None, action: BugCloseAdjudicationAction::AllowNonClosing } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BugCloseAdjudicationRule {
+        pub target_kind: Option<BugCloseTargetKind>,
+        pub discard: Option<bool>,
+        pub has_active_tickets: Option<bool>,
+        pub has_live_tasks: Option<bool>,
+        pub has_verified_delivery_after_reopen: Option<bool>,
+        pub has_unverified_code_delivery: Option<bool>,
+        pub has_explicit_resolution: Option<bool>,
+        pub action: BugCloseAdjudicationAction = BugCloseAdjudicationAction::AllowNonClosing,
+    }
 }
 
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
@@ -215,7 +209,7 @@ impl BugCloseAdjudicationRule {
 // when zero local code edits exist (e.g. external merge / pure record closure), explicit non-empty
 // resolution is sufficient to close/resolve.
 // @table:decisions object=BugCloseAdjudication module=bug_fsm_op
-pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
+pub const BUG_CLOSE_ADJUDICATION_TABLE: RuleTable<BugCloseAdjudicationRule> = RuleTable::unique("BUG_CLOSE_ADJUDICATION_TABLE", &[
     BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::NonClosing),
         discard: Some(true),
@@ -341,7 +335,7 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_explicit_resolution: Some(false),
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
     }),
-];
+]);
 
 /// Pure reopen-boundary eligibility predicate for Bug delivery evidence tasks.
 pub fn is_task_eligible_for_bug_delivery_evidence(
@@ -376,22 +370,20 @@ pub struct BugTaskDeliveryEvidenceFacts {
     pub has_file_changes_or_non_resolving_outcome: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BugTaskDeliveryEvidenceRule {
-    pub task_matches_bug_and_active_archive: Option<bool>,
-    pub eligible_for_reopen_evidence: Option<bool>,
-    pub outcome_resolves_archive: Option<bool>,
-    pub acceptance_allowed: Option<bool>,
-    pub has_file_changes_or_non_resolving_outcome: Option<bool>,
-    pub kind: BugTaskDeliveryEvidenceKind,
-}
-
-impl BugTaskDeliveryEvidenceRule {
-    const fn dflt() -> Self { Self { task_matches_bug_and_active_archive: None, eligible_for_reopen_evidence: None, outcome_resolves_archive: None, acceptance_allowed: None, has_file_changes_or_non_resolving_outcome: None, kind: BugTaskDeliveryEvidenceKind::Ignore } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BugTaskDeliveryEvidenceRule {
+        pub task_matches_bug_and_active_archive: Option<bool>,
+        pub eligible_for_reopen_evidence: Option<bool>,
+        pub outcome_resolves_archive: Option<bool>,
+        pub acceptance_allowed: Option<bool>,
+        pub has_file_changes_or_non_resolving_outcome: Option<bool>,
+        pub kind: BugTaskDeliveryEvidenceKind = BugTaskDeliveryEvidenceKind::Ignore,
+    }
 }
 
 // @table:decisions object=BugTaskDeliveryEvidence module=bug-lifecycle
-pub const BUG_TASK_DELIVERY_EVIDENCE_TABLE: &[BugTaskDeliveryEvidenceRule] = &[
+pub const BUG_TASK_DELIVERY_EVIDENCE_TABLE: RuleTable<BugTaskDeliveryEvidenceRule> = RuleTable::unique("BUG_TASK_DELIVERY_EVIDENCE_TABLE", &[
     rule_row!(BugTaskDeliveryEvidenceRule { task_matches_bug_and_active_archive: Some(false), kind: BugTaskDeliveryEvidenceKind::Ignore }),
     rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
@@ -442,13 +434,13 @@ pub const BUG_TASK_DELIVERY_EVIDENCE_TABLE: &[BugTaskDeliveryEvidenceRule] = &[
         has_file_changes_or_non_resolving_outcome: Some(false),
         kind: BugTaskDeliveryEvidenceKind::Ignore,
     }),
-];
+]);
 
 pub fn classify_bug_task_delivery_evidence(
     facts: BugTaskDeliveryEvidenceFacts,
 ) -> BugTaskDeliveryEvidenceKind {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(BUG_TASK_DELIVERY_EVIDENCE_TABLE, |r| {
+    BUG_TASK_DELIVERY_EVIDENCE_TABLE.find(|r| {
         m(
             r.task_matches_bug_and_active_archive,
             facts.task_matches_bug_and_active_archive,
@@ -488,7 +480,7 @@ pub fn adjudicate_bug_close(
         opt.is_none_or(|v| v == actual)
     };
     let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(BUG_CLOSE_ADJUDICATION_TABLE, |r| {
+    let row = BUG_CLOSE_ADJUDICATION_TABLE.find(|r| {
         m_target(r.target_kind, facts.target_kind)
             && m_bool(r.discard, facts.discard)
             && m_bool(r.has_active_tickets, facts.has_active_tickets)
@@ -533,22 +525,20 @@ pub enum BugIdleRollbackAction {
     RollbackToReopened,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BugIdleRollbackRule {
-    pub is_in_progress: Option<bool>,
-    pub was_reopened: Option<bool>,
-    pub has_active_work: Option<bool>,
-    pub action: BugIdleRollbackAction,
-}
-
-impl BugIdleRollbackRule {
-    const fn dflt() -> Self { Self { is_in_progress: None, was_reopened: None, has_active_work: None, action: BugIdleRollbackAction::NoChange } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BugIdleRollbackRule {
+        pub is_in_progress: Option<bool>,
+        pub was_reopened: Option<bool>,
+        pub has_active_work: Option<bool>,
+        pub action: BugIdleRollbackAction = BugIdleRollbackAction::NoChange,
+    }
 }
 
 // @table:decisions object=BugIdleRollback module=bug_fsm_op
 // Single authoritative rollback table shared by read projection, patrol `system:reconcile`,
 // and Ticket-rejection rollback. Never reverts Resolved/Closed/Open/Reopened bugs.
-pub const BUG_IDLE_ROLLBACK_TABLE: &[BugIdleRollbackRule] = &[
+pub const BUG_IDLE_ROLLBACK_TABLE: RuleTable<BugIdleRollbackRule> = RuleTable::unique("BUG_IDLE_ROLLBACK_TABLE", &[
     rule_row!(BugIdleRollbackRule { is_in_progress: Some(false), action: BugIdleRollbackAction::NoChange }),
     rule_row!(BugIdleRollbackRule { is_in_progress: Some(true), has_active_work: Some(true), action: BugIdleRollbackAction::NoChange }),
     rule_row!(BugIdleRollbackRule {
@@ -563,7 +553,7 @@ pub const BUG_IDLE_ROLLBACK_TABLE: &[BugIdleRollbackRule] = &[
         has_active_work: Some(false),
         action: BugIdleRollbackAction::RollbackToReopened,
     }),
-];
+]);
 
 /// Evaluates `BUG_IDLE_ROLLBACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn evaluate_bug_idle_rollback(
@@ -572,7 +562,7 @@ pub fn evaluate_bug_idle_rollback(
     let is_in_progress = facts.current_status == BugStatus::InProgress;
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let _ = facts.trigger;
-    let row = appsdk_table_engine::find_rule(BUG_IDLE_ROLLBACK_TABLE, |r| {
+    let row = BUG_IDLE_ROLLBACK_TABLE.find(|r| {
         m(r.is_in_progress, is_in_progress)
             && m(r.was_reopened, facts.was_reopened)
             && m(r.has_active_work, facts.has_active_work)
@@ -598,21 +588,19 @@ pub enum BugDispatchReuseAction {
     CreateImplicitExecutionTask,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BugDispatchReuseRule {
-    pub to_implicit: Option<bool>,
-    pub has_active_ticket: Option<bool>,
-    pub has_existing_open_task: Option<bool>,
-    pub action: BugDispatchReuseAction,
-}
-
-impl BugDispatchReuseRule {
-    const fn dflt() -> Self { Self { to_implicit: None, has_active_ticket: None, has_existing_open_task: None, action: BugDispatchReuseAction::WakeExplicitForExistingTicket } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BugDispatchReuseRule {
+        pub to_implicit: Option<bool>,
+        pub has_active_ticket: Option<bool>,
+        pub has_existing_open_task: Option<bool>,
+        pub action: BugDispatchReuseAction = BugDispatchReuseAction::WakeExplicitForExistingTicket,
+    }
 }
 
 // @table:decisions object=BugDispatchReuse module=bug_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-pub const BUG_DISPATCH_REUSE_TABLE: &[BugDispatchReuseRule] = &[
+pub const BUG_DISPATCH_REUSE_TABLE: RuleTable<BugDispatchReuseRule> = RuleTable::unique("BUG_DISPATCH_REUSE_TABLE", &[
     rule_row!(BugDispatchReuseRule {
         to_implicit: Some(false),
         has_active_ticket: Some(true),
@@ -640,13 +628,13 @@ pub const BUG_DISPATCH_REUSE_TABLE: &[BugDispatchReuseRule] = &[
         has_existing_open_task: Some(false),
         action: BugDispatchReuseAction::CreateImplicitExecutionTask,
     }),
-];
+]);
 
 pub fn evaluate_bug_dispatch_reuse(
     facts: BugDispatchReuseFacts,
 ) -> Result<BugDispatchReuseAction, String> {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(BUG_DISPATCH_REUSE_TABLE, |r| {
+    let row = BUG_DISPATCH_REUSE_TABLE.find(|r| {
         m(r.to_implicit, facts.to_implicit)
             && m(r.has_active_ticket, facts.has_active_ticket)
             && m(r.has_existing_open_task, facts.has_existing_open_task)
@@ -656,8 +644,11 @@ pub fn evaluate_bug_dispatch_reuse(
     Ok(row.action)
 }
 
-const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: &[BugStatus] =
-    &[BugStatus::Resolved, BugStatus::Closed];
+const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: RuleTable<BugStatus> =
+    RuleTable::unique(
+        "BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES",
+        &[BugStatus::Resolved, BugStatus::Closed],
+    );
 
 /// Pure evaluator for explicit `BugStatus` updates, driven by the operation table.
 /// Orphan reconciliation is a projection rule and does not authorize ordinary
@@ -667,12 +658,10 @@ pub fn evaluate_bug_transition(
     target: BugStatus,
     from_zombie_ticket_reject: bool,
 ) -> Result<BugTransitionPlan, String> {
-    let zombie_reject_block = appsdk_table_engine::find_rule(
-        BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES,
-        |status| *status == rec.status,
-    )
-    .map_err(|error| error.to_string())?
-    .is_some();
+    let zombie_reject_block = BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES
+        .find(|status| *status == rec.status)
+        .map_err(|error| error.to_string())?
+        .is_some();
     if from_zombie_ticket_reject && zombie_reject_block {
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
@@ -776,22 +765,20 @@ pub struct BugDispatchGateFacts {
     pub cooldown_remaining_secs: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BugDispatchGateRule {
-    pub enabled: Option<bool>,
-    pub slots_full: Option<bool>,
-    pub has_pending_triage: Option<bool>,
-    pub has_open_candidates: Option<bool>,
-    pub cooldown_active: Option<bool>,
-    pub phase: BugDispatchGatePhase,
-}
-
-impl BugDispatchGateRule {
-    const fn dflt() -> Self { Self { enabled: None, slots_full: None, has_pending_triage: None, has_open_candidates: None, cooldown_active: None, phase: BugDispatchGatePhase::Disabled } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BugDispatchGateRule {
+        pub enabled: Option<bool>,
+        pub slots_full: Option<bool>,
+        pub has_pending_triage: Option<bool>,
+        pub has_open_candidates: Option<bool>,
+        pub cooldown_active: Option<bool>,
+        pub phase: BugDispatchGatePhase = BugDispatchGatePhase::Disabled,
+    }
 }
 
 // @table:decisions object=BugDispatchGate module=bug_fsm_op
-pub const BUG_DISPATCH_GATE_TABLE: &[BugDispatchGateRule] = &[
+pub const BUG_DISPATCH_GATE_TABLE: RuleTable<BugDispatchGateRule> = RuleTable::unique("BUG_DISPATCH_GATE_TABLE", &[
     rule_row!(BugDispatchGateRule { enabled: Some(false), phase: BugDispatchGatePhase::Disabled }),
     rule_row!(BugDispatchGateRule { enabled: Some(true), slots_full: Some(true), phase: BugDispatchGatePhase::Full }),
     rule_row!(BugDispatchGateRule {
@@ -823,7 +810,7 @@ pub const BUG_DISPATCH_GATE_TABLE: &[BugDispatchGateRule] = &[
         cooldown_active: Some(false),
         phase: BugDispatchGatePhase::Ready,
     }),
-];
+]);
 
 /// Pure table-driven Bug dispatch gate evaluator shared by UI status projection and explicit form triggers.
 pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchGatePhase, String) {
@@ -831,7 +818,7 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
     let has_pending_triage = facts.pending_triage > 0;
     let has_open_candidates = facts.open_count > 0;
     let cooldown_active = facts.cooldown_remaining_secs > 0;
-    let phase = appsdk_table_engine::find_rule(BUG_DISPATCH_GATE_TABLE, |r| {
+    let phase = BUG_DISPATCH_GATE_TABLE.find(|r| {
         r.enabled.is_none_or(|v| v == facts.enabled)
             && r.slots_full.is_none_or(|v| v == slots_full)
             && r.has_pending_triage

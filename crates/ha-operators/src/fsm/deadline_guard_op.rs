@@ -5,13 +5,9 @@
 //! recovery prompt. Runtime shells supply elapsed time facts and execute the
 //! single returned action.
 
+use ha_types::{rule_row, table_rule, RuleTable};
 use serde::{Deserialize, Serialize};
 
-macro_rules! rule_row {
-    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
-        $ty { $($f: $v,)* ..$ty::dflt() }
-    };
-}
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,22 +43,20 @@ pub struct DeadlineGuardFacts {
     pub escalation_stage: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeadlineGuardRule {
-    pub kind: Option<DeadlineGuardKind>,
-    pub threshold_reached: Option<bool>,
-    pub escalation_stage: Option<u8>,
-    pub action: DeadlineGuardAction,
-    pub rationale: &'static str,
-}
-
-impl DeadlineGuardRule {
-    const fn dflt() -> Self { Self { kind: None, threshold_reached: None, escalation_stage: None, action: DeadlineGuardAction::KeepWaiting, rationale: "" } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct DeadlineGuardRule {
+        pub kind: Option<DeadlineGuardKind>,
+        pub threshold_reached: Option<bool>,
+        pub escalation_stage: Option<u8>,
+        pub action: DeadlineGuardAction = DeadlineGuardAction::KeepWaiting,
+        pub rationale: &'static str,
+    }
 }
 
 // @table:decisions object=DeadlineGuard module=lifecycle-deadline
 /// Exact finite policy for deterministic deadlines. No rescue/re-enqueue row exists.
-pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
+pub const DEADLINE_GUARD_TABLE: RuleTable<DeadlineGuardRule> = RuleTable::ordered("DEADLINE_GUARD_TABLE", &[
     rule_row!(DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ActiveTurn),
         threshold_reached: Some(false),
@@ -154,26 +148,16 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         action: DeadlineGuardAction::FailOrphanedWaitTimeout,
         rationale: "无审批/提问/子任务/后台命令可等待的孤儿等待超时，确定性失败收口",
     }),
-];
+]);
 
 fn matches<T: PartialEq>(expected: Option<T>, actual: T) -> bool {
     expected.is_none_or(|value| value == actual)
 }
 
 pub fn evaluate_deadline_guard(facts: DeadlineGuardFacts) -> DeadlineGuardAction {
-    appsdk_table_engine::decide(
-        &(DEADLINE_GUARD_TABLE).iter().collect::<Vec<_>>(),
-        appsdk_table_engine::Mode::Ordered,
-        |__r| {
-            let rule = *__r;
-            matches(rule.kind, facts.kind)
+    DEADLINE_GUARD_TABLE.find(|rule| { matches(rule.kind, facts.kind)
                 && matches(rule.threshold_reached, facts.threshold_reached)
-                && matches(rule.escalation_stage, facts.escalation_stage)
-        },
-        |__r| Ok(*__r),
-    )
-    .ok()
-    .and_then(|__v| __v.into_iter().next())
+                && matches(rule.escalation_stage, facts.escalation_stage) }).ok().flatten()
     .map(|rule| rule.action)
     .unwrap_or(DeadlineGuardAction::KeepWaiting)
 }
@@ -200,31 +184,29 @@ pub enum UnresolvedWaitDisposition {
     Evaluate(DeadlineGuardKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnresolvedWaitAdmissionRule {
-    pub is_waiting_or_blocked: Option<bool>,
-    pub is_active_or_scheduled: Option<bool>,
-    pub is_paused_or_closed_or_design: Option<bool>,
-    pub is_human_wait: Option<bool>,
-    pub has_internal_approval: Option<bool>,
-    pub is_user_root: Option<bool>,
-    pub has_live_descendants: Option<bool>,
-    pub has_live_delegated_peers: Option<bool>,
-    pub has_live_outgoing_tickets: Option<bool>,
-    pub has_pending_timers: Option<bool>,
-    pub has_pending_managed_execs: Option<bool>,
-    pub disposition: UnresolvedWaitDisposition,
-    pub rationale: &'static str,
-}
-
-impl UnresolvedWaitAdmissionRule {
-    const fn dflt() -> Self { Self { is_waiting_or_blocked: None, is_active_or_scheduled: None, is_paused_or_closed_or_design: None, is_human_wait: None, has_internal_approval: None, is_user_root: None, has_live_descendants: None, has_live_delegated_peers: None, has_live_outgoing_tickets: None, has_pending_timers: None, has_pending_managed_execs: None, disposition: UnresolvedWaitDisposition::SkipNotEligible, rationale: "" } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct UnresolvedWaitAdmissionRule {
+        pub is_waiting_or_blocked: Option<bool>,
+        pub is_active_or_scheduled: Option<bool>,
+        pub is_paused_or_closed_or_design: Option<bool>,
+        pub is_human_wait: Option<bool>,
+        pub has_internal_approval: Option<bool>,
+        pub is_user_root: Option<bool>,
+        pub has_live_descendants: Option<bool>,
+        pub has_live_delegated_peers: Option<bool>,
+        pub has_live_outgoing_tickets: Option<bool>,
+        pub has_pending_timers: Option<bool>,
+        pub has_pending_managed_execs: Option<bool>,
+        pub disposition: UnresolvedWaitDisposition = UnresolvedWaitDisposition::SkipNotEligible,
+        pub rationale: &'static str,
+    }
 }
 
 // @table:decisions object=DeadlineGuard module=unresolved-wait-admission
 /// Single ordered admission table classifying unresolved `Waiting`/`Blocked` tasks.
 /// Runtime callers supply raw facts only and must not re-encode wait-target rules inline.
-pub const UNRESOLVED_WAIT_ADMISSION_TABLE: &[UnresolvedWaitAdmissionRule] = &[
+pub const UNRESOLVED_WAIT_ADMISSION_TABLE: RuleTable<UnresolvedWaitAdmissionRule> = RuleTable::ordered("UNRESOLVED_WAIT_ADMISSION_TABLE", &[
     rule_row!(UnresolvedWaitAdmissionRule {
         is_waiting_or_blocked: Some(false),
         disposition: UnresolvedWaitDisposition::SkipNotEligible,
@@ -292,17 +274,12 @@ pub const UNRESOLVED_WAIT_ADMISSION_TABLE: &[UnresolvedWaitAdmissionRule] = &[
         disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::OrphanedWait),
         rationale: "无任何有效等待对象的孤儿等待进入超时判定",
     }),
-];
+]);
 
 pub fn evaluate_unresolved_wait_disposition(
     facts: UnresolvedWaitFacts,
 ) -> UnresolvedWaitDisposition {
-    appsdk_table_engine::decide(
-        &(UNRESOLVED_WAIT_ADMISSION_TABLE).iter().collect::<Vec<_>>(),
-        appsdk_table_engine::Mode::Ordered,
-        |__r| {
-            let rule = *__r;
-            matches(rule.is_waiting_or_blocked, facts.is_waiting_or_blocked)
+    UNRESOLVED_WAIT_ADMISSION_TABLE.find(|rule| { matches(rule.is_waiting_or_blocked, facts.is_waiting_or_blocked)
                 && matches(rule.is_active_or_scheduled, facts.is_active_or_scheduled)
                 && matches(
                     rule.is_paused_or_closed_or_design,
@@ -324,12 +301,7 @@ pub fn evaluate_unresolved_wait_disposition(
                 && matches(
                     rule.has_pending_managed_execs,
                     facts.has_pending_managed_execs,
-                )
-        },
-        |__r| Ok(*__r),
-    )
-    .ok()
-    .and_then(|__v| __v.into_iter().next())
+                ) }).ok().flatten()
     .map(|rule| rule.disposition)
     .unwrap_or(UnresolvedWaitDisposition::SkipNotEligible)
 }
@@ -365,23 +337,21 @@ pub struct ActiveTurnTimeoutFacts {
     pub absolute_limit_secs: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActiveTurnTimeoutRule {
-    pub inactivity_reached: Option<bool>,
-    pub absolute_reached: Option<bool>,
-    pub disposition: ActiveTurnTimeoutDisposition,
-    pub rationale: &'static str,
-}
-
-impl ActiveTurnTimeoutRule {
-    const fn dflt() -> Self { Self { inactivity_reached: None, absolute_reached: None, disposition: ActiveTurnTimeoutDisposition::KeepRunning, rationale: "" } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ActiveTurnTimeoutRule {
+        pub inactivity_reached: Option<bool>,
+        pub absolute_reached: Option<bool>,
+        pub disposition: ActiveTurnTimeoutDisposition = ActiveTurnTimeoutDisposition::KeepRunning,
+        pub rationale: &'static str,
+    }
 }
 
 /// Ordered active-turn timeout policy: ongoing real progress keeps long turns alive until
 /// either inactivity reaches `inactivity_limit_secs` (default 1800s) or total turn runtime
 /// hits `absolute_limit_secs` (default 14400s / 4h).
 // @table:decisions object=ActiveTurnTimeoutPolicy module=deadline_guard_op
-pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: &[ActiveTurnTimeoutRule] = &[
+pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: RuleTable<ActiveTurnTimeoutRule> = RuleTable::ordered("ACTIVE_TURN_TIMEOUT_POLICY_TABLE", &[
     rule_row!(ActiveTurnTimeoutRule {
         inactivity_reached: Some(true),
         disposition: ActiveTurnTimeoutDisposition::FailInactivityTimeout,
@@ -399,26 +369,21 @@ pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: &[ActiveTurnTimeoutRule] = &[
         disposition: ActiveTurnTimeoutDisposition::KeepRunning,
         rationale: "运行轮次仍在持续产出真实进展且未达绝对上限，保持运行",
     }),
-];
+]);
 
 pub fn evaluate_active_turn_timeout(
     facts: ActiveTurnTimeoutFacts,
 ) -> ActiveTurnTimeoutDisposition {
     let inactivity_reached = facts.inactivity_elapsed_secs >= facts.inactivity_limit_secs;
     let absolute_reached = facts.total_elapsed_secs >= facts.absolute_limit_secs;
-    appsdk_table_engine::decide(
-        &ACTIVE_TURN_TIMEOUT_POLICY_TABLE.iter().collect::<Vec<_>>(),
-        appsdk_table_engine::Mode::Ordered,
-        |__r| {
-            let rule = *__r;
+    ACTIVE_TURN_TIMEOUT_POLICY_TABLE
+        .find(|rule| {
             matches(rule.inactivity_reached, inactivity_reached)
                 && matches(rule.absolute_reached, absolute_reached)
-        },
-        |__r| Ok(*__r),
-    )
-    .ok()
-    .and_then(|v| v.into_iter().next())
-    .map(|rule| rule.disposition)
-    .expect("ACTIVE_TURN_TIMEOUT_POLICY_TABLE is total")
+        })
+        .ok()
+        .flatten()
+        .map(|rule| rule.disposition)
+        .expect("ACTIVE_TURN_TIMEOUT_POLICY_TABLE is total")
 }
 
