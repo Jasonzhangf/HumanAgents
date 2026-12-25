@@ -32,6 +32,11 @@ class NativeBridge(
     private val onSetSandboxMirror: (mirror: String) -> Unit = {},
     private val onResetSandbox: () -> Unit = {},
     private val onClearStorageCache: () -> Unit = {},
+    private val onOpenBrowser: (url: String) -> Unit = {},
+    private val onGetBrowserStatus: () -> String = { "{}" },
+    private val onGetA11yStatus: () -> String = { "{}" },
+    private val onRequestShizukuPermission: () -> Unit = {},
+    private val onRepairAccessibilityWithShizuku: () -> Unit = {},
 ) {
     companion object {
         /**
@@ -129,6 +134,11 @@ class NativeBridge(
             "setSandboxMirror" -> onSetSandboxMirror(obj.optString("mirror", "official"))
             "resetSandbox" -> onResetSandbox()
             "clearStorageCache" -> onClearStorageCache()
+            "openBrowser" -> onOpenBrowser(obj.optString("url", ""))
+            "getBrowserStatus" -> onGetBrowserStatus()
+            "getA11yStatus" -> onGetA11yStatus()
+            "requestShizukuPermission" -> onRequestShizukuPermission()
+            "repairAccessibilityWithShizuku" -> onRepairAccessibilityWithShizuku()
         }
     }
 
@@ -146,4 +156,10 @@ class NativeBridge(
 
     @JavascriptInterface
     fun getStorageUsage(): String = onGetStorageUsage()
+
+    @JavascriptInterface
+    fun getBrowserStatus(): String = onGetBrowserStatus()
+
+    @JavascriptInterface
+    fun getA11yStatus(): String = onGetA11yStatus()
 }

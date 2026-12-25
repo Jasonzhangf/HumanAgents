@@ -22,7 +22,13 @@ impl KernelRuntime {
                     "deviceName": "local",
                     "isLocal": true,
                     "online": true,
-                    "capabilities": if local_ego { json!(["ego-browser", "chrome-cdp"]) } else { json!(["chrome-cdp"]) },
+                    "capabilities": if local_ego {
+                        json!(["ego-browser", "chrome-cdp"])
+                    } else if cfg!(target_os = "android") || std::env::var_os("HA_ANDROID_BRIDGE_URL").is_some() {
+                        json!(["android-webview"])
+                    } else {
+                        json!(["chrome-cdp"])
+                    },
                 }],
             });
         };
@@ -458,21 +464,59 @@ impl KernelRuntime {
         };
 
         // Execute atomic browser operation
-        let exec_res = match ha_operators::browser_bridge_op::BrowserBackendKind::from_backend_str(&backend) {
-            ha_operators::browser_bridge_op::BrowserBackendKind::EgoBrowser => {
-                run_ego_browser_op(&space_name, &req, shot_path.as_deref()).await
-            }
-            ha_operators::browser_bridge_op::BrowserBackendKind::ChromeCdp => {
-                run_chrome_cdp_op(
-                    &self.client,
-                    cdp_port,
-                    cdp_target_id.as_deref(),
-                    &req,
-                    shot_path.as_deref(),
-                )
-                .await
-            }
+        let use_android_webview = !ego_browser_available()
+            && valid_cdp_port.is_none()
+            && (cfg!(target_os = "android") || std::env::var_os("HA_ANDROID_BRIDGE_URL").is_some());
+        let (exec_res, effective_backend) = if use_android_webview {
+            let android_action = match req.op {
+                BrowserOpKind::Open | BrowserOpKind::Navigate => "navigate",
+                BrowserOpKind::Snapshot => "get_readable",
+                BrowserOpKind::Click => "click",
+                BrowserOpKind::Fill => "type",
+                BrowserOpKind::Extract => "execute_js",
+                BrowserOpKind::Wait => "wait_for_dom_stable",
+                BrowserOpKind::Screenshot => "screenshot",
+                BrowserOpKind::Close => "close_tab",
+                BrowserOpKind::Status | BrowserOpKind::RequestTakeover => "get_page_info",
+            };
+            let payload = json!({
+                "action": android_action,
+                "url": req.url,
+                "selector": req.selector,
+                "text": req.text,
+                "script": req.script,
+                "timeoutMs": req.timeout_ms,
+            });
+            let (st, val) = self.android_browser_op(&payload).await;
+            let res = if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
+                Ok(val)
+            } else {
+                Err(val
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("android webview browser op failed")
+                    .to_string())
+            };
+            (res, "android-webview".to_string())
+        } else {
+            let r = match ha_operators::browser_bridge_op::BrowserBackendKind::from_backend_str(&backend) {
+                ha_operators::browser_bridge_op::BrowserBackendKind::EgoBrowser => {
+                    run_ego_browser_op(&space_name, &req, shot_path.as_deref()).await
+                }
+                ha_operators::browser_bridge_op::BrowserBackendKind::ChromeCdp => {
+                    run_chrome_cdp_op(
+                        &self.client,
+                        cdp_port,
+                        cdp_target_id.as_deref(),
+                        &req,
+                        shot_path.as_deref(),
+                    )
+                    .await
+                }
+            };
+            (r, backend)
         };
+        let backend = effective_backend;
 
         // Re-check streamTargetId after Open in case browser window just appeared
         if stream_target_id.is_none() && req.op == BrowserOpKind::Open {

@@ -100,6 +100,21 @@ class VScreenService : Service() {
 
             val probe = VScreenPrivilegeManager.probePrivileges(this)
             val channel = VScreenContracts.selectPrivilegeChannel(probe)
+            if (channel == VScreenChannel.SHIZUKU_ADB && ShizukuPrivilegeBridge.isReady()) {
+                val launch = ShizukuPrivilegeBridge.startVScreenViaShizuku(this)
+                if (launch.ok) {
+                    val deadline = System.currentTimeMillis() + STARTUP_TIMEOUT_MS
+                    while (generation.get() == myGen && System.currentTimeMillis() < deadline) {
+                        val h = VScreenPrivilegeManager.queryServerHealth()
+                        if (h != null) {
+                            updateNotification("虚拟副屏运行中 (Shizuku, pid=${h.serverPid})")
+                            broadcastStatus("VScreen running (shizuku, pid=${h.serverPid})")
+                            return@thread
+                        }
+                        Thread.sleep(300L)
+                    }
+                }
+            }
             if (channel != VScreenChannel.ROOT) {
                 val msg = when (channel) {
                     VScreenChannel.SHIZUKU_ADB -> "Shizuku/ADB ready — launch server via: ${VScreenPrivilegeManager.buildAdbLaunchGuidance(this)}"

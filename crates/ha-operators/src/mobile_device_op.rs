@@ -965,6 +965,65 @@ pub async fn vscreen_request_json(
     Ok((status, parsed))
 }
 
+pub const ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL: &str = "http://127.0.0.1:10088";
+pub const ANDROID_BRIDGE_TOKEN_FILENAME: &str = "android-bridge-token";
+pub const ANDROID_BRIDGE_TOKEN_HEADER: &str = "X-HA-Android-Bridge-Token";
+
+// @table:protocols object=A11yActionClass module=mobile_device_op
+pub const A11Y_ACTION_CLASS_TABLE: &[(&str, MobileActionClass)] = &[
+    ("observe_tree", MobileActionClass::ObserveTree),
+    ("find_elements", MobileActionClass::ObserveTree),
+    ("extract_text", MobileActionClass::ObserveTree),
+    ("windows", MobileActionClass::ObserveTree),
+    ("screenshot", MobileActionClass::ObserveScreenshot),
+    ("launch_app", MobileActionClass::VScreenLaunch),
+    ("click", MobileActionClass::VScreenAct),
+    ("long_click", MobileActionClass::VScreenAct),
+    ("double_click", MobileActionClass::VScreenAct),
+    ("swipe", MobileActionClass::VScreenAct),
+    ("pinch", MobileActionClass::VScreenAct),
+    ("set_text", MobileActionClass::VScreenAct),
+    ("global_action", MobileActionClass::VScreenAct),
+    ("wait_for_package", MobileActionClass::VScreenAct),
+];
+
+/// Classifies an Accessibility action through `A11Y_ACTION_CLASS_TABLE` (Fail-Closed).
+pub fn classify_a11y_action(action: &str) -> Result<MobileActionClass, String> {
+    let key = action.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return Err("a11y action must not be empty".to_string());
+    }
+    match appsdk_table_engine::find_rule(A11Y_ACTION_CLASS_TABLE, |r| r.0 == key) {
+        Ok(Some(row)) => Ok(row.1),
+        Ok(None) => Err(format!("unsupported a11y action: {key}")),
+        Err(code) => Err(format!("a11y action table error: {code}")),
+    }
+}
+
+// @table:config object=AndroidSearchEngine module=mobile_device_op
+pub const ANDROID_SEARCH_ENGINE_TABLE: &[(&str, &str)] = &[
+    ("bing", "https://www.bing.com/search?q={q}"),
+    ("duckduckgo", "https://duckduckgo.com/?q={q}"),
+    ("baidu", "https://www.baidu.com/s?wd={q}"),
+    ("google", "https://www.google.com/search?q={q}"),
+];
+
+/// Resolves an Android on-device WebView search engine preset (defaults to `bing`).
+pub fn resolve_android_search_engine(engine: Option<&str>) -> Result<(&'static str, &'static str), String> {
+    let key = engine
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bing")
+        .to_ascii_lowercase();
+    match appsdk_table_engine::find_rule(ANDROID_SEARCH_ENGINE_TABLE, |r| r.0 == key) {
+        Ok(Some(row)) => Ok((row.0, row.1)),
+        Ok(None) => Err(format!(
+            "unsupported search engine '{key}'; use bing|duckduckgo|baidu|google"
+        )),
+        Err(code) => Err(format!("search engine table error: {code}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,5 +1312,25 @@ mod tests {
         );
         assert!(build_vscreen_url("ftp://127.0.0.1:10087", "/vscreen/health").is_err());
         assert!(build_vscreen_url("http://127.0.0.1:10087", "vscreen/health").is_err());
+    }
+
+    #[test]
+    fn a11y_action_classification_and_search_engines_are_fail_closed() {
+        assert_eq!(classify_a11y_action("observe_tree").unwrap(), MobileActionClass::ObserveTree);
+        assert_eq!(classify_a11y_action("find_elements").unwrap(), MobileActionClass::ObserveTree);
+        assert_eq!(classify_a11y_action("extract_text").unwrap(), MobileActionClass::ObserveTree);
+        assert_eq!(classify_a11y_action("screenshot").unwrap(), MobileActionClass::ObserveScreenshot);
+        assert_eq!(classify_a11y_action("launch_app").unwrap(), MobileActionClass::VScreenLaunch);
+        assert_eq!(classify_a11y_action("click").unwrap(), MobileActionClass::VScreenAct);
+        assert_eq!(classify_a11y_action("set_text").unwrap(), MobileActionClass::VScreenAct);
+        assert_eq!(classify_a11y_action("global_action").unwrap(), MobileActionClass::VScreenAct);
+        assert!(classify_a11y_action("rm_rf").is_err());
+        assert!(classify_a11y_action("").is_err());
+
+        assert_eq!(resolve_android_search_engine(None).unwrap().0, "bing");
+        assert_eq!(resolve_android_search_engine(Some("duckduckgo")).unwrap().0, "duckduckgo");
+        assert_eq!(resolve_android_search_engine(Some("BAIDU")).unwrap().0, "baidu");
+        assert_eq!(resolve_android_search_engine(Some("google")).unwrap().0, "google");
+        assert!(resolve_android_search_engine(Some("unknown_engine")).is_err());
     }
 }
