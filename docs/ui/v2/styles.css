@@ -457,12 +457,15 @@ button.group-item:hover{background:var(--surface-raised)}
 .ha-ui-v2-shell.v1-replica .workspace-split{flex:1 1 auto;min-height:0;display:flex;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .session-wrap{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .session-scroll-host{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-.ha-ui-v2-shell.v1-replica .session-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:18px 22px 28px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-.ha-ui-v2-shell.v1-replica .chat-feed{max-width:none;margin:0 auto;gap:10px}
-.ha-ui-v2-shell.v1-replica .stream-turn-block{margin:0 !important;box-sizing:border-box}
-.ha-ui-v2-shell.v1-replica .active-tasks{max-width:860px;margin:0 auto;padding:0 0 8px}
-.ha-ui-v2-shell.v1-replica .ha-composer-zone{padding:8px 16px calc(10px + env(safe-area-inset-bottom,0px));background:var(--bg);border-top:1px solid var(--edge);flex:0 0 auto}
-.ha-ui-v2-shell.v1-replica .ha-composer-zone > *{max-width:860px;margin-left:auto;margin-right:auto}
+.ha-ui-v2-shell.v1-replica .session-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:18px 12px 28px 22px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.ha-ui-v2-shell.v1-replica .workspace-split > .session-wrap{max-width:none;margin:0;width:100%}
+.ha-ui-v2-shell.v1-replica .chat-feed{max-width:none;margin:0;width:100%;gap:10px}
+.ha-ui-v2-shell.v1-replica .stream-turn-block{max-width:none;width:100%;margin:0 !important;box-sizing:border-box}
+.ha-ui-v2-shell.v1-replica .v2-live-inline-turn{max-width:100%;width:100%}
+.ha-ui-v2-shell.v1-replica .active-tasks{max-width:none;margin:0;width:100%;padding:0 0 8px}
+.ha-ui-v2-shell.v1-replica .ha-composer-zone{padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px)) 22px;background:var(--bg);border-top:1px solid var(--edge);flex:0 0 auto}
+.ha-ui-v2-shell.v1-replica .ha-composer-zone > *{max-width:none;width:100%;margin-left:0;margin-right:0}
+.ha-ui-v2-shell.v1-replica .stream-inner-wrap{max-width:none;width:100%}
 .ha-ui-v2-shell.v1-replica .toolbar-nav-group{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 auto}
 .ha-ui-v2-shell.v1-replica .pc-tabs-row{overflow-x:auto !important;overflow-y:hidden;scrollbar-width:none;min-width:0}
 .ha-ui-v2-shell.v1-replica .pc-tabs-row::-webkit-scrollbar{display:none}
