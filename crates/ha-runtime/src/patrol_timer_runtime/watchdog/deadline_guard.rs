@@ -943,7 +943,12 @@ mod active_turn_timeout_tests {
     use std::path::PathBuf;
 
     fn make_running(label: &str) -> (PathBuf, Arc<KernelRuntime>, String) {
-        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+        let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = base.join(format!(
             "active_turn_ut_{label}_{}",
             uuid::Uuid::new_v4().simple()
         ));
