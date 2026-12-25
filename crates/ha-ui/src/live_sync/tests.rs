@@ -338,3 +338,151 @@
             store.pending_http_effects.iter().map(|e| (&e.tag, &e.request.url)).collect::<Vec<_>>()
         );
     }
+
+    #[test]
+    fn live_waiting_ask_card_is_deduplicated_and_resolve_ask_user_clears_optimistically() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_ask"), None);
+        store.pending_http_effects.clear();
+        ingest_http_response(
+            &mut store,
+            "workspaces",
+            200,
+            "application/json",
+            r#"{"workspaces":[{"id":"ws-1","name":"novel","cwd":"/tmp/novel","projects":[{"id":"proj-1","name":"novel","cwd":"/tmp/novel","agents":[{"key":"proj-1:explicit","role":"explicit","name":"交互 Agent"}]}]}]}"#,
+        );
+        store.active_project_id = "proj-1".to_string();
+        store.active_agent_key = "proj-1:explicit".to_string();
+        store.scene = crate::PrimaryScene::ProjectExplicitSession;
+
+        let snap = serde_json::json!({
+            "activeTasks": [{
+                "taskId": "task-x",
+                "title": "共创进化界面目标",
+                "directive": "align",
+                "projectId": "proj-1",
+                "agentKey": "proj-1:explicit",
+                "ownerEpoch": 2,
+                "status": "waiting",
+                "stage": "waiting_user",
+                "waitingQuestion": "需要确认吗？",
+                "pendingAsk": { "question": "需要确认吗？", "options": ["选项A", "选项B"] },
+                "pendingApproval": {
+                    "approvalId": "apr-x",
+                    "kind": "feedback",
+                    "reason": "需要确认吗？",
+                    "requestedBy": "proj-1:explicit",
+                    "originInitiator": "proj-1:explicit",
+                    "currentApprover": "human",
+                    "escalationChain": ["proj-1:explicit", "human"],
+                    "requiresHuman": true,
+                    "createdAt": "2026-12-25T00:00:00Z"
+                },
+                "createdAt": "2026-12-25T00:00:00Z",
+                "updatedAt": "2026-12-25T00:01:00Z"
+            }],
+            "tasksVersion": 10
+        });
+        ingest_http_response(
+            &mut store,
+            "state_snapshot",
+            200,
+            "application/json",
+            &snap.to_string(),
+        );
+        let appr = serde_json::json!({
+            "tickets": [{
+                "ticketKey": "task-x",
+                "projectId": "proj-1",
+                "projectName": "novel",
+                "issuedBy": "proj-1:explicit",
+                "originInitiator": "proj-1:explicit",
+                "items": [{
+                    "taskId": "task-x",
+                    "approvalId": "apr-x",
+                    "projectId": "proj-1",
+                    "kind": "feedback",
+                    "title": "共创进化界面目标",
+                    "reason": "需要确认吗？",
+                    "options": ["选项A", "选项B"],
+                    "requiresHuman": true,
+                    "currentApprover": "human"
+                }]
+            }]
+        });
+        ingest_http_response(
+            &mut store,
+            "approvals",
+            200,
+            "application/json",
+            &appr.to_string(),
+        );
+        let detail = serde_json::json!({
+            "task": {
+                "taskId": "task-x",
+                "title": "共创进化界面目标",
+                "status": "waiting",
+                "waitingQuestion": "需要确认吗？",
+                "pendingAsk": { "question": "需要确认吗？", "options": ["选项A", "选项B"] }
+            },
+            "journal": [
+                { "kind": "tool.call", "ts": "2026-12-25T00:00:01Z", "data": { "name": "user.reply", "arguments": { "message": "我整理好了" } } },
+                { "kind": "tool.call", "ts": "2026-12-25T00:00:02Z", "data": { "name": "ask.user", "arguments": { "mode": "spec_confirm", "question": "需要确认吗？", "options": ["选项A", "选项B"] } } },
+                { "kind": "task.waiting", "ts": "2026-12-25T00:00:02Z", "data": { "question": "需要确认吗？", "options": [{ "label": "选项A" }, { "label": "选项B" }] } }
+            ]
+        });
+        ingest_http_response(
+            &mut store,
+            "live_journal:task-x",
+            200,
+            "application/json",
+            &detail.to_string(),
+        );
+        store.pending_http_effects.clear();
+
+        let html = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert_eq!(
+            html.matches(r#"data-ask-custom-submit="task-task-x""#).count(),
+            1,
+            "waiting task must render only ONE inline ask custom submit button"
+        );
+
+        store
+            .apply_action(crate::store::UiV2Action::ResolveAskUser {
+                turn_id: "task-task-x".to_string(),
+                chosen_option: "自定义方案".to_string(),
+            })
+            .unwrap();
+        assert!(
+            store.pending_http_effects.iter().any(|eff| eff.request.method == crate::ops::HttpMethod::Post
+                && eff.request.url.contains("/api/op/task/task-x")
+                && eff
+                    .request
+                    .body_json
+                    .as_deref()
+                    .is_some_and(|b| b.contains("\"op\":\"approve\"") && b.contains("自定义方案"))),
+            "resolve_ask_user must queue POST /api/op/task/task-x approve: {:?}",
+            store
+                .pending_http_effects
+                .iter()
+                .map(|e| (&e.tag, &e.request.url, &e.request.body_json))
+                .collect::<Vec<_>>()
+        );
+        assert!(store.approval_items.is_empty(), "approval_items cleared optimistically");
+        let task_after = store.sse_store.get_task("task-x").expect("task still in store");
+        assert!(task_after.pending_ask.is_none());
+        assert!(task_after.pending_approval.is_none());
+        assert_eq!(task_after.status, ha_types::TaskStatus::Running);
+        assert!(
+            store
+                .task_details
+                .get("task-x")
+                .is_none_or(|d| d.waiting_question.is_none()),
+            "task_details waiting_question cleared optimistically"
+        );
+        let html_after = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(
+            !html_after.contains(r#"data-ask-custom-submit="task-task-x""#),
+            "ask custom submit button must disappear immediately after resolve_ask_user"
+        );
+    }

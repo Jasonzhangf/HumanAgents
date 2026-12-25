@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="7d97250db477964e" />
+  <meta name="ha-ui-build-id" content="c99f59d93ddd14ec" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -132,6 +132,8 @@
           isContainerActivelyScrolling('drawer')
           || isContainerActivelyScrolling('stream')
           || isContainerActivelyScrolling('left')
+          || isEditingStreamInput(document.activeElement)
+          || isEditingDrawerInput(document.activeElement)
         ) {
           scheduleDeferredShellFlush();
           return;
@@ -2502,17 +2504,29 @@
         return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askTurn, chosen_option: ds.askChoice });
       }
       if (ds.askCustomSubmit) {
-        const inp = document.querySelector(`.v2-ask-custom-input[data-ask-custom-input="${ds.askCustomSubmit}"]`);
+        const row = btn.closest('.v2-ask-custom-row');
+        const inp = (row && row.querySelector('.v2-ask-custom-input'))
+          || document.querySelector(`.v2-ask-custom-input[data-ask-custom-input="${ds.askCustomSubmit}"]`);
         const text = inp ? inp.value.trim() : '';
         if (!text) return;
-        if (inp) inp.blur();
+        if (inp) {
+          inp.value = '';
+          inp.style.height = '';
+          inp.blur();
+        }
         return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askCustomSubmit, chosen_option: text }, true);
       }
       if (ds.approvalCustomSubmit) {
-        const inp = document.querySelector(`.v2-ask-custom-input[data-approval-custom-input="${ds.approvalCustomSubmit}"]`);
+        const row = btn.closest('.v2-ask-custom-row');
+        const inp = (row && row.querySelector('.v2-ask-custom-input'))
+          || document.querySelector(`.v2-ask-custom-input[data-approval-custom-input="${ds.approvalCustomSubmit}"]`);
         const text = inp ? inp.value.trim() : '';
         if (!text) return;
-        if (inp) inp.blur();
+        if (inp) {
+          inp.value = '';
+          inp.style.height = '';
+          inp.blur();
+        }
         return void dispatchAction({ act: 'backend_op', resource: 'task', target_id: ds.approvalCustomSubmit, op: 'approve', arg1: text, arg2: '', arg3: '' }, true);
       }
       if (ds.remoteFlag) {
@@ -2949,6 +2963,11 @@
         const tid = ev.target.getAttribute('data-edit-input-turn');
         const sendBtn = document.querySelector(`.v2-msg-edit-send[data-submit-edit-turn="${tid}"]`);
         if (sendBtn) sendBtn.disabled = ev.target.value.trim().length === 0;
+        return;
+      }
+      if (ev.target && ev.target.tagName === 'TEXTAREA' && ev.target.classList && ev.target.classList.contains('v2-ask-custom-input')) {
+        ev.target.style.height = 'auto';
+        ev.target.style.height = `${Math.min(220, Math.max(48, ev.target.scrollHeight))}px`;
       }
     });
 
@@ -2971,11 +2990,13 @@
       if (ev.target && ev.target.classList && ev.target.classList.contains('v2-ask-custom-input')) {
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
           ev.preventDefault();
+          const row = ev.target.closest('.v2-ask-custom-row');
           const askTid = ev.target.getAttribute('data-ask-custom-input');
           const appTid = ev.target.getAttribute('data-approval-custom-input');
-          const btn = askTid
-            ? document.querySelector(`[data-ask-custom-submit="${askTid}"]`)
-            : (appTid ? document.querySelector(`[data-approval-custom-submit="${appTid}"]`) : null);
+          const btn = (row && row.querySelector('.v2-ask-custom-send'))
+            || (askTid
+              ? document.querySelector(`[data-ask-custom-submit="${askTid}"]`)
+              : (appTid ? document.querySelector(`[data-approval-custom-submit="${appTid}"]`) : null));
           if (btn) btn.click();
         }
         return;
