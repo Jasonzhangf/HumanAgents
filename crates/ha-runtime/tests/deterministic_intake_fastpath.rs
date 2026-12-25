@@ -1,3 +1,12 @@
+fn test_temp_root() -> std::path::PathBuf {
+    let shared = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    if shared.is_dir() {
+        shared
+    } else {
+        std::env::temp_dir().join("humanagent")
+    }
+}
+
 use ha_operators::subjects::s6_intake_settlement::IntakeSettlementAction;
 use ha_runtime::{KernelRuntime, PrepareChatIntakeRequest, PreparedIntakeAction};
 use ha_types::TaskSnapshot;
@@ -12,8 +21,8 @@ use tokio::net::TcpListener;
 struct TempDataRoot(PathBuf);
 impl TempDataRoot {
     fn new(label: &str) -> Self {
-        let dir = PathBuf::from(format!(
-            "/Volumes/extension/tmp/humanagent/q2-{label}-{}",
+        let dir = test_temp_root().join(format!(
+            "q2-{label}-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).expect("create temp data root");

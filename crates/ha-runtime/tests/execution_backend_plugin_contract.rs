@@ -1,3 +1,12 @@
+fn test_temp_root() -> std::path::PathBuf {
+    let shared = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    if shared.is_dir() {
+        shared
+    } else {
+        std::env::temp_dir().join("humanagent")
+    }
+}
+
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::fsm::{TurnLoopState, TurnStepCounters};
 use ha_operators::retry_op::RetryError;
@@ -61,7 +70,7 @@ impl ExecutionBackend for MockThirdBackend {
 
 #[tokio::test]
 async fn third_mock_backend_resolves_and_routes_without_core_changes() {
-    let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+    let dir = test_temp_root().join(format!(
         "exec-backend-mock-{}",
         uuid::Uuid::new_v4().simple()
     ));

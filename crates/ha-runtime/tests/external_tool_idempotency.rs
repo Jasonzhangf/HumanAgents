@@ -1,3 +1,12 @@
+fn test_temp_root() -> std::path::PathBuf {
+    let shared = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    if shared.is_dir() {
+        shared
+    } else {
+        std::env::temp_dir().join("humanagent")
+    }
+}
+
 use ha_runtime::{
     execute_with_external_side_effect_idempotency, match_high_risk_idempotent_external_tool,
 };
@@ -7,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 fn make_store(label: &str) -> (std::path::PathBuf, ha_store::JsonlStore) {
-    let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+    let dir = test_temp_root().join(format!(
         "tool-idem-{label}-{}",
         uuid::Uuid::new_v4().simple()
     ));

@@ -1,10 +1,19 @@
+fn test_temp_root() -> std::path::PathBuf {
+    let shared = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    if shared.is_dir() {
+        shared
+    } else {
+        std::env::temp_dir().join("humanagent")
+    }
+}
+
 use ha_runtime::{CreateTrustLevel, KernelRuntime, LiveTurnContext};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 fn make_temp_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
-    let dir = PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ha-finalize-ctx-{tag}-{}",
+    let dir = test_temp_root().join(format!(
+        "ha-finalize-ctx-{tag}-{}",
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).unwrap();
