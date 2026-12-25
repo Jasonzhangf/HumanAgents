@@ -491,6 +491,26 @@ class PermissionSetupActivity : AppCompatActivity() {
             card.addView(actionBtn)
             listContainer.addView(card)
         }
+
+        val storageToolBtn = Button(this).apply {
+            text = "打开本地存储 / SAF 挂载与沙盒镜像管理"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.parseColor("#E5E7EB"))
+            background = roundedBg("#1E2228", 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(42),
+            ).apply { topMargin = dp(4) }
+            setOnClickListener {
+                startActivity(
+                    Intent(this@PermissionSetupActivity, LocalFileBrowserActivity::class.java).apply {
+                        putExtra(LocalFileBrowserActivity.EXTRA_INITIAL_TAB, "mounts")
+                    },
+                )
+            }
+        }
+        listContainer.addView(storageToolBtn)
     }
 
     private fun roundedBg(hex: String, radiusDp: Int): GradientDrawable {

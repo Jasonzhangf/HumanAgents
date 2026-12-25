@@ -48,6 +48,17 @@ pub enum StorageDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AndroidMountedFolder {
+    pub alias: String,
+    pub host_path: String,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+    #[serde(default)]
+    pub tree_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AndroidStoragePolicyConfig {
     #[serde(
         default = "default_true",
@@ -59,6 +70,8 @@ pub struct AndroidStoragePolicyConfig {
     pub root_enabled: bool,
     #[serde(default, alias = "writableDirs")]
     pub writable_allowlist: Vec<String>,
+    #[serde(default)]
+    pub mounted_folders: Vec<AndroidMountedFolder>,
 }
 
 impl Default for AndroidStoragePolicyConfig {
@@ -67,6 +80,7 @@ impl Default for AndroidStoragePolicyConfig {
             external_read_only_by_default: true,
             root_enabled: false,
             writable_allowlist: Vec::new(),
+            mounted_folders: Vec::new(),
         }
     }
 }
@@ -248,6 +262,16 @@ fn classify_path(data_root_norm: &Path, target: &Path) -> StoragePathClass {
     StoragePathClass::OutsideManagedRoots
 }
 
+fn is_valid_mount_alias(alias: &str) -> bool {
+    let trimmed = alias.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.len() > 64 {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
 fn matches_allowlist(target: &Path, allowlist: &[String]) -> bool {
     allowlist.iter().any(|raw| {
         let trimmed = raw.trim();
@@ -263,8 +287,28 @@ fn matches_allowlist(target: &Path, allowlist: &[String]) -> bool {
     })
 }
 
+fn matches_writable_policy(target: &Path, policy: &AndroidStoragePolicyConfig) -> bool {
+    if matches_allowlist(target, &policy.writable_allowlist) {
+        return true;
+    }
+    policy.mounted_folders.iter().any(|m| {
+        if m.read_only {
+            return false;
+        }
+        let trimmed = m.host_path.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let p = Path::new(trimmed);
+        if !p.is_absolute() || has_parent_traversal(p) {
+            return false;
+        }
+        target.starts_with(normalize_android_alias(p))
+    })
+}
+
 /// Validates and normalizes an `AndroidStoragePolicyConfig` before persistence.
-/// Rejects empty, relative, or traversal-containing allowlist entries (Fail-Closed).
+/// Rejects empty, relative, or traversal-containing allowlist / mount entries (Fail-Closed).
 pub fn validate_android_storage_policy_config(
     cfg: &AndroidStoragePolicyConfig,
 ) -> Result<AndroidStoragePolicyConfig, String> {
@@ -298,10 +342,67 @@ pub fn validate_android_storage_policy_config(
             normalized.push(s);
         }
     }
+
+    let mut normalized_mounts = Vec::with_capacity(cfg.mounted_folders.len());
+    let mut seen_aliases = Vec::<String>::new();
+    for entry in &cfg.mounted_folders {
+        let alias = entry.alias.trim();
+        if !is_valid_mount_alias(alias) {
+            return Err(format!(
+                "mountedFolders alias must match [A-Za-z0-9._-] (1..=64, no '..'): {alias}"
+            ));
+        }
+        if seen_aliases.iter().any(|a| a.eq_ignore_ascii_case(alias)) {
+            return Err(format!("duplicate mountedFolders alias: {alias}"));
+        }
+        let host_raw = entry.host_path.trim();
+        if host_raw.is_empty() {
+            return Err(format!("mountedFolders hostPath must not be empty for alias: {alias}"));
+        }
+        let p = Path::new(host_raw);
+        if !p.is_absolute() {
+            return Err(format!(
+                "mountedFolders hostPath must be absolute for alias {alias}: {host_raw}"
+            ));
+        }
+        if has_parent_traversal(p) {
+            return Err(format!(
+                "mountedFolders hostPath must not contain '..' for alias {alias}: {host_raw}"
+            ));
+        }
+        let canon = normalize_android_alias(p);
+        if canon == Path::new(ANDROID_EXTERNAL_STORAGE_ROOT)
+            || !canon.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT)
+        {
+            return Err(format!(
+                "mountedFolders hostPath must be a subdirectory under {ANDROID_EXTERNAL_STORAGE_ROOT}: {host_raw}"
+            ));
+        }
+        if !cfg.root_enabled
+            && (canon.starts_with(ANDROID_APP_DATA_ROOT) || canon.starts_with(ANDROID_APP_OBB_ROOT))
+        {
+            return Err(format!(
+                "mountedFolders entry under Android/data or Android/obb requires rootEnabled: {host_raw}"
+            ));
+        }
+        let canon_str = canon.to_string_lossy().into_owned();
+        if !entry.read_only && !normalized.contains(&canon_str) {
+            normalized.push(canon_str.clone());
+        }
+        seen_aliases.push(alias.to_string());
+        normalized_mounts.push(AndroidMountedFolder {
+            alias: alias.to_string(),
+            host_path: canon_str,
+            read_only: entry.read_only,
+            tree_uri: entry.tree_uri.trim().to_string(),
+        });
+    }
+
     Ok(AndroidStoragePolicyConfig {
         external_read_only_by_default: cfg.external_read_only_by_default,
         root_enabled: cfg.root_enabled,
         writable_allowlist: normalized,
+        mounted_folders: normalized_mounts,
     })
 }
 
@@ -328,8 +429,8 @@ pub fn evaluate_android_storage_access(
     let req_class = classify_path(&data_root_norm, &requested_norm);
     let eff_class = classify_path(&data_root_norm, &effective_target);
 
-    let req_allowlisted = matches_allowlist(&requested_norm, &policy.writable_allowlist);
-    let eff_allowlisted = matches_allowlist(&effective_target, &policy.writable_allowlist);
+    let req_allowlisted = matches_writable_policy(&requested_norm, policy);
+    let eff_allowlisted = matches_writable_policy(&effective_target, policy);
 
     let symlink_escapes = canonical_path.is_some()
         && ((req_class == StoragePathClass::PrivateWorkspace
@@ -390,6 +491,151 @@ pub struct SandboxBindMount {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlpineMirrorPresetRow {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub base_url: &'static str,
+}
+
+// @table:config object=AlpineMirrorPreset module=android_storage_policy_op
+pub const ALPINE_MIRROR_PRESETS_TABLE: &[AlpineMirrorPresetRow] = &[
+    AlpineMirrorPresetRow {
+        id: "official",
+        label: "Official (dl-cdn)",
+        base_url: "https://dl-cdn.alpinelinux.org/alpine",
+    },
+    AlpineMirrorPresetRow {
+        id: "tsinghua",
+        label: "TUNA (Tsinghua)",
+        base_url: "https://mirrors.tuna.tsinghua.edu.cn/alpine",
+    },
+    AlpineMirrorPresetRow {
+        id: "ustc",
+        label: "USTC",
+        base_url: "https://mirrors.ustc.edu.cn/alpine",
+    },
+    AlpineMirrorPresetRow {
+        id: "aliyun",
+        label: "Aliyun",
+        base_url: "https://mirrors.aliyun.com/alpine",
+    },
+];
+
+pub const DEFAULT_ALPINE_BRANCH: &str = "v3.21";
+
+/// Resolves an Alpine mirror preset id (`official`, `tsinghua`, `ustc`, `aliyun`) or custom `https://` URL.
+pub fn resolve_alpine_mirror(id_or_url: &str) -> Result<(String, String), String> {
+    let trimmed = id_or_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("mirror id or URL must not be empty".to_string());
+    }
+    if let Ok(Some(row)) = appsdk_table_engine::find_rule(ALPINE_MIRROR_PRESETS_TABLE, |r| {
+        r.id.eq_ignore_ascii_case(trimmed)
+    }) {
+        return Ok((row.id.to_string(), row.base_url.to_string()));
+    }
+    if trimmed.starts_with("https://")
+        && !trimmed.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == ';')
+    {
+        return Ok(("custom".to_string(), trimmed.to_string()));
+    }
+    Err(format!(
+        "unsupported Alpine mirror '{trimmed}'; use official|tsinghua|ustc|aliyun or an https:// URL"
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PRootSeccompFallbackRow {
+    pub already_disabled: bool,
+    pub early_exit: bool,
+    pub signal_like_exit: bool,
+    pub should_retry_no_seccomp: bool,
+    pub reason: &'static str,
+}
+
+// @table:decisions object=PRootSeccompFallback module=android_storage_policy_op
+pub const PROOT_SECCOMP_FALLBACK_TABLE: &[PRootSeccompFallbackRow] = &[
+    PRootSeccompFallbackRow {
+        already_disabled: true,
+        early_exit: false,
+        signal_like_exit: false,
+        should_retry_no_seccomp: false,
+        reason: "seccomp_already_disabled",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: true,
+        early_exit: false,
+        signal_like_exit: true,
+        should_retry_no_seccomp: false,
+        reason: "seccomp_already_disabled",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: true,
+        early_exit: true,
+        signal_like_exit: false,
+        should_retry_no_seccomp: false,
+        reason: "seccomp_already_disabled",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: true,
+        early_exit: true,
+        signal_like_exit: true,
+        should_retry_no_seccomp: false,
+        reason: "seccomp_already_disabled",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: false,
+        early_exit: true,
+        signal_like_exit: true,
+        should_retry_no_seccomp: true,
+        reason: "early_seccomp_signal_retry",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: false,
+        early_exit: true,
+        signal_like_exit: false,
+        should_retry_no_seccomp: false,
+        reason: "early_non_seccomp_exit",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: false,
+        early_exit: false,
+        signal_like_exit: true,
+        should_retry_no_seccomp: false,
+        reason: "late_signal_exit",
+    },
+    PRootSeccompFallbackRow {
+        already_disabled: false,
+        early_exit: false,
+        signal_like_exit: false,
+        should_retry_no_seccomp: false,
+        reason: "normal_exit",
+    },
+];
+
+pub const PROOT_SECCOMP_EARLY_EXIT_MS: u64 = 1_500;
+const PROOT_SECCOMP_SIGNAL_EXIT_CODES: &[i32] = &[159, 139, 134, 31, 11, 6];
+
+/// Pure decision helper: determines whether a PRoot launch failure should be retried once
+/// with `PROOT_NO_SECCOMP=1` (common on Android 14-16 OEM seccomp filters).
+pub fn should_retry_proot_without_seccomp(
+    exit_code: Option<i32>,
+    elapsed_ms: u64,
+    already_disabled: bool,
+) -> bool {
+    let early_exit = elapsed_ms <= PROOT_SECCOMP_EARLY_EXIT_MS;
+    let signal_like_exit = exit_code.is_some_and(|c| PROOT_SECCOMP_SIGNAL_EXIT_CODES.contains(&c));
+    matches!(
+        appsdk_table_engine::find_rule(PROOT_SECCOMP_FALLBACK_TABLE, |r| {
+            r.already_disabled == already_disabled
+                && r.early_exit == early_exit
+                && r.signal_like_exit == signal_like_exit
+        }),
+        Ok(Some(rule)) if rule.should_retry_no_seccomp
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PRootSandboxStateFile {
@@ -410,6 +656,14 @@ pub struct PRootSandboxStateFile {
     #[serde(default)]
     pub ro_enforcement: String,
     #[serde(default)]
+    pub mirror_id: String,
+    #[serde(default)]
+    pub mirror_url: String,
+    #[serde(default)]
+    pub seccomp_disabled: bool,
+    #[serde(default)]
+    pub rootfs_size_bytes: u64,
+    #[serde(default)]
     pub last_error: String,
     #[serde(default)]
     pub updated_at: i64,
@@ -426,6 +680,10 @@ impl Default for PRootSandboxStateFile {
             proot_available: false,
             execution_mode: "unavailable".to_string(),
             ro_enforcement: "pdp_policy_wrapper".to_string(),
+            mirror_id: "official".to_string(),
+            mirror_url: "https://dl-cdn.alpinelinux.org/alpine".to_string(),
+            seccomp_disabled: false,
+            rootfs_size_bytes: 0,
             last_error: String::new(),
             updated_at: 0,
         }
@@ -444,6 +702,10 @@ pub struct PRootSandboxStatus {
     pub proot_available: bool,
     pub execution_mode: String,
     pub ro_enforcement: String,
+    pub mirror_id: String,
+    pub mirror_url: String,
+    pub seccomp_disabled: bool,
+    pub rootfs_size_bytes: u64,
     pub last_error: String,
     pub updated_at: i64,
     pub bind_mounts: Vec<SandboxBindMount>,
@@ -617,6 +879,43 @@ pub fn build_sandbox_bind_mounts(
         }
     }
 
+    for entry in &policy.mounted_folders {
+        let alias = entry.alias.trim();
+        if !is_valid_mount_alias(alias) {
+            continue;
+        }
+        let host_raw = entry.host_path.trim();
+        if host_raw.is_empty() {
+            continue;
+        }
+        let p = Path::new(host_raw);
+        if !p.is_absolute() || has_parent_traversal(p) {
+            continue;
+        }
+        let canon = normalize_android_alias(p);
+        if canon == Path::new(ANDROID_EXTERNAL_STORAGE_ROOT)
+            || !canon.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT)
+        {
+            continue;
+        }
+        if !policy.root_enabled
+            && (canon.starts_with(ANDROID_APP_DATA_ROOT)
+                || canon.starts_with(ANDROID_APP_OBB_ROOT))
+        {
+            continue;
+        }
+        mounts.push(SandboxBindMount {
+            host_path: canon.to_string_lossy().into_owned(),
+            guest_path: format!("/mnt/mounts/{alias}"),
+            read_only: entry.read_only,
+            reason: if entry.read_only {
+                "saf_mount_ro".to_string()
+            } else {
+                "saf_mount_rw".to_string()
+            },
+        });
+    }
+
     mounts
 }
 
@@ -650,6 +949,13 @@ pub fn project_sandbox_status(
     } else {
         "pdp_policy_wrapper".to_string()
     };
+    let (mirror_id, mirror_url) = if state.mirror_url.trim().is_empty() {
+        ("official".to_string(), "https://dl-cdn.alpinelinux.org/alpine".to_string())
+    } else if state.mirror_id.trim().is_empty() {
+        ("custom".to_string(), state.mirror_url.clone())
+    } else {
+        (state.mirror_id.clone(), state.mirror_url.clone())
+    };
     PRootSandboxStatus {
         installed: state.installed,
         enabled: state.enabled,
@@ -664,6 +970,10 @@ pub fn project_sandbox_status(
             state.execution_mode.clone()
         },
         ro_enforcement,
+        mirror_id,
+        mirror_url,
+        seccomp_disabled: state.seccomp_disabled,
+        rootfs_size_bytes: state.rootfs_size_bytes,
         last_error: state.last_error.clone(),
         updated_at: state.updated_at,
         bind_mounts: build_sandbox_bind_mounts(data_root, policy),
@@ -770,6 +1080,7 @@ mod tests {
             external_read_only_by_default: true,
             root_enabled: false,
             writable_allowlist: vec!["/storage/emulated/0/Download".to_string()],
+            mounted_folders: Vec::new(),
         };
         assert_eq!(
             evaluate_android_storage_access(data_root(), &allowlisted, dl_file, None, StorageAccessKind::Write),
@@ -807,6 +1118,7 @@ mod tests {
             external_read_only_by_default: false,
             root_enabled: false,
             writable_allowlist: vec!["/storage/emulated/0".to_string()],
+            mounted_folders: Vec::new(),
         };
         let app_data = Path::new("/storage/emulated/0/Android/data/com.example/files/a.db");
         let app_obb = Path::new("/storage/emulated/0/Android/obb/com.example/main.obb");
@@ -839,6 +1151,7 @@ mod tests {
             external_read_only_by_default: true,
             root_enabled: false,
             writable_allowlist: vec!["/storage/emulated/0/Download".to_string()],
+            mounted_folders: Vec::new(),
         };
         assert_eq!(
             evaluate_android_storage_access(
@@ -886,6 +1199,7 @@ mod tests {
             external_read_only_by_default: false,
             root_enabled: false,
             writable_allowlist: Vec::new(),
+            mounted_folders: Vec::new(),
         };
         assert_eq!(
             evaluate_android_storage_access(
@@ -905,6 +1219,7 @@ mod tests {
                 "/sdcard/Download".to_string(),
                 "/storage/emulated/0/Download".to_string(),
             ],
+            mounted_folders: Vec::new(),
         })
         .expect("valid config");
         assert_eq!(valid.writable_allowlist, vec!["/storage/emulated/0/Download"]);
@@ -1026,6 +1341,7 @@ mod tests {
             external_read_only_by_default: true,
             root_enabled: false,
             writable_allowlist: vec!["/storage/emulated/0/Download".to_string()],
+            mounted_folders: Vec::new(),
         };
         assert_eq!(
             evaluate_sandbox_exec_policy(
@@ -1090,6 +1406,12 @@ mod tests {
                 "/storage/emulated/0/Android/data/com.secret".to_string(),
                 "/storage/emulated/0/Download/../Documents".to_string(),
             ],
+            mounted_folders: vec![AndroidMountedFolder {
+                alias: "notes".to_string(),
+                host_path: "/sdcard/Documents/Notes".to_string(),
+                read_only: false,
+                tree_uri: "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FNotes".to_string(),
+            }],
         };
         let mounts = build_sandbox_bind_mounts(data_root(), &policy);
         assert_eq!(mounts[0].guest_path, "/workspace");
@@ -1100,6 +1422,11 @@ mod tests {
             .iter()
             .any(|m| m.host_path == "/storage/emulated/0/Download"
                 && m.guest_path == "/mnt/sdcard/Download"
+                && !m.read_only));
+        assert!(mounts
+            .iter()
+            .any(|m| m.host_path == "/storage/emulated/0/Documents/Notes"
+                && m.guest_path == "/mnt/mounts/notes"
                 && !m.read_only));
         assert!(!mounts
             .iter()
@@ -1115,5 +1442,95 @@ mod tests {
         assert_eq!(active.shell_mode, SandboxShellMode::Proot);
         let fallback = project_sandbox_status(data_root(), &policy, &state, false);
         assert_eq!(fallback.shell_mode, SandboxShellMode::SystemSh);
+    }
+
+    #[test]
+    fn mounted_folders_validation_mirror_presets_and_seccomp_fallback() {
+        let validated = validate_android_storage_policy_config(&AndroidStoragePolicyConfig {
+            external_read_only_by_default: true,
+            root_enabled: false,
+            writable_allowlist: Vec::new(),
+            mounted_folders: vec![AndroidMountedFolder {
+                alias: "obsidian".to_string(),
+                host_path: "/sdcard/Documents/Obsidian".to_string(),
+                read_only: false,
+                tree_uri: String::new(),
+            }],
+        })
+        .expect("valid mount");
+        assert_eq!(validated.mounted_folders[0].host_path, "/storage/emulated/0/Documents/Obsidian");
+        assert!(validated.writable_allowlist.contains(&"/storage/emulated/0/Documents/Obsidian".to_string()));
+
+        // Reject traversal alias / duplicate alias / restricted Android/data
+        assert!(validate_android_storage_policy_config(&AndroidStoragePolicyConfig {
+            mounted_folders: vec![AndroidMountedFolder {
+                alias: "../bad".to_string(),
+                host_path: "/storage/emulated/0/Download".to_string(),
+                read_only: true,
+                tree_uri: String::new(),
+            }],
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_android_storage_policy_config(&AndroidStoragePolicyConfig {
+            mounted_folders: vec![AndroidMountedFolder {
+                alias: "secret".to_string(),
+                host_path: "/storage/emulated/0/Android/data/com.foo".to_string(),
+                read_only: true,
+                tree_uri: String::new(),
+            }],
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_android_storage_policy_config(&AndroidStoragePolicyConfig {
+            mounted_folders: vec![
+                AndroidMountedFolder {
+                    alias: "dup".to_string(),
+                    host_path: "/storage/emulated/0/Download".to_string(),
+                    read_only: true,
+                    tree_uri: String::new(),
+                },
+                AndroidMountedFolder {
+                    alias: "DUP".to_string(),
+                    host_path: "/storage/emulated/0/Documents".to_string(),
+                    read_only: true,
+                    tree_uri: String::new(),
+                },
+            ],
+            ..Default::default()
+        })
+        .is_err());
+
+        assert_eq!(
+            resolve_alpine_mirror("tsinghua").unwrap(),
+            (
+                "tsinghua".to_string(),
+                "https://mirrors.tuna.tsinghua.edu.cn/alpine".to_string()
+            )
+        );
+        assert_eq!(
+            resolve_alpine_mirror("https://example.org/alpine/").unwrap(),
+            ("custom".to_string(), "https://example.org/alpine".to_string())
+        );
+        assert!(resolve_alpine_mirror("http://insecure.invalid/alpine").is_err());
+
+        assert!(should_retry_proot_without_seccomp(Some(159), 200, false));
+        assert!(should_retry_proot_without_seccomp(Some(139), 1500, false));
+        assert!(!should_retry_proot_without_seccomp(Some(159), 200, true));
+        assert!(!should_retry_proot_without_seccomp(Some(159), 5000, false));
+        assert!(!should_retry_proot_without_seccomp(Some(1), 100, false));
+
+        for already_disabled in [false, true] {
+            for early_exit in [false, true] {
+                for signal_like_exit in [false, true] {
+                    let res = appsdk_table_engine::find_rule(PROOT_SECCOMP_FALLBACK_TABLE, |r| {
+                        r.already_disabled == already_disabled
+                            && r.early_exit == early_exit
+                            && r.signal_like_exit == signal_like_exit
+                    });
+                    assert!(matches!(res, Ok(Some(_))));
+                }
+            }
+        }
     }
 }

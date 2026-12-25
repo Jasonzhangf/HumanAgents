@@ -51,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingFocusCeo: Boolean = false
     private var floatingSnapshot: CeoFloatingSnapshot = CeoFloatingSnapshot()
+    private var pendingSharedPaths: List<String> = emptyList()
+    private var pendingSharedText: String = ""
 
     @Volatile
     private var localKernelStatus: JSONObject = JSONObject()
@@ -65,6 +67,20 @@ class MainActivity : AppCompatActivity() {
             startCeoFloatingService()
         } else {
             Toast.makeText(this, "请授予“显示在其他应用上层”权限以启用 CEO 全局悬浮球", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val safFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data ?: return@registerForActivityResult
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val mountRes = SafMountManager.persistAndMountTreeUri(this, uri, readOnly = true)
+        if (mountRes.ok) {
+            Toast.makeText(this, "已只读挂载 /mnt/mounts/${mountRes.mount?.alias}", Toast.LENGTH_SHORT).show()
+            pushSandboxStatusToWebView(PRootSandboxManager.getStatus(this))
+        } else {
+            Toast.makeText(this, mountRes.error, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -102,6 +118,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingFocusCeo = intent?.getBooleanExtra(CeoFloatingService.EXTRA_FOCUS_CEO, false) == true
+        captureSharedPayload(intent)
         localKernelStatus = LocalKernelService.readPersistedStatus(this)
         ensureNotificationChannel()
 
@@ -277,6 +294,40 @@ class MainActivity : AppCompatActivity() {
                     pushSandboxStatusToWebView(status)
                 }
             },
+            onOpenFileBrowser = { tab ->
+                runOnUiThread {
+                    startActivity(
+                        Intent(this@MainActivity, LocalFileBrowserActivity::class.java).apply {
+                            putExtra(LocalFileBrowserActivity.EXTRA_INITIAL_TAB, tab)
+                        },
+                    )
+                }
+            },
+            onPickExternalFolder = {
+                runOnUiThread {
+                    runCatching { safFolderLauncher.launch(SafMountManager.createOpenFolderIntent()) }
+                }
+            },
+            onGetStorageUsage = {
+                PRootSandboxManager.computeStorageUsage(this@MainActivity).toString()
+            },
+            onSetSandboxMirror = { mirror ->
+                thread(name = "ha-proot-mirror", isDaemon = true) {
+                    val status = PRootSandboxManager.setAlpineMirror(this@MainActivity, mirror)
+                    pushSandboxStatusToWebView(status)
+                }
+            },
+            onResetSandbox = {
+                thread(name = "ha-proot-reset", isDaemon = true) {
+                    val status = PRootSandboxManager.resetSandbox(this@MainActivity)
+                    pushSandboxStatusToWebView(status)
+                }
+            },
+            onClearStorageCache = {
+                thread(name = "ha-clear-cache", isDaemon = true) {
+                    PRootSandboxManager.clearStorageCache(this@MainActivity)
+                }
+            },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
 
@@ -328,6 +379,7 @@ class MainActivity : AppCompatActivity() {
                         pendingFocusCeo = false
                         view?.evaluateJavascript("window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()", null)
                     }
+                    flushPendingSharedPayload(view)
                 }
             }
 
@@ -410,6 +462,37 @@ class MainActivity : AppCompatActivity() {
             pendingFocusCeo = false
             webView.evaluateJavascript("window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()", null)
         }
+        captureSharedPayload(intent)
+        flushPendingSharedPayload(webView)
+    }
+
+    private fun captureSharedPayload(incoming: Intent?) {
+        if (incoming == null) return
+        val paths = incoming.getStringArrayListExtra(ShareReceiverActivity.EXTRA_SHARED_PATHS).orEmpty()
+        val text = incoming.getStringExtra(ShareReceiverActivity.EXTRA_SHARED_TEXT).orEmpty()
+        if (paths.isNotEmpty() || text.isNotEmpty()) {
+            pendingSharedPaths = paths
+            pendingSharedText = text
+        }
+    }
+
+    private fun flushPendingSharedPayload(targetWebView: WebView?) {
+        if (pendingSharedPaths.isEmpty() && pendingSharedText.isEmpty()) return
+        val payload = JSONObject().apply {
+            val arr = org.json.JSONArray()
+            pendingSharedPaths.forEach { arr.put(it) }
+            put("paths", arr)
+            put("text", pendingSharedText)
+        }
+        val count = pendingSharedPaths.size
+        pendingSharedPaths = emptyList()
+        pendingSharedText = ""
+        targetWebView?.evaluateJavascript(
+            "window.__haOnAndroidSharedFiles && window.__haOnAndroidSharedFiles(${payload})",
+            null,
+        )
+        val msg = if (count > 0) "已接收 $count 个分享文件至收件箱" else "已接收分享文本"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     override fun onDestroy() {

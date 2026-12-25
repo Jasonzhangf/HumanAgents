@@ -26,6 +26,7 @@ clients/macos/.build/
 clients/android/.gradle/
 clients/android/app/build/
 clients/android/app/src/main/jniLibs/
+clients/android/app/src/main/assets/sandbox/
 clients/android/local.properties
 
 # Git worktree container (per-task parallel worktrees; never committed)

@@ -42,6 +42,11 @@ if [ "${HA_SKIP_KERNEL_BUILD:-0}" != "1" ] || [ ! -f "$KERNEL_SO" ]; then
   bash "$ROOT_DIR/scripts/build-android-kernel.sh"
 fi
 
+if [ "${HA_SKIP_SANDBOX_ASSETS:-0}" != "1" ]; then
+  echo "==> Staging PRoot + Alpine minirootfs sandbox assets"
+  bash "$ROOT_DIR/scripts/prepare-android-sandbox.sh"
+fi
+
 echo "==> Building Android v${VERSION_NAME} (versionCode=${VERSION_CODE}) with $GRADLE_BIN"
 (cd "$ANDROID_DIR" && "$GRADLE_BIN" assembleDebug --no-daemon)
 

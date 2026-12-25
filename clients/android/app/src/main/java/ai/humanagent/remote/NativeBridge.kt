@@ -26,6 +26,12 @@ class NativeBridge(
     private val onInstallSandbox: (obj: JSONObject) -> Unit = {},
     private val onToggleSandbox: (enabled: Boolean) -> Unit = {},
     private val onUninstallSandbox: () -> Unit = {},
+    private val onOpenFileBrowser: (initialTab: String) -> Unit = {},
+    private val onPickExternalFolder: () -> Unit = {},
+    private val onGetStorageUsage: () -> String = { "{}" },
+    private val onSetSandboxMirror: (mirror: String) -> Unit = {},
+    private val onResetSandbox: () -> Unit = {},
+    private val onClearStorageCache: () -> Unit = {},
 ) {
     companion object {
         /**
@@ -117,6 +123,12 @@ class NativeBridge(
             "installSandbox" -> onInstallSandbox(obj)
             "toggleSandbox" -> onToggleSandbox(obj.optBoolean("enabled", false))
             "uninstallSandbox" -> onUninstallSandbox()
+            "openFileBrowser" -> onOpenFileBrowser(obj.optString("tab", "workspace"))
+            "pickExternalFolder" -> onPickExternalFolder()
+            "getStorageUsage" -> onGetStorageUsage()
+            "setSandboxMirror" -> onSetSandboxMirror(obj.optString("mirror", "official"))
+            "resetSandbox" -> onResetSandbox()
+            "clearStorageCache" -> onClearStorageCache()
         }
     }
 
@@ -131,4 +143,7 @@ class NativeBridge(
 
     @JavascriptInterface
     fun getSandboxStatus(): String = onGetSandboxStatus()
+
+    @JavascriptInterface
+    fun getStorageUsage(): String = onGetStorageUsage()
 }

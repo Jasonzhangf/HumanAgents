@@ -7,10 +7,12 @@
 
 use crate::KernelRuntime;
 use ha_operators::android_storage_policy_op::{
-    evaluate_android_storage_access, evaluate_sandbox_exec_policy, project_sandbox_status,
+    build_sandbox_bind_mounts, evaluate_android_storage_access, evaluate_sandbox_exec_policy,
+    project_sandbox_status, resolve_alpine_mirror, should_retry_proot_without_seccomp,
     validate_android_storage_policy_config, AndroidStoragePolicyConfig, PRootSandboxStateFile,
     PRootSandboxStatus, SandboxExecDecision, SandboxShellMode, StorageAccessKind,
-    StorageDecision, ANDROID_STORAGE_POLICY_FILENAME, PROOT_SANDBOX_STATE_FILENAME,
+    StorageDecision, ALPINE_MIRROR_PRESETS_TABLE, ANDROID_STORAGE_POLICY_FILENAME,
+    DEFAULT_ALPINE_BRANCH, PROOT_ROOTFS_REL_PATH, PROOT_SANDBOX_STATE_FILENAME,
     PROOT_WRAPPER_REL_PATH,
 };
 use serde_json::{json, Value};
@@ -87,6 +89,229 @@ fn best_effort_canonicalize_target(path: &Path) -> Option<PathBuf> {
     Some(canon_parent.join(file_name))
 }
 
+/// Evaluates Android storage access while keeping `data_root` and `requested_path` aligned
+/// with host canonical paths (e.g. Android `/data/user/0/<pkg>` vs `/data/data/<pkg>` or macOS
+/// `/var` vs `/private/var`), preserving Fail-Closed symlink-escape detection.
+fn evaluate_storage_with_canon_root(
+    data_root: &Path,
+    policy: &AndroidStoragePolicyConfig,
+    requested_path: &Path,
+    canonical_path: Option<&Path>,
+    access: StorageAccessKind,
+) -> StorageDecision {
+    let data_root_eff = best_effort_canonicalize_target(data_root)
+        .unwrap_or_else(|| data_root.to_path_buf());
+    let req_eff = if let Ok(rel) = requested_path.strip_prefix(data_root) {
+        data_root_eff.join(rel)
+    } else {
+        requested_path.to_path_buf()
+    };
+    evaluate_android_storage_access(&data_root_eff, policy, &req_eff, canonical_path, access)
+}
+
+fn dir_size_bytes(path: &Path, max_entries: usize) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    let mut total: u64 = 0;
+    let mut seen: usize = 0;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > max_entries {
+                return total;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+fn clear_dir_contents(path: &Path) -> (u64, u64) {
+    let mut removed_files: u64 = 0;
+    let mut freed_bytes: u64 = 0;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&p, 20_000));
+                if std::fs::remove_dir_all(&p).is_ok() {
+                    removed_files += 1;
+                }
+            } else if std::fs::remove_file(&p).is_ok() {
+                freed_bytes = freed_bytes.saturating_add(meta.len());
+                removed_files += 1;
+            }
+        }
+    }
+    (removed_files, freed_bytes)
+}
+
+fn resolve_rootfs_path(data_root: &Path, state: &PRootSandboxStateFile) -> PathBuf {
+    let raw = state.rootfs_path.trim();
+    if raw.is_empty() {
+        data_root.join(PROOT_ROOTFS_REL_PATH)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
+fn alpine_branch_from_version(version: &str) -> String {
+    let parts: Vec<&str> = version.trim().split('.').collect();
+    if parts.len() >= 2 && parts[0].chars().all(|c| c.is_ascii_digit()) && parts[1].chars().all(|c| c.is_ascii_digit()) {
+        format!("v{}.{}", parts[0], parts[1])
+    } else {
+        DEFAULT_ALPINE_BRANCH.to_string()
+    }
+}
+
+async fn run_sandbox_once(
+    shell_mode: SandboxShellMode,
+    wrapper_path: &Path,
+    cmd: &str,
+    cwd: Option<&str>,
+    extra_binds: &str,
+    no_seccomp: bool,
+    bounded_timeout: u64,
+) -> Result<(bool, Option<i32>, u64, Vec<u8>, Vec<u8>), String> {
+    let t0 = Instant::now();
+    let mut child = match shell_mode {
+        SandboxShellMode::Proot => {
+            // Android 10-16 W^X SELinux forbids direct execve() of scripts in app_data_file;
+            // invoking via /system/bin/sh works uniformly on Android and POSIX hosts.
+            #[cfg(target_os = "android")]
+            let mut c = {
+                let mut cmd_sh = tokio::process::Command::new("/system/bin/sh");
+                cmd_sh.arg(wrapper_path).arg("-c").arg(cmd);
+                cmd_sh
+            };
+            #[cfg(not(target_os = "android"))]
+            let mut c = {
+                let mut cmd_sh = tokio::process::Command::new(wrapper_path);
+                cmd_sh.arg("-c").arg(cmd);
+                cmd_sh
+            };
+            c.env("HA_PROOT_DYNAMIC_MOUNTS", "1")
+                .env("HA_PROOT_EXTRA_BINDS", extra_binds)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            if no_seccomp {
+                c.env("PROOT_NO_SECCOMP", "1");
+            }
+            if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                let cwd_path = Path::new(raw_cwd);
+                if cwd_path.is_dir() {
+                    c.current_dir(cwd_path);
+                }
+            }
+            c.spawn().map_err(|e| {
+                format!(
+                    "failed to spawn PRoot wrapper `{}`: {e}",
+                    wrapper_path.display()
+                )
+            })?
+        }
+        SandboxShellMode::SystemSh => {
+            let mut req = crate::platform::ShellRequest::new(cmd);
+            req.kill_on_drop = true;
+            if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                let cwd_path = Path::new(raw_cwd);
+                if cwd_path.is_dir() {
+                    req.cwd = Some(cwd_path.to_path_buf());
+                }
+            }
+            crate::platform::spawn_shell(&req)
+                .map_err(|e| format!("failed to spawn system shell: {e}"))?
+        }
+    };
+
+    let pid = child.id();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let cap = SANDBOX_EXEC_MAX_OUTPUT_BYTES.saturating_add(1) as u64;
+
+    let stdout_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(pipe) = stdout_pipe {
+            if let Err(err) = pipe.take(cap).read_to_end(&mut buf).await {
+                eprintln!("[ha-runtime][sandbox-exec] stdout read error: {err}");
+            }
+        }
+        buf
+    });
+    let stderr_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(pipe) = stderr_pipe {
+            if let Err(err) = pipe.take(cap).read_to_end(&mut buf).await {
+                eprintln!("[ha-runtime][sandbox-exec] stderr read error: {err}");
+            }
+        }
+        buf
+    });
+
+    let wait_res = tokio::time::timeout(
+        std::time::Duration::from_secs(bounded_timeout),
+        child.wait(),
+    )
+    .await;
+
+    let (timed_out, exit_code) = match wait_res {
+        Ok(Ok(status)) => (false, status.code()),
+        Ok(Err(e)) => return Err(format!("sandbox exec wait failed: {e}")),
+        Err(_) => {
+            if let Some(p) = pid {
+                if let Err(err) = crate::platform::kill_process_tree(p) {
+                    eprintln!("[ha-runtime][sandbox-exec] kill_process_tree({p}) failed: {err}");
+                }
+            }
+            if let Err(err) = child.start_kill() {
+                eprintln!("[ha-runtime][sandbox-exec] start_kill failed: {err}");
+            }
+            (true, Some(124))
+        }
+    };
+
+    let stdout_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stdout_task)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let stderr_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_task)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+
+    Ok((
+        timed_out,
+        exit_code,
+        t0.elapsed().as_millis() as u64,
+        stdout_bytes,
+        stderr_bytes,
+    ))
+}
+
 impl KernelRuntime {
     pub fn proot_sandbox_status(&self) -> Result<PRootSandboxStatus, String> {
         let data_root = self.data_root();
@@ -124,6 +349,338 @@ impl KernelRuntime {
         let status = project_sandbox_status(data_root, &policy, &state, wrapper.is_file());
         self.broadcast_update("android.sandbox.updated", json!({ "status": status }));
         Ok(status)
+    }
+
+    pub fn proot_sandbox_set_mirror(&self, mirror_id_or_url: &str) -> Result<PRootSandboxStatus, String> {
+        let (mirror_id, mirror_url) = resolve_alpine_mirror(mirror_id_or_url)?;
+        let data_root = self.data_root();
+        let policy = load_android_storage_policy(data_root)?;
+        let mut state = load_proot_sandbox_state(data_root)?;
+        let rootfs = resolve_rootfs_path(data_root, &state);
+        let wrapper = resolve_wrapper_path(data_root, &state);
+
+        if rootfs.is_dir() {
+            let branch = alpine_branch_from_version(&state.alpine_version);
+            let repos_path = rootfs.join("etc/apk/repositories");
+            let repos_body = format!("{mirror_url}/{branch}/main\n{mirror_url}/{branch}/community\n");
+            ha_types::atomic_write_str(&repos_path, &repos_body)
+                .map_err(|e| format!("failed to update {}: {e}", repos_path.display()))?;
+        }
+
+        state.mirror_id = mirror_id;
+        state.mirror_url = mirror_url;
+        state.updated_at = chrono::Utc::now().timestamp_millis();
+        save_proot_sandbox_state(data_root, &state)?;
+        let status = project_sandbox_status(data_root, &policy, &state, wrapper.is_file());
+        self.broadcast_update("android.sandbox.updated", json!({ "status": status }));
+        Ok(status)
+    }
+
+    pub fn proot_sandbox_reset(&self, keep_workspace: bool) -> Result<Value, String> {
+        let data_root = self.data_root();
+        let policy = load_android_storage_policy(data_root)?;
+        let mut state = load_proot_sandbox_state(data_root)?;
+        let rootfs = resolve_rootfs_path(data_root, &state);
+        let tmp_dir = data_root.join("proot/tmp");
+        let wrapper = resolve_wrapper_path(data_root, &state);
+
+        let removed_rootfs_bytes = if rootfs.exists() {
+            let sz = dir_size_bytes(&rootfs, 100_000);
+            std::fs::remove_dir_all(&rootfs)
+                .map_err(|e| format!("failed to remove rootfs {}: {e}", rootfs.display()))?;
+            sz
+        } else {
+            0
+        };
+        let (removed_tmp_entries, removed_tmp_bytes) = if tmp_dir.exists() {
+            clear_dir_contents(&tmp_dir)
+        } else {
+            (0, 0)
+        };
+
+        state.installed = false;
+        state.enabled = false;
+        state.seccomp_disabled = false;
+        state.rootfs_size_bytes = 0;
+        state.last_error.clear();
+        state.updated_at = chrono::Utc::now().timestamp_millis();
+        save_proot_sandbox_state(data_root, &state)?;
+
+        let status = project_sandbox_status(data_root, &policy, &state, wrapper.is_file());
+        self.broadcast_update("android.sandbox.updated", json!({ "status": status }));
+        Ok(json!({
+            "ok": true,
+            "keepWorkspace": keep_workspace,
+            "workspacePreserved": true,
+            "freedBytes": removed_rootfs_bytes.saturating_add(removed_tmp_bytes),
+            "removedTmpEntries": removed_tmp_entries,
+            "status": status,
+        }))
+    }
+
+    pub fn android_storage_usage(&self) -> Result<Value, String> {
+        let data_root = self.data_root();
+        let policy = load_android_storage_policy(data_root)?;
+        let state = load_proot_sandbox_state(data_root)?;
+        let rootfs = resolve_rootfs_path(data_root, &state);
+        let logs = data_root.join("logs");
+        let inbox = data_root.join("inbox");
+        let proot_tmp = data_root.join("proot/tmp");
+
+        let total_bytes = dir_size_bytes(data_root, 100_000);
+        let rootfs_bytes = dir_size_bytes(&rootfs, 100_000);
+        let logs_bytes = dir_size_bytes(&logs, 20_000);
+        let inbox_bytes = dir_size_bytes(&inbox, 20_000);
+        let cache_bytes = dir_size_bytes(&proot_tmp, 20_000);
+        let workspace_bytes = total_bytes
+            .saturating_sub(rootfs_bytes)
+            .saturating_sub(logs_bytes)
+            .saturating_sub(inbox_bytes)
+            .saturating_sub(cache_bytes);
+
+        let mirrors: Vec<Value> = ALPINE_MIRROR_PRESETS_TABLE
+            .iter()
+            .map(|r| json!({ "id": r.id, "label": r.label, "baseUrl": r.base_url }))
+            .collect();
+
+        Ok(json!({
+            "ok": true,
+            "dataRoot": data_root.display().to_string(),
+            "totalBytes": total_bytes,
+            "workspaceBytes": workspace_bytes,
+            "rootfsBytes": rootfs_bytes,
+            "logsBytes": logs_bytes,
+            "inboxBytes": inbox_bytes,
+            "cacheBytes": cache_bytes,
+            "mountedFoldersCount": policy.mounted_folders.len(),
+            "mirrorPresets": mirrors,
+        }))
+    }
+
+    pub fn android_storage_list(&self, req_path: &str) -> (u16, Value) {
+        let data_root = self.data_root();
+        let policy = match load_android_storage_policy(data_root) {
+            Ok(p) => p,
+            Err(err) => return (500, json!({ "ok": false, "error": err })),
+        };
+        let target_raw = if req_path.trim().is_empty() {
+            data_root.display().to_string()
+        } else {
+            req_path.trim().to_string()
+        };
+        let target_path = Path::new(&target_raw);
+        let canon = best_effort_canonicalize_target(target_path);
+        if let StorageDecision::Deny { reason } = evaluate_storage_with_canon_root(
+            data_root,
+            &policy,
+            target_path,
+            canon.as_deref(),
+            StorageAccessKind::Read,
+        ) {
+            return (
+                403,
+                json!({
+                    "ok": false,
+                    "error": format!("path denied by Android storage policy: {reason}"),
+                    "blockedReason": reason,
+                }),
+            );
+        }
+        let effective = canon.as_deref().unwrap_or(target_path);
+        let dir_iter = match std::fs::read_dir(effective) {
+            Ok(it) => it,
+            Err(err) => {
+                return (
+                    404,
+                    json!({ "ok": false, "error": format!("cannot list {}: {err}", effective.display()) }),
+                );
+            }
+        };
+        let mut entries: Vec<Value> = Vec::new();
+        for item in dir_iter.flatten().take(500) {
+            let p = item.path();
+            let name = item.file_name().to_string_lossy().into_owned();
+            let meta = std::fs::symlink_metadata(&p).ok();
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+            let size_bytes = if is_dir {
+                0
+            } else {
+                meta.as_ref().map(|m| m.len()).unwrap_or(0)
+            };
+            let modified_ms = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let p_canon = best_effort_canonicalize_target(&p);
+            let writable = matches!(
+                evaluate_storage_with_canon_root(
+                    data_root,
+                    &policy,
+                    &p,
+                    p_canon.as_deref(),
+                    StorageAccessKind::Write,
+                ),
+                StorageDecision::Allow
+            );
+            entries.push(json!({
+                "name": name,
+                "path": p.display().to_string(),
+                "isDir": is_dir,
+                "isSymlink": is_symlink,
+                "sizeBytes": size_bytes,
+                "modifiedMs": modified_ms,
+                "writable": writable,
+            }));
+        }
+        entries.sort_by(|a, b| {
+            let ad = a["isDir"].as_bool().unwrap_or(false);
+            let bd = b["isDir"].as_bool().unwrap_or(false);
+            bd.cmp(&ad).then_with(|| {
+                a["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .cmp(&b["name"].as_str().unwrap_or("").to_ascii_lowercase())
+            })
+        });
+        let parent_writable = matches!(
+            evaluate_storage_with_canon_root(
+                data_root,
+                &policy,
+                target_path,
+                canon.as_deref(),
+                StorageAccessKind::Write,
+            ),
+            StorageDecision::Allow
+        );
+        (
+            200,
+            json!({
+                "ok": true,
+                "path": effective.display().to_string(),
+                "writable": parent_writable,
+                "entries": entries,
+            }),
+        )
+    }
+
+    pub fn android_storage_read(&self, req_path: &str, max_bytes: usize) -> (u16, Value) {
+        let data_root = self.data_root();
+        let policy = match load_android_storage_policy(data_root) {
+            Ok(p) => p,
+            Err(err) => return (500, json!({ "ok": false, "error": err })),
+        };
+        let target_raw = req_path.trim();
+        if target_raw.is_empty() {
+            return (400, json!({ "ok": false, "error": "path is required" }));
+        }
+        let target_path = Path::new(target_raw);
+        let canon = best_effort_canonicalize_target(target_path);
+        if let StorageDecision::Deny { reason } = evaluate_storage_with_canon_root(
+            data_root,
+            &policy,
+            target_path,
+            canon.as_deref(),
+            StorageAccessKind::Read,
+        ) {
+            return (
+                403,
+                json!({
+                    "ok": false,
+                    "error": format!("path denied by Android storage policy: {reason}"),
+                    "blockedReason": reason,
+                }),
+            );
+        }
+        let effective = canon.as_deref().unwrap_or(target_path);
+        let meta = match std::fs::metadata(effective) {
+            Ok(m) => m,
+            Err(err) => {
+                return (
+                    404,
+                    json!({ "ok": false, "error": format!("cannot stat {}: {err}", effective.display()) }),
+                );
+            }
+        };
+        if !meta.is_file() {
+            return (400, json!({ "ok": false, "error": "target is not a regular file" }));
+        }
+        let cap = max_bytes.clamp(1, 512 * 1024);
+        use std::io::Read;
+        let mut f = match std::fs::File::open(effective) {
+            Ok(f) => f,
+            Err(err) => {
+                return (
+                    403,
+                    json!({ "ok": false, "error": format!("cannot open {}: {err}", effective.display()) }),
+                );
+            }
+        };
+        let mut buf = Vec::new();
+        if let Err(err) = f.by_ref().take(cap as u64 + 1).read_to_end(&mut buf) {
+            return (
+                500,
+                json!({ "ok": false, "error": format!("failed reading {}: {err}", effective.display()) }),
+            );
+        }
+        let truncated = buf.len() > cap || meta.len() > cap as u64;
+        if buf.len() > cap {
+            buf.truncate(cap);
+        }
+        let (content, is_utf8) = match String::from_utf8(buf) {
+            Ok(s) => (s, true),
+            Err(err) => {
+                let bytes = err.into_bytes();
+                (String::from_utf8_lossy(&bytes).into_owned(), false)
+            }
+        };
+        (
+            200,
+            json!({
+                "ok": true,
+                "path": effective.display().to_string(),
+                "sizeBytes": meta.len(),
+                "truncated": truncated,
+                "isUtf8": is_utf8,
+                "content": content,
+            }),
+        )
+    }
+
+    pub fn android_storage_cleanup(&self) -> Result<Value, String> {
+        let data_root = self.data_root();
+        let proot_tmp = data_root.join("proot/tmp");
+        let cache_dir = data_root.join("cache");
+        let logs_dir = data_root.join("logs");
+
+        let (tmp_count, tmp_bytes) = clear_dir_contents(&proot_tmp);
+        let (cache_count, cache_bytes) = clear_dir_contents(&cache_dir);
+        let mut rotated_logs_removed: u64 = 0;
+        let mut rotated_logs_bytes: u64 = 0;
+        if let Ok(entries) = std::fs::read_dir(&logs_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".old") || name.ends_with(".log.1") || name.ends_with(".bak") {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() && std::fs::remove_file(entry.path()).is_ok() {
+                            rotated_logs_removed += 1;
+                            rotated_logs_bytes = rotated_logs_bytes.saturating_add(meta.len());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "ok": true,
+            "removedFiles": tmp_count + cache_count + rotated_logs_removed,
+            "freedBytes": tmp_bytes + cache_bytes + rotated_logs_bytes,
+            "tmpFreedBytes": tmp_bytes,
+            "cacheFreedBytes": cache_bytes,
+            "logsFreedBytes": rotated_logs_bytes,
+        }))
     }
 
     pub async fn proot_sandbox_exec(
@@ -175,7 +732,7 @@ impl KernelRuntime {
         if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
             let cwd_path = Path::new(raw_cwd);
             let cwd_canon = best_effort_canonicalize_target(cwd_path);
-            if let StorageDecision::Deny { reason } = evaluate_android_storage_access(
+            if let StorageDecision::Deny { reason } = evaluate_storage_with_canon_root(
                 &data_root,
                 &policy,
                 cwd_path,
@@ -230,126 +787,75 @@ impl KernelRuntime {
         let bounded_timeout = timeout_secs
             .unwrap_or(SANDBOX_EXEC_DEFAULT_TIMEOUT_SECS)
             .clamp(1, SANDBOX_EXEC_MAX_TIMEOUT_SECS);
-        let t0 = Instant::now();
+        let extra_binds = build_sandbox_bind_mounts(&data_root, &policy)
+            .into_iter()
+            .filter(|m| m.guest_path != "/workspace" && m.guest_path != "/mnt/sdcard")
+            .map(|m| format!("{}:{}", m.host_path, m.guest_path))
+            .collect::<Vec<_>>()
+            .join("|");
+        let mut seccomp_fallback_triggered = false;
 
-        let spawn_res = match shell_mode {
-            SandboxShellMode::Proot => {
-                let mut c = tokio::process::Command::new(&wrapper_path);
-                c.arg("-c")
-                    .arg(cmd)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .stdin(Stdio::null())
-                    .kill_on_drop(true);
-                if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-                    let cwd_path = Path::new(raw_cwd);
-                    if cwd_path.is_dir() {
-                        c.current_dir(cwd_path);
-                    }
-                }
-                c.spawn().map_err(|e| {
-                    format!(
-                        "failed to spawn PRoot wrapper `{}`: {e}",
-                        wrapper_path.display()
-                    )
-                })
-            }
-            SandboxShellMode::SystemSh => {
-                let mut req = crate::platform::ShellRequest::new(cmd);
-                req.kill_on_drop = true;
-                if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-                    let cwd_path = Path::new(raw_cwd);
-                    if cwd_path.is_dir() {
-                        req.cwd = Some(cwd_path.to_path_buf());
-                    }
-                }
-                crate::platform::spawn_shell(&req)
-                    .map_err(|e| format!("failed to spawn system shell: {e}"))
-            }
-        };
-
-        let mut child = match spawn_res {
-            Ok(ch) => ch,
-            Err(err) => {
-                return (
-                    500,
-                    json!({
-                        "ok": false,
-                        "shellMode": shell_mode.as_str(),
-                        "policyReason": policy_reason,
-                        "error": err,
-                    }),
-                );
-            }
-        };
-
-        let pid = child.id();
-        let stdout_pipe = child.stdout.take();
-        let stderr_pipe = child.stderr.take();
-        let cap = SANDBOX_EXEC_MAX_OUTPUT_BYTES.saturating_add(1) as u64;
-
-        let stdout_task = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = Vec::new();
-            if let Some(pipe) = stdout_pipe {
-                if let Err(err) = pipe.take(cap).read_to_end(&mut buf).await {
-                    eprintln!("[ha-runtime][sandbox-exec] stdout read error: {err}");
-                }
-            }
-            buf
-        });
-        let stderr_task = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = Vec::new();
-            if let Some(pipe) = stderr_pipe {
-                if let Err(err) = pipe.take(cap).read_to_end(&mut buf).await {
-                    eprintln!("[ha-runtime][sandbox-exec] stderr read error: {err}");
-                }
-            }
-            buf
-        });
-
-        let wait_res = tokio::time::timeout(
-            std::time::Duration::from_secs(bounded_timeout),
-            child.wait(),
-        )
-        .await;
-
-        let (timed_out, exit_code) = match wait_res {
-            Ok(Ok(status)) => (false, status.code()),
-            Ok(Err(e)) => {
-                return (
-                    500,
-                    json!({
-                        "ok": false,
-                        "shellMode": shell_mode.as_str(),
-                        "error": format!("sandbox exec wait failed: {e}"),
-                    }),
-                );
-            }
-            Err(_) => {
-                if let Some(p) = pid {
-                    if let Err(err) = crate::platform::kill_process_tree(p) {
-                        eprintln!("[ha-runtime][sandbox-exec] kill_process_tree({p}) failed: {err}");
-                    }
-                }
-                if let Err(err) = child.start_kill() {
-                    eprintln!("[ha-runtime][sandbox-exec] start_kill failed: {err}");
-                }
-                (true, Some(124))
-            }
-        };
-
-        let stdout_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stdout_task)
+        let (mut timed_out, mut exit_code, mut duration_ms, mut stdout_bytes, mut stderr_bytes) =
+            match run_sandbox_once(
+                shell_mode,
+                &wrapper_path,
+                cmd,
+                cwd,
+                &extra_binds,
+                state.seccomp_disabled,
+                bounded_timeout,
+            )
             .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        let stderr_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_task)
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    return (
+                        500,
+                        json!({
+                            "ok": false,
+                            "shellMode": shell_mode.as_str(),
+                            "policyReason": policy_reason,
+                            "error": err,
+                        }),
+                    );
+                }
+            };
+
+        if shell_mode == SandboxShellMode::Proot
+            && !timed_out
+            && should_retry_proot_without_seccomp(exit_code, duration_ms, state.seccomp_disabled)
+        {
+            if let Ok(retry_res) = run_sandbox_once(
+                shell_mode,
+                &wrapper_path,
+                cmd,
+                cwd,
+                &extra_binds,
+                true,
+                bounded_timeout,
+            )
             .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+            {
+                let (r_timed_out, r_exit, r_ms, r_out, r_err) = retry_res;
+                let progressed = r_exit == Some(0) || r_exit != exit_code || r_ms > 1_500;
+                if progressed {
+                    seccomp_fallback_triggered = true;
+                    let mut updated = state.clone();
+                    updated.seccomp_disabled = true;
+                    updated.updated_at = chrono::Utc::now().timestamp_millis();
+                    if let Err(err) = save_proot_sandbox_state(&data_root, &updated) {
+                        eprintln!(
+                            "[ha-runtime][sandbox-exec] failed to persist seccompDisabled: {err}"
+                        );
+                    }
+                    timed_out = r_timed_out;
+                    exit_code = r_exit;
+                    duration_ms = duration_ms.saturating_add(r_ms);
+                    stdout_bytes = r_out;
+                    stderr_bytes = r_err;
+                }
+            }
+        }
 
         let (stdout_capped, stdout_truncated) =
             truncate_utf8_capped(&String::from_utf8_lossy(&stdout_bytes), SANDBOX_EXEC_MAX_OUTPUT_BYTES);
@@ -378,11 +884,12 @@ impl KernelRuntime {
                 "ok": !timed_out && exit_code == Some(0),
                 "shellMode": shell_mode.as_str(),
                 "fallback": shell_mode == SandboxShellMode::SystemSh,
+                "seccompFallbackTriggered": seccomp_fallback_triggered,
                 "policyReason": policy_reason,
                 "command": cmd,
                 "exitCode": exit_code,
                 "timedOut": timed_out,
-                "durationMs": t0.elapsed().as_millis() as u64,
+                "durationMs": duration_ms,
                 "stdout": stdout,
                 "stderr": stderr,
                 "stdoutTruncated": stdout_truncated,

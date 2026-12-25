@@ -110,7 +110,7 @@ class PRootSandboxTest {
             policy = policy,
             useLinker64 = true,
         )
-        assertTrue(linkerScript.contains("exec /system/bin/linker64 '$dataRoot/proot/bin/proot'"))
+        assertTrue(linkerScript.contains("/system/bin/linker64 '$dataRoot/proot/bin/proot'"))
     }
 
     @Test

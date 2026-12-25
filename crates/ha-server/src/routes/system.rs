@@ -340,6 +340,7 @@ fn serialize_android_storage_policy_view(
         "readOnlyByDefault": cfg.external_read_only_by_default,
         "rootEnabled": cfg.root_enabled,
         "writableAllowlist": cfg.writable_allowlist,
+        "mountedFolders": cfg.mounted_folders,
     })
 }
 
@@ -556,6 +557,127 @@ pub async fn post_android_sandbox_exec(
     }
     let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (code, Json(val)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxMirrorBody {
+    pub mirror: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxResetBody {
+    #[serde(default = "default_true_flag")]
+    pub keep_workspace: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidStorageListBody {
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidStorageReadBody {
+    pub path: String,
+    #[serde(default = "default_read_max_bytes")]
+    pub max_bytes: usize,
+}
+
+fn default_read_max_bytes() -> usize {
+    64 * 1024
+}
+
+pub async fn get_android_storage_usage(State(st): State<AppState>) -> Response {
+    match st.runtime.android_storage_usage() {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+pub async fn post_android_storage_list(
+    State(st): State<AppState>,
+    Json(body): Json<AndroidStorageListBody>,
+) -> Response {
+    let (status_code, val) = st.runtime.android_storage_list(&body.path);
+    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(val)).into_response()
+}
+
+pub async fn post_android_storage_read(
+    State(st): State<AppState>,
+    Json(body): Json<AndroidStorageReadBody>,
+) -> Response {
+    let (status_code, val) = st.runtime.android_storage_read(&body.path, body.max_bytes);
+    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(val)).into_response()
+}
+
+pub async fn post_android_storage_cleanup(State(st): State<AppState>) -> Response {
+    match st.runtime.android_storage_cleanup() {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+pub async fn post_android_sandbox_mirror(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidSandboxMirrorBody>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    match st.runtime.proot_sandbox_set_mirror(&body.mirror) {
+        Ok(status) => {
+            let mut val = json!(status);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("authMethod".into(), json!(auth_method));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn post_android_sandbox_reset(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidSandboxResetBody>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    match st.runtime.proot_sandbox_reset(body.keep_workspace) {
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.entry("authMethod".to_string())
+                    .or_insert_with(|| json!(auth_method));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
 }
 
 pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
