@@ -18,7 +18,7 @@ use crate::ops::{
 use crate::store::{
     ActiveIntakeEntry, AgentSessionEntry, ApprovalInboxItem, AskUserCard, BrowserLiveState,
     BugLedgerItem, CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow,
-    DesignSessionRow, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
+    DesignSessionRow, LiveAskUser, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
     ProviderPoolOption, QueuedPromptEntry, RoleRoutingSlot, TargetTaskRef, TaskDetailView,
     TaskLiveTelemetry, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
     WorkspaceEntryRow, WorkspaceProjectEntry,
