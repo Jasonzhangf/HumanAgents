@@ -97,9 +97,9 @@ fn session_rows_for_agent(
         .get(agent_key)
         .cloned()
         .unwrap_or_default();
-    if sessions.is_empty() {
-        sessions = store.sessions_for_agent(agent_key);
-    }
+    sessions = (!sessions.is_empty())
+        .then_some(sessions)
+        .unwrap_or_else(|| store.sessions_for_agent(agent_key));
     sessions.sort_by(|a, b| {
         let a_live = !a.archived && (a.has_live_task || a.is_main);
         let b_live = !b.archived && (b.has_live_task || b.is_main);
@@ -351,7 +351,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let new_session_btn = {
         let agent_key = mux::mux2_owned(
             proj.is_global,
-            format!("{}:ceo", if proj.id == "global" { "global" } else { proj.id.as_str() }),
+            format!("{}:ceo", proj.id.as_str()),
             project_explicit_agent_key(&proj.id),
         );
         let kind = mux::mux2(proj.is_global, "sub", "new");
