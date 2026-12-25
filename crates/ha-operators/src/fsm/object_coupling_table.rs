@@ -14,6 +14,12 @@ use super::approval_policy_op::{
 use ha_types::{CloseStopReason, ConsoleAgentRole, DeliveryOutcome};
 use serde::Serialize;
 
+macro_rules! d {
+    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
+        $ty { $($f: $v,)* ..$ty::dflt() }
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommSendTargetDisposition {
@@ -40,6 +46,10 @@ pub struct CommSendRouteRule {
     pub error_code: Option<super::error_catalog::AgentErrorCode>,
 }
 
+impl CommSendRouteRule {
+    const fn dflt() -> Self { Self { is_cross_project: None, target_is_ceo: None, caller_can_submit_to_ceo: None, caller_is_subagent: None, caller_project_is_global: None, target_external_inbound_allowed: None, target_is_control_plane: None, auto_fix: None, disposition: CommSendTargetDisposition::DenyNonExplicitToCeo, coalesce_single_runtime: false, error_code: None } }
+}
+
 /// Facts collected by the runtime PEP and passed into `evaluate_comm_send_route`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommSendRouteFacts {
@@ -55,100 +65,49 @@ pub struct CommSendRouteFacts {
 pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     // CEO escalation boundary: a non-global-project caller that is a subagent, or whose role
     // cannot submit to CEO, must go through its own project Explicit and never address global:ceo.
-    CommSendRouteRule {
-        is_cross_project: None,
+    d!(CommSendRouteRule {
         target_is_ceo: Some(true),
         caller_can_submit_to_ceo: Some(false),
-        caller_is_subagent: None,
         caller_project_is_global: Some(false),
-        target_external_inbound_allowed: None,
-        target_is_control_plane: None,
-        auto_fix: None,
         disposition: CommSendTargetDisposition::DenyNonExplicitToCeo,
-        coalesce_single_runtime: false,
         error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
-    },
-    CommSendRouteRule {
-        is_cross_project: None,
+    }),
+    d!(CommSendRouteRule {
         target_is_ceo: Some(true),
-        caller_can_submit_to_ceo: None,
         caller_is_subagent: Some(true),
         caller_project_is_global: Some(false),
-        target_external_inbound_allowed: None,
-        target_is_control_plane: None,
-        auto_fix: None,
         disposition: CommSendTargetDisposition::DenyNonExplicitToCeo,
-        coalesce_single_runtime: false,
         error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
-    },
-    CommSendRouteRule {
+    }),
+    d!(CommSendRouteRule {
         is_cross_project: Some(true),
         target_is_ceo: Some(true),
         caller_can_submit_to_ceo: Some(false),
-        caller_is_subagent: None,
-        caller_project_is_global: None,
-        target_external_inbound_allowed: None,
-        target_is_control_plane: None,
-        auto_fix: None,
         disposition: CommSendTargetDisposition::DenyNonExplicitToCeo,
-        coalesce_single_runtime: false,
         error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
-    },
-    CommSendRouteRule {
+    }),
+    d!(CommSendRouteRule {
         is_cross_project: Some(true),
-        target_is_ceo: None,
-        caller_can_submit_to_ceo: None,
-        caller_is_subagent: None,
-        caller_project_is_global: None,
         target_external_inbound_allowed: Some(false),
-        target_is_control_plane: None,
-        auto_fix: None,
         disposition: CommSendTargetDisposition::DenyCrossProjectImplicit,
-        coalesce_single_runtime: false,
         error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
-    },
-    CommSendRouteRule {
+    }),
+    d!(CommSendRouteRule {
         is_cross_project: Some(true),
-        target_is_ceo: None,
-        caller_can_submit_to_ceo: None,
-        caller_is_subagent: None,
-        caller_project_is_global: None,
         target_external_inbound_allowed: Some(true),
-        target_is_control_plane: None,
-        auto_fix: None,
         disposition: CommSendTargetDisposition::RouteToTargetExplicit,
         coalesce_single_runtime: true,
-        error_code: None,
-    },
+    }),
     // Control-plane targets (Explicit / CEO) ALWAYS coalesce into their single runtime +
     // deduplicated Priority Inbox form item (even when legacy `autoFix=true` is passed),
     // preventing unanchored background `:implicit` task storms bypassing `Bug -> Ticket -> Task`.
-    CommSendRouteRule {
+    d!(CommSendRouteRule {
         is_cross_project: Some(false),
-        target_is_ceo: None,
-        caller_can_submit_to_ceo: None,
-        caller_is_subagent: None,
-        caller_project_is_global: None,
-        target_external_inbound_allowed: None,
         target_is_control_plane: Some(true),
-        auto_fix: None,
         disposition: CommSendTargetDisposition::DeliverDirect,
         coalesce_single_runtime: true,
-        error_code: None,
-    },
-    CommSendRouteRule {
-        is_cross_project: None,
-        target_is_ceo: None,
-        caller_can_submit_to_ceo: None,
-        caller_is_subagent: None,
-        caller_project_is_global: None,
-        target_external_inbound_allowed: None,
-        target_is_control_plane: None,
-        auto_fix: None,
-        disposition: CommSendTargetDisposition::DeliverDirect,
-        coalesce_single_runtime: false,
-        error_code: None,
-    },
+    }),
+    d!(CommSendRouteRule { disposition: CommSendTargetDisposition::DeliverDirect }),
 ];
 
 pub fn evaluate_comm_send_route(facts: CommSendRouteFacts) -> &'static CommSendRouteRule {
@@ -220,66 +179,50 @@ pub struct TurnEndConservationRule {
     pub reason: &'static str,
 }
 
+impl TurnEndConservationRule {
+    const fn dflt() -> Self { Self { should_rollback: None, is_design_agent: None, is_closed: None, has_parent_or_subagent: None, has_agent_creator: None, has_inflight_delegations: None, verdict: CrossObjectVerdict::Allow, error_code: None, reason: "" } }
+}
+
 /// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
 /// A turn yields execution to a receiver. Task and ticket disposition have
 /// separate admission rules at their own write entry points.
 pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
-    TurnEndConservationRule {
+    d!(TurnEndConservationRule {
         should_rollback: Some(true),
-        is_design_agent: None,
-        is_closed: None,
-        has_parent_or_subagent: None,
-        has_agent_creator: None,
-        has_inflight_delegations: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "回滚分支允许退出本轮",
-    },
-    TurnEndConservationRule {
+    }),
+    d!(TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(true),
-        is_closed: None,
-        has_parent_or_subagent: None,
-        has_agent_creator: None,
-        has_inflight_delegations: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "Design 会审成员将执行权交回会审编排器",
-    },
-    TurnEndConservationRule {
+    }),
+    d!(TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        is_closed: None,
         has_parent_or_subagent: Some(true),
-        has_agent_creator: None,
-        has_inflight_delegations: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "子任务将执行权交回父任务",
-    },
-    TurnEndConservationRule {
+    }),
+    d!(TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        is_closed: None,
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(true),
-        has_inflight_delegations: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "受托任务将执行权交回发起 Agent",
-    },
-    TurnEndConservationRule {
+    }),
+    d!(TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        is_closed: None,
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(false),
         has_inflight_delegations: Some(true),
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "顶层任务已有在途委派，可以等待回调",
-    },
-    TurnEndConservationRule {
+    }),
+    d!(TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
         is_closed: Some(false),
@@ -287,10 +230,9 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(false),
         has_inflight_delegations: Some(false),
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "顶层任务本轮执行完毕，礼让待命释放运行时",
-    },
-    TurnEndConservationRule {
+    }),
+    d!(TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
         is_closed: Some(true),
@@ -298,9 +240,8 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(false),
         has_inflight_delegations: Some(false),
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "已关闭顶层任务允许结束本轮",
-    },
+    }),
 ];
 
 pub fn evaluate_turn_end_conservation_table(
@@ -348,44 +289,42 @@ pub struct TaskCloseTicketConservationRule {
     pub reason: &'static str,
 }
 
+impl TaskCloseTicketConservationRule {
+    const fn dflt() -> Self { Self { outcome_is_succeeded: None, is_self_shared_main_session: None, has_unsettled_unlinked_inbound_ticket: None, verdict: CrossObjectVerdict::Allow, error_code: None, reason: "" } }
+}
+
 /// @table:decisions object=TaskCloseTicketConservation module=cross_object_lifecycle
 /// Exhaustive decision table preventing a shared Explicit/CEO Main Session from closing itself
 /// (`task.close(outcome="succeeded")`) while still holding an unclosed inbound Ticket with no
 /// dedicated `:implicit` execution task linked (`linked_task_id == None`), which would orphan
 /// the inbound Ticket without ever delivering a callback to the issuer.
 pub const TASK_CLOSE_TICKET_CONSERVATION_TABLE: &[TaskCloseTicketConservationRule] = &[
-    TaskCloseTicketConservationRule {
+    d!(TaskCloseTicketConservationRule {
         outcome_is_succeeded: Some(false),
-        is_self_shared_main_session: None,
-        has_unsettled_unlinked_inbound_ticket: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "非 succeeded（如 stopped/failed 止损清理）始终放行关闭任务实例",
-    },
-    TaskCloseTicketConservationRule {
+    }),
+    d!(TaskCloseTicketConservationRule {
         outcome_is_succeeded: Some(true),
         is_self_shared_main_session: Some(false),
-        has_unsettled_unlinked_inbound_ticket: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "专职执行任务或子任务的关闭由 reconcile 与父链验收统一处理",
-    },
-    TaskCloseTicketConservationRule {
+    }),
+    d!(TaskCloseTicketConservationRule {
         outcome_is_succeeded: Some(true),
         is_self_shared_main_session: Some(true),
         has_unsettled_unlinked_inbound_ticket: Some(false),
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "主会话名下无未结案无主入站 Ticket（已结案或已委派专职执行任务），允许关闭",
-    },
-    TaskCloseTicketConservationRule {
+    }),
+    d!(TaskCloseTicketConservationRule {
         outcome_is_succeeded: Some(true),
         is_self_shared_main_session: Some(true),
         has_unsettled_unlinked_inbound_ticket: Some(true),
         verdict: CrossObjectVerdict::Deny,
         error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
         reason: "[CrossObjectTable 入站工单守恒拒绝结案] 当前主会话绑定的入站 Ticket 尚未结案且无专职执行任务承接，禁止直接 task.close(succeeded) 丢弃工单回执；请先调用 ticket.resolve / ticket.reject 结案回传发起方，或调用 task.create 派发执行任务后再收口。",
-    },
+    }),
 ];
 
 pub fn evaluate_task_close_ticket_conservation_table(
@@ -682,134 +621,147 @@ pub struct TaskOutcomeNotifyRule {
     pub rationale: &'static str,
 }
 
+impl TaskOutcomeNotifyRule {
+    const fn dflt() -> Self { Self { is_user_facing_role: None, is_delegated_child: None, is_background_internal: None, status_bucket: None, requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None, action: TaskOutcomeNotifyAction::None, rationale: "" } }
+}
+
 /// @table:decisions object=TaskOutcomeNotification module=cross_object_lifecycle
 /// Selects which task outcomes require a reasoning wake. A submitted result with an automatic
 /// successor is consumed by the DAG. Manager acceptance, Reviewer receipts, failures, and
 /// standalone returns wake their current owner.
 pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: None, is_background_internal: Some(true),
-        status_bucket: None, requires_manager_acceptance: None, is_reviewer: None,
-        has_automatic_successor: None, action: TaskOutcomeNotifyAction::None,
+    d!(TaskOutcomeNotifyRule {
+        is_background_internal: Some(true),
+        action: TaskOutcomeNotifyAction::None,
         rationale: "后台内部角色走独立审批与会审通道，不直接唤醒用户会话",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: None, is_background_internal: Some(false),
-        status_bucket: Some(TaskOutcomeStatusBucket::Live), requires_manager_acceptance: None,
-        is_reviewer: None, has_automatic_successor: None, action: TaskOutcomeNotifyAction::None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Live),
+        action: TaskOutcomeNotifyAction::None,
         rationale: "任务仍在运行或等待输入，不触发结束交代",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
-        requires_manager_acceptance: None, is_reviewer: Some(true), has_automatic_successor: None,
+        is_reviewer: Some(true),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "Reviewer 回执是验收输入，完成后唤醒验收责任人",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
-        requires_manager_acceptance: Some(true), is_reviewer: None, has_automatic_successor: None,
+        requires_manager_acceptance: Some(true),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "Manager 明确选择验收的提交必须唤醒验收责任人",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
-        requires_manager_acceptance: Some(false), is_reviewer: Some(false),
-        has_automatic_successor: Some(true), action: TaskOutcomeNotifyAction::None,
+        requires_manager_acceptance: Some(false),
+        is_reviewer: Some(false),
+        has_automatic_successor: Some(true),
+        action: TaskOutcomeNotifyAction::None,
         rationale: "存在可自动运行的后继时由 DAG 消费中间结果，不额外唤醒 Manager",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
-        requires_manager_acceptance: Some(false), is_reviewer: Some(false),
-        has_automatic_successor: Some(false), action: TaskOutcomeNotifyAction::WakeParentToReport,
+        requires_manager_acceptance: Some(false),
+        is_reviewer: Some(false),
+        has_automatic_successor: Some(false),
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "没有自动后继的独立交付必须交回原派发者（无论角色身份）",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Failed),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Failed),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "失败必须唤醒原派发者处置并保留恢复责任（无论角色身份）",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "受阻结果必须唤醒原派发者处理（无论角色身份）",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: None, is_delegated_child: Some(true),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "停止结果必须唤醒原派发者并保留恢复责任（无论角色身份）",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Failed),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Failed),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "非委派后台任务执行失败必须升级通知项目交互 Agent（:explicit）处理并向用户交代",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
         action: TaskOutcomeNotifyAction::WakeParentToReport,
         rationale: "非委派后台任务受阻必须升级通知项目交互 Agent（:explicit）处理并向用户交代",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(false),
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(false),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::None,
         rationale: "无显式发起方的后台任务正常完成不直接唤醒用户会话",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
         action: TaskOutcomeNotifyAction::None,
         rationale: "无显式发起方的后台任务手动停止不直接唤醒用户会话",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: Some(false),
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: Some(false),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
         rationale: "顶层用户面角色完成后向用户交代结果",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Failed),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Failed),
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
         rationale: "顶层用户面角色失败后向用户交代原因",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
         rationale: "顶层用户面角色受阻后向用户交代所需动作",
-    },
-    TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
-        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+    }),
+    d!(TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
         rationale: "顶层用户面角色停止后向用户交代当前结果",
-    },
+    }),
 ];
 
 /// Evaluates the required notification action on turn exit strictly from `TASK_OUTCOME_NOTIFICATION_TABLE`.
@@ -836,28 +788,17 @@ pub struct OutcomeDeliveryJournalKindRule {
     pub journal_kind: Option<&'static str>,
 }
 
+impl OutcomeDeliveryJournalKindRule {
+    const fn dflt() -> Self { Self { bucket: TaskOutcomeStatusBucket::Live, journal_kind: None } }
+}
+
 // @table:decisions object=OutcomeDeliveryJournalKind module=cross_object_lifecycle
 pub const OUTCOME_DELIVERY_JOURNAL_KIND_TABLE: &[OutcomeDeliveryJournalKindRule] = &[
-    OutcomeDeliveryJournalKindRule {
-        bucket: TaskOutcomeStatusBucket::Failed,
-        journal_kind: Some("task.failed"),
-    },
-    OutcomeDeliveryJournalKindRule {
-        bucket: TaskOutcomeStatusBucket::Blocked,
-        journal_kind: Some("task.blocked"),
-    },
-    OutcomeDeliveryJournalKindRule {
-        bucket: TaskOutcomeStatusBucket::Stopped,
-        journal_kind: Some("task.stopped"),
-    },
-    OutcomeDeliveryJournalKindRule {
-        bucket: TaskOutcomeStatusBucket::SucceededOrClosed,
-        journal_kind: None,
-    },
-    OutcomeDeliveryJournalKindRule {
-        bucket: TaskOutcomeStatusBucket::Live,
-        journal_kind: None,
-    },
+    d!(OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Failed, journal_kind: Some("task.failed") }),
+    d!(OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Blocked, journal_kind: Some("task.blocked") }),
+    d!(OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Stopped, journal_kind: Some("task.stopped") }),
+    d!(OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::SucceededOrClosed }),
+    d!(OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Live }),
 ];
 
 pub fn resolve_outcome_delivery_journal_kind(
@@ -888,36 +829,28 @@ pub struct AnomalyEscalationFallbackRule {
     pub fallback: AnomalyEscalationFallback,
 }
 
+impl AnomalyEscalationFallbackRule {
+    const fn dflt() -> Self { Self { has_valid_creator: None, parent_cannot_wake: None, is_anomaly_bucket: None, holder_is_target_explicit: None, fallback: AnomalyEscalationFallback::UseCreator } }
+}
+
 // @table:decisions object=AnomalyEscalationFallback module=cross_object_lifecycle
 pub const ANOMALY_ESCALATION_FALLBACK_TABLE: &[AnomalyEscalationFallbackRule] = &[
-    AnomalyEscalationFallbackRule {
+    d!(AnomalyEscalationFallbackRule {
         has_valid_creator: Some(true),
-        parent_cannot_wake: None,
-        is_anomaly_bucket: None,
-        holder_is_target_explicit: None,
         fallback: AnomalyEscalationFallback::UseCreator,
-    },
-    AnomalyEscalationFallbackRule {
+    }),
+    d!(AnomalyEscalationFallbackRule {
         has_valid_creator: Some(false),
         parent_cannot_wake: Some(true),
-        is_anomaly_bucket: None,
-        holder_is_target_explicit: None,
         fallback: AnomalyEscalationFallback::EscalateProjectExplicit,
-    },
-    AnomalyEscalationFallbackRule {
+    }),
+    d!(AnomalyEscalationFallbackRule {
         has_valid_creator: Some(false),
-        parent_cannot_wake: None,
         is_anomaly_bucket: Some(true),
         holder_is_target_explicit: Some(false),
         fallback: AnomalyEscalationFallback::EscalateProjectExplicit,
-    },
-    AnomalyEscalationFallbackRule {
-        has_valid_creator: None,
-        parent_cannot_wake: None,
-        is_anomaly_bucket: None,
-        holder_is_target_explicit: None,
-        fallback: AnomalyEscalationFallback::None,
-    },
+    }),
+    d!(AnomalyEscalationFallbackRule { fallback: AnomalyEscalationFallback::None }),
 ];
 
 pub fn resolve_anomaly_escalation_fallback(
@@ -976,25 +909,27 @@ pub struct MemoryCurationTriggerRule {
     pub rationale: &'static str,
 }
 
+impl MemoryCurationTriggerRule {
+    const fn dflt() -> Self { Self { guard: [None; 5], condition: "", verdict: MemoryCurationVerdict::AllowBackgroundSilent, visible_in_explicit_session: false, rationale: "" } }
+}
+
 /// @table:decisions object=MemoryCurationTrigger module=cross_object_lifecycle
 /// Single-source gate: Memory Agent ONLY scans in the background AFTER a top-level task
 /// genuinely completes (`succeeded` + `closed`) with substantive delivery, and NEVER appears
 /// inside the Explicit Agent's user-facing session.
 pub const MEMORY_CURATION_TRIGGER_TABLE: &[MemoryCurationTriggerRule] = &[
-    MemoryCurationTriggerRule {
+    d!(MemoryCurationTriggerRule {
         guard: [Some(true), Some(true), Some(true), Some(true), Some(false)],
         condition: "succeeded && closed && top_level_user_task && substantive_delivery && !skip",
         verdict: MemoryCurationVerdict::AllowBackgroundSilent,
-        visible_in_explicit_session: false,
         rationale: "仅任务真正完成结案且有实质交付时在后台静默触发记忆扫描，显式会话零体现",
-    },
-    MemoryCurationTriggerRule {
+    }),
+    d!(MemoryCurationTriggerRule {
         guard: [None; 5],
         condition: "failed || stopped || blocked || waiting || !closed || subagent || pure_chat",
         verdict: MemoryCurationVerdict::Skip,
-        visible_in_explicit_session: false,
         rationale: "未完成、失败、停止、纯对话或子任务严禁触发记忆 Agent",
-    },
+    }),
 ];
 
 pub fn evaluate_memory_curation_trigger(
@@ -1020,30 +955,27 @@ pub struct ExplicitPriorityRule {
     pub rationale: &'static str,
 }
 
+impl ExplicitPriorityRule {
+    const fn dflt() -> Self { Self { is_control_plane: false, is_direct_user_input: false, priority_bonus: 0, tier: "", rationale: "" } }
+}
+
 /// @table:decisions object=ExplicitPriority module=cross_object_lifecycle
 /// User input to Explicit/CEO ALWAYS holds P0 priority above all background callbacks/patrols.
 pub const EXPLICIT_PRIORITY_TABLE: &[ExplicitPriorityRule] = &[
-    ExplicitPriorityRule {
+    d!(ExplicitPriorityRule {
         is_control_plane: true,
         is_direct_user_input: true,
         priority_bonus: 500_000,
         tier: "P0_USER_FOREGROUND",
         rationale: "用户直接发给显式 Agent/CEO 的消息永远是绝对最高优先级，立即可抢占后台回调队列",
-    },
-    ExplicitPriorityRule {
+    }),
+    d!(ExplicitPriorityRule {
         is_control_plane: true,
-        is_direct_user_input: false,
         priority_bonus: 100_000,
         tier: "P1_CONTROL_CALLBACK",
         rationale: "后台 Ticket 回调、审批裁决与巡检唤醒低于用户直接输入，严禁阻塞前台对话",
-    },
-    ExplicitPriorityRule {
-        is_control_plane: false,
-        is_direct_user_input: false,
-        priority_bonus: 0,
-        tier: "P2_WORKER_EXECUTION",
-        rationale: "隐式编排与子任务在后台并发槽位执行",
-    },
+    }),
+    d!(ExplicitPriorityRule { tier: "P2_WORKER_EXECUTION", rationale: "隐式编排与子任务在后台并发槽位执行" }),
 ];
 
 
@@ -1069,43 +1001,37 @@ pub struct BugTicketConservationRule {
     pub reason: &'static str,
 }
 
+impl BugTicketConservationRule {
+    const fn dflt() -> Self { Self { has_unresolved_linked_bug: false, resolves_bug_with_delivery: None, has_other_active_ticket_for_bug: None, verdict: CrossObjectVerdict::Allow, error_code: None, reason: "" } }
+}
+
 /// @table:decisions object=BugTicketConservation module=cross_object_lifecycle
 /// Hard conservation law: while a Bug remains unresolved, at least one active Ticket must remain
 /// open (assigned to Implicit / downstream execution). Closing the LAST open Ticket of an
 /// unresolved Bug without genuinely resolving the Bug is Fail-Closed rejected.
 pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
-    BugTicketConservationRule {
-        has_unresolved_linked_bug: false,
-        resolves_bug_with_delivery: None,
-        has_other_active_ticket_for_bug: None,
-        verdict: CrossObjectVerdict::Allow,
-        error_code: None,
-        reason: "无未解决关联 Bug，允许关闭 Ticket",
-    },
-    BugTicketConservationRule {
+    d!(BugTicketConservationRule { verdict: CrossObjectVerdict::Allow, reason: "无未解决关联 Bug，允许关闭 Ticket" }),
+    d!(BugTicketConservationRule {
         has_unresolved_linked_bug: true,
         resolves_bug_with_delivery: Some(true),
-        has_other_active_ticket_for_bug: None,
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "本次关闭已完成真实交付并同步解决关联 Bug，允许关闭 Ticket",
-    },
-    BugTicketConservationRule {
+    }),
+    d!(BugTicketConservationRule {
         has_unresolved_linked_bug: true,
         resolves_bug_with_delivery: Some(false),
         has_other_active_ticket_for_bug: Some(true),
         verdict: CrossObjectVerdict::Allow,
-        error_code: None,
         reason: "关联 Bug 下已存在其他未关闭的后续活跃 Ticket 承接下一步拆解，允许关闭当前阶段 Ticket",
-    },
-    BugTicketConservationRule {
+    }),
+    d!(BugTicketConservationRule {
         has_unresolved_linked_bug: true,
         resolves_bug_with_delivery: Some(false),
         has_other_active_ticket_for_bug: Some(false),
         verdict: CrossObjectVerdict::Deny,
         error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
         reason: "Bug-Ticket 守恒违约：关联 Bug 尚未解决，且该 Bug 下没有其他进行中的后续 Ticket。严禁仅汇报进度就关闭最后一个 Ticket；请先新开下一步拆解 Ticket 并派给隐式 Agent，或完成真实修复验收后再关闭。",
-    },
+    }),
 ];
 
 pub fn evaluate_bug_ticket_conservation(
@@ -1146,36 +1072,40 @@ pub struct SessionChatVisibilityRule {
     pub reason: &'static str,
 }
 
+impl SessionChatVisibilityRule {
+    const fn dflt() -> Self { Self { source: SessionChatSource::ExplicitUserFacingConclusion, verdict: CrossObjectVerdict::Allow, reason: "" } }
+}
+
 /// @table:decisions object=SessionChatVisibility module=cross_object_lifecycle
 /// Single authoritative table governing what is allowed to enter the human-facing Explicit/CEO
 /// Session chat. Internal Ticket mechanics, Memory Agent background audits, and sub-agent
 /// lifecycles NEVER pollute the user's Session conversation.
 pub const SESSION_CHAT_VISIBILITY_TABLE: &[SessionChatVisibilityRule] = &[
-    SessionChatVisibilityRule {
+    d!(SessionChatVisibilityRule {
         source: SessionChatSource::ExplicitUserFacingConclusion,
         verdict: CrossObjectVerdict::Allow,
         reason: "显式 Agent / CEO 直接面向用户的结论允许写入会话",
-    },
-    SessionChatVisibilityRule {
+    }),
+    d!(SessionChatVisibilityRule {
         source: SessionChatSource::MemoryAgentConclusion,
         verdict: CrossObjectVerdict::Deny,
         reason: "记忆 Agent 为纯后台静默审计，严禁写入显式会话",
-    },
-    SessionChatVisibilityRule {
+    }),
+    d!(SessionChatVisibilityRule {
         source: SessionChatSource::InternalTicketOrSubtaskConclusion,
         verdict: CrossObjectVerdict::Deny,
         reason: "内部 Ticket / 隐式执行 / 子任务结案与停止事件严禁直接倾倒进显式会话，由显式 Agent 提取语义后向用户汇报",
-    },
-    SessionChatVisibilityRule {
+    }),
+    d!(SessionChatVisibilityRule {
         source: SessionChatSource::InternalTicketDispatchNotice,
         verdict: CrossObjectVerdict::Deny,
         reason: "内部 Ticket 派发通知走 comm.send 与 Ticket 看板，严禁混入显式会话",
-    },
-    SessionChatVisibilityRule {
+    }),
+    d!(SessionChatVisibilityRule {
         source: SessionChatSource::InternalCrossProjectDispatchNotice,
         verdict: CrossObjectVerdict::Deny,
         reason: "跨项目内部挂单走内部通信与任务面板，严禁直接写入用户会话",
-    },
+    }),
 ];
 
 pub fn evaluate_session_chat_visibility(source: SessionChatSource) -> CrossObjectVerdict {
@@ -1220,6 +1150,10 @@ pub struct TaskInputSourceSpec {
     pub ui_tag_label: &'static str,
 }
 
+impl TaskInputSourceSpec {
+    const fn dflt() -> Self { Self { source: "", live_delivery: false, is_human_origin: false, mirror_to_chat: false, coalesce_notification: false, model_tag_zh: "", ui_tag_label: "" } }
+}
+
 /// An instruction addressed to a task, even if it quotes a mailbox message verbatim.
 pub const SWARM_DIRECTED_INPUT: &str = "swarm_directed";
 pub const SWARM_BOARD_INPUT: &str = "swarm_board";
@@ -1230,195 +1164,109 @@ pub const SWARM_BOARD_INPUT: &str = "swarm_board";
 /// as human input in LLM prompt assembly or UI timelines, and guarantees human-origin
 /// inputs are mirrored to cross-platform `chat.message` history.
 pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
-    TaskInputSourceSpec {
+    d!(TaskInputSourceSpec {
         source: "user",
-        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
-        coalesce_notification: false,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "human",
-        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
-        coalesce_notification: false,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "steer",
-        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
-        coalesce_notification: false,
         model_tag_zh: "用户 Steer 转向",
         ui_tag_label: "用户 Steer 转向",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "amend",
-        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
-        coalesce_notification: false,
         model_tag_zh: "用户目标补充/变更",
         ui_tag_label: "需求补充 / 变更",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "answer",
-        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
-        coalesce_notification: false,
         model_tag_zh: "用户选择 / 回答",
         ui_tag_label: "用户选择 / 回答",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "chat_reuse",
-        live_delivery: false,
         is_human_origin: true,
-        mirror_to_chat: false,
-        coalesce_notification: false,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
-    },
-    TaskInputSourceSpec {
-        source: "timer",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
-        model_tag_zh: "系统定时唤醒",
-        ui_tag_label: "定时器到期唤醒",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec { source: "timer", model_tag_zh: "系统定时唤醒", ui_tag_label: "定时器到期唤醒" }),
+    d!(TaskInputSourceSpec {
         source: "managed_exec",
         live_delivery: true,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
         model_tag_zh: "托管命令执行结果",
         ui_tag_label: "托管命令结果回投",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "comm_send",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
         coalesce_notification: true,
         model_tag_zh: "Agent 协作消息",
         ui_tag_label: "Agent 协作消息",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "task_outcome",
         live_delivery: true,
-        is_human_origin: false,
-        mirror_to_chat: false,
         coalesce_notification: true,
         model_tag_zh: "子任务结果通知",
         ui_tag_label: "子任务结果通知",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: SWARM_BOARD_INPUT,
         live_delivery: true,
-        is_human_origin: false,
-        mirror_to_chat: false,
         coalesce_notification: true,
         model_tag_zh: "Swarm Board 通知",
         ui_tag_label: "Swarm Board 通知",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: SWARM_DIRECTED_INPUT,
         live_delivery: true,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
         model_tag_zh: "Agent 定向任务指令",
         ui_tag_label: "Agent 定向任务指令",
-    },
-    TaskInputSourceSpec {
-        source: "approval_approved",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
-        model_tag_zh: "审批放行通知",
-        ui_tag_label: "审批放行通知",
-    },
-    TaskInputSourceSpec {
-        source: "approval_rejected",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
-        model_tag_zh: "审批拒绝通知",
-        ui_tag_label: "审批拒绝通知",
-    },
-    TaskInputSourceSpec {
-        source: "framework_watchdog",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
-        model_tag_zh: "系统守护唤醒",
-        ui_tag_label: "系统守护唤醒",
-    },
-    TaskInputSourceSpec {
-        source: "framework-monitor",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
-        model_tag_zh: "系统守护唤醒",
-        ui_tag_label: "系统守护唤醒",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec { source: "approval_approved", model_tag_zh: "审批放行通知", ui_tag_label: "审批放行通知" }),
+    d!(TaskInputSourceSpec { source: "approval_rejected", model_tag_zh: "审批拒绝通知", ui_tag_label: "审批拒绝通知" }),
+    d!(TaskInputSourceSpec { source: "framework_watchdog", model_tag_zh: "系统守护唤醒", ui_tag_label: "系统守护唤醒" }),
+    d!(TaskInputSourceSpec { source: "framework-monitor", model_tag_zh: "系统守护唤醒", ui_tag_label: "系统守护唤醒" }),
+    d!(TaskInputSourceSpec {
         source: "framework_review_wakeup",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
         coalesce_notification: true,
         model_tag_zh: "Review 唤醒",
         ui_tag_label: "Review 唤醒",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "ticket_wakeup",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
         coalesce_notification: true,
         model_tag_zh: "持票唤醒",
         ui_tag_label: "持票唤醒",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec {
         source: "self_repair_submit",
         live_delivery: true,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
         model_tag_zh: "契约补交续推",
         ui_tag_label: "契约补交续推",
-    },
-    TaskInputSourceSpec {
-        source: "checkpoint_branch_reset",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
-        coalesce_notification: false,
-        model_tag_zh: "存档点分支切换续推",
-        ui_tag_label: "存档点分支切换续推",
-    },
-    TaskInputSourceSpec {
+    }),
+    d!(TaskInputSourceSpec { source: "checkpoint_branch_reset", model_tag_zh: "存档点分支切换续推", ui_tag_label: "存档点分支切换续推" }),
+    d!(TaskInputSourceSpec {
         source: "legacy_untagged",
-        live_delivery: false,
-        is_human_origin: false,
-        mirror_to_chat: false,
         coalesce_notification: true,
         model_tag_zh: "追加输入 / 唤醒",
         ui_tag_label: "任务输入 / 唤醒",
-    },
+    }),
 ];
 
 pub fn classify_task_input_source(
@@ -1477,23 +1325,27 @@ pub struct TicketParentInheritRule {
     pub rationale: &'static str,
 }
 
+impl TicketParentInheritRule {
+    const fn dflt() -> Self { Self { guard: [None; 4], condition: "", action: TicketParentInheritAction::Inherit, rationale: "" } }
+}
+
 /// @table:decisions object=Ticket kind=parent_inheritance module=fsm
 /// Prevents `ticket.create` from inheriting a terminal (`Resolved`/`Rejected`), foreign-project,
 /// or cross-project `parentTicketId` from the caller's host task: cross-project / upward tickets
 /// are ALWAYS independent root tickets ("哪里来哪里去").
 pub const TICKET_PARENT_INHERITANCE_TABLE: &[TicketParentInheritRule] = &[
-    TicketParentInheritRule {
+    d!(TicketParentInheritRule {
         guard: [Some(true); 4],
         condition: "has_parent && parent_is_active && same_target_project && !is_cross_project",
         action: TicketParentInheritAction::Inherit,
         rationale: "仅当同一项目内复用活跃父 Ticket 时才继承，跨项目或向上上报一律作为发起方独立根票创建",
-    },
-    TicketParentInheritRule {
+    }),
+    d!(TicketParentInheritRule {
         guard: [None; 4],
         condition: "!has_parent || !parent_is_active || !same_target_project || is_cross_project",
         action: TicketParentInheritAction::ClearToRoot,
         rationale: "跨项目协作、向上发起独立 Ticket、已结案父票或异项目父票一律清空 parentTicketId",
-    },
+    }),
 ];
 
 pub fn evaluate_ticket_parent_inheritance(
@@ -1546,26 +1398,28 @@ pub struct TaskTicketReuseRule {
     pub rationale: &'static str,
 }
 
+impl TaskTicketReuseRule {
+    const fn dflt() -> Self { Self { guard: [None; 2], condition: "", blocked_closed: false, mismatch: false, action: TaskTicketReuseAction::ReuseExisting, rationale: "" } }
+}
+
 /// @table:decisions object=Task kind=ticket_reuse module=fsm
 /// A closed session requires explicit restart authority on its unresolved Ticket.
 /// Formal successful settlement and late child delivery never supply that authority.
 pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
-    TaskTicketReuseRule {
+    d!(TaskTicketReuseRule {
         guard: [Some(false); 2],
         condition: "!blocked_closed && !mismatch",
-        blocked_closed: false,
-        mismatch: false,
         action: TaskTicketReuseAction::ReuseExisting,
         rationale: "兼容的未关闭会话或原负责人显式重启的未决票停止会话可复用",
-    },
-    TaskTicketReuseRule {
+    }),
+    d!(TaskTicketReuseRule {
         guard: [None; 2],
         condition: "blocked_closed || mismatch",
         blocked_closed: true,
         mismatch: true,
         action: TaskTicketReuseAction::SpawnFreshTask,
         rationale: "已关闭（Closed）任务或 taskKind/父链失配的旧实例严禁复用，必须新建干净执行任务",
-    },
+    }),
 ];
 
 pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReuseAction {
@@ -1606,6 +1460,10 @@ pub struct ControlPlanePreemptionRule {
     pub rationale: &'static str,
 }
 
+impl ControlPlanePreemptionRule {
+    const fn dflt() -> Self { Self { is_control_plane: None, incoming_is_human_origin: None, has_active_human_turn: None, has_active_background_turn: None, action: ControlPlanePreemptionAction::AdmitImmediately, rationale: "" } }
+}
+
 /// @table:decisions object=ControlPlanePreemption module=cross_object_lifecycle
 /// Single-source zero-queue scheduling & intake policy for Explicit/CEO control-plane slots:
 /// - Idle slot -> admit immediately.
@@ -1614,30 +1472,24 @@ pub struct ControlPlanePreemptionRule {
 ///   (abort & requeue) the background turn so human-facing Explicit/CEO NEVER waits in queue.
 /// - Active human turn or incoming background callback -> serialize behind active turn.
 pub const CONTROL_PLANE_PREEMPTION_TABLE: &[ControlPlanePreemptionRule] = &[
-    ControlPlanePreemptionRule {
-        is_control_plane: None,
-        incoming_is_human_origin: None,
+    d!(ControlPlanePreemptionRule {
         has_active_human_turn: Some(false),
         has_active_background_turn: Some(false),
         action: ControlPlanePreemptionAction::AdmitImmediately,
         rationale: "槽位空闲，零排队立即准入执行",
-    },
-    ControlPlanePreemptionRule {
+    }),
+    d!(ControlPlanePreemptionRule {
         is_control_plane: Some(true),
         incoming_is_human_origin: Some(true),
         has_active_human_turn: Some(false),
         has_active_background_turn: Some(true),
         action: ControlPlanePreemptionAction::PreemptActiveBackground,
         rationale: "显式/CEO 收到人类直接输入时，立即抢占并重排正在跑的后台回调轮次，严禁人类请求排队",
-    },
-    ControlPlanePreemptionRule {
-        is_control_plane: None,
-        incoming_is_human_origin: None,
-        has_active_human_turn: None,
-        has_active_background_turn: None,
+    }),
+    d!(ControlPlanePreemptionRule {
         action: ControlPlanePreemptionAction::SerializeWait,
         rationale: "已有同级人类轮次运行中或当前为后台回调，按单运行时法则串行等待",
-    },
+    }),
 ];
 
 pub fn evaluate_control_plane_preemption(
@@ -1683,29 +1535,29 @@ pub struct UserFacingTaskCloseDeliveryRule {
     pub rationale: &'static str,
 }
 
+impl UserFacingTaskCloseDeliveryRule {
+    const fn dflt() -> Self { Self { is_user_facing_top_level: None, outcome_is_succeeded: None, has_user_reply: None, verdict: UserFacingTaskCloseDeliveryVerdict::Allow, rationale: "" } }
+}
+
 /// @table:decisions module=cross_object_lifecycle object=UserFacingTaskCloseDelivery
 pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRule] = &[
-    UserFacingTaskCloseDeliveryRule {
+    d!(UserFacingTaskCloseDeliveryRule {
         is_user_facing_top_level: Some(true),
-        outcome_is_succeeded: None,
         has_user_reply: Some(true),
         verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
         rationale: "显式 Agent / CEO 已提供面向用户的完整 userReply，允许关闭顶层任务",
-    },
-    UserFacingTaskCloseDeliveryRule {
+    }),
+    d!(UserFacingTaskCloseDeliveryRule {
         is_user_facing_top_level: Some(true),
-        outcome_is_succeeded: None,
         has_user_reply: Some(false),
         verdict: UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply,
         rationale: "顶层任务无论 succeeded、stopped 或 failed 均必须提供面向人类的 userReply，严禁静默关闭",
-    },
-    UserFacingTaskCloseDeliveryRule {
+    }),
+    d!(UserFacingTaskCloseDeliveryRule {
         is_user_facing_top_level: Some(false),
-        outcome_is_succeeded: None,
-        has_user_reply: None,
         verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
         rationale: "内部子任务关闭放行（若误传 userReply 则忽略，避免多余校验浪费轮次）",
-    },
+    }),
 ];
 
 pub fn evaluate_user_facing_task_close_delivery(
@@ -1769,32 +1621,34 @@ pub struct UserFacingCloseContractRule {
     pub rationale: &'static str,
 }
 
+impl UserFacingCloseContractRule {
+    const fn dflt() -> Self { Self { outcome: CloseOutcomeKind::Succeeded, stop_reason_is_blocked: None, verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "" }, rationale: "" } }
+}
+
 /// @table:decisions module=cross_object_lifecycle object=UserFacingCloseContract
 pub const USER_FACING_CLOSE_CONTRACT_TABLE: &[UserFacingCloseContractRule] = &[
-    UserFacingCloseContractRule {
+    d!(UserFacingCloseContractRule {
         outcome: CloseOutcomeKind::Succeeded,
-        stop_reason_is_blocked: None,
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "succeeded" },
         rationale: "成功关闭不强制 stopReason/nextStep",
-    },
-    UserFacingCloseContractRule {
+    }),
+    d!(UserFacingCloseContractRule {
         outcome: CloseOutcomeKind::Stopped,
         stop_reason_is_blocked: Some(true),
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "blocked" },
         rationale: "受阻停止映射为 blocked 卡片",
-    },
-    UserFacingCloseContractRule {
+    }),
+    d!(UserFacingCloseContractRule {
         outcome: CloseOutcomeKind::Stopped,
         stop_reason_is_blocked: Some(false),
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "stopped" },
         rationale: "普通停止不强制 stopReason/nextStep",
-    },
-    UserFacingCloseContractRule {
+    }),
+    d!(UserFacingCloseContractRule {
         outcome: CloseOutcomeKind::Failed,
-        stop_reason_is_blocked: None,
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "failed" },
         rationale: "失败关闭不强制 stopReason/nextStep",
-    },
+    }),
 ];
 
 pub fn evaluate_user_facing_close_contract(
@@ -1836,56 +1690,54 @@ pub struct TopLevelCloseDeliveryOutcomeRule {
     pub rationale: &'static str,
 }
 
+impl TopLevelCloseDeliveryOutcomeRule {
+    const fn dflt() -> Self { Self { is_user_facing_top_level: None, outcome_is_succeeded: None, deny_delivery_outcome: None, is_non_terminal_delivery: None, verdict: TopLevelCloseDeliveryOutcomeVerdict::Allow, rationale: "" } }
+}
+
 /// @table:decisions module=cross_object_lifecycle object=TopLevelCloseDeliveryOutcome
 pub const TOP_LEVEL_CLOSE_DELIVERY_OUTCOME_TABLE: &[TopLevelCloseDeliveryOutcomeRule] = &[
-    TopLevelCloseDeliveryOutcomeRule {
+    d!(TopLevelCloseDeliveryOutcomeRule {
         is_user_facing_top_level: Some(true),
         outcome_is_succeeded: Some(true),
         deny_delivery_outcome: Some(DeliveryOutcome::ExecutedPendingReview),
         is_non_terminal_delivery: Some(true),
         verdict: TopLevelCloseDeliveryOutcomeVerdict::DenyNonTerminalDeliveryOutcome,
         rationale: "顶层任务 executed_pending_review 不可按 succeeded 正式结案",
-    },
-    TopLevelCloseDeliveryOutcomeRule {
+    }),
+    d!(TopLevelCloseDeliveryOutcomeRule {
         is_user_facing_top_level: Some(true),
         outcome_is_succeeded: Some(true),
         deny_delivery_outcome: Some(DeliveryOutcome::HandedOff),
         is_non_terminal_delivery: Some(true),
         verdict: TopLevelCloseDeliveryOutcomeVerdict::DenyNonTerminalDeliveryOutcome,
         rationale: "顶层任务 handed_off 不可按 succeeded 正式结案",
-    },
-    TopLevelCloseDeliveryOutcomeRule {
+    }),
+    d!(TopLevelCloseDeliveryOutcomeRule {
         is_user_facing_top_level: Some(true),
         outcome_is_succeeded: Some(true),
         deny_delivery_outcome: Some(DeliveryOutcome::Rejected),
         is_non_terminal_delivery: Some(true),
         verdict: TopLevelCloseDeliveryOutcomeVerdict::DenyNonTerminalDeliveryOutcome,
         rationale: "顶层任务 rejected 不可按 succeeded 正式结案",
-    },
-    TopLevelCloseDeliveryOutcomeRule {
+    }),
+    d!(TopLevelCloseDeliveryOutcomeRule {
         is_user_facing_top_level: Some(true),
         outcome_is_succeeded: Some(true),
-        deny_delivery_outcome: None,
         is_non_terminal_delivery: Some(false),
         verdict: TopLevelCloseDeliveryOutcomeVerdict::Allow,
         rationale: "顶层任务无未终态交付标签或已达可结案交付结果",
-    },
-    TopLevelCloseDeliveryOutcomeRule {
+    }),
+    d!(TopLevelCloseDeliveryOutcomeRule {
         is_user_facing_top_level: Some(true),
         outcome_is_succeeded: Some(false),
-        deny_delivery_outcome: None,
-        is_non_terminal_delivery: None,
         verdict: TopLevelCloseDeliveryOutcomeVerdict::Allow,
         rationale: "顶层任务 stopped/failed 允许如实记录任何 deliveryOutcome",
-    },
-    TopLevelCloseDeliveryOutcomeRule {
+    }),
+    d!(TopLevelCloseDeliveryOutcomeRule {
         is_user_facing_top_level: Some(false),
-        outcome_is_succeeded: None,
-        deny_delivery_outcome: None,
-        is_non_terminal_delivery: None,
         verdict: TopLevelCloseDeliveryOutcomeVerdict::Allow,
         rationale: "内部任务由 evaluate_close_conservation 与独立验收算子裁决",
-    },
+    }),
 ];
 
 pub fn evaluate_top_level_close_delivery_outcome(
@@ -1937,48 +1789,46 @@ pub struct UserFacingTurnEndIdleDeliveryRule {
     pub rationale: &'static str,
 }
 
+impl UserFacingTurnEndIdleDeliveryRule {
+    const fn dflt() -> Self { Self { is_user_facing_top_level: None, effect_is_idle: None, is_already_closed: None, has_explicit_user_summary: None, verdict: UserFacingTurnEndIdleDeliveryVerdict::Allow, rationale: "" } }
+}
+
 /// @table:decisions module=cross_object_lifecycle object=UserFacingTurnEndIdleDelivery
 pub const USER_FACING_TURN_END_IDLE_DELIVERY_TABLE: &[UserFacingTurnEndIdleDeliveryRule] = &[
-    UserFacingTurnEndIdleDeliveryRule {
+    d!(UserFacingTurnEndIdleDeliveryRule {
         is_user_facing_top_level: Some(true),
         effect_is_idle: Some(true),
         is_already_closed: Some(false),
         has_explicit_user_summary: Some(false),
         verdict: UserFacingTurnEndIdleDeliveryVerdict::RejectSilentIdleYield,
         rationale: "顶层任务无在途委派且未关闭时，严禁不传 userSummary 静默 turn.end(Idle)",
-    },
-    UserFacingTurnEndIdleDeliveryRule {
+    }),
+    d!(UserFacingTurnEndIdleDeliveryRule {
         is_user_facing_top_level: Some(true),
         effect_is_idle: Some(true),
         is_already_closed: Some(false),
         has_explicit_user_summary: Some(true),
         verdict: UserFacingTurnEndIdleDeliveryVerdict::Allow,
         rationale: "顶层任务显式传入 userSummary 后允许阶段性待命",
-    },
-    UserFacingTurnEndIdleDeliveryRule {
+    }),
+    d!(UserFacingTurnEndIdleDeliveryRule {
         is_user_facing_top_level: Some(true),
         effect_is_idle: Some(true),
         is_already_closed: Some(true),
-        has_explicit_user_summary: None,
         verdict: UserFacingTurnEndIdleDeliveryVerdict::Allow,
         rationale: "已关闭顶层任务允许结束收尾轮次",
-    },
-    UserFacingTurnEndIdleDeliveryRule {
+    }),
+    d!(UserFacingTurnEndIdleDeliveryRule {
         is_user_facing_top_level: Some(true),
         effect_is_idle: Some(false),
-        is_already_closed: None,
-        has_explicit_user_summary: None,
         verdict: UserFacingTurnEndIdleDeliveryVerdict::Allow,
         rationale: "存在在途异步委派（Wait）或回滚/交回时允许无 userSummary 退出",
-    },
-    UserFacingTurnEndIdleDeliveryRule {
+    }),
+    d!(UserFacingTurnEndIdleDeliveryRule {
         is_user_facing_top_level: Some(false),
-        effect_is_idle: None,
-        is_already_closed: None,
-        has_explicit_user_summary: None,
         verdict: UserFacingTurnEndIdleDeliveryVerdict::Allow,
         rationale: "内部任务通过 summary 交回上游，无需 userSummary",
-    },
+    }),
 ];
 
 pub fn evaluate_user_facing_turn_end_idle_delivery(
@@ -2018,43 +1868,38 @@ pub struct NotificationCoalesceRule {
     pub verdict: NotificationCoalesceVerdict,
 }
 
+impl NotificationCoalesceRule {
+    const fn dflt() -> Self { Self { coalesce_enabled: None, window_active: None, within_window: None, has_other_live_children: None, verdict: NotificationCoalesceVerdict::WakeNow } }
+}
+
 /// @table:decisions object=NotificationWake kind=coalesce_policy module=fsm
 pub const NOTIFICATION_COALESCE_TABLE: &[NotificationCoalesceRule] = &[
-    NotificationCoalesceRule {
-        coalesce_enabled: Some(false),
-        window_active: None,
-        within_window: None,
-        has_other_live_children: None,
-        verdict: NotificationCoalesceVerdict::WakeNow,
-    },
-    NotificationCoalesceRule {
+    d!(NotificationCoalesceRule { coalesce_enabled: Some(false), verdict: NotificationCoalesceVerdict::WakeNow }),
+    d!(NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(false),
-        within_window: None,
-        has_other_live_children: None,
         verdict: NotificationCoalesceVerdict::WakeNow,
-    },
-    NotificationCoalesceRule {
+    }),
+    d!(NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(true),
         within_window: Some(false),
-        has_other_live_children: None,
         verdict: NotificationCoalesceVerdict::WakeNow,
-    },
-    NotificationCoalesceRule {
+    }),
+    d!(NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(true),
         within_window: Some(true),
         has_other_live_children: Some(false),
         verdict: NotificationCoalesceVerdict::WakeNow,
-    },
-    NotificationCoalesceRule {
+    }),
+    d!(NotificationCoalesceRule {
         coalesce_enabled: Some(true),
         window_active: Some(true),
         within_window: Some(true),
         has_other_live_children: Some(true),
         verdict: NotificationCoalesceVerdict::CoalesceRemainingWindow,
-    },
+    }),
 ];
 
 pub fn evaluate_notification_wakeup_coalesce(
@@ -2112,60 +1957,54 @@ pub struct TaskConclusionChatDedupeRule {
     pub action: TaskConclusionChatDedupeAction,
 }
 
+impl TaskConclusionChatDedupeRule {
+    const fn dflt() -> Self { Self { same_checkpoint_id: None, same_owner_epoch: None, same_trimmed_body: None, has_distinct_checkpoint_ids: None, legacy_both_unversioned_same_task_conclusion: None, action: TaskConclusionChatDedupeAction::SkipDuplicate } }
+}
+
 /// @table:decisions object=TaskConclusionChatDedupe module=cross_object_lifecycle
 /// Deduplicates conclusion chat writes per `(conclusionCheckpointId, trimmedBody, conclusionOwnerEpoch)`
 /// so reopened shared main sessions within the same owner epoch still emit conclusions that carry
 /// a distinct checkpoint ID and a new body, while same-checkpoint / identical-body / uncheckpointed
 /// same-epoch duplicates are skipped.
 pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &[
-    TaskConclusionChatDedupeRule {
+    d!(TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(true),
-        same_owner_epoch: None,
-        same_trimmed_body: None,
-        has_distinct_checkpoint_ids: None,
-        legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
-    },
-    TaskConclusionChatDedupeRule {
+    }),
+    d!(TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(false),
-        same_owner_epoch: None,
         same_trimmed_body: Some(true),
-        has_distinct_checkpoint_ids: None,
-        legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
-    },
-    TaskConclusionChatDedupeRule {
+    }),
+    d!(TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(false),
-        same_owner_epoch: None,
         same_trimmed_body: Some(false),
         has_distinct_checkpoint_ids: Some(true),
-        legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::Emit,
-    },
-    TaskConclusionChatDedupeRule {
+    }),
+    d!(TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(false),
         same_owner_epoch: Some(true),
         same_trimmed_body: Some(false),
         has_distinct_checkpoint_ids: Some(false),
-        legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
-    },
-    TaskConclusionChatDedupeRule {
+    }),
+    d!(TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(false),
         same_owner_epoch: Some(false),
         same_trimmed_body: Some(false),
         has_distinct_checkpoint_ids: Some(false),
         legacy_both_unversioned_same_task_conclusion: Some(true),
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
-    },
-    TaskConclusionChatDedupeRule {
+    }),
+    d!(TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(false),
         same_owner_epoch: Some(false),
         same_trimmed_body: Some(false),
         has_distinct_checkpoint_ids: Some(false),
         legacy_both_unversioned_same_task_conclusion: Some(false),
         action: TaskConclusionChatDedupeAction::Emit,
-    },
+    }),
 ];
 
 pub fn evaluate_task_conclusion_chat_dedupe(
@@ -2205,23 +2044,26 @@ pub struct CrossProjectTaskScopeRule {
     pub verdict: CrossProjectTaskScopeVerdict,
 }
 
+impl CrossProjectTaskScopeRule {
+    const fn dflt() -> Self { Self { caller_project_is_global: None, target_in_caller_project: None, verdict: CrossProjectTaskScopeVerdict::Allow } }
+}
+
 // @table:decisions module=cross_object_lifecycle object=CrossProjectTaskScope
 pub const CROSS_PROJECT_TASK_SCOPE_TABLE: &[CrossProjectTaskScopeRule] = &[
-    CrossProjectTaskScopeRule {
+    d!(CrossProjectTaskScopeRule {
         caller_project_is_global: Some(true),
-        target_in_caller_project: None,
         verdict: CrossProjectTaskScopeVerdict::Allow,
-    },
-    CrossProjectTaskScopeRule {
+    }),
+    d!(CrossProjectTaskScopeRule {
         caller_project_is_global: Some(false),
         target_in_caller_project: Some(true),
         verdict: CrossProjectTaskScopeVerdict::Allow,
-    },
-    CrossProjectTaskScopeRule {
+    }),
+    d!(CrossProjectTaskScopeRule {
         caller_project_is_global: Some(false),
         target_in_caller_project: Some(false),
         verdict: CrossProjectTaskScopeVerdict::DenyCrossProject,
-    },
+    }),
 ];
 
 pub fn evaluate_cross_project_task_scope(
@@ -2254,32 +2096,33 @@ pub struct AskAgentAdmissionRule {
     pub verdict: AskAgentAdmissionVerdict,
 }
 
+impl AskAgentAdmissionRule {
+    const fn dflt() -> Self { Self { caller_can_manage_global_workspace: None, is_remote_node: None, has_upstream_creator: None, verdict: AskAgentAdmissionVerdict::Allow } }
+}
+
 // @table:decisions module=cross_object_lifecycle object=AskAgentAdmission
 pub const ASK_AGENT_ADMISSION_TABLE: &[AskAgentAdmissionRule] = &[
-    AskAgentAdmissionRule {
+    d!(AskAgentAdmissionRule {
         caller_can_manage_global_workspace: Some(true),
         is_remote_node: Some(false),
         has_upstream_creator: Some(false),
         verdict: AskAgentAdmissionVerdict::DenyCeoDirectHumanSession,
-    },
-    AskAgentAdmissionRule {
+    }),
+    d!(AskAgentAdmissionRule {
         caller_can_manage_global_workspace: Some(true),
         is_remote_node: Some(false),
         has_upstream_creator: Some(true),
         verdict: AskAgentAdmissionVerdict::Allow,
-    },
-    AskAgentAdmissionRule {
+    }),
+    d!(AskAgentAdmissionRule {
         caller_can_manage_global_workspace: Some(true),
         is_remote_node: Some(true),
-        has_upstream_creator: None,
         verdict: AskAgentAdmissionVerdict::Allow,
-    },
-    AskAgentAdmissionRule {
+    }),
+    d!(AskAgentAdmissionRule {
         caller_can_manage_global_workspace: Some(false),
-        is_remote_node: None,
-        has_upstream_creator: None,
         verdict: AskAgentAdmissionVerdict::Allow,
-    },
+    }),
 ];
 
 pub fn evaluate_ask_agent_admission(
