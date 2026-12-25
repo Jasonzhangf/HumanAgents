@@ -963,6 +963,7 @@ pub struct UiV2AppStore {
     pub chat_oldest_seq: BTreeMap<String, u64>,
     pub chat_has_more: BTreeMap<String, bool>,
     pub task_details: BTreeMap<String, TaskDetailView>,
+    pub task_live_reasoning_stream: BTreeMap<String, String>,
     pub active_intakes: Vec<ActiveIntakeEntry>,
     pub task_live_telemetry: BTreeMap<String, TaskLiveTelemetry>,
     pub task_runtime_status: BTreeMap<String, ha_types::AgentRuntimeStatus>,
@@ -1095,6 +1096,7 @@ impl UiV2AppStore {
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             task_details: BTreeMap::new(),
+            task_live_reasoning_stream: BTreeMap::new(),
             active_intakes: Vec::new(),
             task_live_telemetry: BTreeMap::new(),
             task_runtime_status: BTreeMap::new(),
@@ -1520,6 +1522,7 @@ impl UiV2AppStore {
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             task_details: BTreeMap::new(),
+            task_live_reasoning_stream: BTreeMap::new(),
             active_intakes: Vec::new(),
             task_live_telemetry: BTreeMap::new(),
             task_runtime_status: BTreeMap::new(),
@@ -2695,7 +2698,7 @@ impl UiV2AppStore {
                 } else if fold_key.starts_with("live_stream:") {
                     self.folds.toggle_or(&fold_key, false);
                 } else if fold_key.starts_with("live_thinking:") {
-                    self.folds.toggle_or(&fold_key, true);
+                    self.folds.toggle_or(&fold_key, false);
                 } else {
                     self.folds.toggle(&fold_key);
                 }
