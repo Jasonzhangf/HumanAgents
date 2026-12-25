@@ -86,6 +86,7 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("escalate.op", "comm_inbox", "comm.inbox"),
     // 8. checkpoint.op — Reasoning spine & checkpoint tree lifecycle
     mux("checkpoint.op", "save", "checkpoint.save"),
+    mux("checkpoint.op", "rollback", "checkpoint.load"),
     mux("checkpoint.op", "load", "checkpoint.load"),
     mux("checkpoint.op", "read", "checkpoint.read"),
     mux("checkpoint.op", "tree", "checkpoint.tree"),

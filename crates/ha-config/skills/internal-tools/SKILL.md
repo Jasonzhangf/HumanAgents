@@ -20,8 +20,8 @@ user-invocable: true
 - 联网检索与浏览器：按需读取 `web-search` Skill。
 
 ## 2. 上下文检查点与分支回溯（`Context Checkpointing & Branching`）
-- `checkpoint.save(title, conclusion, verifiedFacts, nextGoal)`：持久化已验证里程碑，配合 `Context-Pressure Checkpoint Rotation` 释放上下文窗口水位。
-- `checkpoint.tree` / `checkpoint.load(checkpointId, reason, lessonLearned, reclaimChildren)`：探索受阻时切换检查点分支（不自动回滚工作区磁盘文件，需配合 `git diff` 对齐）。
+- `checkpoint.op(action="save", title, conclusion)`：持久化已验证里程碑并清理当前轮现场，配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）释放窗口。
+- `checkpoint.op(action="tree")` / `checkpoint.op(action="rollback", checkpointId, reason, lessonLearned, reclaimChildren?)`（兼容旧别名 `"load"`）：探索受阻时标记旧分支为 `Abandoned` 并从祖先节点分出新分支；仅注入精简 `<abandoned-branches>` 教训（最近 12 条），不自动回滚工作区磁盘文件，需配合 `git diff` 对齐。
 - `checkpoint.read(checkpointId, includeTrace=true)`：只读回溯历史分支工具轨迹（支持 `.pack.jsonl.idx` 冷归档透明回读）。
 
 ## 3. 多机集群、排空热升级与桌面感知（`Cluster, Staged Drain OTA & CUA`）

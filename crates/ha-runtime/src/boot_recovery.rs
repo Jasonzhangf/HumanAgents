@@ -6,6 +6,28 @@ use super::*;
 pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 pub(crate) const STARTUP_STORM_THRESHOLD: usize = 10; // >= 10 starts within 5 minutes -> single global gate
 
+/// Returns `true` when a persisted `live-turn-context.json` from a prior daemon run is stale
+/// and safe to sweep on boot (terminal task, or idle checkpoint-settled task not waiting on
+/// human `ask.user` and with no unfinished inbound turn).
+pub(crate) fn should_sweep_stale_live_turn_context_on_boot(
+    snap: &TaskSnapshot,
+    has_unfinished_inbound: bool,
+) -> bool {
+    if snap.pending_approval.is_some() {
+        return false;
+    }
+    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
+        return true;
+    }
+    if has_unfinished_inbound {
+        return false;
+    }
+    if matches!(snap.status, TaskStatus::Running | TaskStatus::Queued) {
+        return false;
+    }
+    !snap.checkpoints.is_empty()
+}
+
 /// Deterministic per-task poison-pill evaluation outcome (ADR §5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PoisonPillDecision {
@@ -362,6 +384,9 @@ impl KernelRuntime {
 
         for mut item in loaded_tasks {
             if !skip_recovery && self.store.has_task_quarantine(&item.tid).is_some() {
+                if self.has_live_turn_context(&item.tid) {
+                    self.clear_live_turn_context(&item.tid);
+                }
                 hydrated_batch.push((
                     item.tid,
                     item.snap,
@@ -370,6 +395,15 @@ impl KernelRuntime {
                     false,
                 ));
                 continue;
+            }
+            if !skip_recovery
+                && self.has_live_turn_context(&item.tid)
+                && should_sweep_stale_live_turn_context_on_boot(
+                    &item.snap,
+                    item.has_unfinished_turn,
+                )
+            {
+                self.clear_live_turn_context(&item.tid);
             }
             let is_unsettled_review = !skip_recovery
                 && !item.snap.archived
@@ -1270,6 +1304,123 @@ mod tests {
             1
         );
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn() {
+        let (dir, cfg) = test_cfg("boot-sweep");
+        let rt_seed = KernelRuntime::new(cfg.clone(), false);
+
+        // (a) Terminal task with stale live-turn-context.json -> swept
+        let term = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Terminal stale".into(),
+                    directive: "done".into(),
+                    project_id: Some("proj-sweep".into()),
+                    agent_key: Some("proj-sweep:explicit".into()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let term_id = term.snapshot.task_id;
+        ha_operators::task_ops::task_close_op(
+            &rt_seed.store,
+            &term_id,
+            "proj-sweep:explicit",
+            &[ha_types::TaskAuthorityRole::Executor, ha_types::TaskAuthorityRole::Creator],
+            "succeeded",
+            Some("done"),
+        )
+        .unwrap();
+        let term_ltc = rt_seed.live_turn_context_path(&term_id);
+        std::fs::create_dir_all(term_ltc.parent().unwrap()).unwrap();
+        std::fs::write(&term_ltc, "{}").unwrap();
+
+        // (b) Idle checkpoint-settled non-terminal task with no unfinished inbound turn -> swept
+        let idle = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Idle settled".into(),
+                    directive: "work".into(),
+                    project_id: Some("proj-sweep".into()),
+                    agent_key: Some("proj-sweep:explicit".into()),
+                    session_id: Some("s-idle".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let idle_id = idle.snapshot.task_id;
+        ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+            &rt_seed.store,
+            &idle_id,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "folded".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+            Some(TaskStatus::Waiting),
+        )
+        .unwrap();
+        rt_seed
+            .store
+            .append(&rt_seed.store.journal_path(&idle_id), "turn.end", BTreeMap::new())
+            .unwrap();
+        let idle_ltc = rt_seed.live_turn_context_path(&idle_id);
+        std::fs::create_dir_all(idle_ltc.parent().unwrap()).unwrap();
+        std::fs::write(&idle_ltc, "{}").unwrap();
+
+        // (c) Task waiting on human ask.user -> preserved
+        let mut ask_snap = rt_seed.store.rebuild_task_snapshot(&idle_id).unwrap();
+        ask_snap.status = TaskStatus::Waiting;
+        ask_snap.pending_approval = Some(ha_types::PendingApproval {
+            approval_id: "appr-ask".into(),
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: "need confirmation".into(),
+            requested_by: "proj-sweep:explicit".into(),
+            origin_initiator: "proj-sweep:explicit".into(),
+            current_approver: "user".into(),
+            escalation_chain: Vec::new(),
+            requires_human: true,
+            blocked_capability: None,
+            created_at: "2026-12-24T00:00:00Z".into(),
+        });
+        assert!(!should_sweep_stale_live_turn_context_on_boot(&ask_snap, false));
+
+        // (d) Interrupted mid-turn task (unfinished inbound) -> preserved
+        let mid_snap = rt_seed.store.rebuild_task_snapshot(&idle_id).unwrap();
+        assert!(!should_sweep_stale_live_turn_context_on_boot(&mid_snap, true));
+
+        let mid = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Mid-turn".into(),
+                    directive: "running work".into(),
+                    project_id: Some("proj-sweep".into()),
+                    agent_key: Some("proj-sweep:worker".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let mid_id = mid.snapshot.task_id;
+        let mid_ltc = rt_seed.live_turn_context_path(&mid_id);
+        std::fs::create_dir_all(mid_ltc.parent().unwrap()).unwrap();
+        std::fs::write(&mid_ltc, "{}").unwrap();
+
+        let _rt_boot = KernelRuntime::new(cfg, false);
+        assert!(!term_ltc.is_file(), "terminal stale live-turn-context.json must be swept");
+        assert!(!idle_ltc.is_file(), "idle checkpoint-settled live-turn-context.json must be swept");
+        assert!(mid_ltc.is_file(), "interrupted mid-turn live-turn-context.json must be preserved");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

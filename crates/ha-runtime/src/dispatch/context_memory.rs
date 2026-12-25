@@ -536,11 +536,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             },
         );
     }
-    ctx.rt
-        .live_turn_contexts
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(ctx.task_id);
+    ctx.rt.clear_live_turn_context(ctx.task_id);
     ctx.rt.broadcast_update(
         "task.updated",
         json!({
@@ -869,11 +865,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 },
             );
         }
-        ctx.rt
-            .live_turn_contexts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(ctx.task_id);
+        ctx.rt.clear_live_turn_context(ctx.task_id);
         ctx.rt.broadcast_update(
             "task.updated",
             json!({

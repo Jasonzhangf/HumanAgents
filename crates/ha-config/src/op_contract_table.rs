@@ -1461,16 +1461,19 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Checkpoint spine.",
+        "Checkpoint spine & tree rollback.",
         &[
-            req("action", StrEnum(&["save", "load", "read", "tree", "search", "edit", "prune"]), ""),
+            req("action", StrEnum(&["save", "rollback", "load", "read", "tree", "search", "edit", "prune"]), ""),
             opt("checkpointId", Str, ""),
             opt("title", Str, ""),
             opt("conclusion", Str, ""),
             opt("reason", Str, ""),
+            opt("lessonLearned", Str, ""),
+            opt("reclaimChildren", Bool, ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
+        .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
+        .with_l2("Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to mark the wrong branch abandoned and branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Bug, ticket & memory ledger.",
         &[

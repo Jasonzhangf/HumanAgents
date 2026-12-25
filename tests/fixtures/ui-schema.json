@@ -3788,7 +3788,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Checkpoint spine.",
+          "description": "Checkpoint spine & tree rollback.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -3796,6 +3796,7 @@
               "action": {
                 "enum": [
                   "save",
+                  "rollback",
                   "load",
                   "read",
                   "tree",
@@ -3811,11 +3812,17 @@
               "conclusion": {
                 "type": "string"
               },
+              "lessonLearned": {
+                "type": "string"
+              },
               "params": {
                 "type": "object"
               },
               "reason": {
                 "type": "string"
+              },
+              "reclaimChildren": {
+                "type": "boolean"
               },
               "title": {
                 "type": "string"
