@@ -37,14 +37,14 @@
     "exit_code": 0,
     "stdout_tail": "test result: ok",
     "stderr_tail": "",
-    "ran_at": "2026-12-25T07:56:56Z"
+    "ran_at": "2026-12-25T08:21:50Z"
   },
   "blackbox_green": {
     "cmd": "cargo test -p ha-ui --test v1_parity_layout_decision_media_whitebox",
     "exit_code": 0,
     "stdout_tail": "test result: ok",
     "stderr_tail": "",
-    "ran_at": "2026-12-25T07:56:56Z"
+    "ran_at": "2026-12-25T08:21:50Z"
   },
   "netlist_summary": {
     "files_scanned": 553,
@@ -53,5 +53,5 @@
     "registered_chips": 125,
     "zero_branch_errors": 0
   },
-  "updated_at": "2026-12-25T07:56:56Z"
+  "updated_at": "2026-12-25T08:21:50Z"
 }
