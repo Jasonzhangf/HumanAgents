@@ -48,8 +48,15 @@ mod patrol_timer_runtime;
 mod managed_exec;
 mod projection;
 
-pub use boot_recovery::StartupInferenceGateState;
-pub use intake::ChatReceiveRequest;
+pub use boot_recovery::{should_sweep_stale_live_turn_context_on_boot, StartupInferenceGateState};
+pub use intake::{
+    ActiveIntakeGuard, ChatReceiveRequest, PrepareChatIntakeRequest, PreparedChatIntake,
+    PreparedIntakeAction,
+};
+pub use turn_loop::tool_exec::{
+    execute_with_external_side_effect_idempotency, match_high_risk_idempotent_external_tool,
+    HighRiskIdempotentToolRule,
+};
 pub use escalation::ApprovalInboxQueryHandle;
 pub use runtime_helpers::{adaptive_host_profile, detect_host_memory_mb};
 pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProjection};
@@ -112,21 +119,65 @@ pub struct ActiveIntakeRecord {
     pub updated_at: String,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LiveTurnContext {
+pub struct LiveTurnContext {
     #[serde(default)]
     pub(crate) inbox: Option<inbox::InboxNotices>,
-    pub(crate) holder: String,
-    pub(crate) role: ConsoleAgentRole,
-    pub(crate) workspace_cwd: Option<String>,
-    pub(crate) checkpoint_count: usize,
-    pub(crate) seen_journal_len: usize,
+    pub holder: String,
+    pub role: ConsoleAgentRole,
+    pub workspace_cwd: Option<String>,
+    pub checkpoint_count: usize,
+    pub seen_journal_len: usize,
     #[serde(default)]
-    pub(crate) seen_goal_patch_seq: u64,
+    pub seen_goal_patch_seq: u64,
     #[serde(default)]
-    pub(crate) folded_goal_patch_seq: u64,
-    pub(crate) messages: Vec<ha_types::ModelMessage>,
+    pub folded_goal_patch_seq: u64,
+    pub messages: Vec<ha_types::ModelMessage>,
+}
+
+impl LiveTurnContext {
+    #[doc(hidden)]
+    pub fn sample_for_test(
+        holder: &str,
+        checkpoint_count: usize,
+        messages: Vec<ha_types::ModelMessage>,
+    ) -> Self {
+        Self {
+            inbox: None,
+            holder: holder.to_string(),
+            role: ConsoleAgentRole::Explicit,
+            workspace_cwd: None,
+            checkpoint_count,
+            seen_journal_len: 1,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
+            messages,
+        }
+    }
+}
+
+impl KernelRuntime {
+    #[doc(hidden)]
+    pub fn set_latest_task_usage_input_tokens_for_test(
+        &self,
+        task_id: &str,
+        agent_key: &str,
+        tokens: u64,
+    ) {
+        self.latest_usage_input_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((task_id.to_string(), agent_key.to_string()), tokens);
+    }
+
+    #[doc(hidden)]
+    pub fn insert_task_snapshot_for_test(&self, snap: TaskSnapshot) {
+        self.write_scheduler()
+            .tasks
+            .insert(snap.task_id.clone(), Arc::new(snap));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -136,42 +187,93 @@ pub struct PendingContextReset {
     pub reminder_message: Option<String>,
 }
 
-pub(crate) struct RuntimeState {
-    pub(crate) tasks: HashMap<String, Arc<TaskSnapshot>>,
-    pub(crate) active: HashSet<String>,
-    pub(crate) active_started_at: HashMap<String, chrono::DateTime<chrono::Utc>>,
-    pub(crate) queue: VecDeque<String>,
-    pub(crate) pending_requeue: HashSet<String>,
-    pub(crate) last_notification_wake_at: HashMap<String, Instant>,
-    pub(crate) pending_coalesced_wakes: HashMap<String, tokio::task::AbortHandle>,
-    pub(crate) recent_turn_starts: HashMap<String, VecDeque<i64>>,
-    pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
-    pub(crate) design_abort_txs: HashMap<String, watch::Sender<bool>>,
-    pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
+/// L1 Bounded Context: Runtime configuration, policy overrides, power/system metrics,
+/// cluster lease state, and topology snapshot.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct RuntimeConfigState {
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
-    pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
     pub(crate) playground_dir: PathBuf,
     pub(crate) save_success_logs: bool,
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
     pub(crate) memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     pub(crate) stats_timezone: String,
-    pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
-    pub(crate) flushing_user_fifo_agents: HashSet<String>,
-    pub(crate) agent_inbox: Vec<ha_types::AgentInboxItem>,
-    pub(crate) patrol_woken_parents: HashMap<String, String>,
-    pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
-    pub(crate) patrol_jobs: HashMap<String, ha_types::PatrolJob>,
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) policy_overrides: ha_operators::fsm::RuntimePolicyTableOverride,
-    pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
+    pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
+    pub(crate) latest_system_metrics: Option<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
+    pub(crate) system_metrics_history:
+        VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
+    pub(crate) cluster: ha_operators::cluster_op::ClusterState,
+    pub(crate) runtime_topology: topology::RuntimeTopologySnapshot,
+}
+
+/// L2 Bounded Context: Registered workspaces and project metadata.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct WorkspaceRegistryState {
+    pub(crate) workspaces: WorkspaceRegistry,
+}
+
+/// L3 Bounded Context: Task lifecycle snapshots, active/queued scheduling,
+/// abort/notification handles, pause/startup gates, intakes, and context resets.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct TaskSchedulerState {
+    pub(crate) tasks: HashMap<String, Arc<TaskSnapshot>>,
+    pub(crate) active: HashSet<String>,
+    pub(crate) active_started_at: HashMap<String, chrono::DateTime<chrono::Utc>>,
+    pub(crate) queue: VecDeque<String>,
+    pub(crate) pending_requeue: HashSet<String>,
+    pub(crate) recent_turn_starts: HashMap<String, VecDeque<i64>>,
+    pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
+    pub(crate) design_abort_txs: HashMap<String, watch::Sender<bool>>,
+    pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
+    pub(crate) agent_idle_since: HashMap<String, tokio::time::Instant>,
+    pub(crate) startup_inference_gate: StartupInferenceGateState,
+    pub(crate) inference_pause: pause_control::InferencePauseState,
+    pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
+    pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
+    pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
+    pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
+    pub(crate) completed_intake_results: HashMap<String, Value>,
+    pub(crate) pending_context_resets: HashMap<String, PendingContextReset>,
+    pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
+}
+
+/// L4 Bounded Context: Durable agent mailbox, queued user prompts, FIFO flush state,
+/// and coalesced wake scheduling.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct MailboxHubState {
+    pub(crate) agent_inbox: Vec<ha_types::AgentInboxItem>,
+    pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
+    pub(crate) flushing_user_fifo_agents: HashSet<String>,
+    pub(crate) last_notification_wake_at: HashMap<String, Instant>,
+    pub(crate) pending_coalesced_wakes: HashMap<String, tokio::task::AbortHandle>,
+}
+
+/// L5 Bounded Context: Managed background command jobs, abort/timeout channels,
+/// coalesce timers, and pending timer schedules.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct ManagedExecPoolState {
     pub(crate) managed_exec_jobs: HashMap<String, ha_types::ManagedExecJobRecord>,
     pub(crate) managed_exec_abort_txs: HashMap<String, watch::Sender<bool>>,
     pub(crate) managed_exec_timeout_txs: HashMap<String, watch::Sender<u64>>,
     pub(crate) managed_exec_coalesce_timers: HashMap<String, tokio::task::AbortHandle>,
-    pub(crate) agent_idle_since: HashMap<String, tokio::time::Instant>,
+    pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
+}
+
+/// L6 Bounded Context: Provider pool, health/congestion tracking, routing defaults,
+/// image generation config, quota cache, and provider admission wait queues.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct ProviderRouterState {
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
-    pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
+    pub(crate) provider_health:
+        BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     pub(crate) project_provider_overrides:
         BTreeMap<String, ha_config::ProjectProviderOverrideConfig>,
@@ -181,24 +283,20 @@ pub(crate) struct RuntimeState {
     pub(crate) default_fallback_provider_id: Option<String>,
     pub(crate) default_fallback_model_id: Option<String>,
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
-    pub(crate) cluster: ha_operators::cluster_op::ClusterState,
-    pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
-    pub(crate) latest_system_metrics: Option<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
-    pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
-    pub(crate) startup_inference_gate: StartupInferenceGateState,
-    pub(crate) inference_pause: pause_control::InferencePauseState,
-    pub(crate) runtime_topology: topology::RuntimeTopologySnapshot,
-    pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
-    pub(crate) provider_congestion: HashMap<String, ha_operators::retry_op::ProviderCongestionState>,
+    pub(crate) provider_congestion:
+        HashMap<String, ha_operators::retry_op::ProviderCongestionState>,
     pub(crate) provider_inflight: HashMap<String, usize>,
     pub(crate) provider_wait_queues: HashMap<String, VecDeque<u64>>,
     pub(crate) next_provider_wait_ticket: u64,
-    pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
-    pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
-    pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
-    pub(crate) completed_intake_results: HashMap<String, Value>,
-    pub(crate) pending_context_resets: HashMap<String, PendingContextReset>,
-    pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
+}
+
+/// L7 Bounded Context: Patrol subscriptions, scheduled patrol jobs, and woken parent tracking.
+///
+/// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
+pub(crate) struct PatrolRuntimeState {
+    pub(crate) patrol_woken_parents: HashMap<String, String>,
+    pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
+    pub(crate) patrol_jobs: HashMap<String, ha_types::PatrolJob>,
 }
 
 pub(crate) type ChatCacheEntry = ((u64, u128), Arc<projection::FoldedChatSnapshot>);
@@ -226,6 +324,20 @@ pub(crate) struct RuntimeCounters {
     pub(crate) tasks_version: std::sync::atomic::AtomicU64,
 }
 
+/// Composition root for HumanAgent runtime orchestration.
+///
+/// # Lock Ordering Invariant
+///
+/// Runtime mutable state is partitioned into 7 independent Bounded Context locks:
+///
+/// `L1 config_state -> L2 workspaces_state -> L3 scheduler_state -> L4 mailbox_state -> L5 exec_pool_state -> L6 provider_state -> L7 patrol_state`
+///
+/// Rules:
+/// 1. Never acquire a lower-numbered lock while holding a higher-numbered lock.
+/// 2. Prefer short, non-overlapping lock scopes: read/clone the required snapshot and drop
+///    the guard before acquiring another domain lock whenever cross-domain atomicity is not
+///    strictly required.
+/// 3. Never hold any `std::sync::RwLock` guard across an `.await` point.
 pub struct KernelRuntime {
     pub config: KernelRuntimeConfig,
     pub store: JsonlStore,
@@ -234,7 +346,13 @@ pub struct KernelRuntime {
     pub cua_bridge: Arc<cua_bridge::CuaBridgeManager>,
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub(crate) plugins: plugins::RuntimePluginRegistry,
-    pub(crate) state: RwLock<RuntimeState>,
+    pub(crate) config_state: RwLock<RuntimeConfigState>,
+    pub(crate) workspaces_state: RwLock<WorkspaceRegistryState>,
+    pub(crate) scheduler_state: RwLock<TaskSchedulerState>,
+    pub(crate) mailbox_state: RwLock<MailboxHubState>,
+    pub(crate) exec_pool_state: RwLock<ManagedExecPoolState>,
+    pub(crate) provider_state: RwLock<ProviderRouterState>,
+    pub(crate) patrol_state: RwLock<PatrolRuntimeState>,
     // Grouped internal sub-structs (`S11` projection caches, relay handles, runtime counters)
     pub(crate) projection_caches: ProjectionCaches,
     pub(crate) relay_handles: RelayHandles,
@@ -279,6 +397,8 @@ pub struct KernelRuntime {
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) exec_sync_grace_ms: std::sync::atomic::AtomicU64,
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
+    pub(crate) skip_recovery: bool,
+    pub(crate) patrol_jobs_started: std::sync::atomic::AtomicBool,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
 }
@@ -317,7 +437,6 @@ impl KernelRuntime {
             config.low_power_gpu_soft_limit_pct,
             config.cli_low_power_override,
         );
-        ha_operators::wasm_chips::set_wasm_pool_low_power(initial_power_mode.enabled);
         let bcast_cap = if initial_power_mode.enabled { 128 } else { 512 };
         let (event_tx, _) = broadcast::channel(bcast_cap);
         let (sse_tunnel_tx, _) = broadcast::channel(bcast_cap);
@@ -364,40 +483,59 @@ impl KernelRuntime {
             cua_bridge,
             connection_routes,
             plugins: plugins::RuntimePluginRegistry::new(),
-            state: RwLock::new(RuntimeState {
-                tasks: HashMap::new(),
-                active: HashSet::new(),
-                active_started_at: HashMap::new(),
-                queue: VecDeque::new(),
-                pending_requeue: HashSet::new(),
-                last_notification_wake_at: HashMap::new(),
-                pending_coalesced_wakes: HashMap::new(),
-                recent_turn_starts: HashMap::new(),
-                abort_txs: HashMap::new(),
-                design_abort_txs: HashMap::new(),
-                done_notifies: HashMap::new(),
+            config_state: RwLock::new(RuntimeConfigState {
                 project_overrides: saved_overrides,
-                workspaces,
                 sandbox_mode,
                 playground_dir: initial_playground_dir,
                 save_success_logs,
                 busy_input_mode: saved_busy_input_mode,
                 memory_audit_trigger_mode: initial_memory_audit_trigger_mode,
                 stats_timezone: saved_stats_timezone,
-                queued_prompts: initial_queued_prompts,
-                flushing_user_fifo_agents: HashSet::new(),
-                agent_inbox: initial_agent_inbox,
-                patrol_woken_parents: initial_watchdog_woken,
-                patrol_subscriptions: HashMap::new(),
-                patrol_jobs: HashMap::new(),
                 safety_guard: initial_safety_guard,
                 policy_overrides: initial_policy_overrides,
-                pending_timers: HashMap::new(),
+                power_mode: initial_power_mode,
+                latest_system_metrics: None,
+                system_metrics_history: VecDeque::new(),
+                cluster: initial_cluster,
+                runtime_topology: topology::RuntimeTopologySnapshot::default(),
+            }),
+            workspaces_state: RwLock::new(WorkspaceRegistryState { workspaces }),
+            scheduler_state: RwLock::new(TaskSchedulerState {
+                tasks: HashMap::new(),
+                active: HashSet::new(),
+                active_started_at: HashMap::new(),
+                queue: VecDeque::new(),
+                pending_requeue: HashSet::new(),
+                recent_turn_starts: HashMap::new(),
+                abort_txs: HashMap::new(),
+                design_abort_txs: HashMap::new(),
+                done_notifies: HashMap::new(),
+                agent_idle_since: HashMap::new(),
+                startup_inference_gate: StartupInferenceGateState::default(),
+                inference_pause: initial_inference_pause,
+                task_error_backoff: HashMap::new(),
+                approval_audits: HashMap::new(),
+                active_intakes: HashMap::new(),
+                active_intake_aborts: HashMap::new(),
+                completed_intake_results: HashMap::new(),
+                pending_context_resets: HashMap::new(),
+                checkpoint_loads_by_task: HashMap::new(),
+            }),
+            mailbox_state: RwLock::new(MailboxHubState {
+                agent_inbox: initial_agent_inbox,
+                queued_prompts: initial_queued_prompts,
+                flushing_user_fifo_agents: HashSet::new(),
+                last_notification_wake_at: HashMap::new(),
+                pending_coalesced_wakes: HashMap::new(),
+            }),
+            exec_pool_state: RwLock::new(ManagedExecPoolState {
                 managed_exec_jobs: HashMap::new(),
                 managed_exec_abort_txs: HashMap::new(),
                 managed_exec_timeout_txs: HashMap::new(),
                 managed_exec_coalesce_timers: HashMap::new(),
-                agent_idle_since: HashMap::new(),
+                pending_timers: HashMap::new(),
+            }),
+            provider_state: RwLock::new(ProviderRouterState {
                 provider_pool: initial_provider_pool,
                 provider_health: BTreeMap::new(),
                 subagent_defaults: initial_subagent_defaults,
@@ -408,24 +546,15 @@ impl KernelRuntime {
                 default_fallback_provider_id: initial_default_fallback_provider_id,
                 default_fallback_model_id: initial_default_fallback_model_id,
                 quota_cache: HashMap::new(),
-                cluster: initial_cluster,
-                power_mode: initial_power_mode,
-                latest_system_metrics: None,
-                system_metrics_history: VecDeque::new(),
-                startup_inference_gate: StartupInferenceGateState::default(),
-                inference_pause: initial_inference_pause,
-                runtime_topology: topology::RuntimeTopologySnapshot::default(),
-                task_error_backoff: HashMap::new(),
                 provider_congestion: HashMap::new(),
                 provider_inflight: HashMap::new(),
                 provider_wait_queues: HashMap::new(),
                 next_provider_wait_ticket: 0,
-                approval_audits: HashMap::new(),
-                active_intakes: HashMap::new(),
-                active_intake_aborts: HashMap::new(),
-                completed_intake_results: HashMap::new(),
-                pending_context_resets: HashMap::new(),
-                checkpoint_loads_by_task: HashMap::new(),
+            }),
+            patrol_state: RwLock::new(PatrolRuntimeState {
+                patrol_woken_parents: initial_watchdog_woken,
+                patrol_subscriptions: HashMap::new(),
+                patrol_jobs: HashMap::new(),
             }),
             projection_caches: ProjectionCaches {
                 chat_cache: RwLock::new(HashMap::new()),
@@ -478,6 +607,8 @@ impl KernelRuntime {
             managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64::new(
                 ha_operators::fsm::DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
             ),
+            skip_recovery,
+            patrol_jobs_started: std::sync::atomic::AtomicBool::new(false),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
         });
@@ -508,7 +639,6 @@ impl KernelRuntime {
                 runtime.ensure_today_daily_backup();
             }
             runtime.restore_patrol_subscriptions();
-            runtime.restore_and_spawn_patrol_jobs();
             runtime.spawn_patrol_comparator_loop();
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
@@ -527,12 +657,64 @@ impl KernelRuntime {
         runtime
     }
 
-    pub(crate) fn read_state(&self) -> std::sync::RwLockReadGuard<'_, RuntimeState> {
-        self.state.read().unwrap_or_else(|e| e.into_inner())
+    pub(crate) fn read_config(&self) -> std::sync::RwLockReadGuard<'_, RuntimeConfigState> {
+        self.config_state.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
-        self.state.write().unwrap_or_else(|e| e.into_inner())
+    pub(crate) fn write_config(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeConfigState> {
+        self.config_state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn read_workspaces(
+        &self,
+    ) -> std::sync::RwLockReadGuard<'_, WorkspaceRegistryState> {
+        self.workspaces_state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_workspaces(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, WorkspaceRegistryState> {
+        self.workspaces_state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn read_scheduler(&self) -> std::sync::RwLockReadGuard<'_, TaskSchedulerState> {
+        self.scheduler_state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_scheduler(&self) -> std::sync::RwLockWriteGuard<'_, TaskSchedulerState> {
+        self.scheduler_state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn read_mailbox(&self) -> std::sync::RwLockReadGuard<'_, MailboxHubState> {
+        self.mailbox_state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_mailbox(&self) -> std::sync::RwLockWriteGuard<'_, MailboxHubState> {
+        self.mailbox_state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn read_exec_pool(&self) -> std::sync::RwLockReadGuard<'_, ManagedExecPoolState> {
+        self.exec_pool_state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_exec_pool(&self) -> std::sync::RwLockWriteGuard<'_, ManagedExecPoolState> {
+        self.exec_pool_state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn read_provider(&self) -> std::sync::RwLockReadGuard<'_, ProviderRouterState> {
+        self.provider_state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_provider(&self) -> std::sync::RwLockWriteGuard<'_, ProviderRouterState> {
+        self.provider_state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn read_patrol(&self) -> std::sync::RwLockReadGuard<'_, PatrolRuntimeState> {
+        self.patrol_state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_patrol(&self) -> std::sync::RwLockWriteGuard<'_, PatrolRuntimeState> {
+        self.patrol_state.write().unwrap_or_else(|e| e.into_inner())
     }
 
 }
@@ -579,7 +761,7 @@ impl KernelRuntime {
         &self.store
     }
     pub fn has_active_tasks(&self) -> bool {
-        !self.state.read().unwrap_or_else(|e| e.into_inner()).active.is_empty()
+        !self.read_scheduler().active.is_empty()
     }
     pub fn data_root(&self) -> &std::path::Path {
         &self.config.data_root

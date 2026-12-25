@@ -315,7 +315,7 @@ impl KernelRuntime {
         for (proj_id, proj_name, cwd) in projects {
             let marker = format!("[每日记忆审计:{day_key}]");
             let (already_audited_today, recent_closed_summaries, unscanned_source_ids) = {
-                let st = self.read_state();
+                let st = self.read_scheduler();
                 let already_audited_today = st.tasks.values().any(|t| {
                     !t.archived
                         && t.project_id.as_deref() == Some(proj_id.as_str())
@@ -404,7 +404,7 @@ impl KernelRuntime {
     ) {
         let scanned_at = chrono::Utc::now().to_rfc3339();
         for src_id in &audit_snap.memory_audit_source_task_ids {
-            if !self.read_state().tasks.contains_key(src_id) {
+            if !self.read_scheduler().tasks.contains_key(src_id) {
                 continue;
             }
             let mut m = BTreeMap::new();
@@ -421,7 +421,7 @@ impl KernelRuntime {
                 continue;
             }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(src_id) {
-                self.write_state().tasks.insert(src_id.clone(), Arc::new(rebuilt));
+                self.write_scheduler().tasks.insert(src_id.clone(), Arc::new(rebuilt));
             }
         }
 
@@ -450,7 +450,7 @@ impl KernelRuntime {
     pub(super) fn collect_erp_friction_signals_for_task(&self, root_task_id: &str) -> Vec<String> {
         let mut target_tids = vec![root_task_id.to_string()];
         {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             for t in st.tasks.values() {
                 if t.parent_task_id.as_deref() == Some(root_task_id) {
                     target_tids.push(t.task_id.clone());
@@ -495,7 +495,7 @@ impl KernelRuntime {
         let erp_friction_signals = self.collect_erp_friction_signals_for_task(&closed.task_id);
 
         let plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let memory_queue_count = st
                 .tasks
                 .values()

@@ -73,7 +73,7 @@ impl KernelRuntime {
         fail_data.insert("retryable".into(), Value::Bool(false));
         if let Err(io_err) = self.store.append(&jpath, "task.failed", fail_data) {
             if let Some(actual_on_disk) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state()
+                self.write_scheduler()
                     .tasks
                     .insert(task_id.to_string(), Arc::new(actual_on_disk));
             }
@@ -86,7 +86,7 @@ impl KernelRuntime {
         close_data.insert("summary".into(), Value::String(reason.to_string()));
         if let Err(io_err) = self.store.append(&jpath, "task.closed", close_data) {
             if let Some(actual_on_disk) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state()
+                self.write_scheduler()
                     .tasks
                     .insert(task_id.to_string(), Arc::new(actual_on_disk));
             }
@@ -97,7 +97,7 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| format!("无法从磁盘重建失败收口任务快照：{task_id}"))?;
-        self.write_state()
+        self.write_scheduler()
             .tasks
             .insert(task_id.to_string(), Arc::new(rebuilt.clone()));
         self.broadcast_update(
@@ -117,7 +117,7 @@ impl KernelRuntime {
         abort_actor: &str,
     ) -> Result<(), KernelError> {
         let should_drain = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let Some(snap) = st.tasks.get(task_id).cloned() else {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             };
@@ -240,7 +240,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let initial_snap = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(req.task_id)
             .cloned()
@@ -341,7 +341,7 @@ impl KernelRuntime {
                     return Err(KernelError::UnknownTask(req.task_id.to_string()));
                 };
                 if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
-                    self.write_state()
+                    self.write_scheduler()
                         .tasks
                         .insert(req.task_id.to_string(), Arc::new(latest));
                     let task = self
@@ -392,7 +392,7 @@ impl KernelRuntime {
                             false,
                             is_shared_main,
                         );
-                        self.write_state()
+                        self.write_scheduler()
                             .tasks
                             .insert(req.task_id.to_string(), Arc::new(snap_after_input));
                         if is_enqueue_mode && post_action.needs_reopen() {
@@ -418,7 +418,7 @@ impl KernelRuntime {
             if !won_cas {
                 if let Some(latest) = self.store.rebuild_task_snapshot(req.task_id) {
                     if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
-                        self.write_state()
+                        self.write_scheduler()
                             .tasks
                             .insert(req.task_id.to_string(), Arc::new(latest));
                         let task = self
@@ -458,7 +458,7 @@ impl KernelRuntime {
             let mut meta_upd = BTreeMap::new();
             if let Some(incoming_tkt) = req.ticket_id.filter(|s| !s.trim().is_empty()) {
                 let existing_bound = self
-                    .read_state()
+                    .read_scheduler()
                     .tasks
                     .get(req.task_id)
                     .and_then(|t| t.ticket_id.clone())
@@ -493,7 +493,7 @@ impl KernelRuntime {
         }
 
         let prev_was_human = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(req.task_id)
             .map(|t| t.last_input_is_human_origin)
@@ -501,7 +501,7 @@ impl KernelRuntime {
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(req.task_id) {
             post_action =
                 evaluate_session_delivery_wake_for_snapshot(&rebuilt, false, is_shared_main);
-            self.write_state()
+            self.write_scheduler()
                 .tasks
                 .insert(req.task_id.to_string(), Arc::new(rebuilt));
         }
@@ -510,23 +510,24 @@ impl KernelRuntime {
             SessionDeliveryWakeMode::Enqueue {
                 drain_immediately, ..
             } => {
-                let (is_active, preempt_tx) = {
-                    let mut st = self.write_state();
-                    if !spec.coalesce_notification {
-                        Self::cancel_coalesced_notification_wake_in_state(&mut st, req.task_id);
-                    }
-                    if st.active.contains(req.task_id) {
-                        st.pending_requeue.insert(req.task_id.to_string());
-                        let tx = if spec.is_human_origin && !prev_was_human {
-                            st.abort_txs.get(req.task_id).cloned()
-                        } else {
-                            None
-                        };
-                        (true, tx)
-                    } else {
-                        (false, None)
-                    }
+        let (is_active, preempt_tx) = {
+            let mut sched = self.write_scheduler();
+            if !spec.coalesce_notification {
+                let mut mailbox = self.write_mailbox();
+                Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, req.task_id);
+            }
+            if sched.active.contains(req.task_id) {
+                sched.pending_requeue.insert(req.task_id.to_string());
+                let tx = if spec.is_human_origin && !prev_was_human {
+                    sched.abort_txs.get(req.task_id).cloned()
+                } else {
+                    None
                 };
+                (true, tx)
+            } else {
+                (false, None)
+            }
+        };
                 if let Some(tx) = preempt_tx {
                     tx.send_replace(true);
                 }
@@ -635,7 +636,7 @@ impl KernelRuntime {
                 }
 
                 let snap = {
-                    let mut st = self.write_state();
+                    let mut st = self.write_scheduler();
                     if let Some(ref pid) = input.parent_task_id {
                         if let Some(parent) = st.tasks.get(pid) {
                             if input.parent_branch_epoch.is_none() {
@@ -670,7 +671,7 @@ impl KernelRuntime {
 
                 if admitted.auto_dispatch {
                     let abort_actor = self
-                        .read_state()
+                        .read_scheduler()
                         .tasks
                         .get(&tid)
                         .and_then(|s| s.creator_id.clone())

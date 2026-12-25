@@ -94,138 +94,225 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 let tool = str_or(data, "name", "tool").unwrap_or("tool");
                 let empty_args = Value::Null;
                 let args_val = data.get("arguments").unwrap_or(&empty_args);
-                let arg_command = str_or(args_val, "command", "cmd");
-                let arg_path = str_or(args_val, "path", "file_path");
-                let arg_query = str_or(args_val, "query", "pattern").or_else(|| str_or(args_val, "url", "url"));
-                let arg_summary = str_or(args_val, "summary", "description").or_else(|| str_or(args_val, "prompt", "prompt"));
-                let arg_display = args_val
-                    .get("shellTool")
-                    .and_then(|st| str_or(st, "displayCommand", "displayName").or_else(|| str_or(st, "argsPreview", "argsPreview")));
-                let target = arg_display
-                    .or(arg_command)
-                    .or(arg_summary)
-                    .or(arg_path)
-                    .or(arg_query)
-                    .or_else(|| str_or(data, "summary", "command"))
-                    .or_else(|| str_or(data, "path", "query"))
-                    .unwrap_or("执行工具调用");
-                let short_target = compact_tool_target(tool, target);
-                let detail_str = arg_command
-                    .or(arg_path)
-                    .or(arg_query)
-                    .or(arg_summary)
-                    .or(arg_display)
-                    .or_else(|| str_or(data, "command", "path"))
-                    .or_else(|| str_or(data, "summary", "query"))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| target.to_string());
-                let is_shell = tool.contains("shell")
-                    || tool.contains("exec")
-                    || tool.contains("cmd");
-                let is_read = tool.contains("read");
-                let is_edit = tool.contains("edit") || tool.contains("write");
-                let is_search = tool.contains("search")
-                    || tool.contains("grep")
-                    || tool.contains("glob");
-                let tool_label = mux2_lazy(
-                    is_shell,
-                    || "执行命令",
-                    || {
-                        mux2_lazy(
-                            is_read,
-                            || "读取文件",
-                            || {
-                                mux2_lazy(
-                                    is_edit,
-                                    || "修改文件",
-                                    || {
-                                        mux2_lazy(
-                                            tool.contains("swarm"),
-                                            || "编排任务",
-                                            || {
-                                                mux2_lazy(
-                                                    tool.contains("bug"),
-                                                    || "查询缺陷",
-                                                    || {
-                                                        mux2_lazy(
-                                                            tool.contains("ticket"),
-                                                            || "协作单",
-                                                            || tool,
-                                                        )
-                                                    },
-                                                )
-                                            },
-                                        )
-                                    },
-                                )
-                            },
-                        )
-                    },
-                );
-                let icon_kind = mux2_lazy(
-                    is_shell,
-                    || "terminal",
-                    || {
-                        mux2_lazy(
-                            is_read,
-                            || "file-read",
-                            || {
-                                mux2_lazy(
-                                    is_edit,
-                                    || "file-edit",
-                                    || mux2_lazy(is_search, || "search", || "tool"),
-                                )
-                            },
-                        )
-                    },
-                );
-                journal_traces.push(ToolTraceItem {
-                    tool_name: tool.to_string(),
-                    target_summary: short_target.clone(),
-                    dot: DotSemantic::Normal,
-                    status_text: "调用".to_string(),
+                let is_user_reply_tool = tool == "user.reply";
+                let is_ask_user_tool = tool == "ask.user" || tool == "ask_user";
+                when(is_user_reply_tool, || {
+                    on_some(
+                        str_or(args_val, "message", "text")
+                            .or_else(|| str_or(data, "message", "text")),
+                        |msg| {
+                            latest_model_text = msg.to_string();
+                            append_live_markdown_block(&mut live_prose_acc, msg);
+                        },
+                    );
                 });
-                live_steps.push(LiveJournalStep {
-                    id: format!("step-{idx}"),
-                    kind: "tool".to_string(),
-                    icon_kind: icon_kind.to_string(),
-                    title: mux2_lazy(
-                        short_target.is_empty() || short_target == "执行工具调用",
-                        || tool_label.to_string(),
-                        || format!("{tool_label} · {short_target}"),
-                    ),
-                    detail: detail_str.chars().take(600).collect(),
-                    status: "running".to_string(),
-                    ts: short_ts(ts).to_string(),
+                when(!is_user_reply_tool && is_ask_user_tool, || {
+                    let q_raw = str_or(args_val, "question", "prompt")
+                        .or_else(|| str_or(data, "question", "prompt"))
+                        .unwrap_or("向用户确认");
+                    let mode = str_or(args_val, "mode", "kind")
+                        .or_else(|| str_or(data, "mode", "kind"))
+                        .unwrap_or("");
+                    let heading = ask_user_heading(mode);
+                    let short_title = str_or(args_val, "title", "summary")
+                        .or_else(|| str_or(data, "title", "summary"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| first_line_text(q_raw, 48));
+                    let options = ask_option_labels(args_val);
+                    let extra = ask_user_extra_detail(args_val);
+                    let detail_str = mux2_lazy(
+                        extra.is_empty(),
+                        || q_raw.to_string(),
+                        || format!("{q_raw}\n\n{extra}"),
+                    );
+                    journal_traces.push(ToolTraceItem {
+                        tool_name: heading.to_string(),
+                        target_summary: short_title.clone(),
+                        dot: DotSemantic::Normal,
+                        status_text: "调用".to_string(),
+                    });
+                    live_steps.push(LiveJournalStep {
+                        id: format!("step-{idx}"),
+                        kind: "ask_user".to_string(),
+                        icon_kind: "message".to_string(),
+                        title: format!("{heading} · {short_title}").chars().take(100).collect(),
+                        detail: detail_str.chars().take(1200).collect(),
+                        status: "running".to_string(),
+                        ts: short_ts(ts).to_string(),
+                        ask: Some(LiveAskUser {
+                            question: q_raw.to_string(),
+                            options,
+                            mode: mode.to_string(),
+                            answer: None,
+                        }),
+                    });
+                });
+                when(!is_user_reply_tool && !is_ask_user_tool, || {
+                    let arg_command = str_or(args_val, "command", "cmd");
+                    let arg_path = str_or(args_val, "path", "file_path");
+                    let arg_query = str_or(args_val, "query", "pattern").or_else(|| str_or(args_val, "url", "url"));
+                    let arg_summary = str_or(args_val, "summary", "description").or_else(|| str_or(args_val, "prompt", "prompt"));
+                    let arg_display = args_val
+                        .get("shellTool")
+                        .and_then(|st| str_or(st, "displayCommand", "displayName").or_else(|| str_or(st, "argsPreview", "argsPreview")));
+                    let target = arg_display
+                        .or(arg_command)
+                        .or(arg_summary)
+                        .or(arg_path)
+                        .or(arg_query)
+                        .or_else(|| str_or(data, "summary", "command"))
+                        .or_else(|| str_or(data, "path", "query"))
+                        .unwrap_or("执行工具调用");
+                    let short_target = compact_tool_target(tool, target);
+                    let detail_str = arg_command
+                        .or(arg_path)
+                        .or(arg_query)
+                        .or(arg_summary)
+                        .or(arg_display)
+                        .or_else(|| str_or(data, "command", "path"))
+                        .or_else(|| str_or(data, "summary", "query"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| target.to_string());
+                    let is_shell = tool.contains("shell")
+                        || tool.contains("exec")
+                        || tool.contains("cmd");
+                    let is_read = tool.contains("read");
+                    let is_edit = tool.contains("edit") || tool.contains("write");
+                    let is_search = tool.contains("search")
+                        || tool.contains("grep")
+                        || tool.contains("glob");
+                    let tool_label = mux2_lazy(
+                        is_shell,
+                        || "执行命令",
+                        || {
+                            mux2_lazy(
+                                is_read,
+                                || "读取文件",
+                                || {
+                                    mux2_lazy(
+                                        is_edit,
+                                        || "修改文件",
+                                        || {
+                                            mux2_lazy(
+                                                tool.contains("swarm"),
+                                                || "编排任务",
+                                                || {
+                                                    mux2_lazy(
+                                                        tool.contains("bug"),
+                                                        || "查询缺陷",
+                                                        || {
+                                                            mux2_lazy(
+                                                                tool.contains("ticket"),
+                                                                || "协作单",
+                                                                || tool,
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    );
+                    let icon_kind = mux2_lazy(
+                        is_shell,
+                        || "terminal",
+                        || {
+                            mux2_lazy(
+                                is_read,
+                                || "file-read",
+                                || {
+                                    mux2_lazy(
+                                        is_edit,
+                                        || "file-edit",
+                                        || mux2_lazy(is_search, || "search", || "tool"),
+                                    )
+                                },
+                            )
+                        },
+                    );
+                    journal_traces.push(ToolTraceItem {
+                        tool_name: tool.to_string(),
+                        target_summary: short_target.clone(),
+                        dot: DotSemantic::Normal,
+                        status_text: "调用".to_string(),
+                    });
+                    live_steps.push(LiveJournalStep {
+                        id: format!("step-{idx}"),
+                        kind: "tool".to_string(),
+                        icon_kind: icon_kind.to_string(),
+                        title: mux2_lazy(
+                            short_target.is_empty() || short_target == "执行工具调用",
+                            || tool_label.to_string(),
+                            || format!("{tool_label} · {short_target}"),
+                        ),
+                        detail: detail_str.chars().take(600).collect(),
+                        status: "running".to_string(),
+                        ts: short_ts(ts).to_string(),
+                        ask: None,
+                    });
                 });
             });
             when(is_tool_result, || {
                 let ok = data.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                on_some(journal_traces.last_mut(), |last| {
-                    last.dot = mux2_lazy(
-                        ok,
-                        || DotSemantic::Normal,
-                        || DotSemantic::Abnormal,
-                    );
-                    last.status_text = mux2_lazy(ok, || "完成", || "异常").to_string();
-                });
-                on_some(live_steps.iter_mut().rev().find(|s| s.kind == "tool"), |last_step| {
-                    last_step.status = mux2_lazy(ok, || "ok", || "fail").to_string();
-                    on_some(
-                        str_or(data, "output", "error")
-                            .or_else(|| str_or(data, "summary", "message")),
-                        |out_preview| {
-                            let snippet: String = out_preview.chars().take(420).collect();
+                let result_tool = str_or(data, "name", "tool").unwrap_or("");
+                let is_ask_result = result_tool == "ask.user" || result_tool == "ask_user";
+                when(is_ask_result, || {
+                    on_some(journal_traces.last_mut(), |last| {
+                        last.dot = mux2_lazy(ok, || DotSemantic::Normal, || DotSemantic::Abnormal);
+                        last.status_text = mux2_lazy(ok, || "等待回复", || "未通过").to_string();
+                    });
+                    on_some(live_steps.iter_mut().rev().find(|s| s.kind == "ask_user"), |last_step| {
+                        last_step.status = mux2_lazy(ok, || "waiting", || "fail").to_string();
+                        on_some(str_or(data, "output", "error"), |out_preview| {
+                            let snippet: String = out_preview.chars().take(1200).collect();
                             when(!snippet.is_empty(), || {
-                                let next_detail = mux2_lazy(
-                                    last_step.detail.is_empty(),
-                                    || snippet.clone(),
-                                    || format!("{}\n→ {snippet}", last_step.detail),
-                                );
-                                last_step.detail = next_detail;
+                                when(ok, || {
+                                    on_some(serde_json::from_str::<Value>(&out_preview).ok(), |parsed| {
+                                        on_some(str_or(&parsed, "question", "message"), |q| {
+                                            let ask = last_step.ask.get_or_insert_with(LiveAskUser::default);
+                                            ask.question = q.to_string();
+                                            let opts = ask_option_labels(&parsed);
+                                            when(!opts.is_empty(), || ask.options = opts.clone());
+                                        });
+                                    });
+                                });
+                                when(!ok, || {
+                                    last_step.detail = snippet.clone();
+                                });
                             });
-                        },
-                    );
+                        });
+                    });
+                });
+                when(!is_ask_result && result_tool != "user.reply", || {
+                    on_some(journal_traces.last_mut(), |last| {
+                        last.dot = mux2_lazy(
+                            ok,
+                            || DotSemantic::Normal,
+                            || DotSemantic::Abnormal,
+                        );
+                        last.status_text = mux2_lazy(ok, || "完成", || "异常").to_string();
+                    });
+                    on_some(live_steps.iter_mut().rev().find(|s| s.kind == "tool"), |last_step| {
+                        last_step.status = mux2_lazy(ok, || "ok", || "fail").to_string();
+                        on_some(
+                            str_or(data, "output", "error")
+                                .or_else(|| str_or(data, "summary", "message")),
+                            |out_preview| {
+                                let snippet: String = out_preview.chars().take(420).collect();
+                                when(!snippet.is_empty(), || {
+                                    let next_detail = mux2_lazy(
+                                        last_step.detail.is_empty(),
+                                        || snippet.clone(),
+                                        || format!("{}\n→ {snippet}", last_step.detail),
+                                    );
+                                    last_step.detail = next_detail;
+                                });
+                            },
+                        );
+                    });
                 });
             });
             when(is_model_text, || {
@@ -256,6 +343,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         detail: txt.chars().take(600).collect(),
                         status: "ok".to_string(),
                         ts: short_ts(ts).to_string(),
+                        ask: None,
                     });
                 });
             });
@@ -269,6 +357,14 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             when(is_task_input, || {
                 let inp = str_or(data, "input", "directive").unwrap_or("输入指令");
                 let src = str_or(data, "uiTagLabel", "source").unwrap_or("task.input");
+                on_some(
+                    live_steps.iter_mut().rev().find(|s| s.kind == "ask_user" && s.status == "waiting"),
+                    |ask_step| {
+                        ask_step.status = "ok".to_string();
+                        let ask = ask_step.ask.get_or_insert_with(LiveAskUser::default);
+                        ask.answer = Some(inp.chars().take(200).collect());
+                    },
+                );
                 journal_events.push((
                     format!("{src} · {}", short_ts(ts)),
                     inp.chars().take(160).collect(),
@@ -288,19 +384,69 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     let note = str_or(data, "reason", "error")
                         .or_else(|| str_or(data, "question", "message"))
                         .unwrap_or(fallback_note);
-                    live_steps.push(LiveJournalStep {
-                        id: format!("step-{idx}"),
-                        kind: kind.to_string(),
-                        icon_kind: icon_kind.to_string(),
-                        title: note.chars().take(80).collect(),
-                        detail: note.chars().take(400).collect(),
-                        status: step_status.to_string(),
-                        ts: short_ts(ts).to_string(),
+                    let is_ask_waiting = kind == "task.waiting"
+                        && str_or(data, "question", "message").is_some();
+                    when(is_ask_waiting, || {
+                        let opts = ask_option_labels(data);
+                        let mode = mux2_lazy(
+                            note.trim_start().starts_with("[需求规格"),
+                            || "spec_confirm",
+                            || "",
+                        );
+                        let heading = ask_user_heading(mode);
+                        let merged = live_steps
+                            .iter_mut()
+                            .rev()
+                            .find(|s| s.kind == "ask_user")
+                            .map(|last| {
+                                last.status = "waiting".to_string();
+                                last.title = format!("{heading} · {}", first_line_text(note, 60));
+                                last.detail = note.chars().take(1200).collect();
+                                let ask = last.ask.get_or_insert_with(LiveAskUser::default);
+                                ask.question = note.to_string();
+                                ask.mode = mode.to_string();
+                                ask.options = opts.clone();
+                                true
+                            })
+                            .unwrap_or(false);
+                        when(!merged, || {
+                            live_steps.push(LiveJournalStep {
+                                id: format!("step-{idx}"),
+                                kind: "ask_user".to_string(),
+                                icon_kind: "message".to_string(),
+                                title: format!("{heading} · {}", first_line_text(note, 60)),
+                                detail: note.chars().take(1200).collect(),
+                                status: "waiting".to_string(),
+                                ts: short_ts(ts).to_string(),
+                                ask: Some(LiveAskUser {
+                                    question: note.to_string(),
+                                    options: opts.clone(),
+                                    mode: mode.to_string(),
+                                    answer: None,
+                                }),
+                            });
+                        });
+                        journal_events.push((
+                            format!("等待用户确认 · {}", short_ts(ts)),
+                            note.chars().take(160).collect(),
+                        ));
                     });
-                    journal_events.push((
-                        format!("{kind} · {}", short_ts(ts)),
-                        note.chars().take(160).collect(),
-                    ));
+                    when(!is_ask_waiting, || {
+                        live_steps.push(LiveJournalStep {
+                            id: format!("step-{idx}"),
+                            kind: kind.to_string(),
+                            icon_kind: icon_kind.to_string(),
+                            title: note.chars().take(80).collect(),
+                            detail: note.chars().take(400).collect(),
+                            status: step_status.to_string(),
+                            ts: short_ts(ts).to_string(),
+                            ask: None,
+                        });
+                        journal_events.push((
+                            format!("{kind} · {}", short_ts(ts)),
+                            note.chars().take(160).collect(),
+                        ));
+                    });
                 });
             });
             when(is_other_task, || {
@@ -420,6 +566,51 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             loading: false,
         },
     );
+}
+
+fn ask_user_heading(mode: &str) -> &'static str {
+    mux2_lazy(mode == "spec_confirm", || "需求规格与开工确认", || "需要您拍板确认")
+}
+
+fn first_line_text(raw: &str, max_chars: usize) -> String {
+    raw.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(raw)
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn ask_option_labels(val: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    on_some(val.get("options").and_then(Value::as_array), |opts| {
+        for o in opts {
+            on_some(
+                o.get("label").and_then(Value::as_str).or_else(|| o.as_str()),
+                |lbl| {
+                    when(!lbl.trim().is_empty(), || out.push(lbl.trim().to_string()));
+                },
+            );
+        }
+    });
+    out
+}
+
+fn ask_user_extra_detail(args_val: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (label, key) in [
+        ("需求规格复述", "specSummary"),
+        ("执行方案与关键决策", "executionPlan"),
+        ("验收标准与边界", "acceptanceCriteria"),
+    ] {
+        on_some(str_or(args_val, key, key), |txt| {
+            when(!txt.trim().is_empty(), || {
+                parts.push(format!("{label}：{}", txt.trim()));
+            });
+        });
+    }
+    parts.join("\n\n")
 }
 
 fn append_live_markdown_block(acc: &mut String, raw: &str) {

@@ -618,7 +618,7 @@ impl KernelRuntime {
 
     pub fn project_single_ticket(&self, rec: &TicketRecord) -> Value {
         let live_task_ids: std::collections::HashSet<String> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -659,7 +659,7 @@ impl KernelRuntime {
         if tid.is_empty() {
             return false;
         }
-        let st = self.read_state();
+        let st = self.read_scheduler();
         match st.tasks.get(tid) {
             Some(snap) => Self::is_dedicated_ticket_execution_task(snap, ticket_id),
             // Allow preserving/reconciling a missing/purged task ID when explicitly passed
@@ -685,7 +685,7 @@ impl KernelRuntime {
             InFlightTicketsRequest,
         };
         let req = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let mut frozen_task_ids = if st.startup_inference_gate.paused {
                 st.startup_inference_gate.pending_task_ids.clone()
             } else {
@@ -1112,7 +1112,7 @@ impl KernelRuntime {
             live_ticket_ids_from_tasks,
             open_task_bug_ids,
         ) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let mut gate_pending_ids = Self::collect_paused_task_ids_in_state(&st);
             if st.startup_inference_gate.paused {
                 gate_pending_ids.extend(st.startup_inference_gate.pending_task_ids.iter().cloned());

@@ -2251,4 +2251,86 @@ mod tests {
             TaskStatus::ReadyForReview
         );
     }
+
+    #[test]
+    fn checkpoint_version_fields_survive_legacy_and_versioned_snapshot_folds() {
+        let created = entry(1, "task.created", &[]);
+        let legacy_ckpt = entry(
+            2,
+            "checkpoint",
+            &[
+                ("checkpointId", Value::String("ckpt-legacy".into())),
+                ("outcome", Value::String("continued".into())),
+                ("summary", Value::String("Legacy pre-versioned summary".into())),
+                ("turnCount", Value::from(1u64)),
+            ],
+        );
+        let legacy_snap = JsonlStore::task_snapshot_from_entries("t-ver", &[created.clone(), legacy_ckpt])
+            .expect("legacy snapshot must fold cleanly");
+        let folded_legacy = legacy_snap.checkpoint.expect("legacy checkpoint present");
+        assert_eq!(folded_legacy.policy_version, None);
+        assert_eq!(folded_legacy.tool_schema_version, None);
+        assert_eq!(folded_legacy.summary, "Legacy pre-versioned summary");
+
+        let versioned_ckpt = entry(
+            3,
+            "checkpoint",
+            &[
+                ("checkpointId", Value::String("ckpt-v1".into())),
+                ("outcome", Value::String("continued".into())),
+                ("summary", Value::String("Versioned summary".into())),
+                ("turnCount", Value::from(2u64)),
+                ("policyVersion", Value::String(ha_types::CURRENT_POLICY_VERSION.into())),
+                (
+                    "toolSchemaVersion",
+                    Value::String(ha_types::CURRENT_TOOL_SCHEMA_VERSION.into()),
+                ),
+            ],
+        );
+        let edited = entry(
+            4,
+            "checkpoint.edited",
+            &[
+                ("checkpointId", Value::String("ckpt-v1".into())),
+                ("summary", Value::String("Edited versioned summary".into())),
+            ],
+        );
+        let versioned_snap = JsonlStore::task_snapshot_from_entries(
+            "t-ver",
+            &[created, versioned_ckpt, edited],
+        )
+        .expect("versioned snapshot must fold cleanly");
+        let folded_v1 = versioned_snap
+            .checkpoint
+            .as_ref()
+            .expect("versioned checkpoint present");
+        assert_eq!(folded_v1.summary, "Edited versioned summary");
+        assert_eq!(
+            folded_v1.policy_version.as_deref(),
+            Some(ha_types::CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            folded_v1.tool_schema_version.as_deref(),
+            Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
+
+        let preview = snapshot_after_checkpoint(
+            &versioned_snap,
+            &CheckpointData {
+                checkpoint_id: "ckpt-preview".into(),
+                outcome: "continued".into(),
+                summary: "Preview checkpoint".into(),
+                turn_count: 3,
+                policy_version: Some("policy-v2".into()),
+                tool_schema_version: Some("tool-schema-v2".into()),
+                ..Default::default()
+            },
+        );
+        let preview_ckpt = preview.checkpoint.expect("preview checkpoint present");
+        assert_eq!(preview_ckpt.policy_version.as_deref(), Some("policy-v2"));
+        assert_eq!(
+            preview_ckpt.tool_schema_version.as_deref(),
+            Some("tool-schema-v2")
+        );
+    }
 }

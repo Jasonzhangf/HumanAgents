@@ -71,7 +71,7 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
                 && fresh.accepted_delivery_version == Some(version) =>
         {
             let candidate_dep_ids: Vec<String> = {
-                let st = ctx.rt.read_state();
+                let st = ctx.rt.read_scheduler();
                 st.tasks
                     .values()
                     .filter(|dep_task| {
@@ -265,7 +265,7 @@ pub(super) fn op_task_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             .unwrap_or(0)
     };
     let (is_active, is_queued, children_obs) = {
-        let st = ctx.rt.read_state();
+        let st = ctx.rt.read_scheduler();
         let active = st.active.contains(tid);
         let queued = st.queue.iter().any(|q| q == tid);
         let kids: Vec<Value> = st
@@ -746,7 +746,7 @@ pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 
     let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.snap.policy_subagent_role(), ctx.task_id, &target_snap);
     let is_running = target_snap.status == ha_types::TaskStatus::Running
-        || ctx.rt.read_state().active.contains(&target_tid);
+        || ctx.rt.read_scheduler().active.contains(&target_tid);
     let action = evaluate_swarm_rewire_admission(SwarmRewireAdmissionFacts {
         is_archived: target_snap.archived,
         is_closed: target_snap.stage == Some(TaskStage::Closed),
@@ -789,7 +789,7 @@ pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     }
 
     let (next_deps, next_reqs) = if mutates_depends_on {
-        let tasks_snapshot = ctx.rt.read_state().tasks.clone();
+        let tasks_snapshot = ctx.rt.read_scheduler().tasks.clone();
         plan_swarm_rewire_depends_on(
             &target_snap.depends_on,
             &target_snap.dependency_requirements,
@@ -922,7 +922,7 @@ pub(super) fn op_swarm_stop(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .as_deref()
             .map(ha_types::canonical_project_id);
         let queued_dependents: Vec<String> = if cascade {
-            let st = ctx.rt.read_state();
+            let st = ctx.rt.read_scheduler();
             let mut stopped_set = std::collections::HashSet::new();
             stopped_set.insert(target_tid.clone());
             let mut found = Vec::new();

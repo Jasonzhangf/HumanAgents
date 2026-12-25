@@ -28,7 +28,7 @@ impl KernelRuntime {
 
     pub(crate) fn save_managed_exec_jobs(&self) {
         let items: Vec<ManagedExecJobRecord> = {
-            let st = self.read_state();
+            let st = self.read_exec_pool();
             let mut active_or_pending: Vec<ManagedExecJobRecord> = st
                 .managed_exec_jobs
                 .values()
@@ -58,7 +58,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn pending_managed_exec_count_in_state(
-        st: &RuntimeState,
+        st: &ManagedExecPoolState,
         task_id: &str,
     ) -> usize {
         st.managed_exec_jobs
@@ -68,18 +68,18 @@ impl KernelRuntime {
     }
 
     pub(crate) fn has_pending_managed_exec_in_state(
-        st: &RuntimeState,
+        st: &ManagedExecPoolState,
         task_id: &str,
     ) -> bool {
         Self::pending_managed_exec_count_in_state(st, task_id) > 0
     }
 
     pub fn has_pending_managed_exec(&self, task_id: &str) -> bool {
-        Self::has_pending_managed_exec_in_state(&self.read_state(), task_id)
+        Self::has_pending_managed_exec_in_state(&self.read_exec_pool(), task_id)
     }
 
     pub(crate) fn pending_managed_exec_task_counts_in_state(
-        st: &RuntimeState,
+        st: &ManagedExecPoolState,
     ) -> BTreeMap<String, usize> {
         let mut counts = BTreeMap::new();
         for job in st.managed_exec_jobs.values() {
@@ -91,7 +91,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn cancel_managed_exec_for_task_in_state(
-        st: &mut RuntimeState,
+        st: &mut ManagedExecPoolState,
         task_id: &str,
         reason: &str,
     ) -> (Vec<watch::Sender<bool>>, bool) {
@@ -136,7 +136,7 @@ impl KernelRuntime {
 
     pub(crate) fn cancel_managed_exec_for_task(&self, task_id: &str, reason: &str) {
         let (txs, changed) = {
-            let mut st = self.write_state();
+            let mut st = self.write_exec_pool();
             Self::cancel_managed_exec_for_task_in_state(&mut st, task_id, reason)
         };
         for tx in txs {
@@ -198,7 +198,7 @@ impl KernelRuntime {
         timeout_tx: Option<watch::Sender<u64>>,
     ) {
         {
-            let mut st = self.write_state();
+            let mut st = self.write_exec_pool();
             st.managed_exec_jobs
                 .insert(rec.job_id.clone(), rec.clone());
             st.managed_exec_abort_txs

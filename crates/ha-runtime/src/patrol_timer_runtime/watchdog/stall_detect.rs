@@ -119,18 +119,19 @@ impl KernelRuntime {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Vec<String> {
         let pre_candidates = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let mut wait_tids: std::collections::HashSet<&str> = st
+            let sched = self.read_scheduler();
+            let exec = self.read_exec_pool();
+            let mut wait_tids: std::collections::HashSet<&str> = exec
                 .pending_timers
                 .values()
                 .filter_map(|tmr| tmr.task_id.as_deref())
                 .collect();
-            for job in st.managed_exec_jobs.values() {
+            for job in exec.managed_exec_jobs.values() {
                 if Self::is_managed_exec_pending(job) {
                     wait_tids.insert(job.task_id.as_str());
                 }
             }
-            select_running_stall_pre_candidates(&st.tasks, &st.active, &wait_tids)
+            select_running_stall_pre_candidates(&sched.tasks, &sched.active, &wait_tids)
         };
 
         let samples: Vec<StallProbeSample> = pre_candidates

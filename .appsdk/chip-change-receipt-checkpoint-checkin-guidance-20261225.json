@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/checkpoint-checkin-guidance-20261225",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0169",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "git show origin/main:crates/ha-config/src/op_contract_table.rs | grep -q \"Milestone checkpoint check-in\"",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T08:21:42Z"
+  },
+  "blackbox_repro": {
+    "cmd": "git show origin/main:crates/ha-runtime/src/boot_recovery.rs | grep -q 'if snap.archived'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T08:21:42Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-config --lib --test lean_role_contract",
+    "exit_code": 0,
+    "stdout_tail": "_automatic_provider_probes ... ok\ntest tests::compact_keep_recent_steps_preserves_zero_and_defaults_old_configs_to_twenty ... ok\ntest tests::round_trips_image_generation_config_and_role_in_config_toml ... ok\ntest tests::round_trips_per_project_provider_overrides_preserving_concurrency ... ok\ntest tests::round_trips_provider_pool_codex_agy_http_in_config_toml ... ok\n\ntest result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n\n\nrunning 8 tests\ntest compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication ... ok\ntest builtin_prompts_enforce_core_first_and_no_defensive_programming ... ok\ntest project_agents_md_fits_runtime_budget_and_no_duplicate_skills ... ok\ntest swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role ... ok\ntest durable_agent_vocabulary_contracts_stay_locked ... ok\ntest standalone_prompts_line_lengths_and_skill_descriptions_stay_lean ... ok\ntest builtin_prompt_items_do_not_reference_deprecated_chat_reply ... ok\ntest builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec_confirm ... ok\n\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_config-8969328632645d72)\n     Running tests/lean_role_contract.rs (/Volumes/Intel/cargo-target/debug/deps/lean_role_contract-4e57afc1b7075941)\n",
+    "ran_at": "2026-12-25T08:21:43Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test boot_quarantine_and_sweep && cargo test -p ha-server --test ui_schema_fixture",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest single_poison_pill_never_trips_global_startup_gate ... ok\ntest single_crashing_task_quarantines_while_healthy_sibling_continues ... ok\ntest retry_exhaustion_quarantines_task_and_clean_turn_resets_strikes ... ok\ntest boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n\n\nrunning 1 test\ntest ui_schema_fixture_matches_backend_projection ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/boot_quarantine_and_sweep.rs (/Volumes/Intel/cargo-target/debug/deps/boot_quarantine_and_sweep-b84fe1dd8cc79245)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/ui_schema_fixture.rs (/Volumes/Intel/cargo-target/debug/deps/ui_schema_fixture-c4eb967be3d4ee16)\n",
+    "ran_at": "2026-12-25T08:21:43Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 558,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 158,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 440,
+    "permissions": 225,
+    "sealed_refs": 8,
+    "indexed_files": 264,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-25T08:21:46Z",
+  "bug_bound_at": "2026-12-25T08:21:42Z",
+  "verified_at": "2026-12-25T08:21:46Z"
+}

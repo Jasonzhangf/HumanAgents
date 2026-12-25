@@ -224,7 +224,7 @@ impl KernelRuntime {
         }
 
         let initial_snap = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(task_id)
             .cloned()
@@ -481,7 +481,7 @@ impl KernelRuntime {
                     wake_internal_approver,
                 } = *eff;
                 if let Some(rebuilt) = rebuilt {
-                    self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+                    self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                 }
                 if requires_human {
                     let notice = format!(
@@ -535,7 +535,7 @@ impl KernelRuntime {
                     reject_reason,
                 } = *eff;
                 let tx_opt = {
-                    let mut st = self.write_state();
+                    let mut st = self.write_scheduler();
                     st.active.remove(task_id);
                     st.queue.retain(|id| id != task_id);
                     st.abort_txs.remove(task_id)
@@ -616,7 +616,7 @@ impl KernelRuntime {
                 }
 
                 if let Some(closed) = auto_completed_closed {
-                    self.write_state()
+                    self.write_scheduler()
                         .tasks
                         .insert(task_id.to_string(), Arc::new(closed.clone()));
                     self.dispatch_table_driven_outcome_notification(&closed);
@@ -636,7 +636,7 @@ impl KernelRuntime {
                     self.drain_queue();
                 } else {
                     if let Some(rebuilt) = rebuilt {
-                        self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+                        self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                     }
                     self.enqueue(task_id)?;
                     let mut payload = json!({ "taskId": task_id, "decision": "approved" });

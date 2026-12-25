@@ -26,7 +26,7 @@ impl KernelRuntime {
         } else {
             (trimmed, true)
         };
-        let mut st = self.write_state();
+        let mut st = self.write_workspaces();
         if ws_id == "global" {
             let mut p = make_project(
                 &proj_id,
@@ -62,7 +62,7 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<WorkspaceNode, KernelError> {
-        let mut st = self.write_state();
+        let mut st = self.write_workspaces();
         let ws = st
             .workspaces
             .workspaces
@@ -110,7 +110,7 @@ impl KernelRuntime {
             return Ok(0);
         }
         let candidates: Vec<(String, Option<String>)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -135,7 +135,7 @@ impl KernelRuntime {
             self.store
                 .append(&self.store.journal_path(&tid), "task.workspace_rebound", data)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                self.write_state()
+                self.write_scheduler()
                     .tasks
                     .insert(tid.clone(), std::sync::Arc::new(rebuilt));
                 changed += 1;
@@ -161,15 +161,16 @@ impl KernelRuntime {
         force: bool,
     ) -> Result<(), KernelError> {
         let live_task_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let proj_ids: Vec<String> = st
+            let proj_ids: Vec<String> = self
+                .read_workspaces()
                 .workspaces
                 .workspaces
                 .iter()
                 .find(|w| w.id == ws_id)
                 .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
                 .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-            st.tasks
+            self.read_scheduler()
+                .tasks
                 .values()
                 .filter(|t| {
                     !t.archived
@@ -195,7 +196,7 @@ impl KernelRuntime {
                 }
             }
         }
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.write_workspaces();
         let existed = st.workspaces.workspaces.iter().any(|w| w.id == ws_id);
         if !existed {
             return Err(KernelError::Invalid(format!("unknown workspace: {ws_id}")));
@@ -237,9 +238,10 @@ impl KernelRuntime {
         max_concurrency: Option<usize>,
         berserk_mode: Option<bool>,
     ) -> Result<ProjectNode, KernelError> {
-        let mut st = self.write_state();
+        let mut cfg = self.write_config();
+        let mut st = self.write_workspaces();
         let next_conc = if high_concurrency.is_some() || max_concurrency.is_some() || berserk_mode.is_some() {
-            let mut cur = self.resolve_project_concurrency_in_state(&st, Some(proj_id));
+            let mut cur = self.resolve_project_concurrency_in_state(&cfg, Some(proj_id));
             if let Some(h) = high_concurrency {
                 cur.high_concurrency = h;
             }
@@ -250,14 +252,25 @@ impl KernelRuntime {
                 cur.berserk_mode = b;
             }
             let canon = ha_types::canonical_project_id(proj_id).to_string();
-            st.project_overrides.insert(proj_id.to_string(), cur.clone());
+            cfg.project_overrides.insert(proj_id.to_string(), cur.clone());
             if canon != proj_id {
-                st.project_overrides.insert(canon, cur.clone());
+                cfg.project_overrides.insert(canon, cur.clone());
             }
             Some(cur)
         } else {
             None
         };
+        let settings_snap = next_conc.as_ref().map(|_| {
+            (
+                cfg.sandbox_mode,
+                cfg.project_overrides.clone(),
+                cfg.save_success_logs,
+                cfg.busy_input_mode,
+                cfg.stats_timezone.clone(),
+                cfg.memory_audit_trigger_mode,
+            )
+        });
+        drop(cfg);
         let mut found: Option<ProjectNode> = None;
         let apply_automation = |p: &mut ProjectNode| {
             if let Some(v) = auto_audit_enabled {
@@ -314,16 +327,6 @@ impl KernelRuntime {
         }
         let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
         let ws_snap = st.workspaces.clone();
-        let settings_snap = next_conc.as_ref().map(|_| {
-            (
-                st.sandbox_mode,
-                st.project_overrides.clone(),
-                st.save_success_logs,
-                st.busy_input_mode,
-                st.stats_timezone.clone(),
-                st.memory_audit_trigger_mode,
-            )
-        });
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
         if let Some((mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode)) = settings_snap {
@@ -498,7 +501,7 @@ impl KernelRuntime {
         };
         let mut changed = false;
         {
-            let mut st = self.write_state();
+            let mut st = self.write_workspaces();
             'outer: for w in &mut st.workspaces.workspaces {
                 for p in &mut w.projects {
                     if p.id == project_id {
@@ -526,7 +529,7 @@ impl KernelRuntime {
     }
 
     pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_scheduler();
         let has_live = st.tasks.values().any(|t| {
             !t.archived && t.status.is_live() && t.project_id.as_deref() == Some(proj_id)
         });
@@ -545,7 +548,7 @@ impl KernelRuntime {
         force: bool,
     ) -> Result<(), KernelError> {
         let live_task_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -571,7 +574,7 @@ impl KernelRuntime {
     }
 
     fn delete_project_unchecked(&self, proj_id: &str, forced: bool) -> Result<(), KernelError> {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.write_workspaces();
         let before_g = st.workspaces.global_projects.len();
         st.workspaces.global_projects.retain(|p| p.id != proj_id);
         let mut removed = st.workspaces.global_projects.len() != before_g;
@@ -765,7 +768,7 @@ impl KernelRuntime {
                     .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
             });
         let overrides = self.get_runtime_policy_overrides();
-        let sandbox_mode = self.read_state().sandbox_mode;
+        let sandbox_mode = self.read_config().sandbox_mode;
         let safety_guard = self.get_safety_guard();
         let role_unrestricted = ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
             role,
@@ -935,7 +938,7 @@ impl KernelRuntime {
     }
 
     pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
-        let mut st = self.write_state();
+        let mut st = self.write_workspaces();
         let mut changed = false;
         {
             let ws = &mut st.workspaces;
@@ -969,7 +972,7 @@ impl KernelRuntime {
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
         let (overrides, save_logs, busy_input_mode, stats_tz, mem_mode) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_config();
             st.sandbox_mode = mode;
             (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone(), st.memory_audit_trigger_mode)
         };
@@ -980,22 +983,18 @@ impl KernelRuntime {
     /// Returns whether normal/successful request-response debug logs should be persisted.
     /// Error logs/samples are ALWAYS persisted separately under `<data_root>/logs/errors/`.
     pub fn save_success_logs_enabled(&self) -> bool {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_config()
             .save_success_logs
     }
 
     pub fn busy_input_mode(&self) -> ha_types::BusyInputMode {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_config()
             .busy_input_mode
     }
 
     pub fn set_busy_input_mode(&self, busy_input_mode: ha_types::BusyInputMode) -> ha_types::BusyInputMode {
         let (mode, overrides, save_logs, stats_tz, mem_mode) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_config();
             st.busy_input_mode = busy_input_mode;
             (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone(), st.memory_audit_trigger_mode)
         };
@@ -1004,9 +1003,7 @@ impl KernelRuntime {
     }
 
     pub fn memory_audit_trigger_mode(&self) -> ha_types::MemoryAuditTriggerMode {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_config()
             .memory_audit_trigger_mode
     }
 
@@ -1015,7 +1012,7 @@ impl KernelRuntime {
         memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     ) -> ha_types::MemoryAuditTriggerMode {
         let (mode, overrides, save_logs, busy_input_mode, stats_tz) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_config();
             st.memory_audit_trigger_mode = memory_audit_trigger_mode;
             (
                 st.sandbox_mode,
@@ -1042,9 +1039,7 @@ impl KernelRuntime {
     }
 
     pub fn stats_timezone(&self) -> String {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_config()
             .stats_timezone
             .clone()
     }
@@ -1059,7 +1054,7 @@ impl KernelRuntime {
         ha_operators::patrol_op::resolve_timezone_offset(target, chrono::Utc::now())
             .map_err(ha_types::KernelError::Invalid)?;
         let (mode, overrides, save_logs, busy_input_mode, mem_mode) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_config();
             st.stats_timezone = target.to_string();
             (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.memory_audit_trigger_mode)
         };
@@ -1101,7 +1096,7 @@ impl KernelRuntime {
             updated_at: now,
         };
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_mailbox();
             let mut next_prompts = st.queued_prompts.clone();
             next_prompts.push(item.clone());
             try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
@@ -1123,7 +1118,7 @@ impl KernelRuntime {
         session_id: Option<&str>,
     ) -> Vec<ha_types::QueuedPromptItem> {
         let target_sid = session_id.map(|s| ha_types::normalize_session_id(Some(s)));
-        let st = self.read_state();
+        let st = self.read_mailbox();
         st.queued_prompts
             .iter()
             .filter(|q| agent_key.is_none_or(|ak| q.agent_key == ak))
@@ -1146,7 +1141,7 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("queued prompt text cannot be empty".into()));
         }
         let (updated, agent_key) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_mailbox();
             let mut next_prompts = st.queued_prompts.clone();
             let Some(it) = next_prompts.iter_mut().find(|q| q.id == id) else {
                 return Err(KernelError::Invalid(format!("queued prompt not found: {id}")));
@@ -1165,7 +1160,7 @@ impl KernelRuntime {
 
     pub fn delete_queued_prompt(&self, id: &str) -> Result<bool, KernelError> {
         let removed_agent = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_mailbox();
             let Some(pos) = st.queued_prompts.iter().position(|q| q.id == id) else {
                 return Ok(false);
             };
@@ -1186,7 +1181,7 @@ impl KernelRuntime {
         custom_text: Option<&str>,
     ) -> Result<ha_types::QueuedPromptItem, KernelError> {
         let merged_item = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_mailbox();
             let targets: Vec<ha_types::QueuedPromptItem> = st
                 .queued_prompts
                 .iter()
@@ -1266,7 +1261,7 @@ impl KernelRuntime {
         &self,
         agent_key: &str,
     ) -> Option<ha_types::QueuedPromptItem> {
-        let st = self.read_state();
+        let st = self.read_mailbox();
         st.queued_prompts
             .iter()
             .find(|item| item.agent_key == agent_key)
@@ -1274,7 +1269,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn peek_queued_prompt_by_id(&self, id: &str) -> Option<ha_types::QueuedPromptItem> {
-        let st = self.read_state();
+        let st = self.read_mailbox();
         st.queued_prompts.iter().find(|q| q.id == id).cloned()
     }
 
@@ -1291,7 +1286,7 @@ impl KernelRuntime {
     ) -> Result<usize, KernelError> {
         let target_sid = ha_types::normalize_session_id(Some(session_id));
         let removed = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_mailbox();
             let before = st.queued_prompts.len();
             let next_prompts: Vec<_> = st
                 .queued_prompts
@@ -1321,7 +1316,7 @@ impl KernelRuntime {
 
 
     pub fn find_project_cwd(&self, project_id: &str) -> Option<String> {
-        let st = self.read_state();
+        let st = self.read_workspaces();
         st.workspaces
             .global_projects
             .iter()
@@ -1335,7 +1330,7 @@ impl KernelRuntime {
             .split(':')
             .next()
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let mut st = self.write_state();
+        let mut st = self.write_workspaces();
         let mut changed = false;
         {
             let ws = &mut st.workspaces;
@@ -1365,7 +1360,7 @@ impl KernelRuntime {
 
     pub(crate) fn resolve_project_concurrency_in_state(
         &self,
-        st: &crate::RuntimeState,
+        st: &crate::RuntimeConfigState,
         project_id: Option<&str>,
     ) -> ProjectConcurrencyConfig {
         let global_max = self.config.max_concurrent_tasks.max(1);
@@ -1399,7 +1394,7 @@ impl KernelRuntime {
     }
 
     pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {
-        let st = self.read_state();
+        let st = self.read_config();
         self.resolve_project_concurrency_in_state(&st, project_id)
     }
 

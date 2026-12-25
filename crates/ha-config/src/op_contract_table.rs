@@ -14,11 +14,38 @@ fn select<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
     appsdk_table_engine::find_rule(rows, accepts).expect("AppSDK Table Engine conflict in unique select")
 }
 
+/// Canonical orthogonal base role taxonomy (6 base roles unifying the 13 atomic surface masks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BaseRole {
+    Ceo,
+    Explicit,
+    Implicit,
+    SubWorker,
+    /// Unifies `SUB_REVIEWER`, `AUDITOR`, and `SUB_AUDITOR`.
+    Verifier,
+    /// Unifies `PATROL` and `MEMORY`.
+    Sentinel,
+}
+
+/// Capability modifier overlays applied on top of orthogonal base roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RoleCapabilityOverlay {
+    pub tech_master: bool,
+    pub design_session: bool,
+    pub write_capable: bool,
+    pub user_facing: bool,
+    pub review_report: bool,
+    pub memory_curation: bool,
+    pub patrol_ops: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleSurfaceMask(pub u16);
 
 impl RoleSurfaceMask {
     pub const NONE: Self = Self(0);
+
+    // 13 disjoint atomic surface bits preserve exact Boolean membership/exclusion checks.
     pub const CEO: Self = Self(1 << 0);
     pub const EXPLICIT: Self = Self(1 << 1);
     pub const PATROL: Self = Self(1 << 2);
@@ -33,54 +60,53 @@ impl RoleSurfaceMask {
     pub const DESIGN_READONLY: Self = Self(1 << 11);
     pub const SUB_TECH_MASTER: Self = Self(1 << 12);
 
+    // 6 canonical orthogonal base-role groups (VERIFIER & SENTINEL unify derived variants).
+    pub const VERIFIER: Self = Self(Self::SUB_REVIEWER.0 | Self::AUDITOR.0 | Self::SUB_AUDITOR.0);
+    pub const SENTINEL: Self = Self(Self::PATROL.0 | Self::MEMORY.0);
+
+    // Capability modifier overlays for specialized profiles.
+    pub const OVERLAY_TECH: Self = Self(Self::TECH_MASTER.0 | Self::SUB_TECH_MASTER.0);
+    pub const OVERLAY_DESIGN: Self = Self(Self::DESIGN_AUTHOR.0 | Self::DESIGN_READONLY.0);
+
     pub const MGR: Self = Self(Self::CEO.0 | Self::EXPLICIT.0);
     pub const USER_FACING: Self = Self(Self::MGR.0 | Self::TECH_MASTER.0);
     pub const MGR_PATROL: Self = Self(Self::MGR.0 | Self::PATROL.0);
     pub const ORCH: Self = Self(Self::MGR_PATROL.0 | Self::IMPLICIT.0);
-    pub const EXEC_WRITERS: Self = Self(
-        Self::ORCH.0 | Self::SUB_WORKER.0 | Self::TECH_MASTER.0 | Self::SUB_TECH_MASTER.0,
-    );
+    pub const EXEC_WRITERS: Self = Self(Self::ORCH.0 | Self::SUB_WORKER.0 | Self::OVERLAY_TECH.0);
     pub const WORKSPACE_WRITERS: Self = Self(
         Self::EXPLICIT.0
             | Self::PATROL.0
             | Self::IMPLICIT.0
             | Self::SUB_WORKER.0
-            | Self::TECH_MASTER.0
-            | Self::SUB_TECH_MASTER.0
+            | Self::OVERLAY_TECH.0
             | Self::DESIGN_AUTHOR.0,
     );
     pub const EDGE_EXEC: Self = Self(
-        Self::EXPLICIT.0
-            | Self::PATROL.0
-            | Self::IMPLICIT.0
-            | Self::SUB_WORKER.0
-            | Self::TECH_MASTER.0
-            | Self::SUB_TECH_MASTER.0,
+        Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::SUB_WORKER.0 | Self::OVERLAY_TECH.0,
     );
     pub const CONSOLE_ALL: Self = Self(
         Self::CEO.0
             | Self::EXPLICIT.0
-            | Self::PATROL.0
             | Self::IMPLICIT.0
-            | Self::MEMORY.0
+            | Self::SENTINEL.0
             | Self::AUDITOR.0
             | Self::TECH_MASTER.0,
     );
     pub const ALL_NON_DESIGN: Self = Self(
-        Self::CONSOLE_ALL.0
-            | Self::SUB_REVIEWER.0
-            | Self::SUB_AUDITOR.0
+        Self::CEO.0
+            | Self::EXPLICIT.0
+            | Self::IMPLICIT.0
             | Self::SUB_WORKER.0
-            | Self::SUB_TECH_MASTER.0,
+            | Self::VERIFIER.0
+            | Self::SENTINEL.0
+            | Self::OVERLAY_TECH.0,
     );
-    pub const DESIGN_BOTH: Self = Self(Self::DESIGN_AUTHOR.0 | Self::DESIGN_READONLY.0);
-    pub const ALL: Self = Self(Self::ALL_NON_DESIGN.0 | Self::DESIGN_BOTH.0);
+    pub const DESIGN_BOTH: Self = Self::OVERLAY_DESIGN;
+    pub const ALL: Self = Self(Self::ALL_NON_DESIGN.0 | Self::OVERLAY_DESIGN.0);
     pub const MCP_EXECUTORS: Self = Self(
         Self::ALL.0 & !(Self::CEO.0 | Self::EXPLICIT.0 | Self::IMPLICIT.0 | Self::MEMORY.0),
     );
-    pub const CUA_EXECUTORS: Self = Self(
-        Self::SUB_WORKER.0 | Self::TECH_MASTER.0 | Self::SUB_TECH_MASTER.0,
-    );
+    pub const CUA_EXECUTORS: Self = Self(Self::SUB_WORKER.0 | Self::OVERLAY_TECH.0);
 
     pub const fn or(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -90,6 +116,43 @@ impl RoleSurfaceMask {
     }
     pub const fn contains(self, bit: Self) -> bool {
         (self.0 & bit.0) == bit.0
+    }
+
+    /// Maps any atomic surface mask onto its canonical 6-role base identity.
+    pub const fn base_role(self) -> Option<BaseRole> {
+        match self.0 {
+            x if x == Self::CEO.0 => Some(BaseRole::Ceo),
+            x if x == Self::EXPLICIT.0 => Some(BaseRole::Explicit),
+            x if x == Self::IMPLICIT.0 || x == Self::DESIGN_READONLY.0 => Some(BaseRole::Implicit),
+            x if x == Self::SUB_WORKER.0
+                || x == Self::TECH_MASTER.0
+                || x == Self::SUB_TECH_MASTER.0
+                || x == Self::DESIGN_AUTHOR.0 =>
+            {
+                Some(BaseRole::SubWorker)
+            }
+            x if x == Self::AUDITOR.0
+                || x == Self::SUB_REVIEWER.0
+                || x == Self::SUB_AUDITOR.0 =>
+            {
+                Some(BaseRole::Verifier)
+            }
+            x if x == Self::PATROL.0 || x == Self::MEMORY.0 => Some(BaseRole::Sentinel),
+            _ => None,
+        }
+    }
+
+    /// Returns the orthogonal capability modifier overlay flags for an atomic surface mask.
+    pub const fn capability_overlay(self) -> RoleCapabilityOverlay {
+        RoleCapabilityOverlay {
+            tech_master: (self.0 & Self::OVERLAY_TECH.0) != 0,
+            design_session: (self.0 & Self::OVERLAY_DESIGN.0) != 0,
+            write_capable: (self.0 & Self::WORKSPACE_WRITERS.0) != 0,
+            user_facing: (self.0 & (Self::USER_FACING.0 | Self::AUDITOR.0)) != 0,
+            review_report: self.0 == Self::SUB_REVIEWER.0,
+            memory_curation: self.0 == Self::MEMORY.0,
+            patrol_ops: self.0 == Self::PATROL.0,
+        }
     }
 }
 
@@ -183,17 +246,10 @@ pub struct RoleToolSurfaceBudgetRow {
 pub const ROLE_TOOL_SURFACE_BUDGET_TABLE: &[RoleToolSurfaceBudgetRow] = &[
     RoleToolSurfaceBudgetRow { name: "CEO", mask: RoleSurfaceMask::CEO, max_l1_tokens: 2_000 },
     RoleToolSurfaceBudgetRow { name: "EXPLICIT", mask: RoleSurfaceMask::EXPLICIT, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "PATROL", mask: RoleSurfaceMask::PATROL, max_l1_tokens: 2_000 },
     RoleToolSurfaceBudgetRow { name: "IMPLICIT", mask: RoleSurfaceMask::IMPLICIT, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "MEMORY", mask: RoleSurfaceMask::MEMORY, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "AUDITOR", mask: RoleSurfaceMask::AUDITOR, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "TECH_MASTER", mask: RoleSurfaceMask::TECH_MASTER, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "SUB_REVIEWER", mask: RoleSurfaceMask::SUB_REVIEWER, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "SUB_AUDITOR", mask: RoleSurfaceMask::SUB_AUDITOR, max_l1_tokens: 2_000 },
     RoleToolSurfaceBudgetRow { name: "SUB_WORKER", mask: RoleSurfaceMask::SUB_WORKER, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "SUB_TECH_MASTER", mask: RoleSurfaceMask::SUB_TECH_MASTER, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "DESIGN_AUTHOR", mask: RoleSurfaceMask::DESIGN_AUTHOR, max_l1_tokens: 2_000 },
-    RoleToolSurfaceBudgetRow { name: "DESIGN_READONLY", mask: RoleSurfaceMask::DESIGN_READONLY, max_l1_tokens: 2_000 },
+    RoleToolSurfaceBudgetRow { name: "VERIFIER", mask: RoleSurfaceMask::VERIFIER, max_l1_tokens: 2_000 },
+    RoleToolSurfaceBudgetRow { name: "SENTINEL", mask: RoleSurfaceMask::SENTINEL, max_l1_tokens: 2_000 },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -728,38 +784,38 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
 
 // @table:config object=OperationContract module=op_contract_table
 pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
-    // 0. Layer-1 / Layer-2 Meta-Tool Bridge (2)
+    // 0. Layer-1 / Layer-2 Meta-Tool Bridge (2, internal compat only)
     kr_ro("tool.help", R::ALL, perm("all_agents", "readonly_query", SRC),
         "Get tool schemas.",
         &[opt("group", Str, ""), opt("names", StrArray, "")])
-        .with_group(G::Core).with_hot(R::ALL)
-        .with_l2("Example: tool.help(group=\"ledger\") or tool.help(names=[\"patrol.create\", \"turn.end\"])."),
+        .with_group(G::Core)
+        .with_l2("Retired from model surface in tool-schema-v2."),
     kr_mut("tool.call", R::ALL, perm("all_agents", "meta_tool_unwrap", SRC),
         "Call cold tool.",
         &[req("name", Str, ""), opt("arguments", AnyObj, "")])
-        .with_group(G::Core).with_hot(R::ALL)
-        .with_l2("Example: tool.call(name=\"bug.search\", arguments={\"query\":\"login\"}). Subject to identical role, sandbox, and busy-gate permissions."),
+        .with_group(G::Core)
+        .with_l2("Retired from model surface in tool-schema-v2."),
 
     // 1. Workspace & Code Intelligence Operators (10)
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
         "Read text file.",
         &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
-        .with_group(G::Workspace).with_hot(R::ALL)
+        .with_group(G::Workspace).expose(R::ALL)
         .with_l2("Alias: file.read. Example: read_file(path=\"src/main.rs\")."),
     ws_ro("read_image", R::ALL, perm("all_agents", "sandbox_read", SRC),
         "Read local image once.",
         &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
-        .with_group(G::Workspace).with_hot(R::ALL)
+        .with_group(G::Workspace)
         .with_l2("Image bytes are sent ONLY in the next single model request; subsequent turns retain only a text placeholder. Re-call read_image if needed. Example: read_image(path=\"screenshots/home.png\")."),
     ws_mut("write_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
         "Write workspace file.",
         &[req("path", Str, ""), req("content", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
-        .with_group(G::Workspace).with_hot(R::WORKSPACE_WRITERS)
+        .with_group(G::Workspace).expose(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.write. Example: write_file(path=\"docs/note.md\", content=\"...\")."),
     ws_mut("edit_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
         "Replace exact text in file.",
         &[req("path", Str, ""), req("oldText", Str, ""), req("newText", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
-        .with_group(G::Workspace).with_hot(R::WORKSPACE_WRITERS)
+        .with_group(G::Workspace).expose(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.edit. `oldText` must match exact existing text including whitespace."),
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
         "Run shell (>5s detaches; default timeout 600s, max 3600s).",
@@ -789,19 +845,19 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     ws_ro("code.query", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "1-shot code lookup: declarations, refs, callers/callees, value-flow, text.",
         &[req("symbol", Str, ""), opt("scope", Str, ""), opt("file", Str, ""), opt("maxDepth", Num, ""), opt("limit", Num, "")])
-        .with_group(G::Code).with_hot(R::IMPLICIT.or(R::SUB_WORKER).or(R::SUB_REVIEWER).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_TECH_MASTER))
+        .with_group(G::Code).with_hot(R::IMPLICIT.or(R::SUB_WORKER).or(R::VERIFIER).or(R::OVERLAY_TECH))
         .with_l2("Example: code.query(symbol=\"handle_kernel_tool\", scope=\"crates/ha-runtime\", maxDepth=2, limit=25)."),
 
     // 2. Unified Swarm Orchestration Primitives (7)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH.or(R::TECH_MASTER), perm("ceo", "explicit_or_ceo_target_only", SRC),
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Explicit omits role to delegate to Implicit Leader. Implicit and direct TechMaster set role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Parallel RE\", directive=\"...\", role=\"worker\", shards=[...])."),
+        .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
+        .with_l2("Alias: task.create. Explicit may spawn Worker/Reviewer directly or omit role to delegate to Implicit Leader. Implicit and direct TechMaster set role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Parallel RE\", directive=\"...\", role=\"worker\", shards=[...])."),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer/message.",
         &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER))
+        .with_group(G::Swarm).expose(R::CONSOLE_ALL)
         .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
@@ -836,7 +892,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
         "Stop an obsolete child task (last resort after steer/rewire).",
         &[req("taskId", Str, "Target child taskId to stop (last resort after evaluating steer/rewire)."), req("reason", Str, "Why steering cannot salvage this task."), opt("cascadeQueuedDependents", Bool, "Also stop queued downstream tasks depending on this task (default false).")])
-        .with_group(G::Swarm).with_hot(R::IMPLICIT)
+        .with_group(G::Swarm).expose(R::ORCH)
         .with_l2("Tier-3 last-resort mid-flight stop: only when steering (swarm.send) or rewiring (swarm.rewire) cannot salvage the branch."),
 
     // 3. Inbox & Task Lifecycle (12)
@@ -897,7 +953,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("qqbot.send", R::MGR_PATROL, perm("explicit", "configured_channel_only", SRC),
         "Send text, image, or file to paired QQ user.",
         &[opt("text", Str, "Text message or caption."), opt("imagePath", Str, "Local image path."), opt("filePath", Str, "Local file path."), opt("fileName", Str, "Display filename.")])
-        .with_group(G::Admin).with_hot(R::NONE)
+        .with_group(G::Admin).expose(R::MGR_PATROL)
         .with_l2("Example: qqbot.send(text=\"Done\", imagePath=\"/path/to/shot.png\")."),
     kr_mut("workspace.create", R::CEO, perm("ceo", "explicit_project_registration", SRC),
         "Register new workspace, initial project, and Explicit Agent (CEO only).",
@@ -912,7 +968,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
         &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt_for("userReply", Str, "", R::USER_FACING)])
-        .with_group(G::Task).with_hot(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
+        .with_group(G::Task).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
         .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes require userReply. Synonymous outcomes (completed/done/ok/cancelled/blocked) are normalized automatically. If waiting on a human choice, call ask.user instead."),
 
     // 5. Escalation & Single-Hop Approval (7)
@@ -932,7 +988,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("files", ObjArray(&[opt("label", Str, ""), req("path", Str, "")]), ""),
             opt("images", StrArray, ""),
         ])
-        .with_group(G::Approval).with_hot(R::USER_FACING)
+        .with_group(G::Approval).expose(R::USER_FACING)
         .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table: `{ caption?, headers, rows }`, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
     kr_mut_alias("user.present", &["present"], R::USER_FACING, perm("explicit", "same_channel_reply", SRC),
         "Present artifacts.",
@@ -959,12 +1015,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
                 opt("description", Str, ""),
             ]), ""),
         ])
-        .with_group(G::Approval).with_hot(R::MGR)
+        .with_group(G::Approval).expose(R::USER_FACING)
         .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables (`{ caption?, headers, rows }`), Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
         "Ask user.",
         &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, "")])
-        .with_group(G::Approval).with_hot(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER))
+        .with_group(G::Approval).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR).without(R::TECH_MASTER), perm("implicit", "routes_to_creator_only", SRC),
         "Ask upstream issuer for clarification or decision.",
@@ -1211,8 +1267,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("mcp.call", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_call_admission_guard", SRC),
         "Invoke a tool on a configured MCP server.",
         &[req("server", Str, "Configured MCP server name"), req("tool", Str, "Remote MCP tool name"), opt("arguments", AnyObj, "JSON argument object")])
-        .with_group(G::Mcp).with_hot(R::NONE)
-        .with_l2("Example: tool.call(name=\"mcp.call\", arguments={\"server\":\"demo\",\"tool\":\"echo\",\"arguments\":{\"text\":\"hi\"}}). Readonly roles require readOnlyHint=true or readonlyTools allowlist."),
+        .with_group(G::Mcp).expose(R::MCP_EXECUTORS)
+        .with_l2("Example: mcp.call(server=\"demo\", tool=\"echo\", arguments={\"text\":\"hi\"}). Readonly roles require readOnlyHint=true or readonlyTools allowlist."),
     kr_ro("mcp.list_resources", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "List resources exposed by an MCP server.",
         &[req("server", Str, "Configured MCP server name")])
@@ -1305,9 +1361,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("path", Str, ""), opt("paths", StrArray, ""), req("pattern", Str, ""), req("replacement", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace),
 
-    // 12. Converged Layer-1 Model-Exposed High-Density Operators (11 mux ops + `turn.end` + `vdag.exec` = 13 total)
+    // 12. Converged Universal Direct Primitives (tool-schema-v2: 20 total model-exposed ops; `vdag.exec` & `edge.op` retired)
     ws_ro("fs.op", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "File & batch op.",
+        "Compat: file & batch op (retired from model surface in tool-schema-v2).",
         &[
             req("action", StrEnum(&["read", "read_batch", "read_image", "write", "edit", "multi_edit", "regex_replace"]), ""),
             opt("path", Str, ""),
@@ -1322,7 +1378,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt_for("replacement", Str, "", R::WORKSPACE_WRITERS),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Workspace).expose(R::ALL),
+        .with_group(G::Workspace),
     ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Code AST & search.",
         &[
@@ -1348,7 +1404,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Workspace).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
     kr_mut("swarm.op", R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Swarm & board.",
+        "Compat: swarm & board (retired from model surface in tool-schema-v2).",
         &[
             req("action", StrEnum(&["spawn", "send", "list", "read", "post", "board", "model", "rewire", "stop"]), ""),
             opt("title", Str, ""),
@@ -1366,7 +1422,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::IMPLICIT.or(R::TECH_MASTER)),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Swarm).expose(R::ALL_NON_DESIGN),
+        .with_group(G::Swarm),
     kr_mut("task.op", R::ALL, perm("all_agents", "live_task_only", SRC),
         "Task, plan, review & close.",
         &[
@@ -1382,7 +1438,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Task).expose(R::ALL),
     kr_mut("user.op", R::USER_FACING.or(R::AUDITOR), perm("explicit", "same_channel_reply", SRC),
-        "User UI, present & ask.",
+        "Compat: user UI, present & ask (retired from model surface in tool-schema-v2).",
         &[
             req("action", StrEnum(&["reply", "present", "ask", "habits_read", "habits_save"]), ""),
             opt("message", Str, ""),
@@ -1392,7 +1448,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Approval).expose(R::USER_FACING.or(R::AUDITOR)),
+        .with_group(G::Approval),
     kr_mut("escalate.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Escalation, approval & inbox.",
         &[
@@ -1405,16 +1461,21 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Checkpoint spine.",
+        "Milestone checkpoint check-in, spine inspect & branch rollback.",
         &[
-            req("action", StrEnum(&["save", "load", "read", "tree", "search", "edit", "prune"]), ""),
+            req("action", StrEnum(&["save", "rollback", "load", "read", "tree", "search", "edit", "prune"]), ""),
             opt("checkpointId", Str, ""),
             opt("title", Str, ""),
             opt("conclusion", Str, ""),
+            opt("verifiedFacts", StrArray, ""),
+            opt("nextGoal", Str, ""),
             opt("reason", Str, ""),
+            opt("lessonLearned", Str, ""),
+            opt("reclaimChildren", Bool, ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
+        .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
+        .with_l2("Proactively check in with action='save' (title, conclusion, optional verifiedFacts/nextGoal) when a work phase settles to persist verified findings and compact live turn context immediately (skip for trivial 1-2 step replies). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to mark the wrong branch abandoned and branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Bug, ticket & memory ledger.",
         &[
@@ -1427,7 +1488,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("query", Str, ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::BugTicket).expose(R::ORCH.or(R::MEMORY).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::SUB_REVIEWER)),
+        .with_group(G::BugTicket).expose(R::ORCH.or(R::MEMORY).or(R::VERIFIER)),
     kr_mut("schedule.op", R::ORCH, perm("all_agents", "bounded_timer", SRC),
         "Timers & patrol.",
         &[
@@ -1439,32 +1500,6 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Patrol).expose(R::ORCH),
-    kr_mut("edge.op", R::ALL, perm("all_agents", "readonly_query", SRC),
-        "Edge, MCP, CUA & tool_help.",
-        &[
-            req("action", StrEnum(&["tool_help", "browser_nodes", "browser_op", "browser_takeover", "file_deliver", "file_hub", "file_sync", "image_generate", "cua_op", "cua_batch", "cua_reset", "mcp_servers", "mcp_tools", "mcp_call", "mcp_resources", "mcp_read", "qq_send", "workspace_create", "policy_manage", "node_upgrade", "vault_request", "evo_inspect", "evo_stage", "evo_transition", "evo_retrospective", "override_manage", "override_telemetry"]), ""),
-            opt("group", Str, ""),
-            opt("names", StrArray, ""),
-            opt("op", Str, ""),
-            opt("server", Str, ""),
-            opt("tool", Str, ""),
-            opt("params", AnyObj, ""),
-        ])
-        .with_group(G::Edge).expose(R::ALL),
-    kr_mut("vdag.exec", R::ALL, perm("all_agents", "turn_end_authority_conservation", SRC),
-        "Single-turn tool micro-DAG (`$id.field` / `{{id.field}}`).",
-        &[
-            req("nodes", ObjArray(&[
-                req("id", Str, ""),
-                req("tool", Str, ""),
-                opt("args", AnyObj, ""),
-                opt("dependsOn", StrArray, ""),
-                opt("when", Str, ""),
-                opt("continueOnError", Bool, ""),
-            ]), ""),
-            opt("failFast", Bool, ""),
-        ])
-        .with_group(G::Core).expose(R::ALL),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

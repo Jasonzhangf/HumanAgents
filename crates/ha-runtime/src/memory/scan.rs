@@ -145,7 +145,7 @@ impl KernelRuntime {
 
     fn infer_single_dispatch_lineage_project(&self, tid: &str) -> Option<String> {
         let mut probe_tids = vec![tid.to_string()];
-        if let Some(snap) = self.read_state().tasks.get(tid).cloned() {
+        if let Some(snap) = self.read_scheduler().tasks.get(tid).cloned() {
             if let Some(rest) = snap.title.strip_prefix("[记忆审计:") {
                 if let Some(end) = rest.find(']') {
                     let audited = rest[..end].trim();
@@ -167,7 +167,7 @@ impl KernelRuntime {
             }
         }
         {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             for t in st.tasks.values() {
                 if let Some(ptid) = t.parent_task_id.as_deref() {
                     if probe_tids.iter().any(|p| p == ptid) {
@@ -186,7 +186,7 @@ impl KernelRuntime {
     fn infer_single_content_matched_project(&self, title: &str, content: &str) -> Option<String> {
         let hay = format!("{title}\n{content}").to_ascii_lowercase();
         let mut matched_projects: Vec<String> = Vec::new();
-        let st = self.read_state();
+        let st = self.read_workspaces();
         for ws in &st.workspaces.workspaces {
             let ws_base = std::path::Path::new(&ws.cwd)
                 .file_name()
@@ -221,7 +221,7 @@ impl KernelRuntime {
 
     /// Explicitly enqueue a curated memory or ontology-conflict proposal for user approval.
     pub fn scan_completed_task_for_memory(&self, task_id: &str) -> Option<MemoryEntry> {
-        let snap = self.read_state().tasks.get(task_id).cloned()?;
+        let snap = self.read_scheduler().tasks.get(task_id).cloned()?;
         if !matches!(
             snap.status,
             TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped

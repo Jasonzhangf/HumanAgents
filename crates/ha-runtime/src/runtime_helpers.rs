@@ -101,7 +101,7 @@ impl KernelRuntime {
 
     pub fn active_intakes_list(&self) -> Vec<ActiveIntakeRecord> {
         let mut list: Vec<ActiveIntakeRecord> = self
-            .read_state()
+            .read_scheduler()
             .active_intakes
             .values()
             .cloned()
@@ -116,7 +116,7 @@ impl KernelRuntime {
 
     /// Returns the configured Playground root directory (auto-granted write permission to agents).
     pub fn playground_dir(&self) -> PathBuf {
-        self.read_state().playground_dir.clone()
+        self.read_config().playground_dir.clone()
     }
 
     /// Updates the Playground root directory live (no restart needed), creates the directory,
@@ -143,7 +143,7 @@ impl KernelRuntime {
             .map_err(|e| format!("无法创建 Playground 目录 {}: {e}", expanded.display()))?;
         ha_config::persist_playground_dir(&self.config.data_root, &expanded)?;
         {
-            let mut st = self.write_state();
+            let mut st = self.write_config();
             st.playground_dir = expanded.clone();
         }
         self.broadcast_update(
@@ -218,7 +218,7 @@ impl KernelRuntime {
     /// Records a consecutive terminal error for `task_id` and returns the exponential backoff
     /// duration (5s -> 10s -> 20s -> 40s -> 60s cap) before this task may hit a provider again.
     pub(crate) fn record_task_error_backoff(&self, task_id: &str) -> std::time::Duration {
-        let mut st = self.write_state();
+        let mut st = self.write_scheduler();
         let prev_count = st.task_error_backoff.get(task_id).map(|(c, _)| *c).unwrap_or(0);
         let (next_count, delay) = ha_operators::retry_op::compute_task_error_backoff(prev_count);
         st.task_error_backoff
@@ -227,14 +227,14 @@ impl KernelRuntime {
     }
 
     pub(crate) fn clear_task_error_backoff(&self, task_id: &str) {
-        self.write_state().task_error_backoff.remove(task_id);
+        self.write_scheduler().task_error_backoff.remove(task_id);
     }
 
     pub(crate) fn remaining_task_error_backoff(
         &self,
         task_id: &str,
     ) -> Option<(u32, std::time::Duration)> {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let &(count, until) = st.task_error_backoff.get(task_id)?;
         let now = Instant::now();
         if until > now {
@@ -326,9 +326,7 @@ impl KernelRuntime {
         arguments: BTreeMap<String, Value>,
     ) -> Result<ha_types::ToolResult, KernelError> {
         let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_scheduler()
             .tasks
             .get(task_id)
             .cloned()

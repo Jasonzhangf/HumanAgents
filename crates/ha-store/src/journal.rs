@@ -393,8 +393,15 @@ impl JsonlStore {
         writeln!(file, "{line}")?;
         if matches!(
             kind_str.as_str(),
-            "checkpoint" | crate::checkpoint::PROMPT_PRESENTED | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
+            "checkpoint"
+                | crate::checkpoint::PROMPT_PRESENTED
+                | "task.closed"
+                | "task.handoff"
+                | "task.created"
+                | "task.approval_resolved"
                 | "task.started"
+                | "task.quarantined"
+                | "tool.side_effect_committed"
         ) {
             file.sync_data()?;
         }
@@ -587,6 +594,102 @@ impl JsonlStore {
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         Ok((entry, snap))
+    }
+
+    /// Counts consecutive `"task.startup_self_check"` crash-interrupted boot events since the
+    /// latest healthy turn completion, explicit close, reopen, resume, or prior quarantine.
+    pub fn count_consecutive_task_crash_strikes(&self, task_id: &str) -> usize {
+        self.replay_fold(&self.journal_path(task_id), 0usize, |strikes, entry| {
+            match entry.kind.as_str() {
+                "task.startup_self_check" => *strikes = strikes.saturating_add(1),
+                "turn.end" | "task.closed" | "task.completed" | "task.quarantined"
+                | "task.reopened" | "task.resumed" => *strikes = 0,
+                _ => {}
+            }
+        })
+    }
+
+    /// Returns the active `"task.quarantined"` dead-letter record if this task is quarantined
+    /// and has not been explicitly reopened or resumed since.
+    pub fn has_task_quarantine(&self, task_id: &str) -> Option<ha_types::TaskQuarantineRecord> {
+        self.replay_fold(
+            &self.journal_path(task_id),
+            None::<ha_types::TaskQuarantineRecord>,
+            |active, entry| match entry.kind.as_str() {
+                "task.quarantined" => {
+                    let obj = Value::Object(entry.data.into_iter().collect());
+                    if let Ok(rec) = serde_json::from_value::<ha_types::TaskQuarantineRecord>(obj) {
+                        *active = Some(rec);
+                    }
+                }
+                "task.reopened" | "task.resumed" => {
+                    *active = None;
+                }
+                _ => {}
+            },
+        )
+    }
+
+    /// Durably transitions `task_id` into the quarantined dead-letter state by appending
+    /// `"task.quarantined"` (fsynced) and a terminal non-retryable `"task.failed"` event.
+    pub fn append_task_quarantine(
+        &self,
+        task_id: &str,
+        record: &ha_types::TaskQuarantineRecord,
+    ) -> Result<JournalEntry, KernelError> {
+        let jpath = self.journal_path(task_id);
+        let q_entry = self.append_serialized(&jpath, "task.quarantined", record)?;
+        let mut fm = BTreeMap::new();
+        fm.insert("code".into(), Value::String("poison_pill_quarantined".into()));
+        fm.insert("message".into(), Value::String(record.reason.clone()));
+        fm.insert("retryable".into(), Value::Bool(false));
+        fm.insert("quarantined".into(), Value::Bool(true));
+        self.append(&jpath, "task.failed", fm)?;
+        Ok(q_entry)
+    }
+
+    /// Looks up a previously committed `"tool.side_effect_committed"` WAL marker matching
+    /// both `tool_call_id` and `idempotency_key`.
+    pub fn find_committed_side_effect(
+        &self,
+        task_id: &str,
+        tool_call_id: &str,
+        idempotency_key: &str,
+    ) -> Option<ha_types::ToolSideEffectCommitRecord> {
+        let clean_call_id = tool_call_id.trim();
+        let clean_key = idempotency_key.trim();
+        if clean_call_id.is_empty() || clean_key.is_empty() {
+            return None;
+        }
+        self.replay_fold(
+            &self.journal_path(task_id),
+            None::<ha_types::ToolSideEffectCommitRecord>,
+            |found, entry| {
+                if found.is_some() || entry.kind != "tool.side_effect_committed" {
+                    return;
+                }
+                let obj = Value::Object(entry.data.into_iter().collect());
+                if let Ok(rec) = serde_json::from_value::<ha_types::ToolSideEffectCommitRecord>(obj)
+                {
+                    if rec.tool_call_id == clean_call_id && rec.idempotency_key == clean_key {
+                        *found = Some(rec);
+                    }
+                }
+            },
+        )
+    }
+
+    /// Durably appends a `"tool.side_effect_committed"` WAL marker (fsynced).
+    pub fn record_committed_side_effect(
+        &self,
+        task_id: &str,
+        record: &ha_types::ToolSideEffectCommitRecord,
+    ) -> Result<JournalEntry, KernelError> {
+        self.append_serialized(
+            &self.journal_path(task_id),
+            "tool.side_effect_committed",
+            record,
+        )
     }
 
     #[cfg(test)]

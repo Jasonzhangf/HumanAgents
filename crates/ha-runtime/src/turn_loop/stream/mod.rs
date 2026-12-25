@@ -178,99 +178,83 @@ impl KernelRuntime {
                 });
             }
         }
-        let route = resolve_single_turn_transport(&req.endpoint.base_url)
-            .map_err(|err| RetryError {
-                code: "provider.invalid_url".into(),
-                message: err,
-                retryable: false,
-            })?;
         let t0 = std::time::Instant::now();
-        let res = match route {
-            SingleTurnTransportRoute::RejectInvalidEndpoint { reason } => Err(RetryError {
-                code: "provider.invalid_url".into(),
-                message: reason,
-                retryable: false,
-            }),
-            SingleTurnTransportRoute::AgyCli {
-                prompt_mode,
-                effort,
-            } => {
-                let plugin = self.cli_backend_plugin("agy").ok_or_else(|| RetryError {
-                    code: "provider.plugin_not_loaded".into(),
-                    message: "AGY CLI 插件未加载".into(),
+        let res = if let Some(resolved) = self.resolve_execution_backend(&req.endpoint.base_url) {
+            resolved
+                .plugin
+                .invoke_single_turn(
+                    self,
+                    req,
+                    &resolved.prompt_mode,
+                    resolved.effort.as_deref(),
+                    abort_rx,
+                    on_text_delta,
+                )
+                .await
+        } else {
+            let route = resolve_single_turn_transport(&req.endpoint.base_url).map_err(|err| {
+                RetryError {
+                    code: "provider.invalid_url".into(),
+                    message: err,
                     retryable: false,
-                })?;
-                plugin
-                    .invoke_single_turn(
-                        self,
-                        req,
-                        &prompt_mode,
-                        effort.as_deref(),
-                        abort_rx,
-                        on_text_delta,
-                    )
-                    .await
-            }
-            SingleTurnTransportRoute::PiCli {
-                prompt_mode,
-                effort,
-            } => {
-                let plugin = self.cli_backend_plugin("pi").ok_or_else(|| RetryError {
-                    code: "provider.plugin_not_loaded".into(),
-                    message: "Pi CLI 插件未加载".into(),
-                    retryable: false,
-                })?;
-                plugin
-                    .invoke_single_turn(
-                        self,
-                        req,
-                        &prompt_mode,
-                        effort.as_deref(),
-                        abort_rx,
-                        on_text_delta,
-                    )
-                    .await
-            }
-            SingleTurnTransportRoute::HttpCodec => match retry_budget {
-                Some(retries) => {
-                    let client = self.client.clone();
-                    let delta_sink = std::sync::Mutex::new(on_text_delta);
-                    let sink_ref = &delta_sink;
-                    run_with_retry_budget(
-                        retries,
-                        2_000,
-                        abort_rx.as_ref().map(|rx| (*rx).clone()),
-                        |_| {
-                            let c = client.clone();
-                            let r = req.clone();
-                            async move {
-                                Self::invoke_model_codec_once(&c, &r, &mut |delta| {
-                                    if let Ok(mut cb) = sink_ref.lock() {
-                                        cb(delta);
-                                    }
-                                })
-                                .await
-                            }
-                        },
-                        |_, _, _| Ok(()),
-                    )
-                    .await
                 }
-                None => match abort_rx {
-                    Some(rx) => {
-                        tokio::select! {
-                            biased;
-                            _ = rx.wait_for(|v| *v) => Err(RetryError {
-                                code: "task.aborted".into(),
-                                message: "请求已取消".into(),
-                                retryable: false,
-                            }),
-                            out = Self::invoke_model_codec_once(&self.client, req, on_text_delta) => out,
-                        }
+            })?;
+            match route {
+                SingleTurnTransportRoute::RejectInvalidEndpoint { reason } => Err(RetryError {
+                    code: "provider.invalid_url".into(),
+                    message: reason,
+                    retryable: false,
+                }),
+                SingleTurnTransportRoute::AgyCli { .. }
+                | SingleTurnTransportRoute::PiCli { .. } => Err(RetryError {
+                    code: "provider.plugin_not_loaded".into(),
+                    message: format!(
+                        "外部执行后端插件未加载（endpoint={}）",
+                        req.endpoint.base_url
+                    ),
+                    retryable: false,
+                }),
+                SingleTurnTransportRoute::HttpCodec => match retry_budget {
+                    Some(retries) => {
+                        let client = self.client.clone();
+                        let delta_sink = std::sync::Mutex::new(on_text_delta);
+                        let sink_ref = &delta_sink;
+                        run_with_retry_budget(
+                            retries,
+                            2_000,
+                            abort_rx.as_ref().map(|rx| (*rx).clone()),
+                            |_| {
+                                let c = client.clone();
+                                let r = req.clone();
+                                async move {
+                                    Self::invoke_model_codec_once(&c, &r, &mut |delta| {
+                                        if let Ok(mut cb) = sink_ref.lock() {
+                                            cb(delta);
+                                        }
+                                    })
+                                    .await
+                                }
+                            },
+                            |_, _, _| Ok(()),
+                        )
+                        .await
                     }
-                    None => Self::invoke_model_codec_once(&self.client, req, on_text_delta).await,
+                    None => match abort_rx {
+                        Some(rx) => {
+                            tokio::select! {
+                                biased;
+                                _ = rx.wait_for(|v| *v) => Err(RetryError {
+                                    code: "task.aborted".into(),
+                                    message: "请求已取消".into(),
+                                    retryable: false,
+                                }),
+                                out = Self::invoke_model_codec_once(&self.client, req, on_text_delta) => out,
+                            }
+                        }
+                        None => Self::invoke_model_codec_once(&self.client, req, on_text_delta).await,
+                    },
                 },
-            },
+            }
         };
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         if record_health {

@@ -4,7 +4,7 @@
 //! scene (journal, checkpoints, Tickets, Bugs, and frozen task IDs) so Resume continues cleanly
 //! in-place — works whether the project/agent is currently busy OR idle.
 
-use crate::{KernelRuntime, RuntimeState};
+use crate::{KernelRuntime, TaskSchedulerState};
 use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -165,7 +165,7 @@ impl KernelRuntime {
             .store(true, std::sync::atomic::Ordering::Release);
         write_planned_restart_marker(&self.config.data_root, reason);
         let (active_ids, txs, notifies, design_ids, design_txs) = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let active_ids: Vec<String> = st.active.iter().cloned().collect();
             let mut txs = Vec::new();
             let mut notifies = Vec::new();
@@ -232,18 +232,18 @@ impl KernelRuntime {
     }
 
     pub fn get_inference_pause_state(&self) -> InferencePauseState {
-        self.read_state().inference_pause.clone()
+        self.read_scheduler().inference_pause.clone()
     }
 
     pub fn is_project_paused(&self, project_id: &str) -> bool {
         let pid = ha_types::canonical_project_id(project_id);
-        self.read_state()
+        self.read_scheduler()
             .inference_pause
             .paused_projects
             .contains_key(pid)
     }
 
-    pub(crate) fn is_agent_paused_in_state(st: &RuntimeState, agent_key: &str) -> bool {
+    pub(crate) fn is_agent_paused_in_state(st: &TaskSchedulerState, agent_key: &str) -> bool {
         if st.inference_pause.global_paused {
             return true;
         }
@@ -256,11 +256,11 @@ impl KernelRuntime {
     }
 
     pub fn is_agent_paused(&self, agent_key: &str) -> bool {
-        Self::is_agent_paused_in_state(&self.read_state(), agent_key)
+        Self::is_agent_paused_in_state(&self.read_scheduler(), agent_key)
     }
 
     pub(crate) fn is_task_inference_paused_in_state(
-        st: &RuntimeState,
+        st: &TaskSchedulerState,
         snap: &ha_types::TaskSnapshot,
     ) -> bool {
         if st.inference_pause.global_paused
@@ -298,7 +298,7 @@ impl KernelRuntime {
     /// Returns all task IDs currently frozen under global, project, or agent pause so
     /// `compute_in_flight_ticket_ids`, `reconcile_global_ticket_and_bug_states`, and `list_bugs`
     /// preserve their `InProgress` Tickets & Bugs untouched while inference is paused.
-    pub(crate) fn collect_paused_task_ids_in_state(st: &RuntimeState) -> HashSet<String> {
+    pub(crate) fn collect_paused_task_ids_in_state(st: &TaskSchedulerState) -> HashSet<String> {
         let mut out = HashSet::new();
         for tid in &st.inference_pause.global_frozen_task_ids {
             out.insert(tid.clone());
@@ -317,7 +317,7 @@ impl KernelRuntime {
     }
 
     fn pause_entry_facts_for_task(
-        st: &RuntimeState,
+        st: &TaskSchedulerState,
         task_id: &str,
         has_unread_input: bool,
     ) -> ha_operators::fsm::PauseEntryFacts {
@@ -343,7 +343,7 @@ impl KernelRuntime {
     /// Clears stale `global_frozen_task_ids` when `global_paused == false`, and prunes missing,
     /// archived, closed, or terminal-non-stopped task IDs via `PAUSE_ENTRY_DISPOSITION_TABLE`.
     pub(crate) fn reconcile_pause_state_against_tasks(&self) -> HashSet<String> {
-        let mut st_guard = self.write_state();
+        let mut st_guard = self.write_scheduler();
         let st = &mut *st_guard;
         let mut dirty = false;
 
@@ -417,7 +417,7 @@ impl KernelRuntime {
             }
             let has_unread = self.has_unconsumed_midturn_input(&tid);
             let disposition = {
-                let st = self.read_state();
+                let st = self.read_scheduler();
                 if st
                     .tasks
                     .get(&tid)
@@ -473,7 +473,7 @@ impl KernelRuntime {
             });
         }
         let live_ids: Vec<String> = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st
                 .tasks
                 .values()
@@ -514,7 +514,7 @@ impl KernelRuntime {
             .collect();
         if !running_design_ids.is_empty() {
             let design_txs: Vec<_> = {
-                let mut st = self.write_state();
+                let mut st = self.write_scheduler();
                 running_design_ids
                     .iter()
                     .filter_map(|did| st.design_abort_txs.remove(did))
@@ -568,7 +568,7 @@ impl KernelRuntime {
         }
         let explicit_key = ha_types::default_explicit_agent_for_project(pid);
         let (cleared_agents, snap_opt) = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             if st.inference_pause.paused_projects.contains_key(pid) {
                 return Vec::new();
             }
@@ -611,7 +611,7 @@ impl KernelRuntime {
     pub fn resume_project(self: &Arc<Self>, project_id: &str) -> Value {
         let pid = ha_types::canonical_project_id(project_id).to_string();
         let (has_paused_subagents, has_global_frozen_for_project) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let sub = st
                 .inference_pause
                 .paused_agents
@@ -659,7 +659,7 @@ impl KernelRuntime {
         )
         .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Project/Resume");
         let frozen_ids: Vec<String> = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let mut ids = if plan.clear_scoped_project {
                 st.inference_pause
                     .paused_projects
@@ -743,7 +743,7 @@ impl KernelRuntime {
     pub async fn pause_agent(self: &Arc<Self>, agent_key: &str) -> Value {
         let ak = agent_key.trim().to_string();
         let current_status = if self
-            .read_state()
+            .read_scheduler()
             .inference_pause
             .paused_agents
             .contains_key(&ak)
@@ -769,7 +769,7 @@ impl KernelRuntime {
             });
         }
         let live_ids: Vec<String> = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st
                 .tasks
                 .values()
@@ -825,7 +825,7 @@ impl KernelRuntime {
     pub fn resume_agent(self: &Arc<Self>, agent_key: &str) -> Value {
         let ak = agent_key.trim().to_string();
         let (in_paused_agents, has_global_frozen_for_agent) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let direct = st.inference_pause.paused_agents.contains_key(&ak);
             let global_ag = st
                 .inference_pause
@@ -866,7 +866,7 @@ impl KernelRuntime {
         )
         .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Agent/Resume");
         let frozen_ids: Vec<String> = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let mut ids = if plan.clear_scoped_agent {
                 st.inference_pause
                     .paused_agents

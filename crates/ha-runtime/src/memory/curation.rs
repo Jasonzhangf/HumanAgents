@@ -140,7 +140,7 @@ impl KernelRuntime {
             );
         }
         let memory_busy = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks.values().any(|t| {
                 !t.archived
                     && t.stage != Some(ha_types::TaskStage::Closed)

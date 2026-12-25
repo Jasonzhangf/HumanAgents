@@ -5,12 +5,12 @@ use ha_operators::intake_op::{
 use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
-    effective_intake_first_response_timeout_ms, evaluate_fake_intake_parse_result,
-    evaluate_intake_repair_need, s6_intake_settlement,
-    plan_session_slash, AdmittedIntakeSettlement, IntakeSettlementAction,
-    IntakeSettlementContext, IntakeSettlementRequest, IntakeSettlementRequestBody,
-    IntakeWorkspaceProjectFact, SessionSlashContext, SessionSlashMutationKind,
-    SessionSlashPlanRequest,
+    effective_intake_first_response_timeout_ms, evaluate_deterministic_intake_fastpath,
+    evaluate_fake_intake_parse_result, evaluate_intake_repair_need, plan_session_slash,
+    s6_intake_settlement, AdmittedIntakeSettlement, DeterministicIntakeFastPathDecision,
+    DeterministicIntakeFastPathFacts, IntakeSettlementAction, IntakeSettlementContext,
+    IntakeSettlementRequest, IntakeSettlementRequestBody, IntakeWorkspaceProjectFact,
+    SessionSlashContext, SessionSlashMutationKind, SessionSlashPlanRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) struct ActiveIntakeGuard {
+#[doc(hidden)]
+pub struct ActiveIntakeGuard {
     rt: Arc<KernelRuntime>,
     request_id: String,
     agent_key: String,
@@ -46,7 +47,7 @@ impl ActiveIntakeGuard {
     ) {
         let now = chrono::Utc::now().to_rfc3339();
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_scheduler();
             if let Some(rec) = st.active_intakes.get_mut(&self.request_id) {
                 rec.stage = stage.to_string();
                 rec.attempt = attempt;
@@ -100,10 +101,11 @@ impl ActiveIntakeGuard {
             obj.insert("requestId".into(), Value::String(self.request_id.clone()));
         }
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_scheduler();
+            let exec_pool = self.rt.read_exec_pool();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
-            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &exec_pool, &self.agent_key, None);
             if st.completed_intake_results.len() >= 512 {
                 if let Some(oldest_key) = st.completed_intake_results.keys().next().cloned() {
                     st.completed_intake_results.remove(&oldest_key);
@@ -156,10 +158,11 @@ impl ActiveIntakeGuard {
 
     fn finish_failed(&mut self, err_msg: &str) {
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_scheduler();
+            let exec_pool = self.rt.read_exec_pool();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
-            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &exec_pool, &self.agent_key, None);
         }
         let entry = BTreeMap::from([
             ("requestId".into(), Value::String(self.request_id.clone())),
@@ -192,7 +195,8 @@ impl ActiveIntakeGuard {
         self.settled = true;
     }
 
-    pub(crate) fn fail(mut self, err_msg: &str) {
+    #[doc(hidden)]
+    pub fn fail(mut self, err_msg: &str) {
         self.finish_failed(err_msg);
     }
 }
@@ -205,7 +209,8 @@ impl Drop for ActiveIntakeGuard {
     }
 }
 
-pub(crate) enum PreparedIntakeAction {
+#[doc(hidden)]
+pub enum PreparedIntakeAction {
     Deduped(Value),
     SlashCommand {
         kind: ChatSlashCommandKind,
@@ -220,18 +225,19 @@ pub(crate) enum PreparedIntakeAction {
     Settlement(AdmittedIntakeSettlement),
 }
 
-pub(crate) struct PreparedChatIntake {
-    pub(crate) agent: ha_types::CanonicalAgentKey,
-    pub(crate) session_id: String,
-    pub(crate) text: String,
-    pub(crate) images: Vec<ImageAttachment>,
-    pub(crate) chosen_provider: Option<String>,
-    pub(crate) chosen_model: Option<String>,
-    pub(crate) delivery_event_id: Option<String>,
-    pub(crate) selected_mcp_servers: Vec<String>,
-    pub(crate) interactive_mode: Option<ha_types::InteractiveMode>,
-    pub(crate) action: PreparedIntakeAction,
-    pub(crate) guard: Option<ActiveIntakeGuard>,
+#[doc(hidden)]
+pub struct PreparedChatIntake {
+    pub agent: ha_types::CanonicalAgentKey,
+    pub session_id: String,
+    pub text: String,
+    pub images: Vec<ImageAttachment>,
+    pub chosen_provider: Option<String>,
+    pub chosen_model: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub selected_mcp_servers: Vec<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
+    pub action: PreparedIntakeAction,
+    pub guard: Option<ActiveIntakeGuard>,
 }
 
 pub struct ChatReceiveRequest<'a> {
@@ -248,7 +254,8 @@ pub struct ChatReceiveRequest<'a> {
     pub selected_mcp_servers: Vec<String>,
 }
 
-pub(crate) struct PrepareChatIntakeRequest<'a> {
+#[doc(hidden)]
+pub struct PrepareChatIntakeRequest<'a> {
     pub text: &'a str,
     pub agent_key: Option<&'a str>,
     pub session_id: Option<&'a str>,
@@ -278,8 +285,8 @@ impl KernelRuntime {
         self.config.data_root.join("intake-log.jsonl")
     }
 
-    fn has_live_active_intake_for_agent_in_state(
-        st: &crate::RuntimeState,
+    pub(crate) fn has_live_active_intake_for_agent_in_state(
+        st: &crate::TaskSchedulerState,
         agent_key: &str,
     ) -> bool {
         st.active_intakes.iter().any(|(id, rec)| {
@@ -292,7 +299,7 @@ impl KernelRuntime {
     }
 
     fn signal_abort_in_state(
-        st: &mut crate::RuntimeState,
+        st: &mut crate::TaskSchedulerState,
         ids: &[String],
         reason: &str,
     ) -> Vec<(String, String, String)> {
@@ -346,14 +353,14 @@ impl KernelRuntime {
             return false;
         }
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             Self::signal_abort_in_state(&mut st, &[req_id.to_string()], reason)
         };
         !self.broadcast_cancelled_intakes(signalled, reason).is_empty()
     }
 
     fn has_live_active_intake_for_session_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         agent_key: &str,
         session_id: &str,
     ) -> bool {
@@ -373,7 +380,7 @@ impl KernelRuntime {
     ) -> Vec<String> {
         let target_sid = ha_types::normalize_session_id(Some(session_id));
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st
                 .active_intakes
                 .iter()
@@ -390,7 +397,7 @@ impl KernelRuntime {
 
     pub fn cancel_active_intakes_for_agent(&self, agent_key: &str, reason: &str) -> Vec<String> {
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st
                 .active_intakes
                 .iter()
@@ -404,7 +411,7 @@ impl KernelRuntime {
 
     pub fn cancel_all_active_intakes(&self, reason: &str) -> Vec<String> {
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st.active_intakes.keys().cloned().collect();
             Self::signal_abort_in_state(&mut st, &ids, reason)
         };
@@ -443,7 +450,7 @@ impl KernelRuntime {
         };
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let superseded = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let has_active =
                 Self::has_live_active_intake_for_session_in_state(&st, agent_key, &norm_sid);
             let action = evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
@@ -538,7 +545,7 @@ impl KernelRuntime {
     }
 
     fn collect_project_cwds_map(&self) -> HashMap<String, String> {
-        let st = self.read_state();
+        let st = self.read_workspaces();
         let mut out = HashMap::new();
         for p in st
             .workspaces
@@ -596,7 +603,7 @@ impl KernelRuntime {
         {
             return true;
         }
-        let st = self.read_state();
+        let st = self.read_scheduler();
         Self::has_live_active_intake_for_agent_in_state(&st, agent_key)
     }
 
@@ -618,7 +625,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let (has_task_journal_receipt, target_task_has_pending_approval) = {
-            let state = self.read_state();
+            let state = self.read_scheduler();
             match state.tasks.values().find(|t| {
                 target_id.is_none_or(|id| id == t.task_id)
                     && t.consumed_delivery_ids.iter().any(|x| x == &ev_id)
@@ -716,13 +723,13 @@ impl KernelRuntime {
         impl Drop for UserFifoFlushGuard<'_> {
             fn drop(&mut self) {
                 self.rt
-                    .write_state()
+                    .write_mailbox()
                     .flushing_user_fifo_agents
                     .remove(&self.agent_key);
             }
         }
         let acquired = {
-            let mut st = self.write_state();
+            let mut st = self.write_mailbox();
             st.flushing_user_fifo_agents.insert(agent_key.to_string())
         };
         if !acquired {
@@ -1055,7 +1062,7 @@ impl KernelRuntime {
             .map(|t| t.snapshot)
             .collect();
         let shared_main_tasks: Vec<(String, Option<String>)> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -1075,7 +1082,7 @@ impl KernelRuntime {
         let candidate_session_id =
             format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let session_is_busy = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let disp = ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_session_iter(
                 agent_key,
                 Some(&eff_sid),
@@ -1206,7 +1213,8 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) async fn prepare_chat_intake_in_session(
+    #[doc(hidden)]
+    pub async fn prepare_chat_intake_in_session(
         self: &Arc<Self>,
         req: PrepareChatIntakeRequest<'_>,
     ) -> Result<PreparedChatIntake, KernelError> {
@@ -1240,7 +1248,7 @@ impl KernelRuntime {
             self.resolve_effective_session_id(ak_preview, session_id)
         };
         if cutoff.is_none() {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             if let Some(cached) = st.completed_intake_results.get(&request_id) {
                 let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
                 let chosen_provider = provider_id
@@ -1393,26 +1401,38 @@ impl KernelRuntime {
             ha_types::ChatIntakeDispatchKind::DirectLocalDispatch { title } => {
                 guard.update_stage("routing", 0, None, None);
                 if self.config.provider_mode != "fake" {
-                    if let Err(err) = crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
-                        self,
-                        &eff_agent,
-                        chosen_provider.as_deref(),
-                        chosen_model.as_deref(),
-                    )
-                    .await
-                    .map_err(|_| KernelError::from(IntakeFailure::Endpoint))
+                    match self
+                        .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
+                            agent: &agent,
+                            has_session_binding: session_id.is_some(),
+                            eff_session_id: &eff_session_id,
+                            explicit_task_id: task_id,
+                            text,
+                            images: &images,
+                            explicit_mode_is_steer: requested_mode_is_steer,
+                            cutoff,
+                            dispatch_title_override: Some(title),
+                            guard: &guard,
+                            chosen_provider: chosen_provider.as_deref(),
+                            chosen_model: chosen_model.as_deref(),
+                        })
+                        .await
                     {
-                        guard.fail(&err.to_string());
-                        return Err(err);
+                        Ok(res) => res,
+                        Err(err) => {
+                            guard.fail(&err.to_string());
+                            return Err(err);
+                        }
                     }
-                }
-                IntakeParseResult {
-                    decision: ExplicitIntakeDecision::Dispatch {
-                        title,
-                        directive: text.into(),
-                        target_agent_key: None,
-                    },
-                    session_title: None,
+                } else {
+                    IntakeParseResult {
+                        decision: ExplicitIntakeDecision::Dispatch {
+                            title,
+                            directive: text.into(),
+                            target_agent_key: None,
+                        },
+                        session_title: None,
+                    }
                 }
             }
             ha_types::ChatIntakeDispatchKind::ClassifyNewOrSteer => {
@@ -1421,15 +1441,19 @@ impl KernelRuntime {
                     evaluate_fake_intake_parse_result(text)
                 } else {
                     match self
-                        .run_real_intake_with_cutoff_in_session(RealIntakeRun {
-                            agent_key: &eff_agent,
-                            session_id: &eff_session_id,
+                        .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
+                            agent: &agent,
+                            has_session_binding: session_id.is_some(),
+                            eff_session_id: &eff_session_id,
+                            explicit_task_id: task_id,
                             text,
                             images: &images,
+                            explicit_mode_is_steer: requested_mode_is_steer,
                             cutoff,
-                            guard: Some(&guard),
-                            explicit_provider_id: chosen_provider.as_deref(),
-                            explicit_model_override: chosen_model.as_deref(),
+                            dispatch_title_override: None,
+                            guard: &guard,
+                            chosen_provider: chosen_provider.as_deref(),
+                            chosen_model: chosen_model.as_deref(),
                         })
                         .await
                     {
@@ -1445,7 +1469,7 @@ impl KernelRuntime {
 
         let mut tasks_map = std::collections::HashMap::new();
         if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-            if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
+            if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
                 tasks_map.insert(task_id.clone(), t);
             } else if let Some(t) = self.get_task(task_id) {
                 tasks_map.insert(task_id.clone(), Arc::new(t.snapshot));
@@ -2419,7 +2443,7 @@ impl KernelRuntime {
         let repair_reason = {
             let mut tasks_for_repair = std::collections::HashMap::new();
             if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-                if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
+                if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
                     tasks_for_repair.insert(task_id.clone(), t);
                 } else if let Some(t) = self.get_task(task_id) {
                     tasks_for_repair.insert(task_id.clone(), Arc::new(t.snapshot));
@@ -2503,9 +2527,202 @@ impl KernelRuntime {
     }
 }
 
+struct DeterministicIntakeFastpathInput<'a> {
+    agent: &'a ha_types::CanonicalAgentKey,
+    has_session_binding: bool,
+    eff_session_id: &'a str,
+    explicit_task_id: Option<&'a str>,
+    text: &'a str,
+    explicit_mode_is_steer: bool,
+    cutoff: Option<(u64, &'a str)>,
+    dispatch_title_override: Option<String>,
+}
+
+struct IntakeFastpathFallbackInput<'a> {
+    agent: &'a ha_types::CanonicalAgentKey,
+    has_session_binding: bool,
+    eff_session_id: &'a str,
+    explicit_task_id: Option<&'a str>,
+    text: &'a str,
+    images: &'a [ImageAttachment],
+    explicit_mode_is_steer: bool,
+    cutoff: Option<(u64, &'a str)>,
+    dispatch_title_override: Option<String>,
+    guard: &'a ActiveIntakeGuard,
+    chosen_provider: Option<&'a str>,
+    chosen_model: Option<&'a str>,
+}
+
 impl KernelRuntime {
+    fn resolve_deterministic_intake_fastpath(
+        &self,
+        input: DeterministicIntakeFastpathInput<'_>,
+    ) -> Result<Option<IntakeParseResult>, KernelError> {
+        let DeterministicIntakeFastpathInput {
+            agent,
+            has_session_binding,
+            eff_session_id,
+            explicit_task_id,
+            text,
+            explicit_mode_is_steer,
+            cutoff,
+            dispatch_title_override,
+        } = input;
+        let target_slot = ha_types::effective_session_slot_key(
+            agent.canonical.as_str(),
+            Some(eff_session_id),
+        );
+        let cutoff_dt =
+            cutoff.and_then(|(_, ts)| chrono::DateTime::parse_from_rfc3339(ts).ok());
+        let st = self.read_scheduler();
+        let before_cutoff = |t: &TaskSnapshot| match (cutoff, cutoff_dt) {
+            (None, _) => true,
+            (Some((_, c_ts)), Some(c_dt)) => chrono::DateTime::parse_from_rfc3339(&t.created_at)
+                .ok()
+                .map(|t_dt| t_dt < c_dt)
+                .unwrap_or_else(|| t.created_at.as_str() < c_ts),
+            (Some((_, c_ts)), None) => t.created_at.as_str() < c_ts,
+        };
+        let is_live_steerable_root = |t: &TaskSnapshot| {
+            !t.archived
+                && t.subagent_role.is_none()
+                && t.stage != Some(ha_types::TaskStage::Closed)
+                && t.status.is_live()
+                && intake_op::can_steer(agent, t)
+                && before_cutoff(t)
+        };
+        let explicit_bound_tid = explicit_task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|tid| {
+                st.tasks
+                    .get(*tid)
+                    .is_some_and(|t| is_live_steerable_root(t.as_ref()))
+            })
+            .map(ToString::to_string);
+        let mut active_slot_root_ids: Vec<String> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                ha_types::task_projection_core::effective_runtime_session_slot(t) == target_slot
+                    && is_live_steerable_root(t.as_ref())
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+        active_slot_root_ids.sort();
+        let is_global_ceo_routing = ha_operators::fsm::lookup_scope_visibility(
+            ha_types::ConsoleAgentRole::from_agent_key(agent.canonical.as_str()),
+        )
+        .can_route_cross_project;
+        let decision = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+            has_bound_steerable_task: explicit_bound_tid.is_some(),
+            competing_active_root_tasks: active_slot_root_ids.len(),
+            has_session_binding,
+            is_global_ceo_routing,
+            explicit_mode_is_steer,
+        })
+        .map_err(KernelError::Invalid)?;
+        let resolved_tid = explicit_bound_tid.or_else(|| {
+            (active_slot_root_ids.len() == 1).then(|| active_slot_root_ids.remove(0))
+        });
+        match decision {
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer => Ok(resolved_tid.map(
+                |task_id| IntakeParseResult {
+                    decision: ExplicitIntakeDecision::RouteTask {
+                        task_id,
+                        action: "steer".to_string(),
+                        directive: text.to_string(),
+                    },
+                    session_title: None,
+                },
+            )),
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend => Ok(resolved_tid.map(
+                |task_id| IntakeParseResult {
+                    decision: ExplicitIntakeDecision::RouteTask {
+                        task_id,
+                        action: "amend".to_string(),
+                        directive: text.to_string(),
+                    },
+                    session_title: None,
+                },
+            )),
+            DeterministicIntakeFastPathDecision::DispatchIdleSession => {
+                Ok(Some(IntakeParseResult {
+                    decision: ExplicitIntakeDecision::Dispatch {
+                        title: dispatch_title_override
+                            .unwrap_or_else(|| ha_types::PENDING_REQUIREMENT_TITLE.to_string()),
+                        directive: text.to_string(),
+                        target_agent_key: None,
+                    },
+                    session_title: None,
+                }))
+            }
+            DeterministicIntakeFastPathDecision::FallbackLlmClassify => Ok(None),
+        }
+    }
+
+    async fn resolve_intake_fastpath_or_fallback(
+        &self,
+        input: IntakeFastpathFallbackInput<'_>,
+    ) -> Result<IntakeParseResult, KernelError> {
+        let IntakeFastpathFallbackInput {
+            agent,
+            has_session_binding,
+            eff_session_id,
+            explicit_task_id,
+            text,
+            images,
+            explicit_mode_is_steer,
+            cutoff,
+            dispatch_title_override,
+            guard,
+            chosen_provider,
+            chosen_model,
+        } = input;
+        let fastpath = self.resolve_deterministic_intake_fastpath(
+            DeterministicIntakeFastpathInput {
+                agent,
+                has_session_binding,
+                eff_session_id,
+                explicit_task_id,
+                text,
+                explicit_mode_is_steer,
+                cutoff,
+                dispatch_title_override,
+            },
+        )?;
+        match fastpath {
+            Some(direct) => {
+                if matches!(direct.decision, ExplicitIntakeDecision::Dispatch { .. }) {
+                    crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
+                        self,
+                        agent.canonical.as_str(),
+                        chosen_provider,
+                        chosen_model,
+                    )
+                    .await
+                    .map_err(|_| KernelError::from(IntakeFailure::Endpoint))?;
+                }
+                Ok(direct)
+            }
+            None => {
+                self.run_real_intake_with_cutoff_in_session(RealIntakeRun {
+                    agent_key: agent.canonical.as_str(),
+                    session_id: eff_session_id,
+                    text,
+                    images,
+                    cutoff,
+                    guard: Some(guard),
+                    explicit_provider_id: chosen_provider,
+                    explicit_model_override: chosen_model,
+                })
+                .await
+            }
+        }
+    }
+
     fn admit_chat_intake_preemption(&self, agent_key: &str) -> ha_types::ChatPreemptionDisposition {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_agent_iter(
             agent_key,
             st.active.iter().filter_map(|aid| st.tasks.get(aid).map(|v| v.as_ref())),
@@ -2542,7 +2759,7 @@ impl KernelRuntime {
             Vec<ha_types::TaskSnapshot>,
             Option<String>,
         ) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let active = st
                 .active
                 .iter()

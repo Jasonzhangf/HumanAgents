@@ -141,7 +141,7 @@ fn save_final_design_deliverable_by_ref(
 
 impl KernelRuntime {
     fn resolve_project_workspace_cwd(&self, project_id: &str) -> Option<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_workspaces();
         for ws in &st.workspaces.workspaces {
             for p in &ws.projects {
                 if p.id == project_id {
@@ -370,7 +370,7 @@ impl KernelRuntime {
             .ok()
             .and_then(|s| s.active_task_id);
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             if let Some(tx) = st.design_abort_txs.remove(design_id) {
                 if let Err(_err) = tx.send(true) {
                     // receiver already dropped
@@ -516,7 +516,7 @@ impl KernelRuntime {
         let mut session = self.get_design_session(design_id)?;
         let active_tid = session.active_task_id.take();
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             if let Some(tx) = st.design_abort_txs.remove(design_id) {
                 if let Err(_err) = tx.send(true) {
                     // receiver already dropped
@@ -800,9 +800,7 @@ impl KernelRuntime {
         let mut resumed = Vec::new();
         for design_id in running_ids {
             let already_running = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .read_scheduler()
                 .design_abort_txs
                 .contains_key(&design_id);
             if !already_running {
@@ -819,7 +817,7 @@ impl KernelRuntime {
         }
         let (abort_tx, abort_rx) = watch::channel(false);
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             if let Some(prev) = st.design_abort_txs.insert(design_id.clone(), abort_tx) {
                 if let Err(_err) = prev.send(true) {
                     // previous receiver already dropped
@@ -829,7 +827,7 @@ impl KernelRuntime {
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             rt.run_design_session_loop(&design_id, abort_rx).await;
-            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = rt.write_scheduler();
             st.design_abort_txs.remove(&design_id);
         });
     }
@@ -932,7 +930,7 @@ impl KernelRuntime {
 
         created.approved_extra_paths = extra_paths;
         let task_id = created.task_id.clone();
-        self.write_state().tasks.insert(task_id.clone(), Arc::new(created));
+        self.write_scheduler().tasks.insert(task_id.clone(), Arc::new(created));
 
         // Immediately record active_task_id on DesignSession so clicking the member opens standard Trace UI live!
         if let Ok(mut live) = self.get_design_session(&session.design_id) {
@@ -957,7 +955,7 @@ impl KernelRuntime {
             _ = &mut handle => {}
             _ = abort_rx.changed() => {
                 if *abort_rx.borrow() {
-                    if let Some(tx) = self.write_state().abort_txs.remove(&task_id) {
+                    if let Some(tx) = self.write_scheduler().abort_txs.remove(&task_id) {
                         if let Err(_err) = tx.send(true) {
                             // receiver already dropped
                         }
@@ -976,7 +974,7 @@ impl KernelRuntime {
 
         // Extract final assistant output and status from standard Journal + TaskSnapshot
         let snap = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(&task_id)
             .cloned()

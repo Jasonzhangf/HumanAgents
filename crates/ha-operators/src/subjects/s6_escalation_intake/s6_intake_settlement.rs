@@ -709,6 +709,146 @@ fn decision_rejected(dec: &ExplicitIntakeDecision) -> Option<&IntakeFailure> {
     Some(reason)
 }
 
+/// Cardinality of competing active steerable root tasks for deterministic intake routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTaskCardinality {
+    Zero,
+    Single,
+    Multiple,
+}
+
+impl ActiveTaskCardinality {
+    pub fn from_count(count: usize) -> Self {
+        mux::mux2(
+            cmp::eq(count, 0usize),
+            Self::Zero,
+            mux::mux2(cmp::eq(count, 1usize), Self::Single, Self::Multiple),
+        )
+    }
+}
+
+/// Pure verdict emitted by `DETERMINISTIC_INTAKE_FASTPATH_TABLE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeterministicIntakeFastPathDecision {
+    RouteBoundRootTaskAmend,
+    RouteBoundRootTaskSteer,
+    DispatchIdleSession,
+    FallbackLlmClassify,
+}
+
+/// Input facts for `evaluate_deterministic_intake_fastpath`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeterministicIntakeFastPathFacts {
+    pub has_bound_steerable_task: bool,
+    pub competing_active_root_tasks: usize,
+    pub has_session_binding: bool,
+    pub is_global_ceo_routing: bool,
+    pub explicit_mode_is_steer: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeterministicIntakeFastPathRule {
+    has_bound_steerable_task: Option<bool>,
+    competing_cardinality: Option<ActiveTaskCardinality>,
+    has_session_binding: Option<bool>,
+    is_global_ceo_routing: Option<bool>,
+    explicit_mode_is_steer: Option<bool>,
+    decision: DeterministicIntakeFastPathDecision,
+}
+
+// @table:decisions module=s6_intake_settlement object=DeterministicIntakeFastPath
+/// Table-driven deterministic intake fast path (Q2, ADR §3.1):
+/// - Explicit bound steerable root task routes directly (`amend` / `steer`) with 0 LLM calls.
+/// - Idle session with 0 competing active root tasks dispatches directly with 0 LLM calls.
+/// - Session-bound single active root task on a project coordinator routes directly with 0 LLM calls.
+/// - Genuine multi-task ambiguity (or unbound/global-CEO active routing) falls back to the LLM router.
+const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = &[
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(true),
+        competing_cardinality: None,
+        has_session_binding: None,
+        is_global_ceo_routing: None,
+        explicit_mode_is_steer: Some(true),
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(true),
+        competing_cardinality: None,
+        has_session_binding: None,
+        is_global_ceo_routing: None,
+        explicit_mode_is_steer: Some(false),
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Zero),
+        has_session_binding: None,
+        is_global_ceo_routing: None,
+        explicit_mode_is_steer: None,
+        decision: DeterministicIntakeFastPathDecision::DispatchIdleSession,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Single),
+        has_session_binding: Some(true),
+        is_global_ceo_routing: Some(false),
+        explicit_mode_is_steer: Some(true),
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Single),
+        has_session_binding: Some(true),
+        is_global_ceo_routing: Some(false),
+        explicit_mode_is_steer: Some(false),
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Single),
+        has_session_binding: Some(true),
+        is_global_ceo_routing: Some(true),
+        explicit_mode_is_steer: None,
+        decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Single),
+        has_session_binding: Some(false),
+        is_global_ceo_routing: None,
+        explicit_mode_is_steer: None,
+        decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Multiple),
+        has_session_binding: None,
+        is_global_ceo_routing: None,
+        explicit_mode_is_steer: None,
+        decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
+    },
+];
+
+/// Evaluates whether an inbound chat turn skips pre-turn LLM classification via the
+/// deterministic fast path or falls back to the lightweight LLM intake router.
+pub fn evaluate_deterministic_intake_fastpath(
+    facts: DeterministicIntakeFastPathFacts,
+) -> Result<DeterministicIntakeFastPathDecision, String> {
+    let cardinality = ActiveTaskCardinality::from_count(facts.competing_active_root_tasks);
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(DETERMINISTIC_INTAKE_FASTPATH_TABLE, |r| {
+        m_bool(r.has_bound_steerable_task, facts.has_bound_steerable_task)
+            && r.competing_cardinality
+                .is_none_or(|expected| cmp::eq(expected, cardinality))
+            && m_bool(r.has_session_binding, facts.has_session_binding)
+            && m_bool(r.is_global_ceo_routing, facts.is_global_ceo_routing)
+            && m_bool(r.explicit_mode_is_steer, facts.explicit_mode_is_steer)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "DETERMINISTIC_INTAKE_FASTPATH_TABLE missing rule".to_string())?;
+    Ok(rule.decision)
+}
+
 /// Pure table-driven fake-provider intake classification (`INTAKE_FAKE_CLASSIFY_TABLE`).
 pub fn evaluate_fake_intake_parse_result(text: &str) -> IntakeParseResult {
     let has_q = text.contains(['?', '？']);
@@ -1462,5 +1602,112 @@ pub fn build_intake_context_reference_pure(
     format!(
         "<intake-context-reference>\nAvailable Projects:\n{projects_block}\n\nRecent Conversation (for resolving references like \"刚才的任务\" / \"继续\"):\n{recent_chat_block}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{tasks_block}\n</intake-context-reference>"
     )
+}
+
+#[cfg(test)]
+mod deterministic_intake_tests {
+    use super::*;
+
+    #[test]
+    fn fastpath_table_is_disjoint_and_exhaustive_across_all_input_combinations() {
+        for has_bound_steerable_task in [false, true] {
+            for competing_active_root_tasks in [0usize, 1, 2, 5] {
+                for has_session_binding in [false, true] {
+                    for is_global_ceo_routing in [false, true] {
+                        for explicit_mode_is_steer in [false, true] {
+                            let res = evaluate_deterministic_intake_fastpath(
+                                DeterministicIntakeFastPathFacts {
+                                    has_bound_steerable_task,
+                                    competing_active_root_tasks,
+                                    has_session_binding,
+                                    is_global_ceo_routing,
+                                    explicit_mode_is_steer,
+                                },
+                            );
+                            assert!(
+                                res.is_ok(),
+                                "unexpected table conflict/miss for bound={has_bound_steerable_task} count={competing_active_root_tasks} sess={has_session_binding} ceo={is_global_ceo_routing} steer={explicit_mode_is_steer}: {res:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bound_active_root_task_and_idle_session_route_without_llm_while_multi_task_falls_back() {
+        // Explicit bound task routes directly even with competing tasks.
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: true,
+                competing_active_root_tasks: 3,
+                has_session_binding: true,
+                is_global_ceo_routing: true,
+                explicit_mode_is_steer: false,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+        );
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: true,
+                competing_active_root_tasks: 2,
+                has_session_binding: false,
+                is_global_ceo_routing: false,
+                explicit_mode_is_steer: true,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
+        );
+        // Idle fresh session dispatches directly with 0 competing active tasks.
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: false,
+                competing_active_root_tasks: 0,
+                has_session_binding: true,
+                is_global_ceo_routing: false,
+                explicit_mode_is_steer: false,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::DispatchIdleSession
+        );
+        // Bound non-CEO session with single active root task routes directly.
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: false,
+                competing_active_root_tasks: 1,
+                has_session_binding: true,
+                is_global_ceo_routing: false,
+                explicit_mode_is_steer: false,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+        );
+        // Genuine cross-task ambiguity across multiple active tasks falls back to LLM.
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: false,
+                competing_active_root_tasks: 2,
+                has_session_binding: true,
+                is_global_ceo_routing: false,
+                explicit_mode_is_steer: false,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::FallbackLlmClassify
+        );
+        // Global CEO with active tasks and no explicit target falls back to LLM.
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: false,
+                competing_active_root_tasks: 1,
+                has_session_binding: true,
+                is_global_ceo_routing: true,
+                explicit_mode_is_steer: false,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::FallbackLlmClassify
+        );
+    }
 }
 

@@ -54,14 +54,23 @@ fn lower_normalizes_double_underscore_aliases() {
         ("swarm__op", json!({"action": "list"}), "swarm.list"),
         ("task__op", json!({"action": "plan", "steps": []}), "plan.update"),
         ("checkpoint__op", json!({"action": "save", "title": "t", "conclusion": "c"}), "checkpoint.save"),
+        ("checkpoint.op", json!({"action": "rollback", "checkpointId": "c1", "reason": "wrong path", "lessonLearned": "use X", "reclaimChildren": true}), "checkpoint.load"),
         ("ledger__op", json!({"action": "bug_search", "query": "q"}), "bug.search"),
-        ("edge__op", json!({"action": "tool_help"}), "tool.help"),
     ];
     for (name, args, canonical) in cases {
         let lowered = lower_high_density_tool_call(&call(name, args))
             .unwrap_or_else(|e| panic!("{name} must lower, got {}", e.output));
         assert_eq!(lowered.name, canonical, "{name} must lower to {canonical}");
     }
+    let rollback = lower_high_density_tool_call(&call(
+        "checkpoint.op",
+        json!({"action": "rollback", "checkpointId": "c1", "reason": "wrong path", "lessonLearned": "use X", "reclaimChildren": true}),
+    ))
+    .expect("checkpoint.op rollback lowers to checkpoint.load");
+    assert_eq!(rollback.arguments.get("checkpointId"), Some(&json!("c1")));
+    assert_eq!(rollback.arguments.get("reason"), Some(&json!("wrong path")));
+    assert_eq!(rollback.arguments.get("lessonLearned"), Some(&json!("use X")));
+    assert_eq!(rollback.arguments.get("reclaimChildren"), Some(&json!(true)));
 }
 
 #[test]

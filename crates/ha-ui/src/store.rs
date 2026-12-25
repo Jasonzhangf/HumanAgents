@@ -487,6 +487,14 @@ pub struct TaskLiveTelemetry {
     pub last_request_cached_input_tokens: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LiveAskUser {
+    pub question: String,
+    pub options: Vec<String>,
+    pub mode: String,
+    pub answer: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveJournalStep {
     pub id: String,
@@ -496,6 +504,7 @@ pub struct LiveJournalStep {
     pub detail: String,
     pub status: String,
     pub ts: String,
+    pub ask: Option<LiveAskUser>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

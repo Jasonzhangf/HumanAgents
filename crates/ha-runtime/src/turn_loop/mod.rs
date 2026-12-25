@@ -27,7 +27,6 @@ pub(crate) mod context;
 mod finalize;
 mod stream;
 pub(crate) mod tool_exec;
-pub(crate) mod vdag_exec;
 
 pub use context::AgentDebugContextProjection;
 pub(crate) use context::task_input_spec;
@@ -66,7 +65,7 @@ impl KernelRuntime {
 
         // Step 1: Short write-lock pre-check and active reservation/validation
         let cached_approved_paths = {
-            let st = self.write_state();
+            let st = self.write_scheduler();
             if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
                 return Ok(None);
             }
@@ -76,7 +75,7 @@ impl KernelRuntime {
         };
 
         let mut history = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             st.recent_turn_starts.get(id).cloned().unwrap_or_default()
         };
 
@@ -101,7 +100,7 @@ impl KernelRuntime {
                 }
             }
             let is_paused_val = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_scheduler();
                 Self::is_task_inference_paused_in_state(&st, &current)
             };
             let ctx = TaskOpContext {
@@ -122,7 +121,7 @@ impl KernelRuntime {
         }).map_err(|err| (StartFailure::Started, err))?;
 
         // Step 3: Short write-lock state commit and error handling
-        let mut st = self.write_state();
+        let mut st = self.write_scheduler();
         if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
             return Ok(None);
         }
@@ -149,7 +148,7 @@ impl KernelRuntime {
                     // Release state write lock while doing the failure CAS transition on store
                     drop(st);
                     let fail_res = self.store.cas_task_transition(id, epoch, "task.failed", |_, _| data);
-                    let mut st = self.write_state();
+                    let mut st = self.write_scheduler();
                     let failed_snap = match fail_res {
                         Ok((_, failed)) => {
                             st.tasks.insert(id.into(), Arc::new(failed.clone()));
@@ -189,7 +188,7 @@ impl KernelRuntime {
         mut abort_rx: watch::Receiver<bool>,
     ) {
         {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             st.pending_context_resets.remove(task_id);
             st.checkpoint_loads_by_task.remove(task_id);
         }

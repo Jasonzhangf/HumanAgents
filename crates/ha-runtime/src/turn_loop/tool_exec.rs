@@ -42,6 +42,121 @@ pub(crate) struct ToolBatchOutcome {
 
 pub(crate) use ha_operators::fsm::{detect_runaway_tool_spin, TurnToolPolicy};
 
+/// Deterministic row describing a high-risk external side-effect tool protected by WAL
+/// `tool.side_effect_committed` idempotency deduplication (ADR §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct HighRiskIdempotentToolRule {
+    pub tool_name: &'static str,
+    pub required_action: Option<&'static str>,
+    pub side_effect_domain: &'static str,
+}
+
+/// Authoritative allowlist of high-risk external side-effect tools guarded by `tool_call_id`
+/// WAL deduplication. Ordinary local shell commands (`exec.op(action="run")` / `exec_command`)
+/// are intentionally EXCLUDED.
+pub(crate) const HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS: &[HighRiskIdempotentToolRule] = &[
+    HighRiskIdempotentToolRule {
+        tool_name: "qqbot.send",
+        required_action: None,
+        side_effect_domain: "qqbot_channel",
+    },
+    HighRiskIdempotentToolRule {
+        tool_name: "exec.op",
+        required_action: Some("remote_run"),
+        side_effect_domain: "zterm_remote_exec",
+    },
+    HighRiskIdempotentToolRule {
+        tool_name: "remote.exec",
+        required_action: None,
+        side_effect_domain: "zterm_remote_exec",
+    },
+    HighRiskIdempotentToolRule {
+        tool_name: "mcp.call",
+        required_action: None,
+        side_effect_domain: "mcp_external",
+    },
+];
+
+#[doc(hidden)]
+pub fn match_high_risk_idempotent_external_tool(
+    call: &ToolCall,
+) -> Option<&'static HighRiskIdempotentToolRule> {
+    let action = call
+        .arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    appsdk_table_engine::find_rule(HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS, |rule| {
+        rule.tool_name == call.name.as_str()
+            && rule
+                .required_action
+                .is_none_or(|req| action.as_deref() == Some(req))
+    })
+    .expect("HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS must be conflict-free")
+}
+
+pub(crate) fn build_external_tool_idempotency_key(
+    task_id: &str,
+    call: &ToolCall,
+    rule: &HighRiskIdempotentToolRule,
+) -> String {
+    format!(
+        "{}:{}:{}",
+        rule.side_effect_domain,
+        task_id.trim(),
+        call.call_id.trim()
+    )
+}
+
+/// Checks the task WAL for an already-committed `tool.side_effect_committed` entry before
+/// running a high-risk external side-effect tool; appends a durable fsynced marker on completion.
+/// Returns `(result, was_deduplicated)`.
+#[doc(hidden)]
+pub async fn execute_with_external_side_effect_idempotency<F, Fut>(
+    store: &ha_store::JsonlStore,
+    task_id: &str,
+    call: &ToolCall,
+    wire_exec: F,
+) -> Result<(ha_types::ToolResult, bool), ha_types::KernelError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ha_types::ToolResult>,
+{
+    let Some(rule) = match_high_risk_idempotent_external_tool(call) else {
+        return Ok((wire_exec().await, false));
+    };
+    let call_id = call.call_id.trim();
+    if call_id.is_empty() {
+        return Ok((wire_exec().await, false));
+    }
+    let idempotency_key = build_external_tool_idempotency_key(task_id, call, rule);
+    if let Some(cached) = store.find_committed_side_effect(task_id, call_id, &idempotency_key) {
+        return Ok((
+            ha_types::ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: cached.ok,
+                output: cached.output,
+                semantic: None,
+            },
+            true,
+        ));
+    }
+    let tr = wire_exec().await;
+    let rec = ha_types::ToolSideEffectCommitRecord {
+        tool_call_id: call_id.to_string(),
+        idempotency_key,
+        tool_name: call.name.clone(),
+        side_effect_domain: rule.side_effect_domain.to_string(),
+        ok: tr.ok,
+        output: tr.output.clone(),
+        committed_at: chrono::Utc::now().to_rfc3339(),
+    };
+    store.record_committed_side_effect(task_id, &rec)?;
+    Ok((tr, false))
+}
+
 /// Pure reduction of a single tool result into trace/journal payloads and failure streak tracking.
 pub(crate) struct ReducedToolRecord {
     pub display_tool_name: String,
@@ -703,7 +818,24 @@ impl KernelRuntime {
                 let args_json = serde_json::to_value(&call.arguments).unwrap_or(Value::Null);
                 let mut used_kernel_tool = false;
                 let mut used_hot_tool = false;
-                let tr = if let Some(hot_res) = self.try_execute_hot_tool_override(
+                let cached_idempotent = match_high_risk_idempotent_external_tool(call)
+                    .filter(|_| !call.call_id.trim().is_empty())
+                    .and_then(|rule| {
+                        let idem_key = build_external_tool_idempotency_key(task_id, call, rule);
+                        self.store
+                            .find_committed_side_effect(task_id, call.call_id.trim(), &idem_key)
+                            .map(|cached| ha_types::ToolResult {
+                                call_id: call.call_id.clone(),
+                                name: call.name.clone(),
+                                ok: cached.ok,
+                                output: cached.output,
+                                semantic: None,
+                            })
+                    });
+                let tr = if let Some(cached_tr) = cached_idempotent {
+                    used_kernel_tool = true;
+                    cached_tr
+                } else if let Some(hot_res) = self.try_execute_hot_tool_override(
                     &call.name,
                     &args_json,
                     task_id,
@@ -734,47 +866,35 @@ impl KernelRuntime {
                         transient_image_notes.push(note);
                     }
                     res
-                } else if call.name == "vdag.exec" {
-                    used_kernel_tool = true;
-                    let vdag_out = self
-                        .execute_vdag_call(
-                            task_id,
-                            snap,
-                            holder,
-                            role,
-                            ws_root,
-                            tool_policy,
-                            &effective_sandbox,
-                            call,
-                            &state.turn_file_changes,
-                            abort_rx,
-                        )
-                        .await;
-                    if vdag_out.turn_ended {
-                        turn_ended = true;
-                    }
-                    for (img, note) in vdag_out.transient_images {
-                        transient_images.push(img);
-                        transient_image_notes.push(note);
-                    }
-                    state.turn_tool_calls_used = state
-                        .turn_tool_calls_used
-                        .saturating_add(vdag_out.steps_consumed.saturating_sub(1));
-                    self.record_tool_telemetry_if_observed(
-                        "vdag.exec",
-                        "builtin",
-                        Some(task_id),
-                        Some(role_label),
-                        vdag_out.result.ok,
-                        t0.elapsed().as_millis() as u64,
-                        (!vdag_out.result.ok).then_some(vdag_out.result.output.as_str()),
-                    );
-                    vdag_out.result
                 } else if let Some(kernel_tr) = self
                     .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
                     .await
                 {
                     used_kernel_tool = true;
+                    if let Some(rule) = match_high_risk_idempotent_external_tool(call)
+                        .filter(|_| !call.call_id.trim().is_empty())
+                    {
+                        let rec = ha_types::ToolSideEffectCommitRecord {
+                            tool_call_id: call.call_id.trim().to_string(),
+                            idempotency_key: build_external_tool_idempotency_key(
+                                task_id, call, rule,
+                            ),
+                            tool_name: call.name.clone(),
+                            side_effect_domain: rule.side_effect_domain.to_string(),
+                            ok: kernel_tr.ok,
+                            output: kernel_tr.output.clone(),
+                            committed_at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        if let Err(err) = self.store.record_committed_side_effect(task_id, &rec) {
+                            return self.stop_tool_batch(
+                                snap,
+                                ToolJournalFailure::Result,
+                                err,
+                                &tool_calls[idx..],
+                                state,
+                            );
+                        }
+                    }
                     let target_is_self = call
                         .arguments
                         .get("taskId")
@@ -1293,4 +1413,6 @@ pub(crate) fn plan_tool_sandbox_execution_with_canonical_repo(
     );
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
 }
+
+
 

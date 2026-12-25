@@ -87,6 +87,8 @@ pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
         turn_count: input.turn_count,
         compressed: input.compressed,
         recovery_state: input.recovery_state,
+        policy_version: Some(ha_types::CURRENT_POLICY_VERSION.to_string()),
+        tool_schema_version: Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION.to_string()),
         ..Default::default()
     })
 }
@@ -198,7 +200,20 @@ fn commit_with_outcomes(
             Action::Append => {}
         }
     }
-    let ckpt = CheckpointData { turn_count, ..input };
+    let ckpt = CheckpointData {
+        turn_count,
+        policy_version: Some(
+            input
+                .policy_version
+                .unwrap_or_else(|| ha_types::CURRENT_POLICY_VERSION.to_string()),
+        ),
+        tool_schema_version: Some(
+            input
+                .tool_schema_version
+                .unwrap_or_else(|| ha_types::CURRENT_TOOL_SCHEMA_VERSION.to_string()),
+        ),
+        ..input
+    };
     let Value::Object(map) = serde_json::to_value(&ckpt)? else {
         return Err(KernelError::Invalid(
             "failed to serialize checkpoint".into(),
@@ -216,5 +231,136 @@ fn commit_with_outcomes(
     );
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct MemoryJournalSink {
+        entries: Mutex<Vec<(String, BTreeMap<String, Value>)>>,
+    }
+
+    impl MemoryJournalSink {
+        fn new() -> Self {
+            Self {
+                entries: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl JournalSink for MemoryJournalSink {
+        fn journal_path(&self, task_id: &str) -> std::path::PathBuf {
+            std::path::PathBuf::from(format!("{task_id}.jsonl"))
+        }
+
+        fn append(
+            &self,
+            _path: &std::path::Path,
+            kind: &str,
+            data: BTreeMap<String, Value>,
+        ) -> Result<ha_types::JournalEntry, KernelError> {
+            let mut guard = self.entries.lock().expect("lock");
+            let seq = (guard.len() + 1) as u64;
+            guard.push((kind.to_string(), data.clone()));
+            Ok(ha_types::JournalEntry {
+                seq,
+                ts: "2026-12-25T00:00:00Z".to_string(),
+                kind: kind.to_string(),
+                data,
+            })
+        }
+
+        fn rebuild_task_snapshot(&self, _task_id: &str) -> Option<TaskSnapshot> {
+            None
+        }
+
+        fn cas_task_transition_box(
+            &self,
+            _task_id: &str,
+            _expected_epoch: u64,
+            _kind: &str,
+            _build_data: ha_types::TaskSnapshotBuilder<'_>,
+        ) -> Result<(ha_types::JournalEntry, TaskSnapshot), KernelError> {
+            Err(KernelError::Invalid("unsupported in unit test".into()))
+        }
+    }
+
+    #[test]
+    fn newly_committed_checkpoint_persists_policy_and_tool_schema_versions() {
+        let sink = MemoryJournalSink::new();
+        let ckpt = commit_checkpoint(
+            &sink,
+            "task-version-test",
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "Verified version pinning on commit".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("commit_checkpoint must succeed");
+
+        assert_eq!(
+            ckpt.policy_version.as_deref(),
+            Some(ha_types::CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            ckpt.tool_schema_version.as_deref(),
+            Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
+
+        let guard = sink.entries.lock().expect("lock");
+        assert_eq!(guard.len(), 1);
+        assert_eq!(guard[0].0, "checkpoint");
+        assert_eq!(
+            guard[0].1.get("policyVersion").and_then(Value::as_str),
+            Some(ha_types::CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            guard[0].1.get("toolSchemaVersion").and_then(Value::as_str),
+            Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
+    }
+
+    #[test]
+    fn commit_populates_versions_even_when_direct_checkpoint_data_omits_them() {
+        let sink = MemoryJournalSink::new();
+        let direct = CheckpointData {
+            checkpoint_id: "ckpt-direct".into(),
+            outcome: "continued".into(),
+            summary: "Direct checkpoint commit".into(),
+            turn_count: 2,
+            ..Default::default()
+        };
+        let committed = commit_with_outcomes(
+            &sink,
+            "task-direct",
+            direct,
+            crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
+            None,
+        )
+        .expect("commit_with_outcomes must populate missing versions");
+
+        assert_eq!(
+            committed.policy_version.as_deref(),
+            Some(ha_types::CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            committed.tool_schema_version.as_deref(),
+            Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
+        let guard = sink.entries.lock().expect("lock");
+        assert_eq!(
+            guard[0].1.get("policyVersion").and_then(Value::as_str),
+            Some(ha_types::CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            guard[0].1.get("toolSchemaVersion").and_then(Value::as_str),
+            Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
+    }
 }
 

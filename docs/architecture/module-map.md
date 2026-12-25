@@ -18,7 +18,9 @@ flowchart TD
   Browser[browser / docs/ui] --> Server[ha-server]
   NativeClient[macOS / Android] --> DocsUI[docs/ui]
   DocsUI --> Server
-  Server --> Runtime[ha-runtime]
+  Server --> Plugins[ha-plugins]
+  Plugins --> Runtime[ha-runtime]
+  Server --> Runtime
   Runtime --> Operators[ha-operators]
   Runtime --> Store[ha-store]
   Operators --> Config[ha-config]
@@ -38,9 +40,10 @@ flowchart TD
 | `ha-compile-gate` | 编译期门禁共享扫描原语，供各 crate `build.rs` 复用 | `ha_compile_gate::*` | 仅标准库与 Go/JS 编译门无关的纯扫描工具 | 不得依赖任何 `ha-*` 领域 crate |
 | `ha-config` | 配置 schema、加载/持久化、角色 prompt 和工具白名单 | `ha_config::*`，由 `src/lib.rs` 导出 loader、schema、skills、tools | `ha-types` 与外部配置库 | 不得依赖 runtime、server、operators 或 store |
 | `ha-store` | 权威 Journal 追加、Checkpoint 索引和 snapshot 重建 | `JsonlStore` | `ha-types` | 不得依赖 runtime、operators、config、server；不得包含控制决策 |
-| `ha-operators` | 纯算子、源码分析算子（`code_intel/`）和显式副作用算子，服务 runtime 的领域动作 | `lib.rs` 模块导出；协议模型统一经 `invoke_model_codec`，工具执行经 `tool_ops`，源码分析经 `code_intel` | `ha-types`、`ha-config`；仅 dev-dependency 使用 `ha-store` | production 代码不得依赖 runtime/server；不得持有 runtime state 或 HTTP 路由 |
-| `ha-runtime` | `KernelRuntime` 状态机、队列、turn、任务生命周期和可替换执行后端 | `KernelRuntime` | `ha-types`、`ha-config`、`ha-store`、`ha-operators` | 不得依赖 server；边缘适配器不得直接访问私有 runtime state、store 或 config |
-| `ha-server` | HTTP/SSE、路由、静态 UI、daemon、节点代理与二进制入口 | `build_router` / `build_router_with_options` / `build_headless_router`；进程入口 `main.rs` | `ha-runtime`、`ha-config`、`ha-operators`、`ha-types` 与 HTTP 库；route 可调用声明允许的下层算子做协议适配 | 不得让更下层依赖它；route 与 proxy 不得成为任务状态或生命周期 owner |
+| `ha-operators` | 纯算子、源码分析算子（`code_intel/`）、原生零 I/O 编解码/预算纯芯片（无进程内 `wasmtime`）和显式副作用算子 | `lib.rs` 模块导出；协议模型统一经 `invoke_model_codec`，工具执行经 `tool_ops`，源码分析经 `code_intel` | `ha-types`、`ha-config`；仅 dev-dependency 使用 `ha-store` | production 代码不得依赖 runtime/server；不得持有 runtime state 或 HTTP 路由 |
+| `ha-runtime` | `KernelRuntime`（7 个 Bounded Context 锁 `L1..L7`）、队列、turn、20 通用原语派发、统一 `ExecutionBackend` 与插件宿主注册表（`plugins.rs`）；零反向依赖 `ha-plugins` | `KernelRuntime`、`plugins::*` | `ha-types`、`ha-config`、`ha-store`、`ha-operators` | 不得依赖 `ha-plugins` 或 `ha-server`；边缘适配器不得直接访问私有 runtime state、store 或 config |
+| `ha-plugins` | 外置插件包：统一 `ExecutionBackend`（`agy_backend`、`pi_backend`、`ext_cli_common`）、边缘网关（`qqbot`）、热覆盖引擎（`hot_override`）与巡检作业（`patrol_jobs`） | `install_default_plugins(&runtime)` | `ha-runtime`、`ha-operators`、`ha-store`、`ha-config`、`ha-types` | 不得在 `ha-plugins` 直接访问 `bugs.jsonl`/`tickets.jsonl`（受 `ha-plugins/build.rs` G4 约束） |
+| `ha-server` | HTTP/SSE、路由、静态 UI、daemon、节点代理与二进制入口 | `build_router` / `build_router_with_options` / `build_headless_router`；进程入口 `main.rs`（装配 `ha_plugins::install_default_plugins` + `restore_and_spawn_patrol_jobs`） | `ha-plugins`、`ha-runtime`、`ha-config`、`ha-operators`、`ha-types` 与 HTTP 库 | 不得让更下层依赖它；route 与 proxy 不得成为任务状态或生命周期 owner |
 
 ### `ha-types`
 
@@ -135,14 +138,25 @@ flowchart TD
 | `turn_loop/stream/` | live provider dispatch、重试/failover 与 SSE 转换 | `KernelRuntime::run_live_turn` | 返回 turn context 给 `turn_loop`；不拥有 finalize |
 | `task_lifecycle/` | Task create、查询、状态迁移和 queue drain | `KernelRuntime` lifecycle methods | 用 operators 写 Journal；store 是持久真源，queue 归 runtime |
 | `escalation/` | Pending approval、inbox 和 escalation 决议路径 | `KernelRuntime` approval methods | 通过 operators 与 gateway 更新；不另建审批真源 |
-| `patrol_timer_runtime/` | Timed wake、subscription 和 watchdog 运行面 | `PatrolTickOutcome`/订阅记录由 `lib.rs` re-export，运行方法在 `KernelRuntime` | 调度 runtime patrol；tool payload 的解析留在 `dispatch` |
-| `patrol_timer_runtime/watchdog/` | Scope diagnosis、anomaly repair 与 stall detection | `KernelRuntime` diagnosis/watchdog methods | 产出诊断和恢复请求；执行仍在 dispatch |
+| `patrol_timer_runtime/` | 核心内核定时器原语（`timers.rs`）、巡检订阅（`patrol_sub.rs`）与确定性超时守护（`watchdog/`）；因 L2/L3 锁序与 `ha-runtime/build.rs` G7a 保留在内核 | `PatrolTickOutcome`/订阅记录由 `lib.rs` re-export，运行方法在 `KernelRuntime` | 调度 runtime timer 与 deadline guard；外围 `patrol_jobs` 已迁出至 `ha-plugins` |
+| `patrol_timer_runtime/watchdog/` | 确定性任务超时守护（`deadline_guard.rs`，受 G7a 门禁约束）、scope diagnosis 与只读停滞诊断（`stall_detect.rs`） | `KernelRuntime` diagnosis/watchdog methods | 产出确定性超时收口与只读诊断 |
 | `browser_bridge/` | 浏览器 session、takeover、frame/input 操作 | `KernelRuntime` browser methods（crate 公开） | 调用 CDP/browser operators；不得让边缘直读 runtime state |
 | `cluster/` | Cluster lease、envelope、ticket routing、peer liveness | `KernelRuntime` cluster methods（该 module 公开） | 使用 operators 与 workspace atomic writes；不另立 task store |
 | `memory/` | Memory 审批、scan、分层文档、ontology reconcile 与冲突裁决 | `KernelRuntime` memory methods | 消费 projection/path；reconcile 可生成修复 Bug 或记忆更新任务，不替代 Journal 或 memory agent |
-| `agy_backend/` | AGY CLI 单轮执行与输出映射 | crate-private `KernelRuntime::run_agy_turn` | 接收 task context 并返回 turn result；不拥有 queue |
 | `web_search/` | 搜索路由、页面抓取与 browser resource cleanup | 公开 `KernelRuntime::execute_web_search` | 使用 search operators/network；不拥有 task lifecycle |
 | `workspace/` | Workspace registry 加载、同步和持久化 | `KernelRuntime` workspace methods | 使用 `ha-config` 和 runtime paths；worker 执行不归此目录 |
+
+### `ha-plugins`
+
+通过 `ha-runtime/src/plugins.rs` 扩展宿主 trait（`ExecutionBackend`、`EdgeGatewayPlugin`、`HotOverridePlugin`、`PatrolPlugin`）完成依赖反转；`ha-runtime` 对 `ha-plugins` 保持零 Cargo 反向依赖。
+
+| Module | Sole responsibility |
+|---|---|
+| `lib.rs` | `install_default_plugins(&runtime)` 统一装配入口 |
+| `agy_backend/`、`pi_backend/`、`ext_cli_common.rs` | 实现统一 `ExecutionBackend` 窄腰的外置 CLI 推理后端 |
+| `qqbot.rs` | `EdgeGatewayPlugin` 边缘网关插件 |
+| `hot_override.rs` | `HotOverridePlugin` 热覆盖引擎实现（`skill\|prompt\|tool`、dry-run 影子任务与遥测；内核仅保留薄代理门面） |
+| `patrol_jobs.rs` | `PatrolPlugin` 巡检任务 CRUD、脚本执行、Playbook 与周期调度实现（内核仅保留薄代理门面） |
 
 #### Flat modules
 
@@ -154,8 +168,10 @@ flowchart TD
 | `task_archive.rs` | Archived task 检索、plan steps、retention 和 terminal archive 操作 |
 | `checkpoint_mgmt.rs` | Checkpoint search/edit/remove/prune 和 error slot |
 | `tickets.rs` | Structured Ticket 编号、创建、更新和 resolve/reject |
-| `bugs.rs` | Bug 检索、创建、重开与上下文格式化 |
-| `patrol_jobs.rs` | Patrol job CRUD、触发和恢复 |
+| `bugs.rs` | `bugs.jsonl` 单一权威读写账本、CRUD、受控芯片操作与自动派发（受 `ha-runtime/build.rs` G4 约束保留内核；后续 Option B 迁移时再行拆分） |
+| `hot_override.rs` | 薄代理门面，转发至 `ha_plugins::hot_override::DefaultHotOverridePlugin` |
+| `patrol_jobs.rs` | 参数结构/调度解析与薄代理门面，转发至 `ha_plugins::patrol_jobs::DefaultPatrolPlugin` |
+| `plugins.rs` | `RuntimePluginRegistry` 与 `ExecutionBackend`、`EdgeGatewayPlugin`、`HotOverridePlugin`、`PatrolPlugin` 宿主 trait 与窄桥方法 |
 | `provider_router.rs` | Provider/模型 endpoint 解析、fallback 与配置更新 |
 | `provider_health.rs` | Provider 探测、circuit 状态、health report 和 fallback |
 | `codex_oauth.rs` | Codex OAuth token、浏览器登录和模型发现 |
@@ -166,7 +182,7 @@ flowchart TD
 | `zterm_bridge.rs` | ZTerm bridge loop、远端 envelope、HTTP/SSE tunnel |
 | `qqbot.rs` | QQ Bot 状态、QR/配对码、gateway 与 bot 选择 |
 
-`intake/`、`task_archive/`、`checkpoint_mgmt/`、`tickets/`、`bugs/`、`patrol_jobs/`、`provider_router/`、`provider_health/`、`review_gate/`、`stats/`、`storage/`、`system_metrics/`、`zterm_bridge/`、`qqbot/` 当前是 flat module，并不存在同名目录，不能把计划中的目录当作现状。
+`intake/`、`task_archive/`、`checkpoint_mgmt/`、`tickets/`、`bugs/`、`provider_router/`、`provider_health/`、`review_gate/`、`stats/`、`storage/`、`system_metrics/`、`zterm_bridge/` 当前是 flat module，并不存在同名目录，不能把计划中的目录当作现状。`qqbot`、`agy_backend`、`pi_backend`、`hot_override` 与 `patrol_jobs` 已迁至 `crates/ha-plugins`。
 
 ### `ha-server`
 

@@ -247,7 +247,7 @@ impl KernelRuntime {
     pub(crate) fn boot_graph_inputs(&self) -> Vec<(String, Value)> {
         let local = self.local_node_id();
         let projects: std::collections::BTreeSet<String> = self
-            .read_state()
+            .read_workspaces()
             .workspaces
             .workspaces
             .iter()
@@ -307,9 +307,10 @@ impl KernelRuntime {
             project_names_by_id,
             total_managed_projects,
         ) = {
-            let st = self.read_state();
+            let ws_st = self.read_workspaces();
+            let st = self.read_scheduler();
             let scope = ha_operators::project_center_op::resolve_project_center_scope(
-                &st.workspaces,
+                &ws_st.workspaces,
                 pid,
             );
             let name = scope.project_name;
@@ -329,7 +330,7 @@ impl KernelRuntime {
                         Some(prefix.as_str()),
                         cwd_opt,
                     )
-                    || Self::resolve_task_owning_project_in_state(&st, snap, None) == pid;
+                    || Self::resolve_task_owning_project_in_state(&ws_st, &st, snap, None) == pid;
                 scope_match
                     && ha_operators::project_center_op::project_center_task_visible(snap)
             });
@@ -538,7 +539,7 @@ impl KernelRuntime {
         projected_tasks.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
 
         let entries: Vec<ProjectCenterTaskEntry> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             projected_tasks
                 .into_iter()
                 .map(|pt| {

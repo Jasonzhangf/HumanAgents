@@ -12,6 +12,8 @@ pub struct CheckpointTail {
     pub retained_steps: usize,
     pub tail: Vec<ModelMessage>,
     pub prompt_pending: bool,
+    pub policy_version: Option<String>,
+    pub tool_schema_version: Option<String>,
 }
 
 pub(super) const PROMPT_PRESENTED: &str = "checkpoint.prompt_presented";
@@ -22,6 +24,10 @@ struct TailRef {
     retained_steps: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_schema_version: Option<String>,
 }
 
 impl JsonlStore {
@@ -43,7 +49,14 @@ impl JsonlStore {
             crate::write_json_document(&self.tail_path(task_id, &id)?, tail)?;
             Some(id)
         };
-        Ok(serde_json::json!({"compactTail": TailRef { retained_steps, artifact_id }}))
+        Ok(serde_json::json!({
+            "compactTail": TailRef {
+                retained_steps,
+                artifact_id,
+                policy_version: Some(ha_types::CURRENT_POLICY_VERSION.to_string()),
+                tool_schema_version: Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION.to_string()),
+            }
+        }))
     }
 
     /// A failed fsync can still leave a visible checkpoint. Never discard a
@@ -87,6 +100,10 @@ impl JsonlStore {
             tail,
             prompt_pending: !entries.iter().rev().any(|e| e.kind == PROMPT_PRESENTED
                 && e.data.get("checkpointId").and_then(Value::as_str) == Some(&checkpoint.checkpoint_id)),
+            policy_version: reference.policy_version.or_else(|| checkpoint.policy_version.clone()),
+            tool_schema_version: reference
+                .tool_schema_version
+                .or_else(|| checkpoint.tool_schema_version.clone()),
         }))
     }
 
@@ -200,6 +217,41 @@ impl JsonlStore {
             write_batch(&remaining[..remaining.len() - 10], IndexCompressionTrigger::Context80pct)?;
         }
         Ok(layers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_ref_deserializes_legacy_and_roundtrips_version_fields() {
+        let legacy: TailRef = serde_json::from_str(r#"{"retainedSteps":2,"artifactId":"abc"}"#)
+            .expect("legacy TailRef must deserialize cleanly");
+        assert_eq!(legacy.retained_steps, 2);
+        assert_eq!(legacy.artifact_id.as_deref(), Some("abc"));
+        assert_eq!(legacy.policy_version, None);
+        assert_eq!(legacy.tool_schema_version, None);
+
+        let serialized_legacy = serde_json::to_value(&legacy).expect("serialize legacy TailRef");
+        assert!(serialized_legacy.get("policyVersion").is_none());
+        assert!(serialized_legacy.get("toolSchemaVersion").is_none());
+
+        let versioned = TailRef {
+            retained_steps: 3,
+            artifact_id: None,
+            policy_version: Some(ha_types::CURRENT_POLICY_VERSION.to_string()),
+            tool_schema_version: Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION.to_string()),
+        };
+        let encoded = serde_json::to_value(&versioned).expect("serialize versioned TailRef");
+        assert_eq!(
+            encoded.get("policyVersion").and_then(Value::as_str),
+            Some(ha_types::CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            encoded.get("toolSchemaVersion").and_then(Value::as_str),
+            Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
     }
 }
 

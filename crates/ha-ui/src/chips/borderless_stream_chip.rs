@@ -473,7 +473,7 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
             );
             format!(
                 r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 16%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:var(--text);font-weight:600;margin-bottom:10px;">{}</div>{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-ask-custom-input="{tid}" placeholder="或输入自定义回复…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-ask-custom-submit="{tid}">发送</button></div></div>"#,
-                render_dot_label(DotSemantic::Abnormal, "需要您拍板确认 (ask.user)", true),
+                render_dot_label(DotSemantic::Abnormal, "需要您拍板确认", true),
                 escape_html(&ask.question)
             )
         },
@@ -580,7 +580,108 @@ fn render_live_step_svg(icon_kind: &str, spinning: bool) -> String {
     )
 }
 
+fn render_live_ask_step_html(step: &crate::store::LiveJournalStep) -> String {
+    let ask = step.ask.clone().unwrap_or_default();
+    let is_fail = step.status == "fail" || step.status == "transient_error";
+    let is_running = step.status == "running";
+    let is_waiting = step.status == "waiting";
+    let is_answered = ask.answer.is_some();
+    let icon_kind = mux::mux2_lazy(
+        is_fail,
+        (),
+        |_| "error",
+        |_| mux::mux2_lazy(is_running, (), |_| "spinner", |_| "message"),
+    );
+    let glyph = render_live_step_svg(icon_kind, is_running);
+    let mode_lbl = mux::mux2_lazy(
+        ask.mode == "spec_confirm",
+        (),
+        |_| "需求规格与开工确认",
+        |_| "需要您拍板确认",
+    );
+    let state_lbl = mux::mux2_lazy(
+        is_fail,
+        (),
+        |_| "向用户确认未通过",
+        |_| {
+            mux::mux2_lazy(
+                is_answered,
+                (),
+                |_| "已收到您的回复",
+                |_| mux::mux2_lazy(is_waiting, (), |_| "等待您的回复", |_| mode_lbl),
+            )
+        },
+    );
+    let st_cls = mux::mux2_lazy(
+        is_fail,
+        (),
+        |_| " is-fail",
+        |_| mux::mux2(is_waiting, " is-waiting", mux::mux2(is_answered, " is-answered", "")),
+    );
+    let ts_html = mux::mux2_lazy(
+        step.ts.is_empty(),
+        &step.ts,
+        |_| String::new(),
+        |ts| format!(r#"<span class="v2-live-step-ts">{}</span>"#, escape_html(ts)),
+    );
+    let question_raw = mux::mux2_lazy(
+        ask.question.trim().is_empty(),
+        (),
+        |_| step.detail.as_str(),
+        |_| ask.question.as_str(),
+    );
+    let question_html = render_safe_markdown_html(question_raw);
+    let error_html = mux::mux2_lazy(
+        is_fail && !step.detail.trim().is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div class="v2-live-ask-error">{}</div>"#,
+                escape_html(step.detail.trim())
+            )
+        },
+        |_| String::new(),
+    );
+    let mut opts = String::new();
+    for opt in &ask.options {
+        let selected = ask
+            .answer
+            .as_deref()
+            .is_some_and(|a| a.trim() == opt.trim());
+        opts.push_str(&format!(
+            r#"<span class="v2-live-ask-option{}">{}</span>"#,
+            mux::mux2(selected, " is-selected", ""),
+            escape_html(opt)
+        ));
+    }
+    let opts_html = mux::mux2_lazy(
+        ask.options.is_empty(),
+        (),
+        |_| String::new(),
+        |_| format!(r#"<div class="v2-live-ask-options">{opts}</div>"#),
+    );
+    let answer_html = mux::mux_opt_lazy(
+        ask.answer.as_ref(),
+        |ans| {
+            format!(
+                r#"<div class="v2-live-ask-answer">已选择：<strong>{}</strong></div>"#,
+                escape_html(ans.trim())
+            )
+        },
+        String::new,
+    );
+    format!(
+        r#"<div class="v2-live-ask-step{st_cls}"><div class="v2-live-ask-head">{glyph}<span class="v2-live-ask-tag">{state_lbl}</span>{ts_html}</div><div class="v2-live-ask-question md-prose">{question_html}</div>{error_html}{opts_html}{answer_html}</div>"#
+    )
+}
+
 fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
+    let ask_html = mux::mux2_lazy(
+        step.kind == "ask_user",
+        step,
+        |step| render_live_ask_step_html(step),
+        |_| String::new(),
+    );
     let is_running = step.status == "running";
     let is_transient_error = step.status == "transient_error";
     let is_fail = step.status == "fail" || is_transient_error;
@@ -605,7 +706,7 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
         |_| String::new(),
         |ts| format!(r#"<span class="v2-live-step-ts">{}</span>"#, escape_html(ts)),
     );
-    mux::mux2_lazy(
+    let generic_html = mux::mux2_lazy(
         step.detail.trim().is_empty(),
         step,
         |step| {
@@ -621,6 +722,12 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
                 escape_html(&step.detail)
             )
         },
+    );
+    mux::mux2_lazy(
+        step.kind == "ask_user",
+        &ask_html,
+        |ask_html| ask_html.clone(),
+        |_| generic_html,
     )
 }
 
@@ -942,14 +1049,6 @@ fn render_live_inline_turn_html(
     let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream_raw);
     let thinking = thinking_merged.trim();
     let steps = &detail.live_steps;
-    // Reasoning steps render in the dedicated thinking block; everything else is an
-    // execution/tool action row shown in the collapsible live body.
-    let visible_steps: Vec<&crate::store::LiveJournalStep> = steps
-        .iter()
-        .filter(|s| s.kind != "reasoning")
-        .collect();
-    let running_step = visible_steps.iter().rev().find(|s| s.status == "running").copied();
-    let latest_visible_step = visible_steps.last().copied();
     let last_step = steps.last();
     let transient_err = steps
         .iter()
@@ -959,7 +1058,9 @@ fn render_live_inline_turn_html(
     let empty_turn = prose.is_empty()
         && thinking.is_empty()
         && steps.is_empty()
-        && transient_err.is_none();
+        && transient_err.is_none()
+        && task.pending_ask.is_none()
+        && detail.waiting_question.is_none();
     mux::mux2_lazy(
         empty_turn,
         (),
@@ -971,17 +1072,80 @@ fn render_live_inline_turn_html(
         task.status,
         ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
     );
-    let thinking_active = is_running
-        && (streaming_reasoning
-            || (running_step.is_none()
-                && transient_err.is_none()
-                && last_step.is_some_and(|s| s.kind == "reasoning")));
     let head_visual = crate::ops::resolve_live_stream_head_visual(
         transient_err.is_some(),
         is_abnormal,
         is_running,
     );
     let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
+    let pending_ask: Option<AskUserCard> = mux::mux2_lazy(
+        task.pending_ask.is_some() || task.status == ha_types::TaskStatus::Waiting,
+        (),
+        |_| {
+            task.pending_ask
+                .as_ref()
+                .map(|pa| AskUserCard {
+                    question: pa.question.clone(),
+                    options: pa.options.iter().map(|o| o.label.clone()).collect(),
+                    resolved_choice: None,
+                })
+                .or_else(|| {
+                    detail.waiting_question.as_ref().map(|wq| {
+                        let opts = steps
+                            .iter()
+                            .rev()
+                            .filter_map(|s| s.ask.as_ref())
+                            .find(|a| !a.options.is_empty())
+                            .map(|a| a.options.clone())
+                            .unwrap_or_else(|| vec!["确认继续".to_string()]);
+                        AskUserCard {
+                            question: wq.clone(),
+                            options: opts,
+                            resolved_choice: None,
+                        }
+                    })
+                })
+        },
+        |_| None,
+    );
+    let pending_ask_q = pending_ask
+        .as_ref()
+        .map(|a| a.question.trim().to_string())
+        .unwrap_or_default();
+    let pending_ask_html = mux::mux_opt_lazy(
+        pending_ask.as_ref(),
+        |card| {
+            format!(
+                r#"<div class="v2-live-ask-wrap">{}</div>"#,
+                render_ask_user_card(&format!("task-{}", task.task_id), card)
+            )
+        },
+        String::new,
+    );
+    // Reasoning steps render in the dedicated thinking block; everything else is an
+    // execution/tool action row shown in the collapsible live body. Skip ask_user rows
+    // already represented by the structured pending-ask card.
+    let visible_steps: Vec<&crate::store::LiveJournalStep> = steps
+        .iter()
+        .filter(|s| {
+            let dup_pending = s.kind == "ask_user"
+                && s.status != "fail"
+                && pending_ask.is_some()
+                && (s.status == "waiting"
+                    || (!pending_ask_q.is_empty()
+                        && s.ask
+                            .as_ref()
+                            .is_some_and(|a| a.question.trim() == pending_ask_q)));
+            s.kind != "reasoning" && !dup_pending
+        })
+        .collect();
+    let running_step = visible_steps.iter().rev().find(|s| s.status == "running").copied();
+    let latest_visible_step = visible_steps.last().copied();
+    let thinking_active = is_running
+        && (streaming_reasoning
+            || (running_step.is_none()
+                && transient_err.is_none()
+                && last_step.is_some_and(|s| s.kind == "reasoning")));
     let headline = mux::mux_opt_lazy(
         transient_err,
         |step| {
@@ -993,24 +1157,32 @@ fn render_live_inline_turn_html(
             err_text.trim().to_string()
         },
         || {
-            mux::mux_opt_lazy(
-                running_step.or(latest_visible_step),
-                |step| step.title.clone(),
-                || {
-                    mux::mux2_lazy(
-                        thinking_active,
-                        (),
-                        |_| "思考中".to_string(),
-                        |_| {
-                            let detail_headline = detail.latest_headline.trim();
-                            let generic_model_progress = detail_headline.starts_with("请求模型推理");
+            mux::mux2_lazy(
+                pending_ask.is_some(),
+                (),
+                |_| "等待您的确认".to_string(),
+                |_| {
+                    mux::mux_opt_lazy(
+                        running_step.or(latest_visible_step),
+                        |step| step.title.clone(),
+                        || {
                             mux::mux2_lazy(
-                                detail_headline.is_empty()
-                                    || detail_headline == "继续处理任务中"
-                                    || generic_model_progress,
+                                thinking_active,
                                 (),
-                                |_| task_status_short_label(task).to_string(),
-                                |_| detail_headline.to_string(),
+                                |_| "思考中".to_string(),
+                                |_| {
+                                    let detail_headline = detail.latest_headline.trim();
+                                    let generic_model_progress =
+                                        detail_headline.starts_with("请求模型推理");
+                                    mux::mux2_lazy(
+                                        detail_headline.is_empty()
+                                            || detail_headline == "继续处理任务中"
+                                            || generic_model_progress,
+                                        (),
+                                        |_| task_status_short_label(task).to_string(),
+                                        |_| detail_headline.to_string(),
+                                    )
+                                },
                             )
                         },
                     )
@@ -1085,7 +1257,7 @@ fn render_live_inline_turn_html(
         body
     };
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -3150,6 +3322,7 @@ mod tests {
                         detail: "第一行思考内容\n第二行思考内容".into(),
                         status: "ok".into(),
                         ts: "00:00".into(),
+                        ask: None,
                     },
                     crate::store::LiveJournalStep {
                         id: "step-1".into(),
@@ -3159,6 +3332,7 @@ mod tests {
                         detail: "cargo test".into(),
                         status: "running".into(),
                         ts: "00:01".into(),
+                        ask: None,
                     },
                 ],
                 ..Default::default()
@@ -3244,6 +3418,7 @@ mod tests {
                     detail: "git status".into(),
                     status: "ok".into(),
                     ts: "00:01".into(),
+                    ask: None,
                 }],
                 ..Default::default()
             },
@@ -3279,6 +3454,86 @@ mod tests {
         assert!(html.contains("v2-live-thinking-body"), "{html}");
         assert!(html.contains("思考中"), "{html}");
         assert!(!html.contains("should-not-be-thinking"), "{html}");
+    }
+
+    #[test]
+    fn live_turn_renders_ask_user_card_in_session_without_raw_tool_names() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let mut task = test_live_task("task-ask-ui", "核实小说数据并定修复方向", ha_types::TaskStatus::Waiting);
+        task.pending_ask = Some(ha_types::PendingAsk {
+            question: "[需求规格与开工确认] 《旧时》下一步怎么走？我的建议是第一个。".into(),
+            options: vec![
+                ha_types::AskOption { label: "改正文：把第一章和梗概里十七年改成十四年".into() },
+                ha_types::AskOption { label: "先别动，我要自己看看第一章再决定".into() },
+            ],
+            asked_by: None,
+            multi_select: false,
+        });
+        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_details.insert(
+            "task-ask-ui".into(),
+            TaskDetailView {
+                task_id: "task-ask-ui".into(),
+                title: "核实小说数据并定修复方向".into(),
+                status_label: "waiting".into(),
+                latest_headline: "等待您的确认".into(),
+                live_thinking: "需要让用户决定下一步。".into(),
+                live_steps: vec![
+                    crate::store::LiveJournalStep {
+                        id: "step-0".into(),
+                        kind: "ask_user".into(),
+                        icon_kind: "message".into(),
+                        title: "需求规格与开工确认 · 《旧时》下一步".into(),
+                        detail: "缺少必填的结构化要素：specSummary、executionPlan、acceptanceCriteria".into(),
+                        status: "fail".into(),
+                        ts: "07:51:08".into(),
+                        ask: Some(crate::store::LiveAskUser {
+                            question: "[需求规格与开工确认] 《旧时》下一步怎么走？我的建议是第一个。".into(),
+                            options: vec![],
+                            mode: "spec_confirm".into(),
+                            answer: None,
+                        }),
+                    },
+                    crate::store::LiveJournalStep {
+                        id: "step-1".into(),
+                        kind: "ask_user".into(),
+                        icon_kind: "message".into(),
+                        title: "需求规格与开工确认 · 《旧时》下一步".into(),
+                        detail: "[需求规格与开工确认] 《旧时》下一步怎么走？".into(),
+                        status: "waiting".into(),
+                        ts: "07:51:21".into(),
+                        ask: Some(crate::store::LiveAskUser {
+                            question: "[需求规格与开工确认] 《旧时》下一步怎么走？我的建议是第一个。".into(),
+                            options: vec!["改正文".into(), "先别动".into()],
+                            mode: "spec_confirm".into(),
+                            answer: None,
+                        }),
+                    },
+                    crate::store::LiveJournalStep {
+                        id: "step-2".into(),
+                        kind: "tool".into(),
+                        icon_kind: "terminal".into(),
+                        title: "执行命令 · sqlite3 core.sqlite3".into(),
+                        detail: "PRAGMA integrity_check".into(),
+                        status: "ok".into(),
+                        ts: "07:51:21".into(),
+                        ask: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("v2-live-ask-wrap"), "{html}");
+        assert!(html.contains(r#"data-ask-choice="先别动，我要自己看看第一章再决定""#), "{html}");
+        assert!(html.contains("等待您的确认"), "{html}");
+        assert!(html.contains("向用户确认未通过"), "failed ask attempt renders as ask card: {html}");
+        assert!(html.contains("缺少必填的结构化要素"), "{html}");
+        assert!(html.contains("执行命令 · sqlite3 core.sqlite3"), "tool steps remain visible: {html}");
+        assert!(!html.contains(">ask.user<"), "raw ask.user row must not be rendered: {html}");
+        assert!(!html.contains("(ask.user)"), "raw tool id must not appear in visible label: {html}");
     }
 
     #[test]

@@ -98,3 +98,105 @@ pub fn s4_swarm_task_spawn<'a>(
     )
 }
 
+#[cfg(test)]
+mod q2_two_hop_spawn_circuit_tests {
+    use super::*;
+
+    fn explicit_caller_snap(task_id: &str, project_id: &str) -> TaskSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "taskId": task_id,
+            "title": "Coordinate standard task",
+            "directive": "Ship small feature with independent review",
+            "projectId": project_id,
+            "agentKey": format!("{project_id}:explicit"),
+            "currentOwner": format!("{project_id}:explicit"),
+            "ownerEpoch": 1,
+            "taskKind": "work",
+            "status": "running",
+            "createdAt": "2026-12-25T00:00:00Z",
+            "updatedAt": "2026-12-25T00:00:00Z"
+        }))
+        .expect("deserialize caller snapshot")
+    }
+
+    #[test]
+    fn explicit_coordinator_circuit_plans_direct_worker_and_reviewer_under_parent() {
+        let caller_tid = "task-exp-001";
+        let caller = explicit_caller_snap(caller_tid, "demo");
+        let mut tasks = HashMap::new();
+        tasks.insert(caller_tid.to_string(), std::sync::Arc::new(caller.clone()));
+
+        let project_exists = |pid: &str| pid == "demo";
+        let find_project_cwd = |pid: &str| (pid == "demo").then(|| "/tmp/demo".to_string());
+        let lookup_ticket = |_: &str| None;
+        let lookup_bug = |_: &str| None;
+        let resolve_task_bug_ids = |_: &str| Vec::new();
+        let format_bugs_context = |_: &[String]| String::new();
+        let subagent_role_has_provider = |_: &str| false;
+        let is_shared_main_session = |_: &TaskSnapshot| false;
+        let is_task_effectively_terminal = |t: &TaskSnapshot| t.status.is_terminal();
+        let list_agent_tasks = |_: &str| Vec::new();
+        let check_review = || Ok(false);
+        let load_origin = || None;
+        let load_ver = || Some(1u64);
+        let policy = |_: &str| ProjectSwarmConcurrencyPolicy {
+            high_concurrency: true,
+            max_concurrency: 4,
+            mode: crate::fsm::ProjectSwarmMode::Parallel,
+            effective_worker_queue_cap: 8,
+            max_parallel_fanout: 4,
+            allow_multi_worker_fanout: true,
+            berserk_mode: false,
+        };
+
+        let ctx = SwarmSpawnContext {
+            tasks: &tasks,
+            caller_snap: &caller,
+            caller_task_id: caller_tid,
+            holder: "demo:explicit",
+            caller_is_shared_main_session: false,
+            project_exists: &project_exists,
+            find_project_cwd: &find_project_cwd,
+            lookup_ticket: &lookup_ticket,
+            lookup_bug: &lookup_bug,
+            resolve_task_bug_ids: &resolve_task_bug_ids,
+            format_bugs_context: &format_bugs_context,
+            subagent_role_has_provider: &subagent_role_has_provider,
+            is_shared_main_session: &is_shared_main_session,
+            is_task_effectively_terminal: &is_task_effectively_terminal,
+            list_agent_tasks: &list_agent_tasks,
+            check_caller_requires_engineering_review: &check_review,
+            load_caller_origin_reference: &load_origin,
+            load_reviewer_parent_delivery_version: &load_ver,
+            project_swarm_policy: &policy,
+        };
+
+        for (role_arg, expected_role, expected_label) in [
+            ("worker", SubagentRole::Worker, "worker"),
+            ("reviewer", SubagentRole::Reviewer, "reviewer"),
+        ] {
+            let mut arguments = BTreeMap::new();
+            arguments.insert("role".into(), Value::String(role_arg.into()));
+            arguments.insert("title".into(), Value::String(format!("Direct {role_arg}")));
+            arguments.insert("directive".into(), Value::String("Run 2-hop slice".into()));
+            let plan = s4_swarm_task_spawn()
+                .run(
+                    &ctx,
+                    SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                        arguments,
+                        candidate_task_id: format!("task-sub-{role_arg}"),
+                    })),
+                )
+                .expect("explicit direct spawn must succeed");
+            let AdmittedSwarmSpawnPlan::CreateTask(create_plan) = plan else {
+                panic!("expected CreateTask, got {plan:?}");
+            };
+            assert_eq!(create_plan.swarm_role_label, expected_label);
+            assert_eq!(create_plan.task_input.subagent_role, Some(expected_role));
+            assert_eq!(create_plan.task_input.parent_task_id.as_deref(), Some(caller_tid));
+            assert_eq!(create_plan.task_input.manager_id.as_deref(), Some("demo:explicit"));
+            assert_eq!(create_plan.task_input.agent_key.as_deref(), Some("demo:implicit"));
+        }
+    }
+}
+

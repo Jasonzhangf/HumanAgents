@@ -1,4 +1,4 @@
-//! Ontology-bound `Catalog::bind` routing for all 69 kernel tool calls (`KERNEL_TOOL_DISPATCH_TABLE`).
+//! Ontology-bound `Catalog::bind` routing for kernel tool calls (`KERNEL_TOOL_DISPATCH_TABLE`).
 //!
 //! Compile-time checked via `pipeline_runtime::catalog::checked` and bound once against
 //! `ha_config::ha_ontology()` via `Catalog::bind`, eliminating `enum KernelToolHandler`
@@ -156,7 +156,6 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("task.close", "Task", None, "no_live_subtasks", sync_tool!(task_close_turn::op_task_close)),
     kt_op("review.write_report", "ReviewReceipt", Some(("Task", "evidences", "downward")), "review_md_contract", sync_tool!(task_close_turn::op_review_write_report)),
     kt_op("turn.end", "Turn", Some(("Task", "executes", "downward")), "turn_end_authority_conservation", sync_tool!(task_close_turn::op_turn_end)),
-    kt_op("vdag.exec", "Turn", Some(("Task", "executes", "downward")), "turn_end_authority_conservation", async_tool!(KernelRuntime::op_vdag_exec_entry)),
     // Ticket & Bug ERP (9)
     kt_op("ticket.create", "Ticket", Some(("Workspace", "scopes", "downward")), "project_scoped", async_tool!(ticket_bug::op_ticket_create)),
     kt_op("ticket.list", "Ticket", None, "readonly_query", sync_tool!(ticket_bug::op_ticket_list)),
@@ -244,7 +243,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("tech_master.override_telemetry", "HotOverrideAsset", None, "tech_master_only_override_telemetry", sync_tool!(tech_master_evolution::op_tech_master_override_telemetry)),
 ]);
 
-/// Returns the single ontology-bound `Catalog` for all 69 kernel runtime tools.
+/// Returns the single ontology-bound `Catalog` for kernel runtime tools.
 pub fn kernel_tool_catalog() -> &'static Catalog<'static, KernelToolCall, KernelToolOutcome> {
     static CATALOG: OnceLock<Catalog<'static, KernelToolCall, KernelToolOutcome>> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -277,8 +276,8 @@ impl KernelRuntime {
         if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
             let hint = ha_config::lookup_op_contract(&call.name)
                 .filter(|r| !r.l2_guide.is_empty())
-                .map(|r| format!(" Hint: {} (see tool.help(names=[\"{}\"])).", r.l2_guide, call.name))
-                .unwrap_or_else(|| format!(" Hint: call tool.help(names=[\"{}\"]) for schema.", call.name));
+                .map(|r| format!(" Hint: {}", r.l2_guide))
+                .unwrap_or_default();
             return Some(ToolResult {
                 call_id: call.call_id.clone(),
                 name: call.name.clone(),
@@ -322,6 +321,58 @@ impl KernelRuntime {
             output,
             semantic: None,
         })
+    }
+
+    /// Dispatches a local `exec_command` / `exec.op(action="run")` tool call through the
+    /// unified sandbox planner and managed async executor (`execute_local_shell_unified`).
+    pub async fn handle_local_shell_tool(
+        self: &Arc<Self>,
+        task_id: &str,
+        holder: &str,
+        ws_root: &std::path::Path,
+        call: &ToolCall,
+    ) -> ToolResult {
+        let lowered = match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(call) {
+            Ok(c) => c,
+            Err(denied) => return denied,
+        };
+        let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        let sandbox = ha_types::SandboxConfig::default();
+        let (_tx, mut abort_rx) = tokio::sync::watch::channel(false);
+        match crate::turn_loop::tool_exec::plan_tool_sandbox_execution_with_canonical_repo(
+            ws_root,
+            ws_canon.display().to_string(),
+            &sandbox,
+            None,
+            &lowered,
+            0,
+        ) {
+            Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(res)) => res,
+            Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+                action,
+                semantic_meta,
+            }) => {
+                self.execute_local_shell_unified(
+                    task_id,
+                    holder,
+                    &lowered,
+                    action,
+                    semantic_meta,
+                    ws_root,
+                    &sandbox,
+                    false,
+                    &mut abort_rx,
+                )
+                .await
+            }
+            Err(err) => ToolResult {
+                call_id: lowered.call_id,
+                name: lowered.name,
+                ok: false,
+                output: err,
+                semantic: None,
+            },
+        }
     }
 }
 

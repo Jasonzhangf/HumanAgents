@@ -227,7 +227,7 @@ use ha_operators::inbox_op::sort_inbox_items;
 impl KernelRuntime {
     /// Single authoritative inbox write entry: adjudicates target & dedupe policy through
     /// `S6_INBOX_INTAKE` (`subjects::s6_escalation_intake`) and persists `agent-inbox.json`
-    /// outside the global `RuntimeState` write lock BEFORE committing `st.agent_inbox`,
+    /// outside the mailbox write lock BEFORE committing `st.agent_inbox`,
     /// propagating real disk failures (never fabricating unpersisted `ibx-err-*` queued items).
     pub fn enqueue_inbox_item(
         &self,
@@ -248,7 +248,7 @@ impl KernelRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let (mut next_inbox, existing_active_match) = {
-                let st = self.read_state();
+                let st = self.read_mailbox();
                 let existing = dedupe.as_deref().and_then(|dk| {
                     st.agent_inbox
                         .iter()
@@ -319,7 +319,7 @@ impl KernelRuntime {
                 }
             };
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            self.write_state().agent_inbox = next_inbox;
+            self.write_mailbox().agent_inbox = next_inbox;
             (item, created_new)
         };
 
@@ -345,7 +345,7 @@ impl KernelRuntime {
         include_done: bool,
     ) -> Vec<AgentInboxItem> {
         let mut out: Vec<AgentInboxItem> = {
-            let st = self.read_state();
+            let st = self.read_mailbox();
             st.agent_inbox
                 .iter()
                 .filter(|it| {
@@ -389,7 +389,7 @@ impl KernelRuntime {
                 .inbox_write_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let mut next_inbox = self.read_state().agent_inbox.clone();
+            let mut next_inbox = self.read_mailbox().agent_inbox.clone();
             let mut claimed = Vec::new();
             for it in &mut next_inbox {
                 if !wanted.contains(it.id.as_str()) {
@@ -419,7 +419,7 @@ impl KernelRuntime {
                 ));
             }
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            self.write_state().agent_inbox = next_inbox;
+            self.write_mailbox().agent_inbox = next_inbox;
             claimed
         };
 
@@ -428,7 +428,7 @@ impl KernelRuntime {
         for it in &claimed {
             if let Some(ref tid) = it.ref_task_id {
                 let is_created = {
-                    let st = self.read_state();
+                    let st = self.read_scheduler();
                     st.tasks.get(tid).is_some_and(|t| {
                         !t.archived
                             && t.stage != Some(ha_types::TaskStage::Closed)
@@ -483,7 +483,7 @@ impl KernelRuntime {
                 .inbox_write_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let mut next_inbox = self.read_state().agent_inbox.clone();
+            let mut next_inbox = self.read_mailbox().agent_inbox.clone();
             let mut closed_ids = Vec::new();
             for it in &mut next_inbox {
                 if !ha_operators::fsm::is_inbox_active(it.status) {
@@ -507,7 +507,7 @@ impl KernelRuntime {
             }
             trim_terminal_inbox_items(&mut next_inbox);
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            self.write_state().agent_inbox = next_inbox;
+            self.write_mailbox().agent_inbox = next_inbox;
             closed_ids
         };
         self.broadcast_update(
@@ -533,7 +533,7 @@ impl KernelRuntime {
                 .inbox_write_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let mut next_inbox = self.read_state().agent_inbox.clone();
+            let mut next_inbox = self.read_mailbox().agent_inbox.clone();
             let mut closed_ids = Vec::new();
             for it in &mut next_inbox {
                 if !ha_operators::fsm::is_inbox_active(it.status) {
@@ -567,7 +567,7 @@ impl KernelRuntime {
                 eprintln!("[ha-runtime] complete_inbox_items_by_ref persist failed: {err}");
                 return 0;
             }
-            self.write_state().agent_inbox = next_inbox;
+            self.write_mailbox().agent_inbox = next_inbox;
             closed_ids
         };
         self.broadcast_update(
@@ -603,7 +603,7 @@ impl KernelRuntime {
                 .inbox_write_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let mut next_inbox = self.read_state().agent_inbox.clone();
+            let mut next_inbox = self.read_mailbox().agent_inbox.clone();
             let mut updated = Vec::new();
             for it in &mut next_inbox {
                 if it.target_agent_key == agent_key && wanted.contains(it.id.as_str()) {
@@ -621,7 +621,7 @@ impl KernelRuntime {
             }
             trim_terminal_inbox_items(&mut next_inbox);
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
-            self.write_state().agent_inbox = next_inbox;
+            self.write_mailbox().agent_inbox = next_inbox;
             updated
         };
         self.broadcast_update(
@@ -659,10 +659,10 @@ impl KernelRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let (mut next_inbox, live_ids, terminal_task_ids, paused_ids) = {
-                let st = self.read_state();
+                let sched = self.read_scheduler();
                 let mut live_ids: HashSet<String> = HashSet::new();
                 let mut terminal_task_ids: HashSet<String> = HashSet::new();
-                for t in st.tasks.values() {
+                for t in sched.tasks.values() {
                     if t.archived
                         || t.stage == Some(ha_types::TaskStage::Closed)
                         || t.status.is_terminal()
@@ -678,10 +678,12 @@ impl KernelRuntime {
                         live_ids.insert(t.task_id.clone());
                     }
                 }
-                live_ids.extend(st.active.iter().cloned());
-                live_ids.extend(st.queue.iter().cloned());
-                let paused_ids = Self::collect_paused_task_ids_in_state(&st);
-                (st.agent_inbox.clone(), live_ids, terminal_task_ids, paused_ids)
+                live_ids.extend(sched.active.iter().cloned());
+                live_ids.extend(sched.queue.iter().cloned());
+                let paused_ids = Self::collect_paused_task_ids_in_state(&sched);
+                drop(sched);
+                let inbox = self.read_mailbox().agent_inbox.clone();
+                (inbox, live_ids, terminal_task_ids, paused_ids)
             };
 
             let before_statuses: Vec<(String, InboxItemStatus)> = next_inbox
@@ -717,7 +719,7 @@ impl KernelRuntime {
                 })
                 .map(|it| it.id.clone())
                 .collect();
-            self.write_state().agent_inbox = next_inbox;
+            self.write_mailbox().agent_inbox = next_inbox;
             (changed_ids, auto_done + requeued)
         };
         if !reclaimed_ids.is_empty() {

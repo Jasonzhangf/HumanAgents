@@ -3,16 +3,11 @@ name = "ha-operators"
 version.workspace = true
 edition.workspace = true
 
-[features]
-default = ["wasm-jit"]
-wasm-jit = ["wasmtime/cranelift"]
-
 [dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 appsdk-chip-compiler.workspace = true
-wasmtime.workspace = true
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 serde.workspace = true

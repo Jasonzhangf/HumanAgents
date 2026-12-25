@@ -374,7 +374,7 @@ impl KernelRuntime {
             return Ok(None);
         }
         let existing = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             st.provider_pool.get(clean_id).cloned()
         };
         let Some(mut entry) = existing else {
@@ -530,7 +530,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|id| {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_provider();
                 st.provider_pool.get(id).cloned()
             });
         let protocol = req
@@ -578,7 +578,7 @@ impl KernelRuntime {
     pub async fn get_provider_quota(&self, provider_id: &str, force_refresh: bool) -> Result<Value, KernelError> {
         let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
         if !force_refresh {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             if let Some((cached_at, cached_val)) = st.quota_cache.get(&clean_id) {
                 if cached_at.elapsed() < Duration::from_secs(60) {
                     return Ok(cached_val.clone());
@@ -586,7 +586,7 @@ impl KernelRuntime {
             }
         }
         let entry = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             st.provider_pool.get(&clean_id).cloned()
         };
         let kind = entry
@@ -609,7 +609,7 @@ impl KernelRuntime {
                 obj.insert("providerId".into(), Value::String(clean_id.clone()));
             }
             {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.write_provider();
                 st.quota_cache.insert(clean_id, (Instant::now(), usage.clone()));
             }
             return Ok(usage);
@@ -645,7 +645,7 @@ impl KernelRuntime {
             obj.insert("providerId".into(), Value::String(clean_id.clone()));
         }
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             st.quota_cache.insert(clean_id, (Instant::now(), usage.clone()));
         }
         Ok(usage)
@@ -662,7 +662,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|id| {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_provider();
                 st.provider_pool.get(id).cloned()
             });
 

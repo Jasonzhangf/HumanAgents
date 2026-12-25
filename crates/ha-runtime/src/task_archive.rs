@@ -16,14 +16,18 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 impl KernelRuntime {
-    fn prune_terminal_task_maps_in_state(st: &mut crate::RuntimeState, task_id: &str) {
-        st.last_notification_wake_at.remove(task_id);
-        st.recent_turn_starts.remove(task_id);
-        st.task_error_backoff.remove(task_id);
-        st.approval_audits.remove(task_id);
-        st.done_notifies.remove(task_id);
-        st.pending_context_resets.remove(task_id);
-        st.checkpoint_loads_by_task.remove(task_id);
+    fn prune_terminal_task_maps_in_state(
+        sched: &mut crate::TaskSchedulerState,
+        mailbox: &mut crate::MailboxHubState,
+        task_id: &str,
+    ) {
+        mailbox.last_notification_wake_at.remove(task_id);
+        sched.recent_turn_starts.remove(task_id);
+        sched.task_error_backoff.remove(task_id);
+        sched.approval_audits.remove(task_id);
+        sched.done_notifies.remove(task_id);
+        sched.pending_context_resets.remove(task_id);
+        sched.checkpoint_loads_by_task.remove(task_id);
     }
 
     fn prune_external_task_caches(&self, task_id: &str) {
@@ -43,7 +47,9 @@ impl KernelRuntime {
 
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
         let (existed, abort_tx, exec_txs, exec_changed) = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            let mut exec_pool = self.write_exec_pool();
             if st
                 .tasks
                 .values()
@@ -53,15 +59,15 @@ impl KernelRuntime {
             }
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
-            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
             st.active.remove(task_id);
             let abort_tx = st.abort_txs.remove(task_id);
             let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
-                &mut st,
+                &mut exec_pool,
                 task_id,
                 "任务已移除，终止关联托管命令",
             );
-            Self::prune_terminal_task_maps_in_state(&mut st, task_id);
+            Self::prune_terminal_task_maps_in_state(&mut st, &mut mailbox, task_id);
             let existed = st.tasks.remove(task_id).is_some();
             (existed, abort_tx, exec_txs, exec_changed)
         };
@@ -126,7 +132,7 @@ impl KernelRuntime {
             return 0;
         };
         let protected_ids: std::collections::HashSet<String> = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(task_id)
             .map(|snap| {
@@ -178,7 +184,7 @@ impl KernelRuntime {
         archived: bool,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let snap = st
                 .tasks
                 .get(task_id)
@@ -208,12 +214,14 @@ impl KernelRuntime {
                 );
             }
             let (exec_txs, exec_changed) = {
-                let mut st = self.write_state();
+                let mut st = self.write_scheduler();
                 st.tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                 if archived {
-                    Self::prune_terminal_task_maps_in_state(&mut st, task_id);
+                    let mut mailbox = self.write_mailbox();
+                    let mut exec_pool = self.write_exec_pool();
+                    Self::prune_terminal_task_maps_in_state(&mut st, &mut mailbox, task_id);
                     Self::cancel_managed_exec_for_task_in_state(
-                        &mut st,
+                        &mut exec_pool,
                         task_id,
                         "任务已归档，终止关联托管命令",
                     )
@@ -259,7 +267,7 @@ impl KernelRuntime {
         incoming: Vec<ha_types::PlanStep>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let prev_steps = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .get(task_id)
                 .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?
@@ -274,7 +282,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.plan_updated", data)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+            self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "planUpdated": true }));
         if any_done {
@@ -286,7 +294,7 @@ impl KernelRuntime {
 
     pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {
         let reconciled = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             st.tasks
                 .get(task_id)
                 .and_then(|t| reconcile_terminal_plan_steps(&t.plan_steps, outcome))
@@ -304,9 +312,7 @@ impl KernelRuntime {
             .is_ok()
         {
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
+                self.write_scheduler()
                     .tasks
                     .insert(task_id.to_string(), Arc::new(rebuilt));
             }
@@ -339,7 +345,7 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         let outcome_code = parse_close_outcome_code(outcome_str).map_err(KernelError::Invalid)?;
         let snap = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(task_id)
             .cloned()
@@ -376,7 +382,7 @@ impl KernelRuntime {
         };
 
         let precheck_live = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             Self::collect_live_descendant_ids_in_state(&st, task_id)
         };
         let settlement = s4_task_close_settlement_plan()
@@ -415,7 +421,9 @@ impl KernelRuntime {
 
         let closed_for_notify: ha_types::TaskSnapshot;
         let (abort_tx, exec_txs, exec_changed) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            let mut exec_pool = self.write_exec_pool();
             let live_children = Self::collect_live_descendant_ids_in_state(&st, task_id);
             if !live_children.is_empty() {
                 return Err(map_rejection(TaskCloseRejection::HasLiveDescendants {
@@ -436,14 +444,14 @@ impl KernelRuntime {
             closed_for_notify = closed;
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
-            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
             st.active.remove(task_id);
             let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
-                &mut st,
+                &mut exec_pool,
                 task_id,
                 "任务已关闭，终止关联托管命令",
             );
-            Self::prune_terminal_task_maps_in_state(&mut st, task_id);
+            Self::prune_terminal_task_maps_in_state(&mut st, &mut mailbox, task_id);
             (st.abort_txs.remove(task_id), exec_txs, exec_changed)
         };
         for tx in exec_txs {
@@ -513,7 +521,7 @@ impl KernelRuntime {
     ) -> Value {
         let mut archived_count = 0usize;
         let tier1_candidates = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             plan_tier1_auto_archive_candidates(
                 &st.tasks,
                 now.timestamp(),
@@ -535,7 +543,7 @@ impl KernelRuntime {
         }
 
         let ttl_plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             plan_session_ttl_purge_candidates(
                 &st.tasks,
                 now.timestamp(),
@@ -566,7 +574,7 @@ impl KernelRuntime {
         let mut reclaimed_bytes = 0u64;
 
         let sweep_plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let ctx = StorageRetentionContext {
                 tasks: &st.tasks,
                 max_sessions_mb: self.config.max_sessions_mb,
@@ -626,7 +634,7 @@ impl KernelRuntime {
                     if current_bytes <= sweep_plan.target_bytes {
                         break;
                     }
-                    let Some(snap) = self.read_state().tasks.get(&cand.task_id).cloned() else {
+                    let Some(snap) = self.read_scheduler().tasks.get(&cand.task_id).cloned() else {
                         continue;
                     };
                     if !snap.status.is_terminal() {

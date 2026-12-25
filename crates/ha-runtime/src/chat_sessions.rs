@@ -217,7 +217,7 @@ impl KernelRuntime {
     }
 
     fn live_session_slots_for_agent(&self, agent_key: &str) -> HashSet<String> {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         st.tasks
             .values()
             .filter(|t| {
@@ -722,7 +722,7 @@ impl KernelRuntime {
 
     pub(crate) fn resolve_task_session_id(&self, task_id: Option<&str>) -> Option<String> {
         let tid = parse_gate::first_non_empty(&[task_id.as_deref()])?;
-        let st = self.read_state();
+        let st = self.read_scheduler();
         st.tasks
             .get(tid)
             .and_then(|t| t.session_id.clone())

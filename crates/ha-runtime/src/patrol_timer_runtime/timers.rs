@@ -3,17 +3,18 @@ use super::*;
 use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
-    pub(crate) fn mark_agent_busy_in_state(st: &mut RuntimeState, agent_key: &str) {
+    pub(crate) fn mark_agent_busy_in_state(st: &mut TaskSchedulerState, agent_key: &str) {
         st.agent_idle_since.remove(agent_key.trim());
     }
 
     pub(crate) fn is_agent_busy_for_timer_in_state(
-        st: &RuntimeState,
+        sched: &TaskSchedulerState,
+        exec_pool: &ManagedExecPoolState,
         agent_key: &str,
         excluded_timer_task_id: Option<&str>,
     ) -> bool {
         let ak = agent_key.trim();
-        if st.active_intakes.values().any(|r| r.agent_key == ak) {
+        if sched.active_intakes.values().any(|r| r.agent_key == ak) {
             return true;
         }
         // Transitive dependency exclusion: multi-hop downstream queued tasks waiting on the
@@ -24,7 +25,7 @@ impl KernelRuntime {
             excluded_chain.insert(ex);
             loop {
                 let mut added = false;
-                for t in st.tasks.values() {
+                for t in sched.tasks.values() {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && !excluded_chain.contains(t.task_id.as_str())
@@ -41,7 +42,7 @@ impl KernelRuntime {
                 }
             }
         }
-        st.tasks.values().any(|t| {
+        sched.tasks.values().any(|t| {
             if t.archived || t.stage == Some(TaskStage::Closed) {
                 return false;
             }
@@ -50,20 +51,20 @@ impl KernelRuntime {
             if !owned {
                 return false;
             }
-            if st.active.contains(&t.task_id) {
+            if sched.active.contains(&t.task_id) {
                 return true;
             }
-            if (st.queue.iter().any(|q| q == &t.task_id) || t.status == TaskStatus::Queued)
+            if (sched.queue.iter().any(|q| q == &t.task_id) || t.status == TaskStatus::Queued)
                 && !excluded_chain.contains(t.task_id.as_str())
             {
                 return true;
             }
-            let waiting_on_timer = st
+            let waiting_on_timer = exec_pool
                 .pending_timers
                 .values()
                 .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
             let waiting_on_managed_exec =
-                Self::has_pending_managed_exec_in_state(&st, &t.task_id);
+                Self::has_pending_managed_exec_in_state(exec_pool, &t.task_id);
             if waiting_on_timer || waiting_on_managed_exec {
                 return false;
             }
@@ -72,7 +73,8 @@ impl KernelRuntime {
     }
 
     pub(crate) fn refresh_agent_idle_since_in_state(
-        st: &mut RuntimeState,
+        sched: &mut TaskSchedulerState,
+        exec_pool: &ManagedExecPoolState,
         agent_key: &str,
         excluded_timer_task_id: Option<&str>,
     ) -> (bool, u64) {
@@ -80,16 +82,19 @@ impl KernelRuntime {
         if ak.is_empty() {
             return (false, ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS);
         }
-        if Self::is_agent_busy_for_timer_in_state(st, ak, excluded_timer_task_id) {
-            st.agent_idle_since.remove(ak);
+        if Self::is_agent_busy_for_timer_in_state(sched, exec_pool, ak, excluded_timer_task_id) {
+            sched.agent_idle_since.remove(ak);
             return (true, 0);
         }
         let now = tokio::time::Instant::now();
-        let since = *st.agent_idle_since.entry(ak.to_string()).or_insert(now);
+        let since = *sched.agent_idle_since.entry(ak.to_string()).or_insert(now);
         (false, now.saturating_duration_since(since).as_secs())
     }
 
-    pub(crate) fn cancel_timers_for_task_in_state(st: &mut RuntimeState, task_id: &str) -> bool {
+    pub(crate) fn cancel_timers_for_task_in_state(
+        st: &mut ManagedExecPoolState,
+        task_id: &str,
+    ) -> bool {
         let before = st.pending_timers.len();
         st.pending_timers
             .retain(|_, existing| existing.task_id.as_deref() != Some(task_id));
@@ -98,7 +103,7 @@ impl KernelRuntime {
 
     pub(crate) fn cancel_timers_for_task(&self, task_id: &str) {
         let removed = {
-            let mut st = self.write_state();
+            let mut st = self.write_exec_pool();
             Self::cancel_timers_for_task_in_state(&mut st, task_id)
         };
         if removed {
@@ -112,7 +117,7 @@ impl KernelRuntime {
         if tid.is_empty() {
             return false;
         }
-        let removed = self.write_state().pending_timers.remove(tid).is_some();
+        let removed = self.write_exec_pool().pending_timers.remove(tid).is_some();
         if removed {
             self.save_pending_timers();
         }
@@ -128,7 +133,7 @@ impl KernelRuntime {
         let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
         let holder_filter = parse_gate::first_non_empty(&[holder_agent.as_deref()]);
         let mut out: Vec<TimerScheduleRecord> = self
-            .read_state()
+            .read_exec_pool()
             .pending_timers
             .values()
             .filter(|rec| {
@@ -154,7 +159,7 @@ impl KernelRuntime {
 
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
-        self.read_state()
+        self.read_exec_pool()
             .pending_timers
             .values()
             .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
@@ -166,9 +171,7 @@ impl KernelRuntime {
 
     pub(crate) fn save_pending_timers(&self) {
         let mut items: Vec<TimerScheduleRecord> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_exec_pool()
             .pending_timers
             .values()
             .cloned()
@@ -209,10 +212,12 @@ impl KernelRuntime {
                 Err(_) => 1,
             };
             {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut sched = self.write_scheduler();
+                let mut st = self.write_exec_pool();
                 st.pending_timers.insert(rec.timer_id.clone(), rec.clone());
                 Self::refresh_agent_idle_since_in_state(
-                    &mut st,
+                    &mut sched,
+                    &st,
                     &rec.holder_agent,
                     rec.task_id.as_deref(),
                 );
@@ -258,7 +263,7 @@ impl KernelRuntime {
                 1000,
                 |_| async {
                     loop {
-                        if !rt.read_state().pending_timers.contains_key(&rec.timer_id) {
+                        if !rt.read_exec_pool().pending_timers.contains_key(&rec.timer_id) {
                             return Ok(Inactive);
                         }
                         // A queued sibling may be waiting on this task. Only the scheduler
@@ -267,17 +272,19 @@ impl KernelRuntime {
                             rt.commit_timer_wake(tid, &rec.timer_id, &notice)
                         } else {
                             let admission = {
-                                let mut st = rt.write_state();
+                                let mut sched = rt.write_scheduler();
+                                let st = rt.read_exec_pool();
                                 if !st.pending_timers.contains_key(&rec.timer_id) {
                                     Ok(ha_operators::fsm::TimerFireAdmissionAction::DropInactive)
                                 } else {
                                     let agent_paused = KernelRuntime::is_agent_paused_in_state(
-                                        &st,
+                                        &sched,
                                         &rec.holder_agent,
                                     );
                                     let (agent_busy, idle_secs) =
                                         KernelRuntime::refresh_agent_idle_since_in_state(
-                                            &mut st,
+                                            &mut sched,
+                                            &st,
                                             &rec.holder_agent,
                                             None,
                                         );
@@ -338,7 +345,7 @@ impl KernelRuntime {
                 Ok(outcome) => outcome,
                 Err(err) => {
                     if !rec.recurring {
-                        if rt.write_state().pending_timers.remove(&rec.timer_id).is_none() {
+                        if rt.write_exec_pool().pending_timers.remove(&rec.timer_id).is_none() {
                             return;
                         }
                         rt.save_pending_timers();
@@ -356,7 +363,7 @@ impl KernelRuntime {
                     let project = ha_types::project_id_from_agent_key(&rec.holder_agent);
                     let target = ha_types::default_explicit_agent_for_project(project);
                     let title =
-                        tid.and_then(|id| rt.read_state().tasks.get(id).map(|t| t.title.clone()));
+                        tid.and_then(|id| rt.read_scheduler().tasks.get(id).map(|t| t.title.clone()));
                     let task = tid.filter(|_| title.is_some());
                     let message = if task.is_some() {
                         "定时唤醒失败。请检查任务存储能否写入，恢复后打开原任务，按当前状态选择可用操作。"
@@ -386,7 +393,7 @@ impl KernelRuntime {
                 }
             };
             if outcome == Inactive {
-                rt.write_state().pending_timers.remove(&rec.timer_id);
+                rt.write_exec_pool().pending_timers.remove(&rec.timer_id);
                 rt.save_pending_timers();
                 return;
             }
@@ -400,7 +407,7 @@ impl KernelRuntime {
                             next_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                         let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                         let next_rec_opt = {
-                            let mut st = rt.write_state();
+                            let mut st = rt.write_exec_pool();
                             st.pending_timers.get_mut(&rec.timer_id).map(|entry| {
                                 entry.fire_count = entry.fire_count.saturating_add(1);
                                 entry.last_fired_at = Some(now_str);
@@ -427,7 +434,7 @@ impl KernelRuntime {
                 }
             }
             if rec.task_id.is_none() {
-                rt.write_state().pending_timers.remove(&rec.timer_id);
+                rt.write_exec_pool().pending_timers.remove(&rec.timer_id);
             }
             rt.save_pending_timers();
             if rec.task_id.is_some() {
@@ -477,14 +484,20 @@ impl KernelRuntime {
             last_fired_at: None,
         };
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut sched = self.write_scheduler();
+            let mut st = self.write_exec_pool();
             // Deduplicate one-shot timers for the same (holder_agent, task_id) without touching recurring project timers.
             st.pending_timers.retain(|_, existing| {
                 existing.recurring
                     || !(existing.holder_agent == holder_agent && existing.task_id == task_id)
             });
             st.pending_timers.insert(timer_id, rec.clone());
-            Self::refresh_agent_idle_since_in_state(&mut st, holder_agent, task_id.as_deref());
+            Self::refresh_agent_idle_since_in_state(
+                &mut sched,
+                &st,
+                holder_agent,
+                task_id.as_deref(),
+            );
         }
         self.save_pending_timers();
         self.spawn_timer_task(rec.clone(), clamped_secs);
@@ -539,7 +552,8 @@ impl KernelRuntime {
             last_fired_at: None,
         };
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut sched = self.write_scheduler();
+            let mut st = self.write_exec_pool();
             // Deduplicate identical recurring timer title+reason on the same holder_agent
             st.pending_timers.retain(|_, existing| {
                 !(existing.recurring
@@ -548,7 +562,7 @@ impl KernelRuntime {
                     && existing.reason == clean_reason)
             });
             st.pending_timers.insert(timer_id, rec.clone());
-            Self::refresh_agent_idle_since_in_state(&mut st, clean_holder, None);
+            Self::refresh_agent_idle_since_in_state(&mut sched, &st, clean_holder, None);
         }
         self.save_pending_timers();
         self.spawn_timer_task(rec.clone(), wait_secs);
