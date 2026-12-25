@@ -960,10 +960,10 @@
       "acpMethods": 10,
       "events": 79,
       "httpUiOps": 122,
-      "modelTools": 120,
-      "operations": 238,
+      "modelTools": 118,
+      "operations": 236,
       "permissions": 179,
-      "toolDisplay": 122
+      "toolDisplay": 120
     },
     "events": [
       {
@@ -2907,7 +2907,7 @@
           "backend": "kernel_runtime",
           "description": "Ask user.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "acceptanceCriteria": {
@@ -4953,97 +4953,12 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
-        "id": "edge.op",
-        "modelTool": {
-          "backend": "kernel_runtime",
-          "description": "Edge, MCP, CUA & tool_help.",
-          "execClass": "mutating",
-          "exposeToModel": true,
-          "params": {
-            "properties": {
-              "action": {
-                "enum": [
-                  "tool_help",
-                  "browser_nodes",
-                  "browser_op",
-                  "browser_takeover",
-                  "file_deliver",
-                  "file_hub",
-                  "file_sync",
-                  "image_generate",
-                  "cua_op",
-                  "cua_batch",
-                  "cua_reset",
-                  "mcp_servers",
-                  "mcp_tools",
-                  "mcp_call",
-                  "mcp_resources",
-                  "mcp_read",
-                  "qq_send",
-                  "workspace_create",
-                  "policy_manage",
-                  "node_upgrade",
-                  "vault_request",
-                  "evo_inspect",
-                  "evo_stage",
-                  "evo_transition",
-                  "evo_retrospective",
-                  "override_manage",
-                  "override_telemetry"
-                ],
-                "type": "string"
-              },
-              "group": {
-                "type": "string"
-              },
-              "names": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "op": {
-                "type": "string"
-              },
-              "params": {
-                "type": "object"
-              },
-              "server": {
-                "type": "string"
-              },
-              "tool": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ],
-            "type": "object"
-          },
-          "permission": {
-            "actor": "all_agents",
-            "additionalActors": [],
-            "guard": "readonly_query",
-            "source": "crates/ha-config/src/op_contract_table.rs:1"
-          },
-          "requiresActiveCeoNode": false,
-          "roleMask": 8191,
-          "turnExit": "continue"
-        },
-        "surfaces": [
-          "model"
-        ]
-      },
-      {
-        "acp": [],
-        "aliases": [],
-        "httpUi": [],
         "id": "edit_file",
         "modelTool": {
           "backend": "workspace_tool_op",
           "description": "Replace exact text in file.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "newText": {
@@ -5625,9 +5540,9 @@
         "id": "fs.op",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "File & batch op.",
+          "description": "Compat: file & batch op (retired from model surface in tool-schema-v2).",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -6344,7 +6259,7 @@
           "backend": "kernel_runtime",
           "description": "Invoke a tool on a configured MCP server.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "arguments": {
@@ -8228,7 +8143,7 @@
           "backend": "kernel_runtime",
           "description": "Send text, image, or file to paired QQ user.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "fileName": {
@@ -8274,7 +8189,7 @@
           "backend": "workspace_tool_op",
           "description": "Read text file.",
           "execClass": "pure_readonly",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "path": {
@@ -9169,9 +9084,9 @@
         "id": "swarm.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Swarm & board.",
+          "description": "Compat: swarm & board (retired from model surface in tool-schema-v2).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -9527,7 +9442,7 @@
           "backend": "kernel_runtime",
           "description": "Steer/message.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "autoFix": {
@@ -9592,7 +9507,7 @@
           "backend": "kernel_runtime",
           "description": "Spawn task.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "afterTaskId": {
@@ -9781,7 +9696,7 @@
           "backend": "kernel_runtime",
           "description": "Stop an obsolete child task (last resort after steer/rewire).",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "cascadeQueuedDependents": {
@@ -10162,7 +10077,7 @@
           "backend": "kernel_runtime",
           "description": "Close task.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "outcome": {
@@ -11843,9 +11758,9 @@
         "id": "user.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "User UI, present & ask.",
+          "description": "Compat: user UI, present & ask (retired from model surface in tool-schema-v2).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -11914,7 +11829,7 @@
           "backend": "kernel_runtime",
           "description": "Present artifacts.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "files": {
@@ -12026,7 +11941,7 @@
           "backend": "kernel_runtime",
           "description": "Post update.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "files": {
@@ -12227,74 +12142,6 @@
       {
         "acp": [],
         "aliases": [],
-        "httpUi": [],
-        "id": "vdag.exec",
-        "modelTool": {
-          "backend": "kernel_runtime",
-          "description": "Single-turn tool micro-DAG (`$id.field` / `{{id.field}}`).",
-          "execClass": "mutating",
-          "exposeToModel": true,
-          "params": {
-            "properties": {
-              "failFast": {
-                "type": "boolean"
-              },
-              "nodes": {
-                "items": {
-                  "properties": {
-                    "args": {
-                      "type": "object"
-                    },
-                    "continueOnError": {
-                      "type": "boolean"
-                    },
-                    "dependsOn": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "id": {
-                      "type": "string"
-                    },
-                    "tool": {
-                      "type": "string"
-                    },
-                    "when": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "tool"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "nodes"
-            ],
-            "type": "object"
-          },
-          "permission": {
-            "actor": "all_agents",
-            "additionalActors": [],
-            "guard": "turn_end_authority_conservation",
-            "source": "crates/ha-config/src/op_contract_table.rs:1"
-          },
-          "requiresActiveCeoNode": false,
-          "roleMask": 8191,
-          "turnExit": "continue"
-        },
-        "surfaces": [
-          "model"
-        ]
-      },
-      {
-        "acp": [],
-        "aliases": [],
         "httpUi": [
           {
             "guard": "cwd_required",
@@ -12471,7 +12318,7 @@
           "backend": "workspace_tool_op",
           "description": "Write workspace file.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "content": {
@@ -14625,18 +14472,6 @@
         "fileIoKind": "",
         "label": "定时与巡检",
         "name": "schedule.op",
-        "summaryKind": ""
-      },
-      {
-        "fileIoKind": "",
-        "label": "边缘与扩展",
-        "name": "edge.op",
-        "summaryKind": ""
-      },
-      {
-        "fileIoKind": "",
-        "label": "单轮微 DAG 流水线",
-        "name": "vdag.exec",
         "summaryKind": ""
       },
       {

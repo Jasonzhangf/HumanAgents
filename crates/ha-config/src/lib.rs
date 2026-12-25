@@ -333,8 +333,9 @@ mod tests {
                 "surface {mask:?} must authorize `plan.update`"
             );
             assert!(
-                model_exposed_tools(mask).contains(&"task.op"),
-                "surface {mask:?} must expose `task.op` to model"
+                crate::tools::authorized_tools_for_mask(mask).contains(&"plan.update")
+                    && model_exposed_tools(mask).contains(&"task.op"),
+                "surface {mask:?} must authorize `plan.update` and expose `task.op` to model"
             );
         }
         // task.set_title must be authorized strictly to user-facing Agents (Ceo | Explicit | TechMaster)
@@ -344,8 +345,8 @@ mod tests {
         ] {
             assert!(
                 crate::tools::authorized_tools_for_mask(mgr_mask).contains(&"task.set_title")
-                    && model_exposed_tools(mgr_mask).contains(&"user.op"),
-                "surface {mgr_mask:?} must authorize `task.set_title` and expose `user.op`"
+                    && model_exposed_tools(mgr_mask).contains(&"user.reply"),
+                "surface {mgr_mask:?} must authorize `task.set_title` and expose `user.reply`"
             );
         }
         for non_mgr_mask in [
@@ -699,7 +700,8 @@ model = "claude-sonnet-4-6"
         assert!(!ceo_tools.contains(&"cua.op") && !exp_tools.contains(&"cua.op") && !imp_tools.contains(&"cua.op"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         let worker_hot = model_exposed_tools(RoleSurfaceMask::SUB_WORKER);
-        assert!(worker_hot.contains(&"edge.op"));
+        assert!(worker_hot.contains(&"read_file") && worker_hot.contains(&"mcp.call"));
+        assert!(!worker_hot.contains(&"edge.op") && !worker_hot.contains(&"vdag.exec"));
         let reviewer_auth = authorized_tools_for_mask(RoleSurfaceMask::SUB_REVIEWER);
         assert!(!reviewer_auth.contains(&"image.generate"));
         assert!(!reviewer_auth.contains(&"file.deliver"));

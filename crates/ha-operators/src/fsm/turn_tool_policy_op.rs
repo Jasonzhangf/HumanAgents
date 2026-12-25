@@ -81,49 +81,45 @@ pub fn resolve_tool_surface(
     use RoleSurfaceMask as Mask;
     use ToolPolicyProfile as Profile;
 
-    const SURFACES: &[(Role, Profile, Mask)] = &[
-        (Role::Ceo, Profile::StandardRole, Mask::CEO),
-        (Role::Explicit, Profile::StandardRole, Mask::EXPLICIT),
-        (Role::Implicit, Profile::StandardRole, Mask::IMPLICIT),
-        (Role::Patrol, Profile::StandardRole, Mask::PATROL),
-        (Role::Memory, Profile::StandardRole, Mask::MEMORY),
-        (Role::AuditorRole, Profile::StandardRole, Mask::AUDITOR),
-        (
-            Role::TechMasterRole,
-            Profile::StandardRole,
-            Mask::TECH_MASTER,
-        ),
-        (Role::Worker, Profile::StandardRole, Mask::SUB_WORKER),
-        (
-            Role::TechMasterSubagent,
-            Profile::StandardRole,
-            Mask::SUB_TECH_MASTER,
-        ),
-        (
-            Role::Reviewer,
-            Profile::ReviewerSubagent,
-            Mask::SUB_REVIEWER,
-        ),
-        (
-            Role::AuditorSubagent,
-            Profile::AuditorSubagent,
-            Mask::SUB_AUDITOR,
-        ),
-        (
-            Role::DesignAuthor,
-            Profile::DesignAuthor,
-            Mask::DESIGN_AUTHOR,
-        ),
-        (
-            Role::DesignReadOnly,
-            Profile::DesignReadOnly,
-            Mask::DESIGN_READONLY,
-        ),
+    // Resolve role surface mask via table-driven 6-base-role + capability-overlay mapping.
+    // Profile is derived strictly from the orthogonal base role + capability overlay flags.
+    const SURFACES: &[(Role, Mask)] = &[
+        (Role::Ceo, Mask::CEO),
+        (Role::Explicit, Mask::EXPLICIT),
+        (Role::Implicit, Mask::IMPLICIT),
+        (Role::Worker, Mask::SUB_WORKER),
+        (Role::TechMasterRole, Mask::TECH_MASTER),
+        (Role::TechMasterSubagent, Mask::SUB_TECH_MASTER),
+        (Role::AuditorRole, Mask::AUDITOR),
+        (Role::Reviewer, Mask::SUB_REVIEWER),
+        (Role::AuditorSubagent, Mask::SUB_AUDITOR),
+        (Role::Patrol, Mask::PATROL),
+        (Role::Memory, Mask::MEMORY),
+        (Role::DesignAuthor, Mask::DESIGN_AUTHOR),
+        (Role::DesignReadOnly, Mask::DESIGN_READONLY),
     ];
     let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    let &(_, profile, mask) = appsdk_table_engine::find_rule(SURFACES, |row| row.0 == id)
+    let &(_, mask) = appsdk_table_engine::find_rule(SURFACES, |row| row.0 == id)
         .expect("unique table rule")
         .expect("each role profile has a tool contract surface");
+    let overlay = mask.capability_overlay();
+    let is_verifier = mask.base_role() == Some(ha_config::BaseRole::Verifier);
+    const PROFILE_TABLE: &[(bool, bool, bool, bool, Profile)] = &[
+        (true, true, false, false, Profile::DesignAuthor),
+        (true, false, false, false, Profile::DesignReadOnly),
+        (false, false, true, true, Profile::ReviewerSubagent),
+        (false, false, true, false, Profile::AuditorSubagent),
+    ];
+    let is_sub_auditor = is_verifier && !overlay.review_report && !overlay.user_facing;
+    let profile = appsdk_table_engine::find_rule(PROFILE_TABLE, |r| {
+        r.0 == overlay.design_session
+            && (!overlay.design_session || r.1 == overlay.write_capable)
+            && r.2 == (overlay.review_report || is_sub_auditor)
+            && r.3 == overlay.review_report
+    })
+    .expect("unique profile rule")
+    .map(|r| r.4)
+    .unwrap_or(Profile::StandardRole);
     (profile, mask)
 }
 
@@ -443,7 +439,7 @@ pub fn authorize_turn_tool_calls(
                             })
                             .unwrap_or_else(|| {
                                 format!(
-                                    "未找到工具 `{}`（该工具名不存在，并非角色权限拒绝）；请用 `tool.help` 核对工具名；当前可用工具示例：{:?}",
+                                    "未找到工具 `{}`（该工具名不存在，并非角色权限拒绝）；当前可用工具示例：{:?}",
                                     call.name,
                                     &policy.allowed_names[..policy.allowed_names.len().min(16)]
                                 )

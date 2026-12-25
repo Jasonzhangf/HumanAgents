@@ -316,11 +316,11 @@ pub struct WorkspaceFingerprint {
 
 /// Authoritative runtime policy version stamped onto every newly committed checkpoint.
 /// Bump when routing, governance, lifecycle, or review policy rules change across OTA.
-pub const CURRENT_POLICY_VERSION: &str = "policy-v1";
+pub const CURRENT_POLICY_VERSION: &str = "policy-v2";
 
 /// Authoritative runtime tool-schema version stamped onto every newly committed checkpoint.
 /// Bump when model-exposed tool names or parameter schemas change across OTA (e.g. Q3 convergence).
-pub const CURRENT_TOOL_SCHEMA_VERSION: &str = "tool-schema-v1";
+pub const CURRENT_TOOL_SCHEMA_VERSION: &str = "tool-schema-v2";
 
 /// Deterministic compatibility classification comparing a persisted checkpoint's pinned
 /// versions against the active runtime's authoritative versions.

@@ -55,7 +55,6 @@ fn lower_normalizes_double_underscore_aliases() {
         ("task__op", json!({"action": "plan", "steps": []}), "plan.update"),
         ("checkpoint__op", json!({"action": "save", "title": "t", "conclusion": "c"}), "checkpoint.save"),
         ("ledger__op", json!({"action": "bug_search", "query": "q"}), "bug.search"),
-        ("edge__op", json!({"action": "tool_help"}), "tool.help"),
     ];
     for (name, args, canonical) in cases {
         let lowered = lower_high_density_tool_call(&call(name, args))

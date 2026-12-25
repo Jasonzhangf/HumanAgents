@@ -1594,7 +1594,7 @@ mod checkpoint_version_transition_tests {
         let notice = &messages[4];
         assert_eq!(notice.role, MessageRole::User);
         assert!(notice.content.contains("<checkpoint-version-transition"));
-        assert!(notice.content.contains("tool-schema-v0->tool-schema-v1"));
+        assert!(notice.content.contains("tool-schema-v0->tool-schema-v2"));
         assert!(notice.content.contains("vdag.exec"));
 
         // Re-running is idempotent (no duplicate transition notice).
@@ -1646,8 +1646,102 @@ mod checkpoint_version_transition_tests {
         assert!(messages[1].tool_calls.is_empty());
         assert_eq!(messages[2].role, MessageRole::User);
         assert!(messages[2].content.contains("edge status ok"));
-        assert!(messages[3].content.contains("legacy->tool-schema-v1"));
+        assert!(messages[3].content.contains("legacy->tool-schema-v2"));
         assert!(messages[3].content.contains("edge.op"));
+    }
+
+    #[test]
+    fn v1_checkpoint_with_retired_vdag_and_edge_calls_transitions_cleanly_to_v2() {
+        let v1_ckpt = ha_types::CheckpointData {
+            checkpoint_id: "ckpt-schema-v1".into(),
+            outcome: "continued".into(),
+            summary: "Stage 1 v1 summary fact".into(),
+            policy_version: Some("policy-v1".into()),
+            tool_schema_version: Some("tool-schema-v1".into()),
+            ..Default::default()
+        };
+        assert_eq!(ha_types::CURRENT_TOOL_SCHEMA_VERSION, "tool-schema-v2");
+        assert_eq!(ha_types::CURRENT_POLICY_VERSION, "policy-v2");
+        let compat = ha_types::CheckpointVersionCompat::evaluate(&v1_ckpt);
+        assert!(compat.requires_tool_schema_reset());
+
+        let mut messages = vec![
+            mk_msg(MessageRole::User, "Stage 1 v1 summary fact", vec![], None),
+            mk_msg(
+                MessageRole::Assistant,
+                "Running v1 micro-DAG and edge mux calls.",
+                vec![
+                    ToolCall {
+                        call_id: "call-vdag-v1".into(),
+                        name: "vdag.exec".into(),
+                        arguments: BTreeMap::from([("nodes".into(), json!([]))]),
+                    },
+                    ToolCall {
+                        call_id: "call-edge-v1".into(),
+                        name: "edge.op".into(),
+                        arguments: BTreeMap::from([("action".into(), json!("tool_help"))]),
+                    },
+                    ToolCall {
+                        call_id: "call-read-v2".into(),
+                        name: "read_file".into(),
+                        arguments: BTreeMap::from([("path".into(), json!("Cargo.toml"))]),
+                    },
+                ],
+                None,
+            ),
+            mk_msg(MessageRole::Tool, "vdag result fact", vec![], Some("call-vdag-v1")),
+            mk_msg(MessageRole::Tool, "edge result fact", vec![], Some("call-edge-v1")),
+            mk_msg(MessageRole::Tool, "[workspace]", vec![], Some("call-read-v2")),
+        ];
+
+        let allowed_v2 = &[
+            "read_file",
+            "write_file",
+            "edit_file",
+            "code.op",
+            "exec.op",
+            "user.reply",
+            "user.present",
+            "ask.user",
+            "task.close",
+            "task.op",
+            "turn.end",
+            "checkpoint.op",
+            "swarm.spawn",
+            "swarm.send",
+            "swarm.stop",
+            "escalate.op",
+            "ledger.op",
+            "schedule.op",
+            "mcp.call",
+            "qqbot.send",
+        ];
+        let retired = apply_checkpoint_version_transition(
+            &mut messages,
+            &v1_ckpt.checkpoint_id,
+            &compat,
+            allowed_v2,
+            Vec::new(),
+        );
+        assert_eq!(retired, vec!["edge.op".to_string(), "vdag.exec".to_string()]);
+        // Active tool calls retain ONLY still-valid v2 primitives.
+        assert_eq!(messages[1].tool_calls.len(), 1);
+        assert_eq!(messages[1].tool_calls[0].name, "read_file");
+        // Retired tool results downgraded to plain User facts (no dangling tool_call_id).
+        assert_eq!(messages[2].role, MessageRole::User);
+        assert_eq!(messages[2].tool_call_id, None);
+        assert!(messages[2].content.contains("vdag result fact"));
+        assert_eq!(messages[3].role, MessageRole::User);
+        assert_eq!(messages[3].tool_call_id, None);
+        assert!(messages[3].content.contains("edge result fact"));
+        // Valid v2 tool result untouched.
+        assert_eq!(messages[4].role, MessageRole::Tool);
+        assert_eq!(messages[4].tool_call_id.as_deref(), Some("call-read-v2"));
+        // Transition notice records v1->v2 and retired tool names.
+        assert!(messages[5].content.contains("policy-v1->policy-v2"));
+        assert!(messages[5].content.contains("tool-schema-v1->tool-schema-v2"));
+        assert!(messages[5].content.contains("vdag.exec"));
+        assert!(messages[5].content.contains("edge.op"));
     }
 
     #[test]
@@ -1681,7 +1775,7 @@ mod checkpoint_version_transition_tests {
         );
         assert!(retired.is_empty());
         assert_eq!(messages[0].tool_calls.len(), 1);
-        assert!(messages[1].content.contains("policy-v0->policy-v1"));
+        assert!(messages[1].content.contains("policy-v0->policy-v2"));
     }
 }
 

@@ -734,42 +734,6 @@ impl KernelRuntime {
                         transient_image_notes.push(note);
                     }
                     res
-                } else if call.name == "vdag.exec" {
-                    used_kernel_tool = true;
-                    let vdag_out = self
-                        .execute_vdag_call(
-                            task_id,
-                            snap,
-                            holder,
-                            role,
-                            ws_root,
-                            tool_policy,
-                            &effective_sandbox,
-                            call,
-                            &state.turn_file_changes,
-                            abort_rx,
-                        )
-                        .await;
-                    if vdag_out.turn_ended {
-                        turn_ended = true;
-                    }
-                    for (img, note) in vdag_out.transient_images {
-                        transient_images.push(img);
-                        transient_image_notes.push(note);
-                    }
-                    state.turn_tool_calls_used = state
-                        .turn_tool_calls_used
-                        .saturating_add(vdag_out.steps_consumed.saturating_sub(1));
-                    self.record_tool_telemetry_if_observed(
-                        "vdag.exec",
-                        "builtin",
-                        Some(task_id),
-                        Some(role_label),
-                        vdag_out.result.ok,
-                        t0.elapsed().as_millis() as u64,
-                        (!vdag_out.result.ok).then_some(vdag_out.result.output.as_str()),
-                    );
-                    vdag_out.result
                 } else if let Some(kernel_tr) = self
                     .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
                     .await

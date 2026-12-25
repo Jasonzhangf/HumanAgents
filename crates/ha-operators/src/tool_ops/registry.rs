@@ -1,7 +1,7 @@
 // @chip:circuit-pure
 use ha_config::{
-    build_cold_tool_index_for_mask, compile_param_schema, compile_param_schema_l1_for_mask,
-    lookup_op_contract, OpExecClass, RoleSurfaceMask, OPERATION_CONTRACT_TABLE,
+    compile_param_schema, compile_param_schema_l1_for_mask, lookup_op_contract, OpExecClass,
+    RoleSurfaceMask, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::{ConsoleAgentRole, ToolDefinition, ToolResult};
 
@@ -23,15 +23,12 @@ pub fn core_tool_definitions_slice() -> &'static [ToolDefinition] {
         .as_slice()
 }
 
-/// Layer-1 hot role-scoped model-exposed tool schemas filtering both tools and parameters
-/// by `RoleSurfaceMask` and `is_active_ceo_node`. Verbose parameter descriptions are stripped
-/// in L1 and served on demand via `tool.help`; `tool.help` carries the static cold-group index
-/// so `tools[]` stays byte-0 static per role.
+/// Universal model-exposed tool schemas filtering both tools and parameters
+/// by `RoleSurfaceMask` and `is_active_ceo_node`.
 pub fn core_tool_definitions_for_mask_with_ceo(
     mask: RoleSurfaceMask,
     is_active_ceo_node: bool,
 ) -> Vec<ToolDefinition> {
-    let cold_index = build_cold_tool_index_for_mask(mask, is_active_ceo_node);
     OPERATION_CONTRACT_TABLE
         .iter()
         .filter(|row| {
@@ -39,15 +36,10 @@ pub fn core_tool_definitions_for_mask_with_ceo(
                 && row.hot_roles.contains(mask)
                 && (is_active_ceo_node || !row.requires_active_ceo_node)
         })
-        .map(|row| {
-            let description = (row.name == "tool.help" && !cold_index.is_empty())
-                .then(|| format!("{}\n{}", row.description, cold_index))
-                .unwrap_or_else(|| row.description.to_string());
-            ToolDefinition {
-                name: row.name.to_string(),
-                description,
-                parameters: compile_param_schema_l1_for_mask(row.params, mask),
-            }
+        .map(|row| ToolDefinition {
+            name: row.name.to_string(),
+            description: row.description.to_string(),
+            parameters: compile_param_schema_l1_for_mask(row.params, mask),
         })
         .collect()
 }

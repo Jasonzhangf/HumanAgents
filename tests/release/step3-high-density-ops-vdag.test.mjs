@@ -7,56 +7,67 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 
-test('model-exposed tool surface converges to 12 high-density operators + vdag.exec while preserving legacy compatibility', () => {
+test('model-exposed tool surface converges to 20 universal direct primitives with vdag.exec and edge.op retired', () => {
   const schemaPath = path.join(repoRoot, 'tests/fixtures/ui-schema.json');
   const raw = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
   const operations = raw.operationRegistry?.operations ?? raw.operations ?? [];
-  assert.ok(Array.isArray(operations) && operations.length > 70, 'operation registry must retain all canonical and legacy operations');
+  assert.ok(Array.isArray(operations) && operations.length > 70, 'operation registry must retain canonical and compatibility operations');
 
   const exposed = operations
     .filter((op) => op.modelTool && op.modelTool.exposeToModel === true)
     .map((op) => op.id)
     .sort();
 
+  assert.ok(
+    exposed.length >= 15 && exposed.length <= 20,
+    `expected exposed count strictly within [15, 20], got (${exposed.length}): ${exposed.join(', ')}`,
+  );
+
   const expected = [
+    'ask.user',
     'checkpoint.op',
     'code.op',
-    'edge.op',
+    'edit_file',
     'escalate.op',
     'exec.op',
-    'fs.op',
     'ledger.op',
+    'mcp.call',
+    'qqbot.send',
+    'read_file',
     'schedule.op',
-    'swarm.op',
+    'swarm.send',
+    'swarm.spawn',
+    'swarm.stop',
+    'task.close',
     'task.op',
     'turn.end',
-    'user.op',
-    'vdag.exec',
+    'user.present',
+    'user.reply',
+    'write_file',
   ];
 
   assert.deepStrictEqual(
     exposed,
     expected,
-    `expected strictly 12 high-density ops + vdag.exec exposed to model, got (${exposed.length}): ${exposed.join(', ')}`,
+    `expected strictly the 20 universal direct primitives exposed to model, got (${exposed.length}): ${exposed.join(', ')}`,
   );
 
-  for (const legacyId of [
-    'read_file',
-    'write_file',
-    'edit_file',
-    'exec_command',
-    'swarm.spawn',
-    'task.close',
-    'ask.user',
-    'tool.help',
-    'tool.call',
-  ]) {
-    const entry = operations.find((op) => op.id === legacyId);
-    assert.ok(entry && entry.modelTool, `legacy op ${legacyId} must remain registered`);
+  for (const retiredId of ['vdag.exec', 'edge.op']) {
+    const entry = operations.find((op) => op.id === retiredId);
+    assert.strictEqual(
+      entry,
+      undefined,
+      `retired op ${retiredId} must be removed from operation registry`,
+    );
+  }
+
+  for (const compatId of ['fs.op', 'swarm.op', 'user.op', 'tool.help', 'tool.call']) {
+    const entry = operations.find((op) => op.id === compatId);
+    assert.ok(entry && entry.modelTool, `compat op ${compatId} must remain registered`);
     assert.strictEqual(
       entry.modelTool.exposeToModel,
       false,
-      `legacy op ${legacyId} must have exposeToModel === false`,
+      `compat op ${compatId} must have exposeToModel === false`,
     );
   }
 });

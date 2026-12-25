@@ -114,34 +114,6 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("schedule.op", "patrol_silence", "patrol.silence"),
     mux("schedule.op", "patrol_delete", "patrol.delete"),
     mux("schedule.op", "patrol_trigger", "patrol.trigger"),
-    // 11. edge.op — Browser, image gen, file delivery/hub/sync, CUA, lazy MCP, admin & evolution
-    mux("edge.op", "tool_help", "tool.help"),
-    mux("edge.op", "browser_nodes", "browser.nodes"),
-    mux("edge.op", "browser_op", "browser.op"),
-    mux("edge.op", "browser_takeover", "browser.takeover"),
-    mux("edge.op", "file_deliver", "file.deliver"),
-    mux("edge.op", "file_hub", "file.hub"),
-    mux("edge.op", "file_sync", "file.sync"),
-    mux("edge.op", "image_generate", "image.generate"),
-    mux("edge.op", "cua_op", "cua.op"),
-    mux("edge.op", "cua_batch", "cua.batch"),
-    mux("edge.op", "cua_reset", "cua.reset"),
-    mux("edge.op", "mcp_servers", "mcp.list_servers"),
-    mux("edge.op", "mcp_tools", "mcp.list_tools"),
-    mux("edge.op", "mcp_call", "mcp.call"),
-    mux("edge.op", "mcp_resources", "mcp.list_resources"),
-    mux("edge.op", "mcp_read", "mcp.read_resource"),
-    mux("edge.op", "qq_send", "qqbot.send"),
-    mux("edge.op", "workspace_create", "workspace.create"),
-    mux("edge.op", "policy_manage", "policy.manage"),
-    mux("edge.op", "node_upgrade", "node.upgrade"),
-    mux("edge.op", "vault_request", "vault.request_credential"),
-    mux("edge.op", "evo_inspect", "tech_master.evolution_inspect"),
-    mux("edge.op", "evo_stage", "tech_master.evolution_stage"),
-    mux("edge.op", "evo_transition", "tech_master.evolution_transition"),
-    mux("edge.op", "evo_retrospective", "tech_master.evolution_retrospective"),
-    mux("edge.op", "override_manage", "tech_master.override_manage"),
-    mux("edge.op", "override_telemetry", "tech_master.override_telemetry"),
 ];
 
 pub const HIGH_DENSITY_MUX_OPERATORS: &[&str] = &[
@@ -155,7 +127,6 @@ pub const HIGH_DENSITY_MUX_OPERATORS: &[&str] = &[
     "checkpoint.op",
     "ledger.op",
     "schedule.op",
-    "edge.op",
 ];
 
 pub fn is_high_density_mux_operator(name: &str) -> bool {

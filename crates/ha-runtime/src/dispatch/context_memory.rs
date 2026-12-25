@@ -1590,23 +1590,12 @@ pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     ok_payload(out)
 }
 
-pub(super) fn op_tool_help(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
-        role,
-        ctx.snap.policy_subagent_role(),
-        ctx.snap.is_design_member(),
-        !ctx.snap.write_scope.is_empty(),
-    );
-    let group = ctx.args.trimmed("group");
-    let names = ctx.args.str_vec("names");
-    let out = ha_config::render_tool_help_json(
-        mask,
-        ctx.rt.is_active_ceo_node(),
-        group,
-        &names,
-    );
-    ok_payload(out)
+pub(super) fn op_tool_help(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    ok_payload(serde_json::json!({
+        "ok": false,
+        "retired": true,
+        "message": "tool.help indirection is retired in tool-schema-v2; call universal direct primitives directly (`read_file`, `write_file`, `edit_file`, `code.op`, `exec.op`, `swarm.spawn`, `swarm.send`, `swarm.stop`, `task.close`, `task.op`, `user.reply`, `user.present`, `ask.user`, `turn.end`, `checkpoint.op`, `escalate.op`, `ledger.op`, `schedule.op`, `mcp.call`, `qqbot.send`).",
+    }))
 }
 
 pub(super) fn op_tool_call_fallback(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {
