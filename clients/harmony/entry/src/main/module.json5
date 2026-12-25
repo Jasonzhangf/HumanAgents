@@ -33,8 +33,7 @@
       ]
     }],
     "requestPermissions": [
-      { "name": "ohos.permission.INTERNET" },
-      { "name": "ohos.permission.USE_FLOAT_BALL" }
+      { "name": "ohos.permission.INTERNET" }
     ]
   }
 }
