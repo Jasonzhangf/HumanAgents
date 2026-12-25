@@ -1022,7 +1022,8 @@ impl KernelRuntime {
         })
     }
 
-    pub(crate) fn live_turn_context_path(&self, task_id: &str) -> std::path::PathBuf {
+    #[doc(hidden)]
+    pub fn live_turn_context_path(&self, task_id: &str) -> std::path::PathBuf {
         self.config
             .data_root
             .join("tasks")
@@ -1107,7 +1108,8 @@ impl KernelRuntime {
     /// Persists a task's live turn message history atomically on disk
     /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) and keeps a hardware-adaptive
     /// bounded hot cache in memory (4 entries on compact devices, up to 48 on desktop).
-    pub(crate) fn save_live_turn_context(&self, task_id: &str, mut ctx: LiveTurnContext) {
+    #[doc(hidden)]
+    pub fn save_live_turn_context(&self, task_id: &str, mut ctx: LiveTurnContext) {
         while ctx
             .messages
             .last()

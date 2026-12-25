@@ -1977,31 +1977,33 @@ impl HotOverridePlugin for DefaultHotOverridePlugin {
     fn record_tool_telemetry_if_observed(
         &self,
         rt: &KernelRuntime,
-        tool_name: &str,
-        source: &str,
-        task_id: Option<&str>,
-        role: Option<&str>,
-        ok: bool,
-        latency_ms: u64,
-        error: Option<&str>,
+        record: ha_runtime::plugins::ToolTelemetryRecord<'_>,
     ) {
         self.record_tool_telemetry_if_observed(
-            rt, tool_name, source, task_id, role, ok, latency_ms, error,
+            rt,
+            record.tool_name,
+            record.source,
+            record.task_id,
+            record.role,
+            record.ok,
+            record.latency_ms,
+            record.error,
         );
     }
 
     fn observe_workspace_tool_for_skill_telemetry(
         &self,
         rt: &KernelRuntime,
-        call: &ToolCall,
-        ok: bool,
-        latency_ms: u64,
-        output: &str,
-        task_id: &str,
-        role: &str,
+        event: ha_runtime::plugins::WorkspaceSkillTelemetryEvent<'_>,
     ) {
         self.observe_workspace_tool_for_skill_telemetry(
-            rt, call, ok, latency_ms, output, task_id, role,
+            rt,
+            event.call,
+            event.ok,
+            event.latency_ms,
+            event.output,
+            event.task_id,
+            event.role,
         );
     }
 
@@ -2020,15 +2022,16 @@ impl HotOverridePlugin for DefaultHotOverridePlugin {
     fn query_override_telemetry_json(
         &self,
         rt: &KernelRuntime,
-        action: &str,
-        kind: Option<HotOverrideKind>,
-        id: Option<&str>,
-        since_hours: u64,
-        only_failures: bool,
-        limit: usize,
+        query: ha_runtime::plugins::HotOverrideTelemetryQuery<'_>,
     ) -> Result<Value, String> {
         self.query_override_telemetry_json(
-            rt, action, kind, id, since_hours, only_failures, limit,
+            rt,
+            query.action,
+            query.kind,
+            query.id,
+            query.since_hours,
+            query.only_failures,
+            query.limit,
         )
     }
 

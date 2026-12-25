@@ -25,7 +25,16 @@ impl KernelRuntime {
     ) {
         if let Some(plugin) = self.hot_override_plugin() {
             plugin.record_tool_telemetry_if_observed(
-                self, tool_name, source, task_id, role, ok, latency_ms, error,
+                self,
+                crate::plugins::ToolTelemetryRecord {
+                    tool_name,
+                    source,
+                    task_id,
+                    role,
+                    ok,
+                    latency_ms,
+                    error,
+                },
             );
         }
     }
@@ -41,7 +50,15 @@ impl KernelRuntime {
     ) {
         if let Some(plugin) = self.hot_override_plugin() {
             plugin.observe_workspace_tool_for_skill_telemetry(
-                self, call, ok, latency_ms, output, task_id, role,
+                self,
+                crate::plugins::WorkspaceSkillTelemetryEvent {
+                    call,
+                    ok,
+                    latency_ms,
+                    output,
+                    task_id,
+                    role,
+                },
             );
         }
     }
@@ -110,12 +127,14 @@ impl KernelRuntime {
             .ok_or_else(|| "hot_override plugin is not loaded".to_string())?;
         plugin.query_override_telemetry_json(
             self,
-            action,
-            kind,
-            id,
-            since_hours,
-            only_failures,
-            limit,
+            crate::plugins::HotOverrideTelemetryQuery {
+                action,
+                kind,
+                id,
+                since_hours,
+                only_failures,
+                limit,
+            },
         )
     }
 

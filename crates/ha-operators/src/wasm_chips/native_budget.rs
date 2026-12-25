@@ -117,7 +117,7 @@ fn estimate_message_ref_tokens(msg: &BudgetMessageRef<'_>, policy: &BudgetPolicy
         0
     } else {
         let mut w = TokenCountingWriter::default();
-        let _ = serde_json::to_writer(&mut w, &msg.tool_calls);
+        drop(serde_json::to_writer(&mut w, &msg.tool_calls));
         w.tokens()
             .saturating_add(msg.tool_calls.len().saturating_mul(policy.per_message_overhead))
     };
@@ -138,7 +138,7 @@ fn estimate_model_message_tokens(
         0
     } else {
         let mut w = TokenCountingWriter::default();
-        let _ = serde_json::to_writer(&mut w, &msg.tool_calls);
+        drop(serde_json::to_writer(&mut w, &msg.tool_calls));
         w.tokens()
             .saturating_add(msg.tool_calls.len().saturating_mul(per_message_overhead))
     };
@@ -154,7 +154,7 @@ fn estimate_tools_ref_tokens(tools: &[BudgetToolSchemaRef<'_>]) -> usize {
         return 1;
     }
     let mut w = TokenCountingWriter::default();
-    let _ = serde_json::to_writer(&mut w, tools);
+    drop(serde_json::to_writer(&mut w, tools));
     w.tokens()
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn estimate_tools_tokens_direct(tools: &[ToolDefinition]) -> usize {
             parameters: &t.parameters,
         })
         .collect();
-    let _ = serde_json::to_writer(&mut w, &refs);
+    drop(serde_json::to_writer(&mut w, &refs));
     w.tokens()
 }
 

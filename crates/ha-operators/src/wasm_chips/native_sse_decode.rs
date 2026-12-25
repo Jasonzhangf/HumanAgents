@@ -1956,7 +1956,7 @@ fn compute_model_timing(
     let mut gen_chars = text.chars().count();
     for tc in tool_calls {
         let mut cw = CharCountingWriter::default();
-        let _ = serde_json::to_writer(&mut cw, &tc.arguments);
+        drop(serde_json::to_writer(&mut cw, &tc.arguments));
         gen_chars = gen_chars
             .saturating_add(tc.name.chars().count())
             .saturating_add(cw.finish());
@@ -1985,7 +1985,7 @@ pub(crate) fn compute_model_timing_from_model_calls(
     let mut gen_chars = text.chars().count();
     for tc in tool_calls {
         let mut cw = CharCountingWriter::default();
-        let _ = serde_json::to_writer(&mut cw, &tc.arguments);
+        drop(serde_json::to_writer(&mut cw, &tc.arguments));
         let name = if tc.name.trim().is_empty() {
             "tool"
         } else {

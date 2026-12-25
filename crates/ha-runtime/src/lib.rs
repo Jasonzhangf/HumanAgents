@@ -48,8 +48,15 @@ mod patrol_timer_runtime;
 mod managed_exec;
 mod projection;
 
-pub use boot_recovery::StartupInferenceGateState;
-pub use intake::ChatReceiveRequest;
+pub use boot_recovery::{should_sweep_stale_live_turn_context_on_boot, StartupInferenceGateState};
+pub use intake::{
+    ActiveIntakeGuard, ChatReceiveRequest, PrepareChatIntakeRequest, PreparedChatIntake,
+    PreparedIntakeAction,
+};
+pub use turn_loop::tool_exec::{
+    execute_with_external_side_effect_idempotency, match_high_risk_idempotent_external_tool,
+    HighRiskIdempotentToolRule,
+};
 pub use escalation::ApprovalInboxQueryHandle;
 pub use runtime_helpers::{adaptive_host_profile, detect_host_memory_mb};
 pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProjection};
@@ -112,21 +119,65 @@ pub struct ActiveIntakeRecord {
     pub updated_at: String,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LiveTurnContext {
+pub struct LiveTurnContext {
     #[serde(default)]
     pub(crate) inbox: Option<inbox::InboxNotices>,
-    pub(crate) holder: String,
-    pub(crate) role: ConsoleAgentRole,
-    pub(crate) workspace_cwd: Option<String>,
-    pub(crate) checkpoint_count: usize,
-    pub(crate) seen_journal_len: usize,
+    pub holder: String,
+    pub role: ConsoleAgentRole,
+    pub workspace_cwd: Option<String>,
+    pub checkpoint_count: usize,
+    pub seen_journal_len: usize,
     #[serde(default)]
-    pub(crate) seen_goal_patch_seq: u64,
+    pub seen_goal_patch_seq: u64,
     #[serde(default)]
-    pub(crate) folded_goal_patch_seq: u64,
-    pub(crate) messages: Vec<ha_types::ModelMessage>,
+    pub folded_goal_patch_seq: u64,
+    pub messages: Vec<ha_types::ModelMessage>,
+}
+
+impl LiveTurnContext {
+    #[doc(hidden)]
+    pub fn sample_for_test(
+        holder: &str,
+        checkpoint_count: usize,
+        messages: Vec<ha_types::ModelMessage>,
+    ) -> Self {
+        Self {
+            inbox: None,
+            holder: holder.to_string(),
+            role: ConsoleAgentRole::Explicit,
+            workspace_cwd: None,
+            checkpoint_count,
+            seen_journal_len: 1,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
+            messages,
+        }
+    }
+}
+
+impl KernelRuntime {
+    #[doc(hidden)]
+    pub fn set_latest_task_usage_input_tokens_for_test(
+        &self,
+        task_id: &str,
+        agent_key: &str,
+        tokens: u64,
+    ) {
+        self.latest_usage_input_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((task_id.to_string(), agent_key.to_string()), tokens);
+    }
+
+    #[doc(hidden)]
+    pub fn insert_task_snapshot_for_test(&self, snap: TaskSnapshot) {
+        self.write_scheduler()
+            .tasks
+            .insert(snap.task_id.clone(), Arc::new(snap));
+    }
 }
 
 #[derive(Debug, Clone)]

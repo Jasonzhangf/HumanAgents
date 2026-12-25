@@ -266,6 +266,37 @@ pub trait EdgeGatewayPlugin: Send + Sync {
     ) -> PluginFuture<'a, Result<Value, KernelError>>;
 }
 
+/// Bundled telemetry payload for `HotOverridePlugin::record_tool_telemetry_if_observed`.
+pub struct ToolTelemetryRecord<'a> {
+    pub tool_name: &'a str,
+    pub source: &'a str,
+    pub task_id: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub error: Option<&'a str>,
+}
+
+/// Bundled workspace tool event for `HotOverridePlugin::observe_workspace_tool_for_skill_telemetry`.
+pub struct WorkspaceSkillTelemetryEvent<'a> {
+    pub call: &'a ToolCall,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub output: &'a str,
+    pub task_id: &'a str,
+    pub role: &'a str,
+}
+
+/// Bundled query parameters for `HotOverridePlugin::query_override_telemetry_json`.
+pub struct HotOverrideTelemetryQuery<'a> {
+    pub action: &'a str,
+    pub kind: Option<ha_operators::fsm::HotOverrideKind>,
+    pub id: Option<&'a str>,
+    pub since_hours: u64,
+    pub only_failures: bool,
+    pub limit: usize,
+}
+
 /// Pluggable hot-load override engine (`skill | prompt | tool`) with dry-run shadow workers
 /// and telemetry aggregation (`"hot_override"`).
 pub trait HotOverridePlugin: Send + Sync {
@@ -289,29 +320,16 @@ pub trait HotOverridePlugin: Send + Sync {
         workspace_cwd: Option<&str>,
     ) -> Option<Result<String, String>>;
 
-    #[allow(clippy::too_many_arguments)]
     fn record_tool_telemetry_if_observed(
         &self,
         rt: &KernelRuntime,
-        tool_name: &str,
-        source: &str,
-        task_id: Option<&str>,
-        role: Option<&str>,
-        ok: bool,
-        latency_ms: u64,
-        error: Option<&str>,
+        record: ToolTelemetryRecord<'_>,
     );
 
-    #[allow(clippy::too_many_arguments)]
     fn observe_workspace_tool_for_skill_telemetry(
         &self,
         rt: &KernelRuntime,
-        call: &ToolCall,
-        ok: bool,
-        latency_ms: u64,
-        output: &str,
-        task_id: &str,
-        role: &str,
+        event: WorkspaceSkillTelemetryEvent<'_>,
     );
 
     fn hot_override_status_json(&self, rt: &KernelRuntime) -> Value;
@@ -322,16 +340,10 @@ pub trait HotOverridePlugin: Send + Sync {
         shadow_task_id: &str,
     ) -> Result<Value, String>;
 
-    #[allow(clippy::too_many_arguments)]
     fn query_override_telemetry_json(
         &self,
         rt: &KernelRuntime,
-        action: &str,
-        kind: Option<ha_operators::fsm::HotOverrideKind>,
-        id: Option<&str>,
-        since_hours: u64,
-        only_failures: bool,
-        limit: usize,
+        query: HotOverrideTelemetryQuery<'_>,
     ) -> Result<Value, String>;
 
     fn manage_hot_override_json_with_caller(
@@ -593,7 +605,8 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn clear_all_cli_backend_sessions(&self, scope: CliSessionClearScope<'_>) {
+    #[doc(hidden)]
+    pub fn clear_all_cli_backend_sessions(&self, scope: CliSessionClearScope<'_>) {
         let plugins: Vec<Arc<dyn CliInferenceBackendPlugin>> = self
             .plugins
             .cli_backends
@@ -1234,188 +1247,5 @@ mod qq_approval_reply_tests {
         assert_eq!(parse_qq_approval_reply("拒绝 #f813461f"), Some((false, "f813461f")));
         assert_eq!(parse_qq_approval_reply("批准"), None);
         assert_eq!(parse_qq_approval_reply("普通聊天内容"), None);
-    }
-}
-
-#[cfg(test)]
-mod execution_backend_narrow_waist_tests {
-    use super::*;
-    use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_operators::fsm::{TurnLoopState, TurnStepCounters};
-    use ha_operators::subjects::s5_turn_verification::{
-        s5_stream_step_route, StreamStepRouteRequest, StreamStepStage,
-        DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
-    };
-    use ha_types::{StreamStepRoute, TurnStepRef};
-    use pipeline_runtime::ontology::CompositeChip;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct MockThirdBackend {
-        cleared: AtomicUsize,
-        prepared: AtomicUsize,
-    }
-
-    impl ExecutionBackend for MockThirdBackend {
-        fn id(&self) -> &'static str {
-            "mock_third"
-        }
-
-        fn parse_endpoint_marker(&self, base_url: &str) -> Option<(String, Option<String>)> {
-            let rest = base_url.strip_prefix("mock-third://")?;
-            let (mode, query) = rest.split_once('?').unwrap_or((rest, ""));
-            let effort = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("effort="))
-                .map(str::to_string);
-            Some((mode.to_string(), effort))
-        }
-
-        fn clear_session(&self, _data_root: &Path, _scope: ExecutionSessionClearScope<'_>) {
-            self.cleared.fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn prepare_turn<'a>(
-            &'a self,
-            _rt: &'a KernelRuntime,
-            _args: ExecutionContextPrepArgs<'a>,
-        ) -> Result<PreparedExecutionRequest, RetryError> {
-            self.prepared.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new("mock-prepared".to_string()))
-        }
-
-        fn stream_step<'a>(
-            &'a self,
-            _rt: &'a Arc<KernelRuntime>,
-            _args: ExecutionStreamStepArgs<'a>,
-        ) -> PluginFuture<'a, ControlFlow<(), RetryError>> {
-            Box::pin(async { ControlFlow::Break(()) })
-        }
-    }
-
-    #[tokio::test]
-    async fn third_mock_backend_resolves_and_routes_without_core_changes() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "exec-backend-mock-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, true);
-        let mock = Arc::new(MockThirdBackend {
-            cleared: AtomicUsize::new(0),
-            prepared: AtomicUsize::new(0),
-        });
-        rt.register_execution_backend(mock.clone());
-
-        assert_eq!(rt.registered_cli_backend_ids(), vec!["mock_third"]);
-        assert!(rt.resolve_execution_backend("https://api.example.com/v1").is_none());
-
-        let resolved = rt
-            .resolve_execution_backend("mock-third://fast?effort=low")
-            .expect("mock backend should resolve dynamically by endpoint marker");
-        assert_eq!(resolved.id, "mock_third");
-        assert_eq!(resolved.prompt_mode, "fast");
-        assert_eq!(resolved.effort.as_deref(), Some("low"));
-
-        // Default steer/abort/clear_session contract works out of the box.
-        assert!(resolved.plugin.steer(&rt, "t-1", "hi").await.is_err());
-        assert!(resolved.plugin.abort(&rt, "t-1").await.is_ok());
-        rt.clear_all_cli_backend_sessions(ExecutionSessionClearScope::Task("t-1"));
-        assert_eq!(mock.cleared.load(Ordering::SeqCst), 1);
-
-        // Route table handles any external backend agnostically (prepare -> run -> failover reset).
-        let active_counters = TurnStepCounters {
-            phase: TurnLoopState::Preparing,
-            ..Default::default()
-        };
-        let needs_prepare_route = s5_stream_step_route()
-            .run(
-                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
-                StreamStepRouteRequest {
-                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
-                    counters: active_counters,
-                    stage: StreamStepStage::Entry {
-                        has_external_backend: true,
-                        backend_prepared: false,
-                    },
-                    aborted: false,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            needs_prepare_route.route,
-            StreamStepRoute::ExternalBackend {
-                needs_prepare: true
-            }
-        );
-
-        let ready_route = s5_stream_step_route()
-            .run(
-                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
-                StreamStepRouteRequest {
-                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
-                    counters: active_counters,
-                    stage: StreamStepStage::Entry {
-                        has_external_backend: true,
-                        backend_prepared: true,
-                    },
-                    aborted: false,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            ready_route.route,
-            StreamStepRoute::ExternalBackend {
-                needs_prepare: false
-            }
-        );
-
-        let http_route = s5_stream_step_route()
-            .run(
-                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
-                StreamStepRouteRequest {
-                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
-                    counters: active_counters,
-                    stage: StreamStepStage::Entry {
-                        has_external_backend: false,
-                        backend_prepared: false,
-                    },
-                    aborted: false,
-                },
-            )
-            .unwrap();
-        assert_eq!(http_route.route, StreamStepRoute::PrepareAndCompact);
-
-        let failover_post = s5_stream_step_route()
-            .run(
-                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
-                StreamStepRouteRequest {
-                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
-                    counters: TurnStepCounters {
-                        phase: TurnLoopState::FailingOver,
-                        ..Default::default()
-                    },
-                    stage: StreamStepStage::PostStep {
-                        step_ended: false,
-                        has_tool_calls: false,
-                        rotated_checkpoint: false,
-                    },
-                    aborted: false,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            failover_post.route,
-            StreamStepRoute::RetryBackoffOrRotate {
-                reset_codec_session: true,
-                reset_backend_request: true,
-            }
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

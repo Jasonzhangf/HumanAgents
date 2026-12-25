@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) struct ActiveIntakeGuard {
+#[doc(hidden)]
+pub struct ActiveIntakeGuard {
     rt: Arc<KernelRuntime>,
     request_id: String,
     agent_key: String,
@@ -194,7 +195,8 @@ impl ActiveIntakeGuard {
         self.settled = true;
     }
 
-    pub(crate) fn fail(mut self, err_msg: &str) {
+    #[doc(hidden)]
+    pub fn fail(mut self, err_msg: &str) {
         self.finish_failed(err_msg);
     }
 }
@@ -207,7 +209,8 @@ impl Drop for ActiveIntakeGuard {
     }
 }
 
-pub(crate) enum PreparedIntakeAction {
+#[doc(hidden)]
+pub enum PreparedIntakeAction {
     Deduped(Value),
     SlashCommand {
         kind: ChatSlashCommandKind,
@@ -222,18 +225,19 @@ pub(crate) enum PreparedIntakeAction {
     Settlement(AdmittedIntakeSettlement),
 }
 
-pub(crate) struct PreparedChatIntake {
-    pub(crate) agent: ha_types::CanonicalAgentKey,
-    pub(crate) session_id: String,
-    pub(crate) text: String,
-    pub(crate) images: Vec<ImageAttachment>,
-    pub(crate) chosen_provider: Option<String>,
-    pub(crate) chosen_model: Option<String>,
-    pub(crate) delivery_event_id: Option<String>,
-    pub(crate) selected_mcp_servers: Vec<String>,
-    pub(crate) interactive_mode: Option<ha_types::InteractiveMode>,
-    pub(crate) action: PreparedIntakeAction,
-    pub(crate) guard: Option<ActiveIntakeGuard>,
+#[doc(hidden)]
+pub struct PreparedChatIntake {
+    pub agent: ha_types::CanonicalAgentKey,
+    pub session_id: String,
+    pub text: String,
+    pub images: Vec<ImageAttachment>,
+    pub chosen_provider: Option<String>,
+    pub chosen_model: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub selected_mcp_servers: Vec<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
+    pub action: PreparedIntakeAction,
+    pub guard: Option<ActiveIntakeGuard>,
 }
 
 pub struct ChatReceiveRequest<'a> {
@@ -250,7 +254,8 @@ pub struct ChatReceiveRequest<'a> {
     pub selected_mcp_servers: Vec<String>,
 }
 
-pub(crate) struct PrepareChatIntakeRequest<'a> {
+#[doc(hidden)]
+pub struct PrepareChatIntakeRequest<'a> {
     pub text: &'a str,
     pub agent_key: Option<&'a str>,
     pub session_id: Option<&'a str>,
@@ -1208,7 +1213,8 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) async fn prepare_chat_intake_in_session(
+    #[doc(hidden)]
+    pub async fn prepare_chat_intake_in_session(
         self: &Arc<Self>,
         req: PrepareChatIntakeRequest<'_>,
     ) -> Result<PreparedChatIntake, KernelError> {
@@ -1396,20 +1402,20 @@ impl KernelRuntime {
                 guard.update_stage("routing", 0, None, None);
                 if self.config.provider_mode != "fake" {
                     match self
-                        .resolve_intake_fastpath_or_fallback(
-                            &agent,
-                            session_id.is_some(),
-                            &eff_session_id,
-                            task_id,
+                        .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
+                            agent: &agent,
+                            has_session_binding: session_id.is_some(),
+                            eff_session_id: &eff_session_id,
+                            explicit_task_id: task_id,
                             text,
-                            &images,
-                            requested_mode_is_steer,
+                            images: &images,
+                            explicit_mode_is_steer: requested_mode_is_steer,
                             cutoff,
-                            Some(title),
-                            &guard,
-                            chosen_provider.as_deref(),
-                            chosen_model.as_deref(),
-                        )
+                            dispatch_title_override: Some(title),
+                            guard: &guard,
+                            chosen_provider: chosen_provider.as_deref(),
+                            chosen_model: chosen_model.as_deref(),
+                        })
                         .await
                     {
                         Ok(res) => res,
@@ -1435,20 +1441,20 @@ impl KernelRuntime {
                     evaluate_fake_intake_parse_result(text)
                 } else {
                     match self
-                        .resolve_intake_fastpath_or_fallback(
-                            &agent,
-                            session_id.is_some(),
-                            &eff_session_id,
-                            task_id,
+                        .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
+                            agent: &agent,
+                            has_session_binding: session_id.is_some(),
+                            eff_session_id: &eff_session_id,
+                            explicit_task_id: task_id,
                             text,
-                            &images,
-                            requested_mode_is_steer,
+                            images: &images,
+                            explicit_mode_is_steer: requested_mode_is_steer,
                             cutoff,
-                            None,
-                            &guard,
-                            chosen_provider.as_deref(),
-                            chosen_model.as_deref(),
-                        )
+                            dispatch_title_override: None,
+                            guard: &guard,
+                            chosen_provider: chosen_provider.as_deref(),
+                            chosen_model: chosen_model.as_deref(),
+                        })
                         .await
                     {
                         Ok(res) => res,
@@ -2521,19 +2527,47 @@ impl KernelRuntime {
     }
 }
 
+struct DeterministicIntakeFastpathInput<'a> {
+    agent: &'a ha_types::CanonicalAgentKey,
+    has_session_binding: bool,
+    eff_session_id: &'a str,
+    explicit_task_id: Option<&'a str>,
+    text: &'a str,
+    explicit_mode_is_steer: bool,
+    cutoff: Option<(u64, &'a str)>,
+    dispatch_title_override: Option<String>,
+}
+
+struct IntakeFastpathFallbackInput<'a> {
+    agent: &'a ha_types::CanonicalAgentKey,
+    has_session_binding: bool,
+    eff_session_id: &'a str,
+    explicit_task_id: Option<&'a str>,
+    text: &'a str,
+    images: &'a [ImageAttachment],
+    explicit_mode_is_steer: bool,
+    cutoff: Option<(u64, &'a str)>,
+    dispatch_title_override: Option<String>,
+    guard: &'a ActiveIntakeGuard,
+    chosen_provider: Option<&'a str>,
+    chosen_model: Option<&'a str>,
+}
+
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     fn resolve_deterministic_intake_fastpath(
         &self,
-        agent: &ha_types::CanonicalAgentKey,
-        has_session_binding: bool,
-        eff_session_id: &str,
-        explicit_task_id: Option<&str>,
-        text: &str,
-        explicit_mode_is_steer: bool,
-        cutoff: Option<(u64, &str)>,
-        dispatch_title_override: Option<String>,
+        input: DeterministicIntakeFastpathInput<'_>,
     ) -> Result<Option<IntakeParseResult>, KernelError> {
+        let DeterministicIntakeFastpathInput {
+            agent,
+            has_session_binding,
+            eff_session_id,
+            explicit_task_id,
+            text,
+            explicit_mode_is_steer,
+            cutoff,
+            dispatch_title_override,
+        } = input;
         let target_slot = ha_types::effective_session_slot_key(
             agent.canonical.as_str(),
             Some(eff_session_id),
@@ -2627,31 +2661,35 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn resolve_intake_fastpath_or_fallback(
         &self,
-        agent: &ha_types::CanonicalAgentKey,
-        has_session_binding: bool,
-        eff_session_id: &str,
-        explicit_task_id: Option<&str>,
-        text: &str,
-        images: &[ImageAttachment],
-        explicit_mode_is_steer: bool,
-        cutoff: Option<(u64, &str)>,
-        dispatch_title_override: Option<String>,
-        guard: &ActiveIntakeGuard,
-        chosen_provider: Option<&str>,
-        chosen_model: Option<&str>,
+        input: IntakeFastpathFallbackInput<'_>,
     ) -> Result<IntakeParseResult, KernelError> {
-        let fastpath = self.resolve_deterministic_intake_fastpath(
+        let IntakeFastpathFallbackInput {
             agent,
             has_session_binding,
             eff_session_id,
             explicit_task_id,
             text,
+            images,
             explicit_mode_is_steer,
             cutoff,
             dispatch_title_override,
+            guard,
+            chosen_provider,
+            chosen_model,
+        } = input;
+        let fastpath = self.resolve_deterministic_intake_fastpath(
+            DeterministicIntakeFastpathInput {
+                agent,
+                has_session_binding,
+                eff_session_id,
+                explicit_task_id,
+                text,
+                explicit_mode_is_steer,
+                cutoff,
+                dispatch_title_override,
+            },
         )?;
         match fastpath {
             Some(direct) => {
@@ -2777,273 +2815,5 @@ impl KernelRuntime {
             )
             .map_err(ha_types::KernelError::Invalid);
         res
-    }
-}
-
-#[cfg(test)]
-mod deterministic_intake_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    struct TempDataRoot(PathBuf);
-    impl TempDataRoot {
-        fn new(label: &str) -> Self {
-            let dir = PathBuf::from(format!(
-                "/Volumes/extension/tmp/humanagent/q2-{label}-{}",
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir_all(&dir).expect("create temp data root");
-            Self(dir)
-        }
-    }
-    impl Drop for TempDataRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    async fn spawn_counting_intake_server(reply_json: String) -> (String, Arc<AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind loopback listener");
-        let addr = listener.local_addr().expect("listener addr");
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hits_bg = Arc::clone(&hits);
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                hits_bg.fetch_add(1, Ordering::SeqCst);
-                let mut buf = vec![0u8; 8192];
-                let _ = sock.read(&mut buf).await;
-                let chunk = json!({
-                    "id": "chatcmpl-test",
-                    "object": "chat.completion.chunk",
-                    "choices": [{
-                        "index": 0,
-                        "delta": { "content": reply_json },
-                        "finish_reason": null
-                    }]
-                });
-                let done = json!({
-                    "id": "chatcmpl-test",
-                    "object": "chat.completion.chunk",
-                    "choices": [{
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": "stop"
-                    }]
-                });
-                let body = format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n");
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-        (format!("http://127.0.0.1:{}/v1", addr.port()), hits)
-    }
-
-    fn build_real_provider_runtime(root: &TempDataRoot, base_url: &str) -> Arc<KernelRuntime> {
-        let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
-            data_root: Some(root.0.clone()),
-            provider: Some("http".into()),
-            ..Default::default()
-        }));
-        cfg.provider_mode = "openai".to_string();
-        cfg.provider_pool.insert(
-            "test-mock".to_string(),
-            ha_config::ProviderPoolEntry {
-                id: "test-mock".to_string(),
-                kind: "http".to_string(),
-                label: Some("mock".to_string()),
-                enabled: true,
-                protocol: Some("openai-chat".to_string()),
-                base_url: Some(base_url.to_string()),
-                api_key: Some("test-key".to_string()),
-                profile: None,
-                model: Some("gpt-test".to_string()),
-                models: vec!["gpt-test".to_string()],
-                headers: BTreeMap::new(),
-                effort: None,
-                prompt_mode: None,
-                custom_system_prompt: None,
-                timeout_ms: Some(10_000),
-                first_response_timeout_ms: 10_000,
-                max_tokens: 1024,
-            },
-        );
-        cfg.default_provider_id = Some("test-mock".to_string());
-        KernelRuntime::new(cfg, false)
-    }
-
-    fn seed_active_root_task(
-        rt: &Arc<KernelRuntime>,
-        task_id: &str,
-        agent_key: &str,
-        session_id: &str,
-    ) {
-        let project_id = ha_types::project_id_from_agent_key(agent_key).to_string();
-        let now = chrono::Utc::now().to_rfc3339();
-        let snap: TaskSnapshot = serde_json::from_value(json!({
-            "taskId": task_id,
-            "title": format!("Active root {task_id}"),
-            "directive": "Initial goal",
-            "projectId": project_id,
-            "agentKey": agent_key,
-            "sessionId": session_id,
-            "currentOwner": agent_key,
-            "ownerEpoch": 1,
-            "status": "running",
-            "createdAt": now,
-            "updatedAt": now
-        }))
-        .expect("deserialize seeded root task");
-        let mut st = rt.write_scheduler();
-        st.tasks.insert(task_id.to_string(), Arc::new(snap));
-    }
-
-    #[tokio::test]
-    async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_back_on_ambiguity() {
-        let root = TempDataRoot::new("intake");
-        let reply = r#"{"kind":"route_task","taskId":"task-root-2","action":"amend","directive":"add caching","sessionTitle":"多任务路由"}"#
-            .to_string();
-        let (base_url, llm_hits) = spawn_counting_intake_server(reply).await;
-        let rt = build_real_provider_runtime(&root, &base_url);
-        let agent_key = "demo:explicit";
-        let session_id = "sess-q2";
-
-        // (a1) Idle fresh session (0 competing active tasks) -> deterministic Dispatch, 0 LLM calls.
-        let idle = rt
-            .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
-                text: "Start a fresh feature",
-                agent_key: Some(agent_key),
-                session_id: Some(session_id),
-                task_id: None,
-                images: Vec::new(),
-                provider_id: Some("test-mock"),
-                model_override: None,
-                mode: Some("auto"),
-                interactive_mode: None,
-                delivery_event_id: Some("ev-idle-1"),
-                cutoff: None,
-            })
-            .await
-            .expect("idle session intake must succeed");
-        assert_eq!(llm_hits.load(Ordering::SeqCst), 0, "idle session must make 0 LLM intake calls");
-        match idle.action {
-            PreparedIntakeAction::Settlement(settled) => {
-                assert!(matches!(settled.0.action, IntakeSettlementAction::DispatchLocal { .. }));
-            }
-            _ => panic!("expected Settlement::DispatchLocal for idle session"),
-        }
-        if let Some(g) = idle.guard {
-            g.fail("test cleanup");
-        }
-
-        // (a2) Bound active root task (explicit task_id) -> 0 LLM calls.
-        seed_active_root_task(&rt, "task-root-1", agent_key, session_id);
-        let bound_explicit = rt
-            .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
-                text: "Also include unit tests",
-                agent_key: Some(agent_key),
-                session_id: Some(session_id),
-                task_id: Some("task-root-1"),
-                images: Vec::new(),
-                provider_id: Some("test-mock"),
-                model_override: None,
-                mode: Some("auto"),
-                interactive_mode: None,
-                delivery_event_id: Some("ev-bound-1"),
-                cutoff: None,
-            })
-            .await
-            .expect("bound active root task intake must succeed");
-        assert_eq!(llm_hits.load(Ordering::SeqCst), 0, "bound active root task must make 0 LLM intake calls");
-        match bound_explicit.action {
-            PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
-                IntakeSettlementAction::SteerExistingTask { task_id, .. }
-                | IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
-                    assert_eq!(task_id, "task-root-1");
-                }
-                other => panic!("expected SteerExistingTask/AmendExistingTask, got {other:?}"),
-            },
-            _ => panic!("expected Settlement for bound active root task"),
-        }
-        if let Some(g) = bound_explicit.guard {
-            g.fail("test cleanup");
-        }
-
-        // (a3) Single active root task on bound session (ClassifyNewOrSteer fast path) -> Amend, 0 LLM calls.
-        let future_cutoff = (10u64, "2099-01-01T00:00:00Z");
-        let bound_session = rt
-            .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
-                text: "Refine error message",
-                agent_key: Some(agent_key),
-                session_id: Some(session_id),
-                task_id: None,
-                images: Vec::new(),
-                provider_id: Some("test-mock"),
-                model_override: None,
-                mode: Some("classify"),
-                interactive_mode: None,
-                delivery_event_id: Some("ev-bound-sess-1"),
-                cutoff: Some(future_cutoff),
-            })
-            .await
-            .expect("bound single-task session intake must succeed");
-        assert_eq!(llm_hits.load(Ordering::SeqCst), 0, "single-task bound session must make 0 LLM intake calls");
-        match bound_session.action {
-            PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
-                IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
-                    assert_eq!(task_id, "task-root-1");
-                }
-                other => panic!("expected AmendExistingTask, got {other:?}"),
-            },
-            _ => panic!("expected Settlement::AmendExistingTask for bound single-task session"),
-        }
-        if let Some(g) = bound_session.guard {
-            g.fail("test cleanup");
-        }
-
-        // (b) Genuine multi-task ambiguity (2 competing active root tasks, no explicit task_id) -> LLM fallback (1 call).
-        seed_active_root_task(&rt, "task-root-2", agent_key, session_id);
-        let ambiguous = rt
-            .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
-                text: "Actually add caching to the other task",
-                agent_key: Some(agent_key),
-                session_id: Some(session_id),
-                task_id: None,
-                images: Vec::new(),
-                provider_id: Some("test-mock"),
-                model_override: None,
-                mode: Some("classify"),
-                interactive_mode: None,
-                delivery_event_id: Some("ev-ambig-1"),
-                cutoff: Some(future_cutoff),
-            })
-            .await
-            .expect("ambiguous multi-task intake should fall back cleanly to LLM");
-        assert_eq!(
-            llm_hits.load(Ordering::SeqCst),
-            1,
-            "genuine multi-task ambiguity must invoke LLM intake router fallback exactly once"
-        );
-        match ambiguous.action {
-            PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
-                IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
-                    assert_eq!(task_id, "task-root-2");
-                }
-                other => panic!("expected AmendExistingTask from LLM fallback, got {other:?}"),
-            },
-            _ => panic!("expected Settlement from LLM fallback"),
-        }
-        if let Some(g) = ambiguous.guard {
-            g.fail("test cleanup");
-        }
     }
 }
