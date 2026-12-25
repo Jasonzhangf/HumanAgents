@@ -101,9 +101,14 @@ async function renderTaskJournal(status, journal) {
       }),
     },
   });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_fold', fold_key: 'task_dock:task-c0693522' },
+    include_shell_html: true,
+  });
   const out = callWasm(ex, {
     cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', key: 'live_stream:task-c0693522' },
+    action: { act: 'toggle_fold', fold_key: 'live_stream:task-c0693522' },
     include_shell_html: true,
   });
   return out.payload.shellHtml;
