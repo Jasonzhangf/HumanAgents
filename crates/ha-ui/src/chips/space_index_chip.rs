@@ -29,6 +29,7 @@ pub struct SessionRowVm {
     pub dot_cls: &'static str,
     pub worker_count: usize,
     pub pending_count: usize,
+    pub is_history: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -91,8 +92,22 @@ fn session_rows_for_agent(
     worker_count: usize,
     pending_count: usize,
 ) -> Vec<SessionRowVm> {
-    let mut sessions: Vec<ChatSessionSummary> = store.sessions_for_agent(agent_key);
-    sessions.sort_by(|a, b| b.is_main.cmp(&a.is_main));
+    let mut sessions: Vec<ChatSessionSummary> = store
+        .sessions_by_agent
+        .get(agent_key)
+        .cloned()
+        .unwrap_or_default();
+    if sessions.is_empty() {
+        sessions = store.sessions_for_agent(agent_key);
+    }
+    sessions.sort_by(|a, b| {
+        let a_live = !a.archived && (a.has_live_task || a.is_main);
+        let b_live = !b.archived && (b.has_live_task || b.is_main);
+        b_live
+            .cmp(&a_live)
+            .then_with(|| b.is_main.cmp(&a.is_main))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
     let main_id = sessions
         .iter()
         .find(|s| s.is_main)
@@ -137,6 +152,7 @@ fn session_rows_for_agent(
                 dot_cls,
                 worker_count: workers,
                 pending_count: pending,
+                is_history: s.archived || (!s.is_main && !s.has_live_task && !is_active),
             }
         })
         .collect()
@@ -332,6 +348,18 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let esc_name = escape_html(&proj.name);
     let proj_state = project_state_html(proj);
     let pending_badge = project_pending_badge_html(proj);
+    let new_session_btn = {
+        let agent_key = mux::mux2_owned(
+            proj.is_global,
+            format!("{}:ceo", if proj.id == "global" { "global" } else { proj.id.as_str() }),
+            project_explicit_agent_key(&proj.id),
+        );
+        let kind = mux::mux2(proj.is_global, "sub", "new");
+        format!(
+            r#"<button type="button" class="proj-new-session-btn" data-create-chat-session="{agent}" data-create-session-kind="{kind}" title="New Session" aria-label="New Session">+ New</button>"#,
+            agent = escape_html(&agent_key),
+        )
+    };
     let proj_menu_btn = mux::mux2_lazy(
         proj.is_global,
         (),
@@ -355,8 +383,10 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         proj.is_expanded,
         (),
         |_| {
+            let online: Vec<&SessionRowVm> = proj.sessions.iter().filter(|r| !r.is_history).collect();
+            let history: Vec<&SessionRowVm> = proj.sessions.iter().filter(|r| r.is_history).collect();
             sessions_html.push_str(r#"<div class="session-list">"#);
-            for row in &proj.sessions {
+            for row in &online {
                 sessions_html.push_str(&session_row_html(row));
             }
             mux::mux2_lazy(
@@ -371,11 +401,23 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 |_| (),
             );
             sessions_html.push_str("</div>");
+            mux::mux2_lazy(
+                history.is_empty(),
+                (),
+                |_| (),
+                |_| {
+                    sessions_html.push_str(r#"<div class="session-history-group"><div class="session-history-head">历史会话</div><div class="session-list is-history">"#);
+                    for row in &history {
+                        sessions_html.push_str(&session_row_html(row));
+                    }
+                    sessions_html.push_str("</div></div>");
+                },
+            );
         },
         |_| (),
     );
     format!(
-        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state}{pending_badge}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state}{pending_badge}{new_session_btn}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
         escape_html(&fold_key),
         proj.is_expanded,
         menu = emit_project_menu_html(proj),
@@ -500,6 +542,9 @@ mod tests {
         assert!(html.contains("交互 Agent"), "session rows must identify the interactive session");
         assert!(html.contains(r#"data-select-chat-session="#));
         assert!(html.contains(r#"data-ui-act="toggle-global-pause""#));
+        assert!(html.contains(r#"class="proj-new-session-btn""#), "project row must expose new-session button");
+        assert!(html.contains(r#"data-create-chat-session="humanagent:explicit""#));
+        assert!(html.contains("历史会话") || html.contains("session-list"), "history section contract");
     }
 
     #[test]

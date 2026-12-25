@@ -839,7 +839,7 @@ pub fn ingest_http_response(
         push_get_effect(
             store,
             &format!("agent_sessions:{ak}"),
-            &format!("agent/sessions?agentKey={enc}&limit=30"),
+            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
         );
         queue_session_hydration(store, &ak);
     });
@@ -1167,11 +1167,11 @@ pub fn ingest_sse_event(
                 push_get_effect(
                     store,
                     &format!("agent_sessions:{ak}"),
-                    &format!("agent/sessions?agentKey={enc}&limit=30"),
+                    &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
                 );
             });
             when(!had_ev_ak, || {
-                push_get_effect(store, "agent_sessions", "agent/sessions?limit=30");
+                push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
             });
         });
         let is_chat = !is_snapshot_event && !is_intake && !is_session_updated && kind.starts_with("chat.");
@@ -1193,7 +1193,7 @@ pub fn ingest_sse_event(
                     push_get_effect(
                         store,
                         &format!("agent_sessions:{ak}"),
-                        &format!("agent/sessions?agentKey={enc}&limit=30"),
+                        &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
                     );
                 });
                 when(matches_active_sid && kind.starts_with("chat.queue"), || {
