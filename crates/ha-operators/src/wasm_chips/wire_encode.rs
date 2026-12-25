@@ -1,13 +1,12 @@
-//! Typed HumanAgent bridge over `inference-wire-encode-chip@0.2.0` (`appsdk-chip-wasm/v1`).
+//! Typed HumanAgent zero-copy bridge over native `inference-wire-encode-chip@0.2.0`.
 
 use super::hygiene::sanitize_pairing_cow;
-use super::runtime::{ChipWireProtocol, ChipWireRole, SealedChipHost, WasmChipError};
-use ha_types::{MessageRole, ModelMessage, ModelRequest, ProviderProtocol};
+use super::native_wire_encode;
+use super::runtime::{map_error_code, ChipWireProtocol, ChipWireRole, SealedChipHost, WasmChipError};
+use ha_types::{ModelRequest, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 pub const WIRE_ENCODE_CHIP_ID: &str = "inference-wire-encode-chip";
 pub const WIRE_ENCODE_CHIP_VERSION: &str = "0.2.0";
@@ -16,6 +15,16 @@ pub static WIRE_ENCODE_CHIP_HOST: SealedChipHost =
     SealedChipHost::new(WIRE_ENCODE_CHIP_ID, WIRE_ENCODE_CHIP_VERSION);
 
 pub type WireProtocol = ChipWireProtocol;
+
+fn default_max_tokens() -> u64 {
+    4096
+}
+fn default_anthropic_version() -> String {
+    "2023-06-01".to_string()
+}
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,53 +54,39 @@ pub struct ModelPatternRule {
 #[serde(rename_all = "snake_case")]
 pub struct WireEncodePolicyTable {
     pub protocol: WireProtocol,
+    #[serde(default)]
     pub default_base_url: String,
+    #[serde(default)]
     pub default_instructions: String,
+    #[serde(default = "default_max_tokens")]
     pub default_max_tokens: u64,
+    #[serde(default = "default_anthropic_version")]
     pub anthropic_version: String,
+    #[serde(default)]
     pub static_headers: Vec<(String, String)>,
+    #[serde(default)]
     pub session_header_names: Vec<String>,
+    #[serde(default)]
     pub sticky_turn_state_header: Option<String>,
+    #[serde(default)]
     pub system_split_markers: Vec<String>,
+    #[serde(default)]
     pub volatile_prefix_markers: Vec<String>,
+    #[serde(default)]
     pub ephemeral_tail_markers: Vec<String>,
+    #[serde(default)]
     pub anthropic_thinking_budgets: Vec<ThinkingBudgetRule>,
+    #[serde(default)]
     pub anthropic_thinking_model_patterns: Vec<ModelPatternRule>,
+    #[serde(default)]
     pub responses_reasoning_rules: Vec<ReasoningEffortRule>,
+    #[serde(default)]
     pub responses_reasoning_model_patterns: Vec<ModelPatternRule>,
+    #[serde(default = "default_true")]
     pub encode_wire_tool_names: bool,
 }
 
 pub type WireRole = ChipWireRole;
-
-/// Zero-allocation map view streaming `&BTreeMap<String, String>` plus optional
-/// `x-routecodex-session-id` header without cloning `req.endpoint.extra_headers`.
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct StaticPrefixInputRef<'a> {
-    global_text: &'a str,
-    scope_text: &'a str,
-}
-
-struct ExtraHeadersRef<'a> {
-    base: &'a BTreeMap<String, String>,
-    injected_session_id: Option<&'a str>,
-}
-
-impl serde::Serialize for ExtraHeadersRef<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let len = self.base.len() + usize::from(self.injected_session_id.is_some());
-        let mut map = serializer.serialize_map(Some(len))?;
-        for (k, v) in self.base {
-            map.serialize_entry(k, v)?;
-        }
-        if let Some(sid) = self.injected_session_id {
-            map.serialize_entry("x-routecodex-session-id", sid)?;
-        }
-        map.end()
-    }
-}
 
 #[derive(Debug, Deserialize)]
 pub struct EncodedWireEnvelope {
@@ -259,7 +254,6 @@ const _: () = {
     ));
 };
 
-/// Constructs HumanAgent's cold wire-encoding policy table for the given protocol.
 fn ha_system_split_markers() -> Vec<String> {
     SYSTEM_SPLIT_MARKER_LIST.iter().map(|s| (*s).to_string()).collect()
 }
@@ -360,110 +354,9 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
     }
 }
 
-fn cached_policy_bytes(protocol: ProviderProtocol) -> &'static [u8] {
-    static ANTHROPIC: OnceLock<Vec<u8>> = OnceLock::new();
-    static RESPONSES: OnceLock<Vec<u8>> = OnceLock::new();
-    static CODEX: OnceLock<Vec<u8>> = OnceLock::new();
-    static OPENAI_CHAT: OnceLock<Vec<u8>> = OnceLock::new();
-    let cell = match protocol {
-        ProviderProtocol::Anthropic => &ANTHROPIC,
-        ProviderProtocol::Responses => &RESPONSES,
-        ProviderProtocol::CodexResponses => &CODEX,
-        ProviderProtocol::OpenAiChat => &OPENAI_CHAT,
-    };
-    cell.get_or_init(|| {
-        serde_json::to_vec(&ha_wire_encode_policy(protocol))
-            .expect("static wire encode policy serializes")
-    })
-    .as_slice()
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WireImageRef<'a> {
-    mime_type: &'a str,
-    data_url: &'a str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WireToolCallRef<'a> {
-    call_id: &'a str,
-    name: &'a str,
-    arguments: &'a BTreeMap<String, Value>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WireMessageRef<'a> {
-    role: WireRole,
-    content: &'a str,
-    images: Vec<WireImageRef<'a>>,
-    tool_calls: Vec<WireToolCallRef<'a>>,
-    tool_call_id: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WireToolDefRef<'a> {
-    name: &'a str,
-    description: &'a str,
-    parameters: &'a Value,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct WireEncodeRequestRef<'a> {
-    base_url: &'a str,
-    model: &'a str,
-    stream: bool,
-    max_tokens: u64,
-    reasoning_effort: Option<&'a str>,
-    static_prefix: Option<StaticPrefixInputRef<'a>>,
-    messages: Vec<WireMessageRef<'a>>,
-    tools: Vec<WireToolDefRef<'a>>,
-    transient_nudge: Option<&'a str>,
-    cache_key: Option<&'a str>,
-    session_id: Option<&'a str>,
-    previous_response_id: Option<&'a str>,
-    turn_state: Option<&'a str>,
-    instructions: Option<&'a str>,
-    extra_headers: ExtraHeadersRef<'a>,
-    extra_params: Option<Value>,
-}
-
-fn wire_role(role: MessageRole) -> WireRole {
-    role.into()
-}
-
-fn to_wire_message_ref(msg: &ModelMessage) -> WireMessageRef<'_> {
-    WireMessageRef {
-        role: wire_role(msg.role),
-        content: &msg.content,
-        images: msg
-            .images
-            .iter()
-            .map(|img| WireImageRef {
-                mime_type: &img.mime_type,
-                data_url: &img.data_url,
-            })
-            .collect(),
-        tool_calls: msg
-            .tool_calls
-            .iter()
-            .map(|tc| WireToolCallRef {
-                call_id: &tc.call_id,
-                name: &tc.name,
-                arguments: &tc.arguments,
-            })
-            .collect(),
-        tool_call_id: msg.tool_call_id.as_deref(),
-    }
-}
-
-/// Encodes an outbound `ModelRequest` via `inference-wire-encode-chip@0.2.0`,
-/// first enforcing 1:1 tool-call pairing via `inference-hygiene-chip@0.1.0`.
-/// Keeps provider API credentials strictly on the host side outside WASM linear memory.
+/// Encodes an outbound `ModelRequest` directly in zero-copy native Rust via
+/// `inference-wire-encode-chip@0.2.0`, first enforcing 1:1 tool-call pairing via
+/// `inference-hygiene-chip@0.1.0`.
 pub fn encode_wire_request_wasm(
     req: &ModelRequest,
     turn_state: Option<&str>,
@@ -484,50 +377,18 @@ pub fn encode_wire_request_wasm(
     } else {
         None
     };
-    let extra_headers = ExtraHeadersRef {
-        base: &req.endpoint.extra_headers,
-        injected_session_id,
-    };
 
-    let wire_req = WireEncodeRequestRef {
-        base_url: &req.endpoint.base_url,
-        model: &req.endpoint.model,
-        stream: req.stream,
-        max_tokens: if req.endpoint.max_tokens > 0 {
-            req.endpoint.max_tokens
-        } else {
-            ha_types::DEFAULT_MAX_OUTPUT_TOKENS
-        },
-        reasoning_effort: req.endpoint.reasoning_effort.as_deref(),
-        static_prefix: None,
-        messages: msgs_cow.iter().map(to_wire_message_ref).collect(),
-        tools: req
-            .tools
-            .iter()
-            .map(|tool| WireToolDefRef {
-                name: &tool.name,
-                description: &tool.description,
-                parameters: &tool.parameters,
-            })
-            .collect(),
-        transient_nudge: None,
-        cache_key: req.cache_key.as_deref(),
-        session_id: req.session_id.as_deref(),
-        previous_response_id: None,
+    let policy = ha_wire_encode_policy(req.endpoint.protocol);
+    let mut env = native_wire_encode::encode_wire_request_native(
+        &policy,
+        req,
+        msgs_cow.as_ref(),
         turn_state,
-        instructions: codex_instructions,
-        extra_headers,
-        extra_params: None,
-    };
+        codex_instructions,
+        injected_session_id,
+    )
+    .map_err(map_error_code)?;
 
-    let table_bytes = cached_policy_bytes(req.endpoint.protocol);
-    let input_bytes =
-        serde_json::to_vec(&wire_req).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    let out_bytes = WIRE_ENCODE_CHIP_HOST.eval_bytes(table_bytes, &input_bytes)?;
-    let mut env: EncodedWireEnvelope =
-        serde_json::from_slice(&out_bytes).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-
-    // Inject credentials on the host side so API secrets never enter WASM linear memory.
     if let Some(key) = req.endpoint.api_key.as_deref().filter(|k| !k.is_empty()) {
         match req.endpoint.protocol {
             ProviderProtocol::Anthropic => {
@@ -556,4 +417,3 @@ pub fn encode_wire_request_wasm(
 
     Ok(env)
 }
-

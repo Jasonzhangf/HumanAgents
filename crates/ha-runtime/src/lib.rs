@@ -317,7 +317,6 @@ impl KernelRuntime {
             config.low_power_gpu_soft_limit_pct,
             config.cli_low_power_override,
         );
-        ha_operators::wasm_chips::set_wasm_pool_low_power(initial_power_mode.enabled);
         let bcast_cap = if initial_power_mode.enabled { 128 } else { 512 };
         let (event_tx, _) = broadcast::channel(bcast_cap);
         let (sse_tunnel_tx, _) = broadcast::channel(bcast_cap);

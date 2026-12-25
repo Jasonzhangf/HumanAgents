@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 82 compiled Subject/operator chips and 4 sealed WASM chips are registered in
+//! All compiled Subject/operator chips and the 4 native inference chips are registered in
 //! `REGISTERED_CHIPS_TABLE` and validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]`, `pipeline_runtime::ontology::StaticChain`,
 //! and `crates/ha-operators/build.rs` gate `[G9]`.
@@ -79,7 +79,6 @@ pub use s11_projection::{s11_runtime_projection_plan, s11_session_live_projectio
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChipKind {
     Compiled,
-    SealedWasm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,11 +92,7 @@ const fn compiled_chip(id: &'static str, domain: &'static str) -> RegisteredChip
     RegisteredChipEntry { id, domain, kind: ChipKind::Compiled }
 }
 
-const fn sealed_chip(id: &'static str, domain: &'static str) -> RegisteredChipEntry {
-    RegisteredChipEntry { id, domain, kind: ChipKind::SealedWasm }
-}
-
-/// Single unified registry of all compiled `#[compile_chips]` operators and sealed WASM chips.
+/// Single unified registry of all compiled `#[compile_chips]` operators and native inference chips.
 /// Enforced at compile time by `crates/ha-operators/build.rs` gate `[G9]`.
 pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("shared_main_session_classifier_chip", "shared_chips"),
@@ -211,11 +206,11 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s11_session_rollback_and_rerun_plan", "s11_runtime_projection_plan"),
     compiled_chip("s11_live_tool_step_plan", "s11_session_live_projection"),
     compiled_chip("s11_subagent_milestone_plan", "s11_session_live_projection"),
-    // Sealed WASM chips (4)
-    sealed_chip("inference-hygiene-chip", "wasm_chips::hygiene"),
-    sealed_chip("inference-budget-chip", "wasm_chips::budget"),
-    sealed_chip("inference-wire-encode-chip", "wasm_chips::wire_encode"),
-    sealed_chip("inference-sse-decode-chip", "wasm_chips::sse_decode"),
+    // Native inference chips (4, ported from AppSDK sealed chips to zero-copy pure Rust)
+    compiled_chip("inference-hygiene-chip", "wasm_chips::hygiene"),
+    compiled_chip("inference-budget-chip", "wasm_chips::budget"),
+    compiled_chip("inference-wire-encode-chip", "wasm_chips::wire_encode"),
+    compiled_chip("inference-sse-decode-chip", "wasm_chips::sse_decode"),
 ];
 
 // Compile-time hot-port size lock: no manual runtime sampling list.

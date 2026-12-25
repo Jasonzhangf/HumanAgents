@@ -1012,7 +1012,7 @@ pub fn compute_round_model_timing(
         model_duration_ms,
         first_token_ms,
     )
-    .expect("sealed WASM timing computation succeeds for valid inputs");
+    .expect("native timing computation succeeds for valid inputs");
     let ttft_ms = timing.first_token_ms.unwrap_or(timing.duration_ms);
     let stream_ms = timing.duration_ms.saturating_sub(ttft_ms);
     serde_json::json!({
