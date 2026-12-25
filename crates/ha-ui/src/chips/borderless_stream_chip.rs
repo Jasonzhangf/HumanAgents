@@ -798,15 +798,6 @@ fn render_live_turn_block_html(
 }
 
 
-fn truncate_chars(s: &str, max: usize) -> String {
-    mux::mux2_lazy(
-        s.chars().count() > max,
-        s,
-        |s| format!("{}…", s.chars().take(max).collect::<String>()),
-        |s| s.to_string(),
-    )
-}
-
 fn merge_live_thinking(authoritative: &str, stream: &str) -> String {
     let auth = authoritative.trim();
     let live = stream.trim();
@@ -832,104 +823,18 @@ fn merge_live_thinking(authoritative: &str, stream: &str) -> String {
     )
 }
 
-fn live_thinking_feed_lines(
-    thinking: &str,
-    streaming: bool,
-    steps: &[crate::store::LiveJournalStep],
-) -> Vec<String> {
-    let thinking_lines = || {
-        thinking
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .rev()
-            .take(12)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(|l| truncate_chars(l, 140))
-            .collect::<Vec<_>>()
-    };
-    let step_lines = || {
-        steps
-            .iter()
-            .rev()
-            .map(|s| s.title.trim())
-            .filter(|t| !t.is_empty())
-            .take(12)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(|t| truncate_chars(t, 140))
-            .collect::<Vec<_>>()
-    };
-    mux::mux2_lazy(streaming, (), |_| thinking_lines(), |_| {
-        mux::mux2_lazy(steps.is_empty(), (), |_| thinking_lines(), |_| step_lines())
-    })
-}
-
-fn render_live_thinking_section(
-    vm: &StreamCanvasViewModel<'_>,
+fn render_live_thinking_block(
     task: &TaskSnapshot,
-    detail: &TaskDetailView,
     thinking: &str,
+    active: bool,
 ) -> String {
     let tid = escape_html(&task.task_id);
-    let fold_key = format!("live_thinking:{}", task.task_id);
-    let is_open = vm.folds.is_open(&fold_key);
-    let streaming = vm
-        .task_live_reasoning_stream
-        .get(&task.task_id)
-        .is_some_and(|s| !s.trim().is_empty());
-    let chevron = mux::mux2(is_open, "▾", "›");
-    let now = detail.latest_headline.trim();
-    let headline_is_thinking_line = !now.is_empty()
-        && thinking
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .any(|l| l.starts_with(now) || (l.chars().count() >= 8 && now.starts_with(l)));
-    let show_now =
-        !now.is_empty() && now != "继续处理任务中" && !streaming && !headline_is_thinking_line;
-    let now_html = mux::mux2_lazy(
-        show_now,
-        (),
-        |_| format!(r#"<span class="v2-live-thinking-now">{}</span>"#, escape_html(now)),
-        |_| String::new(),
-    );
-    let collapsed_html = mux::mux2_lazy(
-        is_open,
-        (),
-        |_| String::new(),
-        |_| {
-            let lines = live_thinking_feed_lines(thinking, streaming, &detail.live_steps);
-            let mut feed = String::from(
-                r#"<div class="v2-live-thinking-feed" data-live-autoscroll="1" aria-live="polite">"#,
-            );
-            for line in lines {
-                feed.push_str(&format!(
-                    r#"<div class="v2-live-thinking-feed-line">{}</div>"#,
-                    escape_html(&line)
-                ));
-            }
-            feed.push_str("</div>");
-            feed
-        },
-    );
-    let expanded_html = mux::mux2_lazy(
-        is_open,
-        (),
-        |_| {
-            format!(
-                r#"<div class="v2-live-thinking-body md-prose" data-live-autoscroll="1">{}</div>"#,
-                render_safe_markdown_html(thinking)
-            )
-        },
-        |_| String::new(),
-    );
+    let icon = render_live_step_svg(mux::mux2(active, "spinner", "thinking"), active);
+    let label = mux::mux2(active, "思考中", "思考");
+    let title_cls = mux::mux2(active, "v2-live-thinking-title is-active", "v2-live-thinking-title");
     format!(
-        r#"<section class="v2-live-thinking" data-live-thinking-task="{tid}"><button type="button" class="v2-live-thinking-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-thinking-title">思考中</span>{now_html}<span class="v2-live-thinking-chevron" aria-hidden="true">{chevron}</span></button>{collapsed_html}{expanded_html}</section>"#,
-        escape_html(&fold_key),
+        r#"<section class="v2-live-thinking" data-live-thinking-task="{tid}"><div class="v2-live-thinking-head">{icon}<span class="{title_cls}">{label}</span></div><div class="v2-live-thinking-body md-prose" data-live-autoscroll="1">{}</div></section>"#,
+        render_safe_markdown_html(thinking)
     )
 }
 
@@ -941,31 +846,86 @@ fn render_live_inline_turn_html(
         return String::new();
     };
     let prose = detail.live_prose.trim();
-    let live_stream = vm
+    let live_stream_raw = vm
         .task_live_reasoning_stream
         .get(&task.task_id)
         .map(String::as_str)
         .unwrap_or("");
-    let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream);
+    let streaming_reasoning = !live_stream_raw.trim().is_empty();
+    let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream_raw);
     let thinking = thinking_merged.trim();
-    let transient_err = detail
-        .live_steps
+    let steps = &detail.live_steps;
+    let running_step = steps.iter().rev().find(|s| s.status == "running");
+    let last_step = steps.last();
+    let transient_err = steps
         .iter()
         .rev()
         .find(|s| s.status == "transient_error")
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
-    if prose.is_empty() && thinking.is_empty() && transient_err.is_none() {
+    if prose.is_empty() && thinking.is_empty() && steps.is_empty() && transient_err.is_none() {
         return String::new();
     }
     let tid = escape_html(&task.task_id);
+    let is_running = task.status == ha_types::TaskStatus::Running;
     let is_abnormal = matches!(
         task.status,
         ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
     );
-    let dot_cls = mux::mux2(
+    let thinking_active = is_running
+        && (streaming_reasoning
+            || (running_step.is_none()
+                && transient_err.is_none()
+                && last_step.is_some_and(|s| s.kind == "reasoning")));
+    let head_visual = crate::ops::resolve_live_stream_head_visual(
+        transient_err.is_some(),
         is_abnormal,
-        "v2-live-breathe-dot is-alert",
-        "v2-live-breathe-dot",
+        is_running,
+    );
+    let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
+    let headline = mux::mux_opt_lazy(
+        transient_err,
+        |step| {
+            let err_text = mux::mux2(
+                step.detail.trim().is_empty(),
+                step.title.as_str(),
+                step.detail.as_str(),
+            );
+            err_text.trim().to_string()
+        },
+        || {
+            mux::mux_opt_lazy(
+                running_step,
+                |step| step.title.clone(),
+                || {
+                    mux::mux2_lazy(
+                        thinking_active,
+                        (),
+                        |_| "思考中".to_string(),
+                        |_| {
+                            let detail_headline = detail.latest_headline.trim();
+                            mux::mux2_lazy(
+                                detail_headline.is_empty() || detail_headline == "继续处理任务中",
+                                (),
+                                |_| task_status_short_label(task).to_string(),
+                                |_| detail_headline.to_string(),
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    );
+    let dot_cls = mux::mux2_lazy(
+        is_abnormal,
+        (),
+        |_| "v2-live-breathe-dot is-alert",
+        |_| {
+            mux::mux2(
+                is_running,
+                "v2-live-breathe-dot",
+                "v2-live-breathe-dot is-idle",
+            )
+        },
     );
     let title = mux::mux2_lazy(
         task.title.trim().is_empty(),
@@ -973,33 +933,47 @@ fn render_live_inline_turn_html(
         |_| "执行中".to_string(),
         |_| escape_html(task.title.trim()),
     );
+    let fold_key = format!("live_stream:{}", task.task_id);
+    let is_open = vm.folds.is_open(&fold_key);
+    let chevron = mux::mux2_lazy(is_open, (), |_| "▾", |_| "›");
     let thinking_html = mux::mux2_lazy(
         thinking.is_empty(),
         (),
         |_| String::new(),
-        |_| render_live_thinking_section(vm, task, detail, thinking),
+        |_| render_live_thinking_block(task, thinking, thinking_active),
     );
-    let fold_key = format!("live_thinking:{}", task.task_id);
-    let detail_html = mux::mux2_lazy(
-        vm.folds.is_open(&fold_key) || thinking.is_empty(),
-        detail,
-        |d| render_live_detail_body(d, true),
+    let body_html = mux::mux2_lazy(
+        is_open,
+        (),
+        |_| {
+            let mut body = String::from(
+                r#"<div class="v2-live-stream-body"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
+            );
+            if steps.is_empty() {
+                body.push_str(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#);
+            } else {
+                for step in steps.as_slice() {
+                    body.push_str(&render_live_turn_step_html(step));
+                }
+            }
+            body.push_str("</div>");
+            if !prose.is_empty() {
+                body.push_str(&format!(
+                    r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
+                    render_safe_markdown_html(prose)
+                ));
+            }
+            body.push_str("</div>");
+            body
+        },
         |_| String::new(),
     );
-    let transient_err_html = mux::mux_opt_lazy(
-        transient_err,
-        |step| {
-            let err_text = mux::mux2(step.detail.trim().is_empty(), step.title.as_str(), step.detail.as_str());
-            format!(
-                r#"<div class="v2-live-stream-head is-error"><span class="v2-live-stream-icon" aria-hidden="true">{}</span><span class="v2-live-stream-title is-error">{}</span></div>"#,
-                render_live_step_svg("error", false),
-                escape_html(err_text.trim())
-            )
-        },
-        String::new,
-    );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{transient_err_html}{thinking_html}{detail_html}</article>"#
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}"><button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{thinking_html}{body_html}</div></article>"#,
+        head_visual.head_cls,
+        escape_html(&fold_key),
+        head_visual.title_cls,
+        escape_html(&headline),
     )
 }
 
@@ -3001,7 +2975,7 @@ mod tests {
     }
 
     #[test]
-    fn live_thinking_defaults_collapsed_and_streams_in_two_to_three_line_feed() {
+    fn live_turn_defaults_collapsed_with_pure_thinking_and_parsed_running_tool_step() {
         let mut store = UiV2AppStore::new(1360);
         store.scene = PrimaryScene::CeoOriginHome;
         store.active_agent_key = "global:ceo".into();
@@ -3014,35 +2988,79 @@ mod tests {
                 title: "思考流式渲染".into(),
                 status_label: "running".into(),
                 live_thinking: "第一行思考内容\n第二行思考内容".into(),
-                latest_headline: "正在分析任务".into(),
+                latest_headline: "执行命令 · cargo test".into(),
+                live_steps: vec![
+                    crate::store::LiveJournalStep {
+                        id: "step-0".into(),
+                        kind: "reasoning".into(),
+                        icon_kind: "thinking".into(),
+                        title: "第一行思考内容".into(),
+                        detail: "第一行思考内容\n第二行思考内容".into(),
+                        status: "ok".into(),
+                        ts: "00:00".into(),
+                    },
+                    crate::store::LiveJournalStep {
+                        id: "step-1".into(),
+                        kind: "tool".into(),
+                        icon_kind: "terminal".into(),
+                        title: "执行命令 · cargo test".into(),
+                        detail: "cargo test".into(),
+                        status: "running".into(),
+                        ts: "00:01".into(),
+                    },
+                ],
                 ..Default::default()
             },
         );
         let html = render_borderless_stream_chip(&store).unwrap();
-        assert!(html.contains(r#"data-live-thinking-task="task-thinking""#), "{html}");
-        assert!(html.contains(r#"data-live-autoscroll="1""#), "{html}");
+        assert!(html.contains(r#"data-toggle-fold="live_stream:task-thinking""#), "{html}");
         assert!(html.contains(r#"aria-expanded="false""#), "{html}");
-        assert!(html.contains("v2-live-thinking-feed-line"), "{html}");
+        assert!(html.contains("v2-live-stream-title is-shimmer"), "{html}");
+        assert!(html.contains("执行命令 · cargo test"), "{html}");
+        assert!(html.contains("is-spinning"), "{html}");
+        assert!(html.contains("v2-live-thinking-body"), "{html}");
         assert!(html.contains("第二行思考内容"), "{html}");
-        assert!(!html.contains("v2-live-thinking-body"), "{html}");
+        assert!(html.contains("md-prose"), "{html}");
+        assert!(!html.contains("v2-live-stream-body"), "{html}");
 
         store
             .apply_action(UiV2Action::ToggleFold {
-                fold_key: "live_thinking:task-thinking".into(),
+                fold_key: "live_stream:task-thinking".into(),
             })
             .unwrap();
         let expanded = render_borderless_stream_chip(&store).unwrap();
         assert!(expanded.contains(r#"aria-expanded="true""#), "{expanded}");
-        assert!(expanded.contains("v2-live-thinking-body"), "{expanded}");
-        assert!(expanded.contains("第二行思考内容"), "{expanded}");
+        assert!(expanded.contains("v2-live-stream-body"), "{expanded}");
+        assert!(expanded.contains("v2-live-step-item is-running"), "{expanded}");
+        assert!(expanded.contains("v2-live-step-svg is-spinning"), "{expanded}");
+        assert!(expanded.contains("执行命令 · cargo test"), "{expanded}");
+    }
 
-        store.task_details.get_mut("task-thinking").unwrap().live_thinking.clear();
+    #[test]
+    fn live_turn_streams_sse_reasoning_as_thinking_only() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let task = test_live_task("task-stream", "流式思考", ha_types::TaskStatus::Running);
+        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_details.insert(
+            "task-stream".into(),
+            TaskDetailView {
+                task_id: "task-stream".into(),
+                title: "流式思考".into(),
+                status_label: "running".into(),
+                latest_headline: "执行命令 · should-not-be-thinking".into(),
+                ..Default::default()
+            },
+        );
         store
             .task_live_reasoning_stream
-            .insert("task-thinking".into(), "SSE 实时思考片段".into());
-        let streaming = render_borderless_stream_chip(&store).unwrap();
-        assert!(streaming.contains("SSE 实时思考片段"), "{streaming}");
-        assert!(streaming.contains("v2-live-thinking-body"), "{streaming}");
+            .insert("task-stream".into(), "SSE 实时思考片段".into());
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("SSE 实时思考片段"), "{html}");
+        assert!(html.contains("v2-live-thinking-body"), "{html}");
+        assert!(html.contains("思考中"), "{html}");
+        assert!(!html.contains("should-not-be-thinking"), "{html}");
     }
 
     #[test]
