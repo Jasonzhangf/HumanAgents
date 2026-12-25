@@ -105,7 +105,7 @@ pub const SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE: &[SameProjectSwarmRoleAdmissi
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::ExplicitOrCeo,
         requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Worker))),
-        verdict: SameProjectSwarmRoleVerdict::HandoffToImplicitLeader,
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Worker),
     },
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::ExplicitOrCeo,
@@ -115,7 +115,7 @@ pub const SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE: &[SameProjectSwarmRoleAdmissi
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::ExplicitOrCeo,
         requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer))),
-        verdict: SameProjectSwarmRoleVerdict::RejectExplicitSubagentReviewRole,
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Reviewer),
     },
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::ExplicitOrCeo,
@@ -391,7 +391,7 @@ pub fn evaluate_swarm_role_and_target_admission(
         || {
             outcome = Err(format_agent_error(
                 AgentErrorCode::InvalidInput,
-                "同项目派发拒绝：Explicit / CEO 禁止直接指定内部只读角色 `reviewer` / `auditor`（严禁静默降级为新的 Lead，避免同一任务出现多个 Lead）。请使用 `swarm.send(taskId=\"<原Lead任务ID>\", ...)` 指示原任务的 Implicit Lead 内部派生独立 `reviewer` 并绑定交付版本签发 ReviewReceipt。",
+                "同项目派发拒绝：Explicit / CEO 禁止直接指定深审只读角色 `auditor`（仅允许直接派生 `worker` / `reviewer` 实现 2 跳闭环）。如需独立深度审计，请省略 `role` 交由本项目 Implicit Lead 编排派生 `auditor`。",
             ));
         },
     );
@@ -459,4 +459,154 @@ pub fn evaluate_swarm_role_and_target_admission(
         },
     );
     outcome
+}
+
+#[cfg(test)]
+mod q2_two_hop_flattening_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_coordinator_spawns_worker_and_reviewer_directly_while_preserving_implicit_isolation() {
+        // 2-hop default: `<project>:explicit` directly spawns Worker and Reviewer (omitted or local :implicit target).
+        for raw_to in [None, Some("demo:implicit")] {
+            let worker_route = evaluate_swarm_role_and_target_admission(
+                "demo:explicit",
+                None,
+                false,
+                Some("demo"),
+                raw_to,
+                Some("worker"),
+            )
+            .expect("explicit should directly spawn worker");
+            assert_eq!(
+                worker_route,
+                SwarmTopologyRoute::SameProjectSpawnSubagent {
+                    project_id: "demo".to_string(),
+                    assignee_agent_key: "demo:implicit".to_string(),
+                    subagent_role: SubagentRole::Worker,
+                }
+            );
+
+            let reviewer_route = evaluate_swarm_role_and_target_admission(
+                "demo:explicit",
+                None,
+                false,
+                Some("demo"),
+                raw_to,
+                Some("reviewer"),
+            )
+            .expect("explicit should directly spawn reviewer");
+            assert_eq!(
+                reviewer_route,
+                SwarmTopologyRoute::SameProjectSpawnSubagent {
+                    project_id: "demo".to_string(),
+                    assignee_agent_key: "demo:implicit".to_string(),
+                    subagent_role: SubagentRole::Reviewer,
+                }
+            );
+        }
+
+        // Omitting role or passing "lead" still delegates to `:implicit` for large multi-subgraph orchestration.
+        for raw_role in [None, Some("lead")] {
+            let lead_route = evaluate_swarm_role_and_target_admission(
+                "demo:explicit",
+                None,
+                false,
+                Some("demo"),
+                None,
+                raw_role,
+            )
+            .expect("explicit omitting role should hand off to implicit leader");
+            assert_eq!(
+                lead_route,
+                SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
+                    project_id: "demo".to_string(),
+                    implicit_leader_key: "demo:implicit".to_string(),
+                }
+            );
+        }
+
+        // Deep audit role (`auditor`) stays delegated via `:implicit`.
+        let auditor_err = evaluate_swarm_role_and_target_admission(
+            "demo:explicit",
+            None,
+            false,
+            Some("demo"),
+            None,
+            Some("auditor"),
+        )
+        .expect_err("explicit must not direct-spawn auditor");
+        assert!(auditor_err.contains("auditor"), "unexpected error: {auditor_err}");
+
+        // Cross-project `:implicit` isolation MUST remain strictly denied (HTTP 403 / CrossProjectAccessDenied).
+        for (caller, target) in [
+            ("demo:explicit", "other:implicit"),
+            ("global:ceo", "other:implicit"),
+            ("demo:implicit", "other:implicit"),
+        ] {
+            let err = evaluate_swarm_role_and_target_admission(
+                caller,
+                None,
+                false,
+                Some(if caller == "global:ceo" { "global" } else { "demo" }),
+                Some(target),
+                Some("worker"),
+            )
+            .expect_err("cross-project implicit must remain rejected");
+            assert!(
+                err.contains("CrossProjectAccessDenied") || err.contains("跨项目"),
+                "expected cross-project denial for {caller} -> {target}, got: {err}"
+            );
+        }
+
+        // Cross-project direct subagent role specification to `:explicit` also stays denied.
+        let cross_worker_err = evaluate_swarm_role_and_target_admission(
+            "demo:explicit",
+            None,
+            false,
+            Some("demo"),
+            Some("other:explicit"),
+            Some("worker"),
+        )
+        .expect_err("cross-project direct worker spawn must be rejected");
+        assert!(
+            cross_worker_err.contains("CrossProjectAccessDenied")
+                || cross_worker_err.contains("跨项目"),
+            "unexpected error: {cross_worker_err}"
+        );
+    }
+
+    #[test]
+    fn admission_table_has_no_ambiguous_or_missing_rows() {
+        let roles = [
+            None,
+            Some(RequestedSwarmRole::Lead),
+            Some(RequestedSwarmRole::Subagent(SubagentRole::Worker)),
+            Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer)),
+            Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor)),
+            Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster)),
+        ];
+        for caller_class in [
+            SameProjectSwarmCallerClass::ExplicitOrCeo,
+            SameProjectSwarmCallerClass::Implicit,
+            SameProjectSwarmCallerClass::TechMasterDirect,
+            SameProjectSwarmCallerClass::Other,
+        ] {
+            for requested_role in roles {
+                let rule = appsdk_table_engine::find_rule(
+                    SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE,
+                    |r| {
+                        r.caller_class == caller_class
+                            && r.requested_role
+                                .is_none_or(|expected| expected == requested_role)
+                    },
+                )
+                .expect("table rules must be disjoint");
+                assert!(
+                    rule.is_some(),
+                    "missing rule for caller_class={caller_class:?} role={requested_role:?}"
+                );
+            }
+        }
+    }
 }
