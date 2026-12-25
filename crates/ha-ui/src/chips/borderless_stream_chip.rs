@@ -472,7 +472,7 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
                 |_| format!(r#"<div style="display:flex;flex-wrap:wrap;gap:8px;">{opts}</div>"#),
             );
             format!(
-                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 16%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:var(--text);font-weight:600;margin-bottom:10px;">{}</div>{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-ask-custom-input="{tid}" placeholder="或输入自定义回复…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-ask-custom-submit="{tid}">发送</button></div></div>"#,
+                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 16%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:var(--text);font-weight:600;margin-bottom:10px;white-space:pre-wrap;line-height:1.6;overflow-wrap:anywhere;word-break:break-word;">{}</div>{opts_row}<div class="v2-ask-custom-row"><textarea rows="2" class="v2-ask-custom-input" data-ask-custom-input="{tid}" placeholder="或输入自定义回复（Enter 发送，Shift+Enter 换行）…" autocomplete="off"></textarea><button type="button" class="v2-ask-custom-send" data-ask-custom-submit="{tid}">发送</button></div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "需要您拍板确认", true),
                 escape_html(&ask.question)
             )
@@ -2425,14 +2425,38 @@ fn render_turn_block(
     let has_assistant = !turn.assistant_markdown.trim().is_empty();
     let has_traces = !turn.tool_traces.is_empty();
     let has_deliverables = !turn.deliverables.is_empty();
-    let has_pending = turn.pending_ask.is_some();
+    let live_inline_owns_ask = turn.turn_id.strip_prefix("task-").is_some_and(|tid| {
+        let live_tasks: &[&TaskSnapshot] = mux::mux2_lazy(
+            vm.scene == PrimaryScene::CeoOriginHome,
+            (),
+            |_| vm.ceo_global_active_tasks.as_slice(),
+            |_| {
+                mux::mux2_lazy(
+                    vm.scene == PrimaryScene::ProjectExplicitSession,
+                    (),
+                    |_| vm.project_active_tasks.as_slice(),
+                    |_| &[][..],
+                )
+            },
+        );
+        live_tasks
+            .iter()
+            .copied()
+            .filter(|t| !t.archived && t.status.is_live())
+            .take(3)
+            .any(|t| {
+                t.task_id == tid
+                    && (t.pending_ask.is_some() || t.status == ha_types::TaskStatus::Waiting)
+            })
+    });
+    let has_pending = turn.pending_ask.is_some() && !live_inline_owns_ask;
     let conclusion_meta = turn
         .conclusion_outcome
         .as_deref()
         .map(resolve_conclusion_outcome_visual);
     let has_conclusion = conclusion_meta.is_some();
     let mut rendered = String::new();
-    let pending_on_user = has_user_prompt && !has_assistant && !has_deliverables && !has_traces;
+    let pending_on_user = has_pending && has_user_prompt && !has_assistant && !has_deliverables && !has_traces;
     mux::mux2_lazy(
         has_user_prompt,
         &mut rendered,

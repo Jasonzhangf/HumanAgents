@@ -1060,9 +1060,12 @@ pub fn ingest_sse_event(
             },
         );
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
-        let reasoning_delta = val
-            .get("data")
-            .and_then(|d| str_or(d, "reasoningDelta", "reasoning_delta"));
+        let reasoning_delta = val.get("data").and_then(|d| {
+            d.get("reasoningDelta")
+                .or_else(|| d.get("reasoning_delta"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
         let is_reasoning_delta = kind == "model.text" && reasoning_delta.is_some();
         when(is_reasoning_delta, || {
             let ev_tid = str_or(&val, "taskId", "task_id")
