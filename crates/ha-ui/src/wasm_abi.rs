@@ -172,10 +172,20 @@ fn push_bridge_cmd_json(out: &mut String, cmd: &BridgeCommand) {
             out.push_str(",\"baseUrl\":");
             push_json_str(out, base_url);
         }
+        BridgeCommand::ToggleSandbox { enabled } => {
+            out.push_str(if *enabled {
+                ",\"enabled\":true"
+            } else {
+                ",\"enabled\":false"
+            });
+        }
         BridgeCommand::RestartLocalDaemon
         | BridgeCommand::RequestStoragePermission
         | BridgeCommand::GetLocalKernelStatus
-        | BridgeCommand::GetStorageStatus => {}
+        | BridgeCommand::GetStorageStatus
+        | BridgeCommand::GetSandboxStatus
+        | BridgeCommand::InstallSandbox
+        | BridgeCommand::UninstallSandbox => {}
     }
     out.push('}');
 }

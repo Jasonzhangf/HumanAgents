@@ -616,6 +616,40 @@ pub fn ingest_http_response(
                 MobileDeviceSecurityMode::DailyDriver,
             );
         });
+        when(tag == "op:sandbox.toggle", || {
+            store.sandbox_state.enabled = !store.sandbox_state.enabled;
+            let err_msg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            store.sandbox_state.last_error = err_msg;
+        });
+        when(tag == "op:sandbox.exec", || {
+            let parsed = serde_json::from_str::<Value>(body).ok();
+            let err_msg = parsed
+                .as_ref()
+                .and_then(|v| str_or(v, "error", "blockedReason"))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            let blocked = parsed
+                .as_ref()
+                .and_then(|v| v.get("blockedReason").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
+            store.sandbox_state.exec_in_flight = false;
+            store.sandbox_state.last_exec = Some(PRootSandboxExecResultState {
+                ok: false,
+                shell_mode: store.sandbox_state.shell_mode.clone(),
+                fallback: false,
+                command: store.sandbox_state.last_command.clone(),
+                stdout: String::new(),
+                stderr: err_msg.clone(),
+                exit_code: None,
+                duration_ms: None,
+                blocked_reason: blocked,
+                error: err_msg,
+            });
+        });
         when(tag.starts_with("op:vscreen."), || {
             let parsed = serde_json::from_str::<Value>(body).ok();
             let vs = &mut store.vscreen_state;
@@ -724,6 +758,11 @@ pub fn ingest_http_response(
         tag == "android_storage_policy" || tag == "put:android_storage_policy",
         || hydrate_android_storage_policy(store, &val),
     );
+    when(
+        tag == "sandbox_status" || tag == "op:sandbox.toggle",
+        || hydrate_sandbox_status(store, &val),
+    );
+    when(tag == "op:sandbox.exec", || hydrate_sandbox_exec_result(store, &val));
     when(tag == "zterm_status", || hydrate_zterm_status(store, &val));
     when(tag == "zterm_machines", || hydrate_zterm_machines(store, &val));
     when(tag == "op:zterm.login", || hydrate_zterm_auth_result(store, &val, false));

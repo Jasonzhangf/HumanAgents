@@ -427,6 +427,111 @@ pub async fn put_mobile_device_security(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxToggleBody {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxExecBody {
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub write_paths: Vec<String>,
+    #[serde(default)]
+    pub require_proot: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+pub async fn get_android_sandbox_status(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    match st.runtime.proot_sandbox_status() {
+        Ok(status) => {
+            let mut val = json!(status);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("authMethod".into(), json!(auth_method));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+pub async fn post_android_sandbox_toggle(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidSandboxToggleBody>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    match st.runtime.proot_sandbox_toggle(body.enabled) {
+        Ok(status) => {
+            let mut val = json!(status);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("authMethod".into(), json!(auth_method));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn post_android_sandbox_exec(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidSandboxExecBody>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    let (status_code, mut val) = st
+        .runtime
+        .proot_sandbox_exec(
+            &body.command,
+            body.cwd.as_deref(),
+            &body.write_paths,
+            body.require_proot,
+            body.timeout_secs,
+        )
+        .await;
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("authMethod".to_string())
+            .or_insert_with(|| json!(auth_method));
+    }
+    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(val)).into_response()
+}
+
 pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_system_metrics_report().await)
 }

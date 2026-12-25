@@ -1851,6 +1851,161 @@ fn render_android_storage_policy_section(store: &UiV2AppStore) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SandboxStatusBadgeRule {
+    installed: bool,
+    enabled: bool,
+    label: &'static str,
+    dot_cls: &'static str,
+    toggle_label: &'static str,
+}
+
+// @table:decisions object=UiV2SandboxStatusBadge kind=sandbox_status_badge module=dual_layer_settings_chip
+const SANDBOX_STATUS_BADGE_TABLE: &[SandboxStatusBadgeRule] = &[
+    SandboxStatusBadgeRule {
+        installed: false,
+        enabled: false,
+        label: "Not Installed",
+        dot_cls: "status-dot is-muted",
+        toggle_label: "启用",
+    },
+    SandboxStatusBadgeRule {
+        installed: false,
+        enabled: true,
+        label: "Not Installed",
+        dot_cls: "status-dot is-muted",
+        toggle_label: "启用",
+    },
+    SandboxStatusBadgeRule {
+        installed: true,
+        enabled: false,
+        label: "Ready (Disabled)",
+        dot_cls: "status-dot is-warn",
+        toggle_label: "启用",
+    },
+    SandboxStatusBadgeRule {
+        installed: true,
+        enabled: true,
+        label: "Active (PRoot Alpine)",
+        dot_cls: "status-dot is-ok",
+        toggle_label: "停用",
+    },
+];
+
+fn sandbox_status_badge(installed: bool, enabled: bool) -> &'static SandboxStatusBadgeRule {
+    appsdk_table_engine::find_rule(SANDBOX_STATUS_BADGE_TABLE, |r| {
+        r.installed == installed && r.enabled == enabled
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&SANDBOX_STATUS_BADGE_TABLE[0])
+}
+
+fn render_proot_sandbox_card(store: &UiV2AppStore) -> String {
+    let sb = &store.sandbox_state;
+    let badge = sandbox_status_badge(sb.installed, sb.enabled);
+    let alpine_lbl = mux::mux2_lazy(
+        !sb.alpine_version.is_empty(),
+        (),
+        |_| format!("Alpine {}", escape_html(&sb.alpine_version)),
+        |_| "Alpine aarch64".to_string(),
+    );
+    let shell_mode_esc = escape_html(&sb.shell_mode);
+    let ro_esc = escape_html(&sb.ro_enforcement);
+    let exec_mode_esc = escape_html(&sb.execution_mode);
+
+    let mut mounts_html = String::new();
+    for m in &sb.bind_mounts {
+        let mode_tag = mux::mux2(m.read_only, "RO", "RW");
+        mounts_html.push_str(&format!(
+            r#"<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} → {} [{mode_tag}]</div>"#,
+            escape_html(&m.host_path),
+            escape_html(&m.guest_path),
+        ));
+    }
+    let mounts_summary = mux::mux2_lazy(
+        mounts_html.is_empty(),
+        (),
+        |_| r#"<div style="font-size:11px;color:var(--text-3);margin-top:4px;">默认挂载：/workspace [RW] · /mnt/sdcard [RO]</div>"#.to_string(),
+        |_| mounts_html,
+    );
+
+    let err_html = mux::mux2_lazy(
+        !sb.last_error.is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(248,113,113,0.12);color:#fca5a5;font-family:var(--mono);font-size:10.5px;word-break:break-word;">{}</div>"#,
+                escape_html(&sb.last_error)
+            )
+        },
+        |_| String::new(),
+    );
+
+    let toggle_btn = mux::mux2_lazy(
+        sb.installed,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="mini-pill-action" data-bop="sandbox:local:toggle">{}</button><button type="button" class="mini-pill-action" data-bop="sandbox:local:uninstall">卸载</button>"#,
+                badge.toggle_label
+            )
+        },
+        |_| String::new(),
+    );
+    let install_lbl = mux::mux2(sb.installed, "重装 Alpine", "安装 Alpine");
+    let cmd_esc = escape_html(&sb.last_command);
+    let run_lbl = mux::mux2(sb.exec_in_flight, "执行中...", "运行");
+
+    let exec_output_html = sb.last_exec.as_ref().map_or_else(String::new, |ex| {
+        let code_txt = ex
+            .exit_code
+            .map_or_else(|| "?".to_string(), |c| c.to_string());
+        let dur_txt = ex
+            .duration_ms
+            .map_or_else(String::new, |ms| format!(" · {ms}ms"));
+        let status_color = mux::mux2(ex.ok, "#4ade80", "#f87171");
+        let fb_tag = mux::mux2(ex.fallback, " (fallback)", "");
+        let stdout_html = mux::mux2_lazy(
+            !ex.stdout.is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(0,0,0,0.28);font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto;">{}</pre>"#,
+                    escape_html(&ex.stdout)
+                )
+            },
+            |_| String::new(),
+        );
+        let stderr_html = mux::mux2_lazy(
+            !ex.stderr.is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(248,113,113,0.12);color:#fca5a5;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:100px;overflow:auto;">{}</pre>"#,
+                    escape_html(&ex.stderr)
+                )
+            },
+            |_| String::new(),
+        );
+        format!(
+            r#"<div style="margin-top:8px;padding-top:6px;border-top:1px solid var(--border);"><div style="font-family:var(--mono);font-size:11px;color:{status_color};">shell={}{fb_tag} · exit={code_txt}{dur_txt}</div>{stdout_html}{stderr_html}</div>"#,
+            escape_html(&ex.shell_mode)
+        )
+    });
+
+    let mut out = render_sec_label("Local Linux Sandbox (PRoot Alpine)", badge.label);
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">{alpine_lbl}</span></span><button type="button" class="text-link-mini" data-bop="sandbox:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-family:var(--mono);font-size:10.5px;color:var(--text-3);">shellMode={shell_mode_esc} · exec={exec_mode_esc} · ro={ro_esc}</div>{mounts_summary}{err_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="sandbox:local:install">{install_lbl}</button>{toggle_btn}</div></div></div>"#,
+        badge.dot_cls,
+        badge.label,
+    ));
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">沙箱命令自检（POST /api/android/sandbox/exec）</div><div style="display:flex;gap:6px;"><input type="text" id="input-sandbox-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="sandbox-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></div>"#
+    ));
+    out
+}
+
 fn zterm_mode_badge(mode: ZTermAuthMode) -> (&'static str, DotSemantic) {
     let is_relay = mode == ZTermAuthMode::StandaloneRelay;
     let is_daemon = mode == ZTermAuthMode::Daemon;
@@ -2198,7 +2353,11 @@ fn render_settings_client(store: &UiV2AppStore) -> String {
     out.push_str(&mux::mux2_lazy(
         is_storage_bridge_client(&store.bootstrap),
         (),
-        |_| render_android_storage_policy_section(store),
+        |_| {
+            let mut s = render_android_storage_policy_section(store);
+            s.push_str(&render_proot_sandbox_card(store));
+            s
+        },
         |_| String::new(),
     ));
     out.push_str(
@@ -2776,5 +2935,109 @@ mod tests {
         );
         assert!(store.vscreen_state.active_display_id.is_none());
         assert!(store.vscreen_state.last_screenshot_jpeg_base64.is_none());
+    }
+
+    #[test]
+    fn proot_sandbox_status_projection_toggle_and_exec_runner() {
+        use crate::ops::{ClientBootstrap, ClientCapabilities, ClientPlatform};
+
+        let mut store = UiV2AppStore::new(392);
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+        };
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+
+        let initial_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(initial_html.contains("Local Linux Sandbox (PRoot Alpine)"));
+        assert!(initial_html.contains("Not Installed"));
+        assert!(initial_html.contains("data-bop=\"sandbox:local:install\""));
+        assert!(initial_html.contains("data-bop-form=\"sandbox-exec\""));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "sandbox_status"
+                && e.request.url.ends_with("/api/android/sandbox/status")));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "sandbox_status",
+            200,
+            "application/json",
+            r#"{"ok":true,"installed":true,"enabled":false,"alpineVersion":"3.21.3","shellMode":"system_sh","executionMode":"native_lib","roEnforcement":"pdp_policy_wrapper","bindMounts":[{"hostPath":"/data/user/0/ai.humanagent.remote/files/humanagent","guestPath":"/workspace","readOnly":false,"reason":"private_workspace_rw"},{"hostPath":"/storage/emulated/0","guestPath":"/mnt/sdcard","readOnly":true,"reason":"external_storage_default_ro"}]}"#,
+        );
+        let ready_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(ready_html.contains("Ready (Disabled)"));
+        assert!(ready_html.contains("/mnt/sdcard [RO]"));
+        assert!(ready_html.contains("data-bop=\"sandbox:local:toggle\""));
+
+        store.pending_http_effects.clear();
+        store.pending_bridge_commands.clear();
+        crate::live_sync::on_generic_backend_op(&mut store, "sandbox", "local", "toggle", "", "", "");
+        assert!(store.sandbox_state.enabled);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "op:sandbox.toggle"
+                && e.request.url.ends_with("/api/android/sandbox/toggle")));
+        assert!(store
+            .pending_bridge_commands
+            .contains(&crate::ops::BridgeCommand::ToggleSandbox { enabled: true }));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:sandbox.toggle",
+            200,
+            "application/json",
+            r#"{"ok":true,"installed":true,"enabled":true,"alpineVersion":"3.21.3","shellMode":"proot","executionMode":"native_lib","roEnforcement":"pdp_policy_wrapper","bindMounts":[]}"#,
+        );
+        let active_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(active_html.contains("Active (PRoot Alpine)"));
+        assert!(active_html.contains("shellMode=proot"));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "sandbox",
+            "local",
+            "run_exec",
+            "uname -a",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "op:sandbox.exec"
+                && e.request.url.ends_with("/api/android/sandbox/exec")));
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:sandbox.exec",
+            200,
+            "application/json",
+            r#"{"ok":true,"shellMode":"proot","fallback":false,"command":"uname -a","exitCode":0,"durationMs":12,"stdout":"Linux alpine aarch64","stderr":""}"#,
+        );
+        let exec_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(exec_html.contains("Linux alpine aarch64"));
+        assert!(exec_html.contains("shell=proot"));
     }
 }

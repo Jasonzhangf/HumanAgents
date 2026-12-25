@@ -239,6 +239,8 @@ class LocalKernelService : Service() {
         syncBundledUiAssets(dataRoot, logDir)
         VScreenPrivilegeManager.ensureDexExtracted(this)
         VScreenPrivilegeManager.ensureToken(this)
+        PRootSandboxManager.regenerateWrapper(this)
+        val prootWrapper = PRootSandboxManager.resolveWrapperIfActive(this)
 
         if (!binary.exists() || !binary.isFile) {
             publishState(
@@ -283,6 +285,11 @@ class LocalKernelService : Service() {
                     environment()["HOME"] = filesDir.absolutePath
                     environment()["TMPDIR"] = cacheDir.absolutePath
                     environment()["HUMANAGENT_DATA_ROOT"] = dataRoot.absolutePath
+                    if (prootWrapper != null) {
+                        environment()["HA_PROOT_SHELL"] = prootWrapper.absolutePath
+                    } else {
+                        environment().remove("HA_PROOT_SHELL")
+                    }
                 }
 
                 val process = pb.start()

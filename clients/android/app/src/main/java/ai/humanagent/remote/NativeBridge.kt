@@ -21,6 +21,10 @@ class NativeBridge(
     private val onStartVScreen: () -> Unit = {},
     private val onStopVScreen: () -> Unit = {},
     private val onToggleVScreenPreview: (enabled: Boolean?) -> Unit = {},
+    private val onGetSandboxStatus: () -> String = { "{}" },
+    private val onInstallSandbox: (obj: JSONObject) -> Unit = {},
+    private val onToggleSandbox: (enabled: Boolean) -> Unit = {},
+    private val onUninstallSandbox: () -> Unit = {},
 ) {
     companion object {
         /**
@@ -105,6 +109,10 @@ class NativeBridge(
                 val explicit = if (obj.has("enabled")) obj.optBoolean("enabled") else null
                 onToggleVScreenPreview(explicit)
             }
+            "getSandboxStatus" -> onGetSandboxStatus()
+            "installSandbox" -> onInstallSandbox(obj)
+            "toggleSandbox" -> onToggleSandbox(obj.optBoolean("enabled", false))
+            "uninstallSandbox" -> onUninstallSandbox()
         }
     }
 
@@ -116,4 +124,7 @@ class NativeBridge(
 
     @JavascriptInterface
     fun getVScreenStatus(): String = onGetVScreenStatus()
+
+    @JavascriptInterface
+    fun getSandboxStatus(): String = onGetSandboxStatus()
 }

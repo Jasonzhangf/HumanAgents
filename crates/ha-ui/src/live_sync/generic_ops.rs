@@ -258,6 +258,79 @@ pub fn on_generic_backend_op(
         store.android_storage_policy.writable_allowlist = dirs;
         push_android_storage_policy_put(store, "已保存可写目录白名单");
     });
+    when(resource == "sandbox", || {
+        when(op == "refresh_status", || {
+            when(store.live_sync_enabled, || {
+                push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
+            });
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::GetSandboxStatus,
+                "正在刷新 PRoot Alpine 沙箱状态...",
+            );
+        });
+        when(op == "install", || {
+            store.sandbox_state.last_error.clear();
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::InstallSandbox,
+                "正在下载并校验 Alpine Linux 沙箱...",
+            );
+        });
+        when(op == "toggle", || {
+            let next_enabled = !store.sandbox_state.enabled;
+            store.sandbox_state.enabled = next_enabled;
+            let notice = mux2_lazy(
+                next_enabled,
+                || "正在启用 PRoot Alpine 沙箱...",
+                || "正在停用 PRoot Alpine 沙箱（切回 system_sh）...",
+            );
+            when(store.live_sync_enabled, || {
+                let body = format!(
+                    "{{\"enabled\":{}}}",
+                    mux2_lazy(next_enabled, || "true", || "false")
+                );
+                push_post_raw(
+                    store,
+                    "op:sandbox.toggle",
+                    "api/android/sandbox/toggle",
+                    "android.sandbox.toggle",
+                    body,
+                );
+            });
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::ToggleSandbox { enabled: next_enabled },
+                notice,
+            );
+        });
+        when(op == "uninstall", || {
+            store.sandbox_state.enabled = false;
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::UninstallSandbox,
+                "正在卸载 PRoot 沙箱（保留工作区数据）...",
+            );
+        });
+        when(op == "run_exec", || {
+            let cmd = arg1.trim();
+            when(!cmd.is_empty(), || {
+                store.sandbox_state.last_command = cmd.to_string();
+                store.sandbox_state.exec_in_flight = true;
+                store.remote_flags.status_notice = Some(format!("正在沙箱执行：{cmd}"));
+                when(store.live_sync_enabled, || {
+                    let body = format!("{{\"command\":{}}}", q(cmd));
+                    push_post_raw(
+                        store,
+                        "op:sandbox.exec",
+                        "api/android/sandbox/exec",
+                        "android.sandbox.exec",
+                        body,
+                    );
+                });
+            });
+        });
+    });
     when(resource == "task" && op == "approve", || {
         let tid = target_id.trim();
         when(!tid.is_empty(), || {

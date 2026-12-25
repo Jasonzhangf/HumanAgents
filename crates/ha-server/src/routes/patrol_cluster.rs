@@ -303,7 +303,7 @@ pub struct ZTermPeerExecBody {
 /// Fail-closed: non-loopback or proxied calls must present a matching Bearer token
 /// (cluster secret, standalone ZTerm `accessToken`, or daemon `local_token`) or
 /// `X-HA-Cluster-Secret`.
-fn verify_inbound_peer_auth(
+pub(super) fn verify_inbound_peer_auth(
     st: &AppState,
     connect_info: Option<&axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     headers: &axum::http::HeaderMap,

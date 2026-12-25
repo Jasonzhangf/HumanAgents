@@ -89,6 +89,10 @@ pub enum BridgeCommand {
     RequestStoragePermission,
     GetLocalKernelStatus,
     GetStorageStatus,
+    GetSandboxStatus,
+    InstallSandbox,
+    ToggleSandbox { enabled: bool },
+    UninstallSandbox,
 }
 
 impl BridgeCommand {
@@ -99,6 +103,10 @@ impl BridgeCommand {
             Self::RequestStoragePermission => "requestStoragePermission",
             Self::GetLocalKernelStatus => "getLocalKernelStatus",
             Self::GetStorageStatus => "getStorageStatus",
+            Self::GetSandboxStatus => "getSandboxStatus",
+            Self::InstallSandbox => "installSandbox",
+            Self::ToggleSandbox { .. } => "toggleSandbox",
+            Self::UninstallSandbox => "uninstallSandbox",
         }
     }
 }
@@ -127,6 +135,10 @@ const BRIDGE_ACTION_CAPABILITY_TABLE: &[PlatformBridgeRule] = &[
     PlatformBridgeRule { action: "requestStoragePermission", cap_gate: BridgeCapGate::StorageBridge, macos: false, ios: false, android: true, harmony: false },
     PlatformBridgeRule { action: "getLocalKernelStatus", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
     PlatformBridgeRule { action: "getStorageStatus", cap_gate: BridgeCapGate::StorageBridge, macos: false, ios: false, android: true, harmony: false },
+    PlatformBridgeRule { action: "getSandboxStatus", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
+    PlatformBridgeRule { action: "installSandbox", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
+    PlatformBridgeRule { action: "toggleSandbox", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
+    PlatformBridgeRule { action: "uninstallSandbox", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
 ];
 
 /// Returns true when the bootstrap descriptor represents Android dual-mode local host + UI.

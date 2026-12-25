@@ -66,7 +66,7 @@ impl KernelRuntime {
         None
     }
 
-    fn load_scoped_zterm_runtime(&self) -> Option<ha_operators::zterm_bridge_op::ZTermDaemonRuntime> {
+    pub(crate) fn load_scoped_zterm_runtime(&self) -> Option<ha_operators::zterm_bridge_op::ZTermDaemonRuntime> {
         ha_operators::zterm_bridge_op::load_zterm_daemon_runtime_for_data_root(
             &self.config.data_root,
         )

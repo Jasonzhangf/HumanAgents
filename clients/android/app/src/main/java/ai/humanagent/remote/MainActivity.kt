@@ -223,6 +223,43 @@ class MainActivity : AppCompatActivity() {
             onToggleVScreenPreview = { enabled ->
                 runOnUiThread { toggleVScreenPreviewOverlay(enabled) }
             },
+            onGetSandboxStatus = {
+                val status = PRootSandboxManager.getStatus(this@MainActivity)
+                pushSandboxStatusToWebView(status)
+                status.toString()
+            },
+            onInstallSandbox = { obj ->
+                thread(name = "ha-proot-install", isDaemon = true) {
+                    val alpineUrl = obj.optString("alpineUrl", "").trim()
+                        .ifEmpty { PRootSandboxManager.DEFAULT_ALPINE_TARBALL_URL }
+                    val alpineSha = obj.optString("alpineSha256", "").trim().ifEmpty { null }
+                    val prootUrl = obj.optString("prootUrl", "").trim().ifEmpty { null }
+                    val prootSha = obj.optString("prootSha256", "").trim().ifEmpty { null }
+                    val alpineVersion = obj.optString("alpineVersion", "").trim()
+                        .ifEmpty { PRootSandboxManager.DEFAULT_ALPINE_VERSION }
+                    val status = PRootSandboxManager.installSandbox(
+                        context = this@MainActivity,
+                        alpineUrl = alpineUrl,
+                        alpineSha256 = alpineSha,
+                        prootUrl = prootUrl,
+                        prootSha256 = prootSha,
+                        alpineVersion = alpineVersion,
+                    )
+                    pushSandboxStatusToWebView(status)
+                }
+            },
+            onToggleSandbox = { enabled ->
+                thread(name = "ha-proot-toggle", isDaemon = true) {
+                    val status = PRootSandboxManager.toggleSandbox(this@MainActivity, enabled)
+                    pushSandboxStatusToWebView(status)
+                }
+            },
+            onUninstallSandbox = {
+                thread(name = "ha-proot-uninstall", isDaemon = true) {
+                    val status = PRootSandboxManager.uninstallSandbox(this@MainActivity)
+                    pushSandboxStatusToWebView(status)
+                }
+            },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
 
@@ -499,6 +536,15 @@ class MainActivity : AppCompatActivity() {
         val js = """
             window.__HA_VSCREEN_STATUS__ = $payload;
             window.dispatchEvent(new CustomEvent('ha:vscreen-status', { detail: $payload }));
+        """.trimIndent()
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun pushSandboxStatusToWebView(status: JSONObject) {
+        val payload = status.toString()
+        val js = """
+            window.__HA_SANDBOX_STATUS__ = $payload;
+            window.dispatchEvent(new CustomEvent('ha:sandbox-status', { detail: $payload }));
         """.trimIndent()
         webView.post { webView.evaluateJavascript(js, null) }
     }

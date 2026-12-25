@@ -492,6 +492,69 @@ pub struct ZTermRemoteState {
     pub last_exec: Option<ZTermExecResultState>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PRootSandboxBindMountState {
+    pub host_path: String,
+    pub guest_path: String,
+    pub read_only: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PRootSandboxExecResultState {
+    pub ok: bool,
+    pub shell_mode: String,
+    pub fallback: bool,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub blocked_reason: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PRootSandboxState {
+    pub loaded: bool,
+    pub installed: bool,
+    pub enabled: bool,
+    pub alpine_version: String,
+    pub shell_mode: String,
+    pub wrapper_path: String,
+    pub rootfs_path: String,
+    pub proot_available: bool,
+    pub execution_mode: String,
+    pub ro_enforcement: String,
+    pub last_error: String,
+    pub bind_mounts: Vec<PRootSandboxBindMountState>,
+    pub last_command: String,
+    pub exec_in_flight: bool,
+    pub last_exec: Option<PRootSandboxExecResultState>,
+}
+
+impl Default for PRootSandboxState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            installed: false,
+            enabled: false,
+            alpine_version: String::new(),
+            shell_mode: "system_sh".to_string(),
+            wrapper_path: String::new(),
+            rootfs_path: String::new(),
+            proot_available: false,
+            execution_mode: "unavailable".to_string(),
+            ro_enforcement: "pdp_policy_wrapper".to_string(),
+            last_error: String::new(),
+            bind_mounts: Vec::new(),
+            last_command: String::new(),
+            exec_in_flight: false,
+            last_exec: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MobileDeviceSecurityMode {
     #[default]
@@ -1267,6 +1330,7 @@ pub struct UiV2AppStore {
     pub daemon_permissions_any_needs_restart: bool,
     pub safety_guard_raw_config: Option<serde_json::Value>,
     pub android_storage_policy: AndroidStoragePolicyState,
+    pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
     pub vscreen_state: VScreenStatusState,
     pub browser_state: BrowserLiveState,
@@ -1405,6 +1469,7 @@ impl UiV2AppStore {
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
+            sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
             vscreen_state: VScreenStatusState::default(),
             browser_state: BrowserLiveState::default(),
@@ -1839,6 +1904,7 @@ impl UiV2AppStore {
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
+            sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
             vscreen_state: VScreenStatusState::default(),
             browser_state: BrowserLiveState::default(),

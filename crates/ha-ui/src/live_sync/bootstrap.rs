@@ -63,6 +63,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.daemon_permissions_any_needs_restart = false;
     store.safety_guard_raw_config = None;
     store.android_storage_policy = AndroidStoragePolicyState::default();
+    store.sandbox_state = PRootSandboxState::default();
     store.zterm_state = ZTermRemoteState::default();
     store.vscreen_state = VScreenStatusState::default();
     store.browser_state = BrowserLiveState::default();
@@ -611,6 +612,7 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
     push_get_effect(store, "qqbot_status", "qqbot/status");
     when(is_storage_bridge_client(&store.bootstrap), || {
         push_get_effect(store, "android_storage_policy", "api/android/storage-policy");
+        push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
     });
     queue_zterm_hydration(store);
     queue_vscreen_hydration(store);

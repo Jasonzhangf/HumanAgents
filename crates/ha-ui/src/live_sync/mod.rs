@@ -22,7 +22,8 @@ use crate::store::{
     DesignSessionRow, LiveAskUser, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
     ProviderPoolOption, QueuedPromptEntry, RoleRoutingSlot, TargetTaskRef, TaskDetailView,
     TaskLiveTelemetry, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
-    WorkspaceEntryRow, WorkspaceProjectEntry, MobileDeviceSecurityMode, VScreenDisplayEntry,
+    WorkspaceEntryRow, WorkspaceProjectEntry, MobileDeviceSecurityMode, PRootSandboxBindMountState,
+    PRootSandboxExecResultState, PRootSandboxState, VScreenDisplayEntry,
     VScreenStatusState, ZTermAuthMode, ZTermExecResultState, ZTermMachineEntry, ZTermRemoteState,
 };
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};

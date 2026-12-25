@@ -13,6 +13,10 @@ pub const ANDROID_STORAGE_POLICY_FILENAME: &str = "android-storage-policy.json";
 pub const ANDROID_EXTERNAL_STORAGE_ROOT: &str = "/storage/emulated/0";
 pub const ANDROID_APP_DATA_ROOT: &str = "/storage/emulated/0/Android/data";
 pub const ANDROID_APP_OBB_ROOT: &str = "/storage/emulated/0/Android/obb";
+pub const PROOT_SANDBOX_STATE_FILENAME: &str = "proot-sandbox.json";
+pub const PROOT_WRAPPER_REL_PATH: &str = "bin/proot-sh";
+pub const PROOT_ROOTFS_REL_PATH: &str = "proot/rootfs";
+pub const PROOT_BIN_REL_PATH: &str = "proot/bin/proot";
 
 const ANDROID_EXTERNAL_ALIASES: &[&str] = &["/sdcard", "/storage/self/primary"];
 
@@ -360,6 +364,371 @@ pub fn evaluate_android_storage_access(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxShellMode {
+    Proot,
+    #[default]
+    SystemSh,
+}
+
+impl SandboxShellMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proot => "proot",
+            Self::SystemSh => "system_sh",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxBindMount {
+    pub host_path: String,
+    pub guest_path: String,
+    pub read_only: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PRootSandboxStateFile {
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub alpine_version: String,
+    #[serde(default)]
+    pub rootfs_path: String,
+    #[serde(default)]
+    pub wrapper_path: String,
+    #[serde(default)]
+    pub proot_available: bool,
+    #[serde(default)]
+    pub execution_mode: String,
+    #[serde(default)]
+    pub ro_enforcement: String,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+impl Default for PRootSandboxStateFile {
+    fn default() -> Self {
+        Self {
+            installed: false,
+            enabled: false,
+            alpine_version: String::new(),
+            rootfs_path: String::new(),
+            wrapper_path: String::new(),
+            proot_available: false,
+            execution_mode: "unavailable".to_string(),
+            ro_enforcement: "pdp_policy_wrapper".to_string(),
+            last_error: String::new(),
+            updated_at: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PRootSandboxStatus {
+    pub installed: bool,
+    pub enabled: bool,
+    pub alpine_version: String,
+    pub shell_mode: SandboxShellMode,
+    pub wrapper_path: String,
+    pub rootfs_path: String,
+    pub proot_available: bool,
+    pub execution_mode: String,
+    pub ro_enforcement: String,
+    pub last_error: String,
+    pub updated_at: i64,
+    pub bind_mounts: Vec<SandboxBindMount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxExecPolicyRow {
+    pub command_empty: Option<bool>,
+    pub dangerous_command: Option<bool>,
+    pub has_denied_write_path: Option<bool>,
+    pub proot_active: Option<bool>,
+    pub require_proot: Option<bool>,
+    pub allowed: bool,
+    pub shell_mode: SandboxShellMode,
+    pub reason: &'static str,
+}
+
+// @table:decisions object=SandboxExecPolicy module=android_storage_policy_op
+pub const SANDBOX_EXEC_POLICY_TABLE: &[SandboxExecPolicyRow] = &[
+    SandboxExecPolicyRow {
+        command_empty: Some(true),
+        dangerous_command: None,
+        has_denied_write_path: None,
+        proot_active: None,
+        require_proot: None,
+        allowed: false,
+        shell_mode: SandboxShellMode::SystemSh,
+        reason: "empty_command",
+    },
+    SandboxExecPolicyRow {
+        command_empty: Some(false),
+        dangerous_command: Some(true),
+        has_denied_write_path: None,
+        proot_active: None,
+        require_proot: None,
+        allowed: false,
+        shell_mode: SandboxShellMode::SystemSh,
+        reason: "dangerous_command_blocked",
+    },
+    SandboxExecPolicyRow {
+        command_empty: Some(false),
+        dangerous_command: Some(false),
+        has_denied_write_path: Some(true),
+        proot_active: None,
+        require_proot: None,
+        allowed: false,
+        shell_mode: SandboxShellMode::SystemSh,
+        reason: "write_path_policy_denied",
+    },
+    SandboxExecPolicyRow {
+        command_empty: Some(false),
+        dangerous_command: Some(false),
+        has_denied_write_path: Some(false),
+        proot_active: Some(true),
+        require_proot: None,
+        allowed: true,
+        shell_mode: SandboxShellMode::Proot,
+        reason: "proot_active",
+    },
+    SandboxExecPolicyRow {
+        command_empty: Some(false),
+        dangerous_command: Some(false),
+        has_denied_write_path: Some(false),
+        proot_active: Some(false),
+        require_proot: Some(true),
+        allowed: false,
+        shell_mode: SandboxShellMode::SystemSh,
+        reason: "proot_not_active",
+    },
+    SandboxExecPolicyRow {
+        command_empty: Some(false),
+        dangerous_command: Some(false),
+        has_denied_write_path: Some(false),
+        proot_active: Some(false),
+        require_proot: Some(false),
+        allowed: true,
+        shell_mode: SandboxShellMode::SystemSh,
+        reason: "system_sh_fallback",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxExecDecision {
+    Allow {
+        shell_mode: SandboxShellMode,
+        reason: &'static str,
+    },
+    Deny {
+        reason: &'static str,
+        denied_path: Option<String>,
+    },
+}
+
+/// Computes the PDP-enforced PRoot bind-mount list matching `PRootSandboxManager.kt`.
+/// Never binds `/storage/emulated/0/Android/data` or `/Android/obb` unless `root_enabled`.
+pub fn build_sandbox_bind_mounts(
+    data_root: &Path,
+    policy: &AndroidStoragePolicyConfig,
+) -> Vec<SandboxBindMount> {
+    let mut mounts = vec![
+        SandboxBindMount {
+            host_path: normalize_android_alias(data_root)
+                .to_string_lossy()
+                .into_owned(),
+            guest_path: "/workspace".to_string(),
+            read_only: false,
+            reason: "private_workspace_rw".to_string(),
+        },
+        SandboxBindMount {
+            host_path: ANDROID_EXTERNAL_STORAGE_ROOT.to_string(),
+            guest_path: "/mnt/sdcard".to_string(),
+            read_only: policy.external_read_only_by_default,
+            reason: if policy.external_read_only_by_default {
+                "external_storage_default_ro".to_string()
+            } else {
+                "external_storage_open_rw".to_string()
+            },
+        },
+    ];
+
+    if policy.external_read_only_by_default {
+        let mut seen = Vec::<String>::new();
+        for raw in &policy.writable_allowlist {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = Path::new(trimmed);
+            if !p.is_absolute() || has_parent_traversal(p) {
+                continue;
+            }
+            let canon = normalize_android_alias(p);
+            if !policy.root_enabled
+                && (canon.starts_with(ANDROID_APP_DATA_ROOT)
+                    || canon.starts_with(ANDROID_APP_OBB_ROOT))
+            {
+                continue;
+            }
+            let Ok(rel) = canon.strip_prefix(ANDROID_EXTERNAL_STORAGE_ROOT) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy();
+            let guest = if rel_str.is_empty() {
+                "/mnt/sdcard".to_string()
+            } else {
+                format!("/mnt/sdcard/{rel_str}")
+            };
+            let host = canon.to_string_lossy().into_owned();
+            if !seen.contains(&host) {
+                seen.push(host.clone());
+                mounts.push(SandboxBindMount {
+                    host_path: host,
+                    guest_path: guest,
+                    read_only: false,
+                    reason: "writable_allowlist".to_string(),
+                });
+            }
+        }
+    }
+
+    if policy.root_enabled {
+        for restricted in [ANDROID_APP_DATA_ROOT, ANDROID_APP_OBB_ROOT] {
+            if let Ok(rel) = Path::new(restricted).strip_prefix(ANDROID_EXTERNAL_STORAGE_ROOT) {
+                mounts.push(SandboxBindMount {
+                    host_path: restricted.to_string(),
+                    guest_path: format!("/mnt/sdcard/{}", rel.to_string_lossy()),
+                    read_only: false,
+                    reason: "restricted_android_data_root_allowed".to_string(),
+                });
+            }
+        }
+    }
+
+    mounts
+}
+
+/// Projects the authoritative `PRootSandboxStatus` from persisted state + live storage policy.
+pub fn project_sandbox_status(
+    data_root: &Path,
+    policy: &AndroidStoragePolicyConfig,
+    state: &PRootSandboxStateFile,
+    wrapper_exists: bool,
+) -> PRootSandboxStatus {
+    let proot_active = state.installed && state.enabled && wrapper_exists;
+    let shell_mode = if proot_active {
+        SandboxShellMode::Proot
+    } else {
+        SandboxShellMode::SystemSh
+    };
+    let rootfs_path = if state.rootfs_path.trim().is_empty() {
+        data_root.join(PROOT_ROOTFS_REL_PATH).to_string_lossy().into_owned()
+    } else {
+        state.rootfs_path.clone()
+    };
+    let wrapper_path = if state.wrapper_path.trim().is_empty() {
+        data_root.join(PROOT_WRAPPER_REL_PATH).to_string_lossy().into_owned()
+    } else {
+        state.wrapper_path.clone()
+    };
+    let ro_enforcement = if !state.ro_enforcement.trim().is_empty() {
+        state.ro_enforcement.clone()
+    } else if policy.root_enabled {
+        "kernel_ro_bind_capable".to_string()
+    } else {
+        "pdp_policy_wrapper".to_string()
+    };
+    PRootSandboxStatus {
+        installed: state.installed,
+        enabled: state.enabled,
+        alpine_version: state.alpine_version.clone(),
+        shell_mode,
+        wrapper_path,
+        rootfs_path,
+        proot_available: state.proot_available,
+        execution_mode: if state.execution_mode.trim().is_empty() {
+            "unavailable".to_string()
+        } else {
+            state.execution_mode.clone()
+        },
+        ro_enforcement,
+        last_error: state.last_error.clone(),
+        updated_at: state.updated_at,
+        bind_mounts: build_sandbox_bind_mounts(data_root, policy),
+    }
+}
+
+/// Evaluates whether a sandbox shell command and its explicit write targets are permitted.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_sandbox_exec_policy(
+    data_root: &Path,
+    policy: &AndroidStoragePolicyConfig,
+    command: &str,
+    dangerous_command: bool,
+    write_paths: &[(&Path, Option<&Path>)],
+    sandbox_installed: bool,
+    sandbox_enabled: bool,
+    wrapper_exists: bool,
+    require_proot: bool,
+) -> SandboxExecDecision {
+    let command_empty = command.trim().is_empty();
+    let mut denied_path = None;
+    for (req, canon) in write_paths {
+        if let StorageDecision::Deny { .. } = evaluate_android_storage_access(
+            data_root,
+            policy,
+            req,
+            *canon,
+            StorageAccessKind::Write,
+        ) {
+            denied_path = Some(req.to_string_lossy().into_owned());
+            break;
+        }
+    }
+    let has_denied_write_path = denied_path.is_some();
+    let proot_active = sandbox_installed && sandbox_enabled && wrapper_exists;
+
+    let row = appsdk_table_engine::find_rule(SANDBOX_EXEC_POLICY_TABLE, |r| {
+        r.command_empty.is_none_or(|v| v == command_empty)
+            && r.dangerous_command.is_none_or(|v| v == dangerous_command)
+            && r.has_denied_write_path
+                .is_none_or(|v| v == has_denied_write_path)
+            && r.proot_active.is_none_or(|v| v == proot_active)
+            && r.require_proot.is_none_or(|v| v == require_proot)
+    });
+
+    match row {
+        Ok(Some(rule)) if rule.allowed => SandboxExecDecision::Allow {
+            shell_mode: rule.shell_mode,
+            reason: rule.reason,
+        },
+        Ok(Some(rule)) => SandboxExecDecision::Deny {
+            reason: rule.reason,
+            denied_path,
+        },
+        Ok(None) => SandboxExecDecision::Deny {
+            reason: "sandbox_exec_policy_no_match",
+            denied_path,
+        },
+        Err(_) => SandboxExecDecision::Deny {
+            reason: "sandbox_exec_policy_table_error",
+            denied_path,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,5 +973,147 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sandbox_exec_policy_table_is_conflict_free_and_enforces_write_paths() {
+        for cmd_empty in [false, true] {
+            for dangerous in [false, true] {
+                for denied_write in [false, true] {
+                    for proot_active in [false, true] {
+                        for req_proot in [false, true] {
+                            let res = appsdk_table_engine::find_rule(
+                                SANDBOX_EXEC_POLICY_TABLE,
+                                |r| {
+                                    r.command_empty.is_none_or(|v| v == cmd_empty)
+                                        && r.dangerous_command.is_none_or(|v| v == dangerous)
+                                        && r.has_denied_write_path
+                                            .is_none_or(|v| v == denied_write)
+                                        && r.proot_active.is_none_or(|v| v == proot_active)
+                                        && r.require_proot.is_none_or(|v| v == req_proot)
+                                },
+                            );
+                            assert!(
+                                matches!(res, Ok(Some(_))),
+                                "expected unique rule for ({cmd_empty}, {dangerous}, {denied_write}, {proot_active}, {req_proot}), got {res:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let ro_policy = AndroidStoragePolicyConfig::default();
+        assert_eq!(
+            evaluate_sandbox_exec_policy(
+                data_root(),
+                &ro_policy,
+                "echo hi > /storage/emulated/0/Download/a.txt",
+                false,
+                &[(Path::new("/storage/emulated/0/Download/a.txt"), None)],
+                true,
+                true,
+                true,
+                true,
+            ),
+            SandboxExecDecision::Deny {
+                reason: "write_path_policy_denied",
+                denied_path: Some("/storage/emulated/0/Download/a.txt".to_string()),
+            }
+        );
+
+        let allowlisted = AndroidStoragePolicyConfig {
+            external_read_only_by_default: true,
+            root_enabled: false,
+            writable_allowlist: vec!["/storage/emulated/0/Download".to_string()],
+        };
+        assert_eq!(
+            evaluate_sandbox_exec_policy(
+                data_root(),
+                &allowlisted,
+                "echo hi",
+                false,
+                &[(Path::new("/storage/emulated/0/Download/a.txt"), None)],
+                true,
+                true,
+                true,
+                true,
+            ),
+            SandboxExecDecision::Allow {
+                shell_mode: SandboxShellMode::Proot,
+                reason: "proot_active",
+            }
+        );
+        assert_eq!(
+            evaluate_sandbox_exec_policy(
+                data_root(),
+                &allowlisted,
+                "echo hi",
+                false,
+                &[],
+                true,
+                false,
+                true,
+                true,
+            ),
+            SandboxExecDecision::Deny {
+                reason: "proot_not_active",
+                denied_path: None,
+            }
+        );
+        assert_eq!(
+            evaluate_sandbox_exec_policy(
+                data_root(),
+                &allowlisted,
+                "echo hi",
+                false,
+                &[],
+                false,
+                false,
+                false,
+                false,
+            ),
+            SandboxExecDecision::Allow {
+                shell_mode: SandboxShellMode::SystemSh,
+                reason: "system_sh_fallback",
+            }
+        );
+    }
+
+    #[test]
+    fn sandbox_bind_mounts_and_status_projection_match_pdp_policy() {
+        let policy = AndroidStoragePolicyConfig {
+            external_read_only_by_default: true,
+            root_enabled: false,
+            writable_allowlist: vec![
+                "/sdcard/Download".to_string(),
+                "/storage/emulated/0/Android/data/com.secret".to_string(),
+                "/storage/emulated/0/Download/../Documents".to_string(),
+            ],
+        };
+        let mounts = build_sandbox_bind_mounts(data_root(), &policy);
+        assert_eq!(mounts[0].guest_path, "/workspace");
+        assert!(!mounts[0].read_only);
+        assert_eq!(mounts[1].guest_path, "/mnt/sdcard");
+        assert!(mounts[1].read_only);
+        assert!(mounts
+            .iter()
+            .any(|m| m.host_path == "/storage/emulated/0/Download"
+                && m.guest_path == "/mnt/sdcard/Download"
+                && !m.read_only));
+        assert!(!mounts
+            .iter()
+            .any(|m| m.host_path.contains("Android/data") || m.host_path.contains("Android/obb")));
+
+        let state = PRootSandboxStateFile {
+            installed: true,
+            enabled: true,
+            alpine_version: "3.21.3".to_string(),
+            ..Default::default()
+        };
+        let active = project_sandbox_status(data_root(), &policy, &state, true);
+        assert_eq!(active.shell_mode, SandboxShellMode::Proot);
+        let fallback = project_sandbox_status(data_root(), &policy, &state, false);
+        assert_eq!(fallback.shell_mode, SandboxShellMode::SystemSh);
     }
 }

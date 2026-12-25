@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod mobile_device;
 pub mod pause_control;
 pub mod platform;
+pub mod proot_sandbox;
 pub mod topology;
 mod dispatch;
 mod memory;

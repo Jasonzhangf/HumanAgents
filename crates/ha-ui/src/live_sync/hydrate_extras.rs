@@ -1104,3 +1104,93 @@ pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val:
     store.queued_prompts = queued_texts;
     store.queued_prompt_items = queued_entries;
 }
+
+pub(crate) fn hydrate_sandbox_status(store: &mut UiV2AppStore, val: &Value) {
+    let sb = &mut store.sandbox_state;
+    sb.loaded = true;
+    on_some(val.get("installed").and_then(Value::as_bool), |v| {
+        sb.installed = v;
+    });
+    on_some(val.get("enabled").and_then(Value::as_bool), |v| {
+        sb.enabled = v;
+    });
+    on_some(val.get("alpineVersion").and_then(Value::as_str), |v| {
+        sb.alpine_version = v.trim().to_string();
+    });
+    on_some(val.get("shellMode").and_then(Value::as_str), |v| {
+        let m = v.trim();
+        when(!m.is_empty(), || {
+            sb.shell_mode = m.to_string();
+        });
+    });
+    on_some(val.get("wrapperPath").and_then(Value::as_str), |v| {
+        sb.wrapper_path = v.trim().to_string();
+    });
+    on_some(val.get("rootfsPath").and_then(Value::as_str), |v| {
+        sb.rootfs_path = v.trim().to_string();
+    });
+    on_some(val.get("prootAvailable").and_then(Value::as_bool), |v| {
+        sb.proot_available = v;
+    });
+    on_some(val.get("executionMode").and_then(Value::as_str), |v| {
+        sb.execution_mode = v.trim().to_string();
+    });
+    on_some(val.get("roEnforcement").and_then(Value::as_str), |v| {
+        sb.ro_enforcement = v.trim().to_string();
+    });
+    on_some(val.get("lastError").and_then(Value::as_str), |v| {
+        sb.last_error = v.trim().to_string();
+    });
+    on_some(val.get("bindMounts").and_then(Value::as_array), |arr| {
+        let mut mounts = Vec::with_capacity(arr.len());
+        for m in arr {
+            let host = m.get("hostPath").and_then(Value::as_str).unwrap_or("").trim();
+            let guest = m.get("guestPath").and_then(Value::as_str).unwrap_or("").trim();
+            if host.is_empty() || guest.is_empty() {
+                continue;
+            }
+            mounts.push(PRootSandboxBindMountState {
+                host_path: host.to_string(),
+                guest_path: guest.to_string(),
+                read_only: m.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
+                reason: m.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            });
+        }
+        sb.bind_mounts = mounts;
+    });
+}
+
+pub(crate) fn hydrate_sandbox_exec_result(store: &mut UiV2AppStore, val: &Value) {
+    let sb = &mut store.sandbox_state;
+    sb.exec_in_flight = false;
+    let shell_mode = val
+        .get("shellMode")
+        .and_then(Value::as_str)
+        .unwrap_or(sb.shell_mode.as_str())
+        .trim()
+        .to_string();
+    let res = PRootSandboxExecResultState {
+        ok: val.get("ok").and_then(Value::as_bool).unwrap_or(false),
+        shell_mode,
+        fallback: val.get("fallback").and_then(Value::as_bool).unwrap_or(false),
+        command: val
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or(sb.last_command.as_str())
+            .to_string(),
+        stdout: val.get("stdout").and_then(Value::as_str).unwrap_or("").to_string(),
+        stderr: val.get("stderr").and_then(Value::as_str).unwrap_or("").to_string(),
+        exit_code: val
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .and_then(|c| i32::try_from(c).ok()),
+        duration_ms: val.get("durationMs").and_then(Value::as_u64),
+        blocked_reason: val
+            .get("blockedReason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        error: val.get("error").and_then(Value::as_str).unwrap_or("").to_string(),
+    };
+    sb.last_exec = Some(res);
+}
