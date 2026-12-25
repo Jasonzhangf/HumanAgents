@@ -424,17 +424,13 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
 
 fn append_live_markdown_block(acc: &mut String, raw: &str) {
     let block = raw.trim();
-    if block.is_empty() {
-        return;
-    }
-    let already_contains = acc.rsplit("\n\n").next().is_some_and(|tail| tail.trim() == block);
-    if already_contains {
-        return;
-    }
-    if !acc.trim().is_empty() {
-        acc.push_str("\n\n");
-    }
-    acc.push_str(block);
+    when(!block.is_empty(), || {
+        let already_contains = acc.rsplit("\n\n").next().is_some_and(|tail| tail.trim() == block);
+        when(!already_contains, || {
+            when(!acc.trim().is_empty(), || acc.push_str("\n\n"));
+            acc.push_str(block);
+        });
+    });
 }
 
 pub(crate) fn short_ts(raw: &str) -> &str {

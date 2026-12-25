@@ -1,5 +1,5 @@
 // @chip:circuit-pure
-use pipeline_runtime::operators::{cmp, logic, lut};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillScopeKind {
     Workspace,
@@ -169,11 +169,16 @@ pub const SKILL_SCOPE_ADMISSION_TABLE: &[SkillScopeAdmissionRule] = &[
 ];
 
 pub fn classify_skill_scope_kind(scope: &str) -> Result<SkillScopeKind, String> {
-    match lut::lookup_unique(SKILL_SCOPE_WIRE_TABLE, |(wire, _)| *wire == scope) {
-        Ok((_, kind)) => Ok(*kind),
-        Err("TABLE_NO_MATCH") => Ok(SkillScopeKind::Other),
-        Err(code) => Err(format!("SKILL_SCOPE_WIRE_TABLE conflict: {code}")),
-    }
+    lut::lookup_unique(SKILL_SCOPE_WIRE_TABLE, |(wire, _)| *wire == scope)
+        .map(|(_, kind)| *kind)
+        .or_else(|code| {
+            mux::mux2_lazy(
+                code == "TABLE_NO_MATCH",
+                code,
+                |_| Ok(SkillScopeKind::Other),
+                |code| Err(format!("SKILL_SCOPE_WIRE_TABLE conflict: {code}")),
+            )
+        })
 }
 
 pub fn evaluate_skill_scope_admission(

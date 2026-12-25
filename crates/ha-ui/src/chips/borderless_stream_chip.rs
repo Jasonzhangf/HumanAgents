@@ -862,9 +862,15 @@ fn render_live_inline_turn_html(
         .rev()
         .find(|s| s.status == "transient_error")
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
-    if prose.is_empty() && thinking.is_empty() && steps.is_empty() && transient_err.is_none() {
-        return String::new();
-    }
+    let empty_turn = prose.is_empty()
+        && thinking.is_empty()
+        && steps.is_empty()
+        && transient_err.is_none();
+    mux::mux2_lazy(
+        empty_turn,
+        (),
+        |_| String::new(),
+        |_| {
     let tid = escape_html(&task.task_id);
     let is_running = task.status == ha_types::TaskStatus::Running;
     let is_abnormal = matches!(
@@ -949,20 +955,32 @@ fn render_live_inline_turn_html(
             let mut body = String::from(
                 r#"<div class="v2-live-stream-body"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
             );
-            if steps.is_empty() {
-                body.push_str(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#);
-            } else {
-                for step in steps.as_slice() {
-                    body.push_str(&render_live_turn_step_html(step));
-                }
-            }
+            let steps_html = mux::mux2_lazy(
+                steps.is_empty(),
+                steps.as_slice(),
+                |_| String::from(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#),
+                |steps| {
+                    let mut rendered = String::new();
+                    for step in steps {
+                        rendered.push_str(&render_live_turn_step_html(step));
+                    }
+                    rendered
+                },
+            );
+            body.push_str(&steps_html);
             body.push_str("</div>");
-            if !prose.is_empty() {
-                body.push_str(&format!(
-                    r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
-                    render_safe_markdown_html(prose)
-                ));
-            }
+            let prose_html = mux::mux2_lazy(
+                !prose.is_empty(),
+                prose,
+                |prose| {
+                    format!(
+                        r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
+                        render_safe_markdown_html(prose)
+                    )
+                },
+                |_| String::new(),
+            );
+            body.push_str(&prose_html);
             body.push_str("</div>");
             body
         },
@@ -975,14 +993,24 @@ fn render_live_inline_turn_html(
         head_visual.title_cls,
         escape_html(&headline),
     )
+        },
+    )
 }
 
 fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
-    let tasks: &[&TaskSnapshot] = match vm.scene {
-        PrimaryScene::CeoOriginHome => vm.ceo_global_active_tasks.as_slice(),
-        PrimaryScene::ProjectExplicitSession => vm.project_active_tasks.as_slice(),
-        _ => &[],
-    };
+    let tasks: &[&TaskSnapshot] = mux::mux2_lazy(
+        vm.scene == PrimaryScene::CeoOriginHome,
+        (),
+        |_| vm.ceo_global_active_tasks.as_slice(),
+        |_| {
+            mux::mux2_lazy(
+                vm.scene == PrimaryScene::ProjectExplicitSession,
+                (),
+                |_| vm.project_active_tasks.as_slice(),
+                |_| &[][..],
+            )
+        },
+    );
     tasks
         .iter()
         .copied()
@@ -2531,20 +2559,26 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
         ));
     }
     body.push_str("</div>");
-    match focus_task {
-        Some(task) => body.push_str(&render_worker_focus_card(vm, task)),
-        None => {
-            if tasks.is_empty() {
-                body.push_str(r#"<div class="session-empty-overview">当前没有派出的 Worker</div>"#);
-            } else {
-                body.push_str(r#"<div class="session-overview-list">"#);
-                for task in tasks.iter().copied() {
-                    body.push_str(&render_worker_overview_row(vm, task));
-                }
-                body.push_str("</div>");
-            }
-        }
-    }
+    let workers_pane_html = mux::mux_opt_lazy(
+        focus_task,
+        |task| render_worker_focus_card(vm, task),
+        || {
+            mux::mux2_lazy(
+                tasks.is_empty(),
+                &tasks,
+                |_| String::from(r#"<div class="session-empty-overview">当前没有派出的 Worker</div>"#),
+                |tasks| {
+                    let mut rendered = String::from(r#"<div class="session-overview-list">"#);
+                    for task in tasks.iter().copied() {
+                        rendered.push_str(&render_worker_overview_row(vm, task));
+                    }
+                    rendered.push_str("</div>");
+                    rendered
+                },
+            )
+        },
+    );
+    body.push_str(&workers_pane_html);
     body
 }
 
@@ -2560,7 +2594,12 @@ fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
         .copied()
         .filter(|t| t.parent_task_id.is_none())
         .collect();
-    let root_list = if roots.is_empty() { live_tasks.as_slice() } else { &roots };
+    let root_list = mux::mux2_lazy(
+        roots.is_empty(),
+        (),
+        |_| live_tasks.as_slice(),
+        |_| roots.as_slice(),
+    );
     let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
     let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
     let done_count = all_tasks
@@ -2578,15 +2617,20 @@ fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&render_session_stat_card("wait", "等待中", waiting_count, "tasks", "等待处理"));
     body.push_str(&render_session_stat_card("idle", "编排", root_list.len(), "tasks", "根任务数量"));
     body.push_str("</div>");
-    if root_list.is_empty() {
-        body.push_str(r#"<div class="session-empty-overview">当前没有编排任务</div>"#);
-    } else {
-        body.push_str(r#"<div class="session-overview-list">"#);
-        for task in root_list {
-            body.push_str(&render_worker_overview_row(vm, task));
-        }
-        body.push_str("</div>");
-    }
+    let orchestrator_pane_html = mux::mux2_lazy(
+        root_list.is_empty(),
+        root_list,
+        |_| String::from(r#"<div class="session-empty-overview">当前没有编排任务</div>"#),
+        |root_list| {
+            let mut rendered = String::from(r#"<div class="session-overview-list">"#);
+            for task in root_list {
+                rendered.push_str(&render_worker_overview_row(vm, task));
+            }
+            rendered.push_str("</div>");
+            rendered
+        },
+    );
+    body.push_str(&orchestrator_pane_html);
     body
 }
 
@@ -2642,11 +2686,16 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(9600);
     out.push_str(r#"<div class="session-stream-region" id="ha-stream-region">"#);
     let show_session_views = vm.scene != PrimaryScene::ImplicitReadonlyDrill;
-    if show_session_views {
-        out.push_str(r#"<div class="session-view-toolbar">"#);
-        out.push_str(&render_session_subview_tabs(&vm));
-        out.push_str("</div>");
-    }
+    mux::mux2_lazy(
+        show_session_views,
+        (),
+        |_| {
+            out.push_str(r#"<div class="session-view-toolbar">"#);
+            out.push_str(&render_session_subview_tabs(&vm));
+            out.push_str("</div>");
+        },
+        |_| (),
+    );
     out.push_str(r#"<div class="session-panes">"#);
     let interactive_cls = mux::mux2(
         !show_session_views || vm.session_subview == "interactive",
@@ -2769,18 +2818,23 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         r#"</div><button type="button" id="ha-scroll-jump-pill" class="{jump_cls}" data-ui-act="jump-bottom">↓ 回到底部{}</button></div></div></div>"#,
         escape_html(&unread_suffix)
     ));
-    if show_session_views {
-        out.push_str(&render_session_subview_pane(
-            &vm,
-            "orchestrator",
-            render_session_orchestrator_pane(&vm),
-        ));
-        out.push_str(&render_session_subview_pane(
-            &vm,
-            "workers",
-            render_session_workers_pane(&vm),
-        ));
-    }
+    mux::mux2_lazy(
+        show_session_views,
+        (),
+        |_| {
+            out.push_str(&render_session_subview_pane(
+                &vm,
+                "orchestrator",
+                render_session_orchestrator_pane(&vm),
+            ));
+            out.push_str(&render_session_subview_pane(
+                &vm,
+                "workers",
+                render_session_workers_pane(&vm),
+            ));
+        },
+        |_| (),
+    );
     out.push_str("</div></div>");
     Ok(out)
 }
