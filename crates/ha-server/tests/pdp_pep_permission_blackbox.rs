@@ -29,7 +29,13 @@ async fn spawn_test_server(tag: &str) -> TestServer {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Volumes/extension/tmp/humanagent"));
+        .unwrap_or_else(|| {
+            if std::path::Path::new("/Volumes/extension/tmp").exists() {
+                PathBuf::from("/Volumes/extension/tmp/humanagent")
+            } else {
+                std::env::temp_dir().join("humanagent")
+            }
+        });
     fs::create_dir_all(&root).expect("create test root");
     let dir = root.join(format!("ha-pdp-pep-{tag}-{}", uuid::Uuid::new_v4().simple()));
     let ui_dir = dir.join("ui");
