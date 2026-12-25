@@ -465,7 +465,7 @@ impl AgyHostExt for KernelRuntime {
 
 pub struct AgyCliBackendPlugin;
 
-impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
+impl ha_runtime::plugins::ExecutionBackend for AgyCliBackendPlugin {
     fn id(&self) -> &'static str {
         "agy"
     }
@@ -481,11 +481,11 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
     fn clear_session(
         &self,
         data_root: &std::path::Path,
-        scope: ha_runtime::plugins::CliSessionClearScope<'_>,
+        scope: ha_runtime::plugins::ExecutionSessionClearScope<'_>,
     ) {
         let mapped = match scope {
-            ha_runtime::plugins::CliSessionClearScope::Agent(a) => AgySessionScope::Agent(a),
-            ha_runtime::plugins::CliSessionClearScope::Task(t) => AgySessionScope::Task(t),
+            ha_runtime::plugins::ExecutionSessionClearScope::Agent(a) => AgySessionScope::Agent(a),
+            ha_runtime::plugins::ExecutionSessionClearScope::Task(t) => AgySessionScope::Task(t),
         };
         clear_agy_session(data_root, mapped);
     }
@@ -524,11 +524,11 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
         Box::pin(rt.invoke_agy_single_turn(req, prompt_mode, effort, abort_rx, on_text_delta))
     }
 
-    fn prepare_turn_context<'a>(
+    fn prepare_turn<'a>(
         &'a self,
         rt: &'a KernelRuntime,
-        args: ha_runtime::plugins::CliContextPrepArgs<'a>,
-    ) -> Result<ha_runtime::plugins::PreparedCliRequest, ha_operators::retry_op::RetryError> {
+        args: ha_runtime::plugins::ExecutionContextPrepArgs<'a>,
+    ) -> Result<ha_runtime::plugins::PreparedExecutionRequest, ha_operators::retry_op::RetryError> {
         use ha_operators::context_op::budget::Budget;
         use ha_operators::subjects::s5_turn_context_plan::{
             context_retry_error as context_error, resolve_agy_role_readonly_pure,
@@ -538,7 +538,7 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
         use ha_types::ReusableAgySessionSnapshot;
         use pipeline_runtime::ontology::CompositeChip;
 
-        let ha_runtime::plugins::CliContextPrepArgs {
+        let ha_runtime::plugins::ExecutionContextPrepArgs {
             task_id,
             snap,
             holder,
@@ -689,10 +689,10 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
         }
     }
 
-    fn run_stream_branch<'a>(
+    fn stream_step<'a>(
         &'a self,
         rt: &'a Arc<KernelRuntime>,
-        args: ha_runtime::plugins::CliStreamBranchArgs<'a>,
+        args: ha_runtime::plugins::ExecutionStreamStepArgs<'a>,
     ) -> ha_runtime::plugins::PluginFuture<
         'a,
         std::ops::ControlFlow<(), ha_operators::retry_op::RetryError>,
@@ -700,7 +700,7 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
         Box::pin(async move {
             use ha_operators::retry_op::RetryError;
             use std::ops::ControlFlow;
-            let ha_runtime::plugins::CliStreamBranchArgs {
+            let ha_runtime::plugins::ExecutionStreamStepArgs {
                 task_id,
                 snap,
                 holder,

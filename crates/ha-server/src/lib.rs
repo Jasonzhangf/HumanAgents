@@ -136,6 +136,7 @@ pub fn build_router_with_options(
     auth_policy: Arc<dyn auth::AuthPolicy>,
 ) -> Router {
     ha_plugins::install_default_plugins(&runtime);
+    runtime.restore_and_spawn_patrol_jobs();
     let state = AppState {
         runtime,
         ui_root,
@@ -1292,12 +1293,37 @@ mod tests {
         };
         rt.record_model_usage(&rec);
         let st = AppState { runtime: Arc::clone(&rt), ui_root: None, auth: Arc::new(auth::AllowAllPolicy), ui_cache: Arc::new(routes::ui::UiStaticCache::default()) };
+        let ltc_path = dir.join("tasks").join(task_id).join("live-turn-context.json");
+        fs::create_dir_all(ltc_path.parent().unwrap()).unwrap();
+        fs::write(&ltc_path, "{}").unwrap();
         let Json(body) = routes::api::get_agent_debug_context(
             State(st.clone()), AxumPath(agent_key.into()), Query(Default::default()),
         ).await;
-        assert_eq!(body["view"]["contextBudget"]["liveTurnTokens"], 300_000);
-        assert_eq!(body["view"]["contextBudget"]["usageSource"], "task_usage_ledger");
-        assert!(body["view"]["contextBudget"]["usedPercent"].as_f64().unwrap() > 100.0);
+        let cb = &body["view"]["contextBudget"];
+        let sys_t = cb["systemPromptTokens"].as_u64().unwrap();
+        let tools_t = cb["toolsTokens"].as_u64().unwrap();
+        let ckpt_t = cb["checkpointsTotalTokens"].as_u64().unwrap();
+        let live_t = cb["liveTurnTokens"].as_u64().unwrap();
+        let used_t = cb["usedTokens"].as_u64().unwrap();
+        assert_eq!(used_t, 300_000);
+        assert_eq!(live_t, 300_000u64.saturating_sub(sys_t + tools_t + ckpt_t));
+        assert_eq!(sys_t + tools_t + ckpt_t + live_t, used_t);
+        assert_eq!(cb["usageSource"], "task_usage_ledger");
+        assert!(cb["usedPercent"].as_f64().unwrap() > 100.0);
+        // Once the live turn context is cleared (idle after turn.end / task.close), stale usage must not inflate context.
+        fs::remove_file(&ltc_path).unwrap();
+        let Json(idle_body) = routes::api::get_agent_debug_context(
+            State(st.clone()), AxumPath(agent_key.into()), Query(Default::default()),
+        ).await;
+        let idle_cb = &idle_body["view"]["contextBudget"];
+        assert_eq!(idle_cb["liveTurnTokens"], 0);
+        assert_eq!(idle_cb["usageSource"], "unavailable");
+        assert_eq!(
+            idle_cb["usedTokens"].as_u64().unwrap(),
+            idle_cb["systemPromptTokens"].as_u64().unwrap()
+                + idle_cb["toolsTokens"].as_u64().unwrap()
+                + idle_cb["checkpointsTotalTokens"].as_u64().unwrap()
+        );
         let projected_tools: Vec<_> = body["view"]["staticSections"]["tools"]
             .as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
         let expected_policy = ha_operators::fsm::resolve_turn_tool_policy(

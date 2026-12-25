@@ -446,6 +446,16 @@ stateDiagram-v2
     M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Active: "CheckpointCursor.Deny"
     M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Reloading: "CheckpointCursor.CommitBranch"
     M_CheckpointCursor_S_Reloading --> M_CheckpointCursor_S_Active: "CheckpointCursor.CommitBranch"
+    [*] --> M_SseStream_S_Reading
+    M_SseStream_S_Reading --> M_SseStream_S_Reading: "SseStream.Data"
+    M_SseStream_S_Reading --> M_SseStream_S_TerminalReceived: "SseStream.Complete"
+    M_SseStream_S_TerminalReceived --> M_SseStream_S_Done: "SseStream.Eof"
+    [*] --> M_ResponsesCall_S_Unknown
+    M_ResponsesCall_S_Unknown --> M_ResponsesCall_S_Pending: "ResponsesCall.Start"
+    M_ResponsesCall_S_Unknown --> M_ResponsesCall_S_Finished: "ResponsesCall.Finish"
+    M_ResponsesCall_S_Pending --> M_ResponsesCall_S_Pending: "ResponsesCall.Delta"
+    M_ResponsesCall_S_Pending --> M_ResponsesCall_S_Finished: "ResponsesCall.Finish"
+    M_ResponsesCall_S_Finished --> M_ResponsesCall_S_Finished: "ResponsesCall.Finish"
     [*] --> M_V2MessageTransition_S_Idle
     M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Selected: "V2MessageTransition.SelectToggle, false)"
     M_V2MessageTransition_S_Idle --> M_V2MessageTransition_S_Selected: "V2MessageTransition.SelectToggle, true)"

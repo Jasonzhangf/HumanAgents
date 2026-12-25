@@ -6,7 +6,27 @@ use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut projects_vec: Vec<Value> = self
+            .read_workspaces()
+            .workspaces
+            .workspaces
+            .iter()
+            .flat_map(|w| {
+                let single = w.projects.len() == 1 && !w.name.trim().is_empty();
+                let wname = w.name.trim().to_string();
+                w.projects.iter().map(move |p| {
+                    let display = if single || p.name.trim().is_empty() || p.name.trim() == "新项目" {
+                        wname.clone()
+                    } else {
+                        p.name.trim().to_string()
+                    };
+                    (p.id.clone(), display)
+                })
+            })
+            .filter(|(pid, _)| !ha_types::is_global_project(pid))
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        let st = self.read_provider();
         let pool: Vec<Value> = st
             .provider_pool
             .values()
@@ -50,25 +70,6 @@ impl KernelRuntime {
             .default_model_id
             .clone()
             .unwrap_or_else(|| self.config.default_endpoint.model.clone());
-        let mut projects_vec: Vec<Value> = st
-            .workspaces
-            .workspaces
-            .iter()
-            .flat_map(|w| {
-                let single = w.projects.len() == 1 && !w.name.trim().is_empty();
-                let wname = w.name.trim().to_string();
-                w.projects.iter().map(move |p| {
-                    let display = if single || p.name.trim().is_empty() || p.name.trim() == "新项目" {
-                        wname.clone()
-                    } else {
-                        p.name.trim().to_string()
-                    };
-                    (p.id.clone(), display)
-                })
-            })
-            .filter(|(pid, _)| !ha_types::is_global_project(pid))
-            .map(|(id, name)| json!({ "id": id, "name": name }))
-            .collect();
         projects_vec.sort_by(|a, b| {
             let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -100,7 +101,8 @@ impl KernelRuntime {
 
     pub(crate) fn resolve_project_provider_override_in_state<'a>(
         &self,
-        st: &'a RuntimeState,
+        ws_st: &crate::WorkspaceRegistryState,
+        st: &'a ProviderRouterState,
         project_id: Option<&str>,
     ) -> Option<&'a ha_config::ProjectProviderOverrideConfig> {
         let pid = parse_gate::first_non_empty(&[project_id.as_deref()])?;
@@ -116,7 +118,7 @@ impl KernelRuntime {
                 return Some(ov);
             }
         }
-        let ws_and_proj_names = st
+        let ws_and_proj_names = ws_st
             .workspaces
             .workspaces
             .iter()
@@ -141,10 +143,12 @@ impl KernelRuntime {
 
     pub(crate) fn effective_provider_routing_for_project_in_state(
         &self,
-        st: &RuntimeState,
+        ws_st: &crate::WorkspaceRegistryState,
+        st: &ProviderRouterState,
         project_id: Option<&str>,
     ) -> ha_operators::provider_routing_op::EffectiveProjectProviderRouting {
-        let project_override = self.resolve_project_provider_override_in_state(st, project_id);
+        let project_override =
+            self.resolve_project_provider_override_in_state(ws_st, st, project_id);
         ha_operators::provider_routing_op::merge_project_provider_routing(
             st.default_provider_id.as_deref(),
             st.default_model_id.as_deref(),
@@ -162,7 +166,7 @@ impl KernelRuntime {
         let saved = ha_config::upsert_provider_in_config_toml(&self.config.data_root, &entry)
             .map_err(KernelError::Invalid)?;
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             st.provider_pool.insert(saved.id.clone(), saved);
         }
         let view = self.get_provider_pool_config();
@@ -175,7 +179,7 @@ impl KernelRuntime {
             ha_config::delete_provider_from_config_toml(&self.config.data_root, provider_id)
                 .map_err(KernelError::Invalid)?;
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             st.provider_pool.remove(provider_id.trim());
             if st.default_provider_id.as_deref() == Some(provider_id.trim()) {
                 st.default_provider_id = None;
@@ -208,7 +212,7 @@ impl KernelRuntime {
         )
         .map_err(KernelError::Invalid)?;
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             if let Some(dp) = default_provider {
                 let t = dp.trim();
                 st.default_provider_id = if t.is_empty() { None } else { Some(t.to_string()) };
@@ -254,7 +258,7 @@ impl KernelRuntime {
         default_model: Option<String>,
     ) -> Result<Value, KernelError> {
         let next_ceo = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             let global_def_prov = st
                 .default_provider_id
                 .as_deref()
@@ -280,7 +284,7 @@ impl KernelRuntime {
         )
         .map_err(KernelError::Invalid)?;
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             if next_ceo.is_empty() {
                 st.subagent_defaults.remove("ceo");
             } else {
@@ -301,7 +305,7 @@ impl KernelRuntime {
             return Ok(0);
         }
         let target_ids: Vec<String> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -325,7 +329,7 @@ impl KernelRuntime {
             self.store
                 .append(&self.store.journal_path(&tid), "task.model_switched", data)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                self.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt.clone()));
+                self.write_scheduler().tasks.insert(tid.clone(), Arc::new(rebuilt.clone()));
                 self.bump_tasks_version();
                 self.broadcast_update(
                     "task.model_switched",
@@ -356,13 +360,18 @@ impl KernelRuntime {
         let clean_pid = ha_config::sanitize_project_config_key(project_id).map_err(KernelError::Invalid)?;
         let canon = ha_types::canonical_project_id(&clean_pid).to_string();
         let alias_keys: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let ws_and_proj_names = st.workspaces.workspaces.iter().find_map(|w| {
-                w.projects
-                    .iter()
-                    .find(|p| p.id == clean_pid || ha_types::canonical_project_id(&p.id) == canon)
-                    .map(|p| (w.name.clone(), p.name.clone()))
-            });
+            let ws_and_proj_names = self
+                .read_workspaces()
+                .workspaces
+                .workspaces
+                .iter()
+                .find_map(|w| {
+                    w.projects
+                        .iter()
+                        .find(|p| p.id == clean_pid || ha_types::canonical_project_id(&p.id) == canon)
+                        .map(|p| (w.name.clone(), p.name.clone()))
+                });
+            let st = self.read_provider();
             st.project_provider_overrides
                 .keys()
                 .filter(|k| {
@@ -396,7 +405,7 @@ impl KernelRuntime {
                 .collect()
         };
         let (global_def_prov, global_def_model, global_def_fb_prov, global_def_fb_model, global_roles) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             let def_prov = st
                 .default_provider_id
                 .as_deref()
@@ -464,7 +473,7 @@ impl KernelRuntime {
         .map_err(KernelError::Invalid)?;
 
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             for old_key in &alias_keys {
                 st.project_provider_overrides.remove(old_key);
             }
@@ -481,9 +490,7 @@ impl KernelRuntime {
 
     pub fn effective_image_output_dir(&self) -> PathBuf {
         let cfg = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_provider()
             .image_generation
             .clone();
         self.effective_image_output_dir_from_cfg(&cfg)
@@ -516,7 +523,7 @@ impl KernelRuntime {
         ha_config::update_image_generation_config_in_config_toml(&self.config.data_root, &cfg)
             .map_err(KernelError::Invalid)?;
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             st.image_generation = cfg;
         }
         let view = self.get_provider_pool_config();
@@ -735,10 +742,10 @@ impl KernelRuntime {
                     );
                 }
                 if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
-                    self.write_state().tasks.insert(parent_tid.clone(), Arc::new(rebuilt_p));
+                    self.write_scheduler().tasks.insert(parent_tid.clone(), Arc::new(rebuilt_p));
                 }
                 let parent_active = {
-                    let mut st = self.write_state();
+                    let mut st = self.write_scheduler();
                     if st.active.contains(parent_tid) {
                         st.pending_requeue.insert(parent_tid.clone());
                         true
@@ -847,8 +854,10 @@ fn build_routing_context(
 ) -> ProviderRoutingContext {
     let now = now_epoch_ms();
     let (default_provider_id, default_model_id, effective_global_fallbacks, role_defaults, mut pool) = {
-        let st = rt.read_state();
-        let eff = rt.effective_provider_routing_for_project_in_state(&st, project_id);
+        let ws_st = rt.read_workspaces();
+        let st = rt.read_provider();
+        let eff = rt.effective_provider_routing_for_project_in_state(&ws_st, &st, project_id);
+        drop(ws_st);
         let eff_global_fb_disabled = eff
             .default_failover_strategy
             .as_deref()
@@ -1006,7 +1015,7 @@ fn lookup_pool_entry_in_runtime(
     rt: &KernelRuntime,
     provider_id: &str,
 ) -> Option<ProviderPoolEntry> {
-    let st = rt.read_state();
+    let st = rt.read_provider();
     st.provider_pool
         .get(provider_id)
         .or_else(|| st.provider_pool.get(canonical_provider_id(provider_id)))
@@ -1205,7 +1214,7 @@ pub async fn resolve_live_intake_endpoint_with_override_via_chip(
                     || !rt.config.default_endpoint.base_url.trim().is_empty()) =>
         {
             let fallback_pid = rt
-                .read_state()
+                .read_provider()
                 .default_provider_id
                 .clone()
                 .unwrap_or_else(|| "default".into());

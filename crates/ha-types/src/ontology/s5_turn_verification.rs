@@ -256,10 +256,8 @@ pub struct AdmittedToolBatch {
 pub enum StreamStepRoute {
     /// Abort signal received; transition `TurnOp::Abort` + `TurnOp::Finalize` and exit.
     Abort,
-    /// Endpoint targets the managed AGY CLI backend; prepare if needed and run AGY branch.
-    AgyBranch { needs_prepare: bool },
-    /// Endpoint targets the managed Pi CLI backend; prepare if needed and run Pi branch.
-    PiBranch { needs_prepare: bool },
+    /// Endpoint targets a registered external `ExecutionBackend`; prepare if needed and run it.
+    ExternalBackend { needs_prepare: bool },
     /// HTTP SSE branch step 1: inject clock anchor if due and prepare/compact context budget.
     PrepareAndCompact,
     /// HTTP SSE branch step 2: invoke model streaming codec on the prepared request.
@@ -271,7 +269,7 @@ pub enum StreamStepRoute {
     /// Retry, provider failover, empty/nudge backoff, or checkpoint rotation; continue loop.
     RetryBackoffOrRotate {
         reset_codec_session: bool,
-        reset_agy_request: bool,
+        reset_backend_request: bool,
     },
     /// Model returned tool calls; execute tool batch and continue if turn has not ended.
     ToolBatchContinuation,

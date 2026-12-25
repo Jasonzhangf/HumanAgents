@@ -77,7 +77,7 @@ pub(crate) struct ProviderInflightGuard<'a> {
 impl Drop for ProviderInflightGuard<'_> {
     fn drop(&mut self) {
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_provider();
             let cur = st
                 .provider_inflight
                 .entry(self.provider_id.clone())
@@ -101,7 +101,7 @@ impl Drop for ProviderWaitTicketGuard<'_> {
             return;
         }
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_provider();
             if let Some(q) = st.provider_wait_queues.get_mut(&self.provider_id) {
                 q.retain(|&t| t != self.ticket);
                 if q.is_empty() {
@@ -141,7 +141,7 @@ impl KernelRuntime {
         let seed = task_jitter_seed(task_id);
         let feedback_chip = s10_provider_congestion_feedback();
         let (effective_delay_ms, notify_waiters) = {
-            let mut st = self.write_state();
+            let mut st = self.write_provider();
             let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
             match feedback_chip.run(
                 &DEFAULT_S10_PROVIDER_CONGESTION_POLICY_TABLE,
@@ -173,7 +173,7 @@ impl KernelRuntime {
         let now_ms = self.congestion_clock_ms();
         let feedback_chip = s10_provider_congestion_feedback();
         let notify = {
-            let mut st = self.write_state();
+            let mut st = self.write_provider();
             let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
             if prev.level == 0 && prev.cooldown_until_ms == 0 && prev.max_inflight_cap == 0 {
                 false
@@ -218,7 +218,7 @@ impl KernelRuntime {
             .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64))
             % 1_250);
         let ticket = {
-            let mut st = self.write_state();
+            let mut st = self.write_provider();
             st.next_provider_wait_ticket = st.next_provider_wait_ticket.wrapping_add(1).max(1);
             let ticket = st.next_provider_wait_ticket;
             st.provider_wait_queues
@@ -242,7 +242,7 @@ impl KernelRuntime {
             tokio::pin!(notified);
             let (decision, notify_more_waiters) = {
                 let now_ms = self.congestion_clock_ms();
-                let mut st = self.write_state();
+                let mut st = self.write_provider();
                 let is_head = st
                     .provider_wait_queues
                     .get(&canon)
@@ -349,7 +349,7 @@ impl KernelRuntime {
         let canon = canonical_provider_id(provider_id).to_string();
         let now = now_epoch_ms();
         let updated = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_provider();
             let entry = st
                 .provider_health
                 .entry(canon.clone())
@@ -379,7 +379,7 @@ impl KernelRuntime {
 
     pub fn record_provider_failover_event(&self, from_provider_id: &str) {
         let canon = canonical_provider_id(from_provider_id).to_string();
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.write_provider();
         let entry = st
             .provider_health
             .entry(canon.clone())
@@ -391,7 +391,7 @@ impl KernelRuntime {
     /// Always `Healthy` when no real providers are probed (e.g., `fake` test mode with empty health map).
     pub fn provider_pool_health_tier(&self) -> ProviderPoolHealthTier {
         let now = now_epoch_ms();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_provider();
         let enabled_ids: Vec<String> = st
             .provider_pool
             .values()
@@ -406,7 +406,7 @@ impl KernelRuntime {
     /// An impaired provider in another role (or one with a healthy fallback remaining) does not degrade this role.
     pub fn role_health_tier(&self, role: &str) -> ProviderPoolHealthTier {
         let now = now_epoch_ms();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_provider();
         evaluate_role_health_tier(
             role,
             &st.subagent_defaults,
@@ -444,7 +444,7 @@ impl KernelRuntime {
     ) -> Result<ProviderHealthState, String> {
         let canon = canonical_provider_id(provider_id).to_string();
         let entry = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             st.provider_pool.get(&canon).cloned()
         }
         .ok_or_else(|| format!("provider `{canon}` not found in provider pool"))?;
@@ -487,7 +487,7 @@ impl KernelRuntime {
     /// Probes all enabled providers in parallel (bounded) using real minimal prompts (manual UI trigger only).
     pub async fn probe_all_providers_health(self: &Arc<Self>) -> Vec<ProviderHealthState> {
         let ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             st.provider_pool
                 .values()
                 .filter(|e| e.enabled)
@@ -512,7 +512,7 @@ impl KernelRuntime {
 
     pub fn get_provider_health_report(&self) -> Value {
         let now = now_epoch_ms();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_provider();
         let mut providers_out = Vec::new();
         for (pid, entry) in &st.provider_pool {
             let h = st

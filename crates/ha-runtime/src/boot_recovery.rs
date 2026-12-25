@@ -6,6 +6,56 @@ use super::*;
 pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 pub(crate) const STARTUP_STORM_THRESHOLD: usize = 10; // >= 10 starts within 5 minutes -> single global gate
 
+/// Returns `true` when a persisted `live-turn-context.json` from a prior daemon run is stale
+/// and safe to sweep on boot (terminal task, or idle checkpoint-settled task not waiting on
+/// human `ask.user` and with no unfinished inbound turn).
+#[doc(hidden)]
+pub fn should_sweep_stale_live_turn_context_on_boot(
+    snap: &TaskSnapshot,
+    has_unfinished_inbound: bool,
+) -> bool {
+    if snap.pending_approval.is_some() {
+        return false;
+    }
+    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
+        return true;
+    }
+    if has_unfinished_inbound {
+        return false;
+    }
+    if matches!(snap.status, TaskStatus::Running | TaskStatus::Queued) {
+        return false;
+    }
+    !snap.checkpoints.is_empty()
+}
+
+/// Deterministic per-task poison-pill evaluation outcome (ADR §5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PoisonPillDecision {
+    Healthy,
+    AlreadyQuarantined,
+    QuarantineCrashLoop { strikes: usize },
+    QuarantineRetryExhausted { retry_count: u64 },
+}
+
+pub(crate) fn evaluate_poison_pill_quarantine(
+    already_quarantined: bool,
+    consecutive_crash_strikes: usize,
+    retry_count: u64,
+) -> PoisonPillDecision {
+    if already_quarantined {
+        PoisonPillDecision::AlreadyQuarantined
+    } else if consecutive_crash_strikes >= ha_types::POISON_PILL_CRASH_THRESHOLD {
+        PoisonPillDecision::QuarantineCrashLoop {
+            strikes: consecutive_crash_strikes,
+        }
+    } else if retry_count >= ha_types::POISON_PILL_RETRY_THRESHOLD {
+        PoisonPillDecision::QuarantineRetryExhausted { retry_count }
+    } else {
+        PoisonPillDecision::Healthy
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingWakeupItem {
@@ -102,7 +152,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|id| !id.is_empty());
         let (already_busy, main_task) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let already_busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
                 st.tasks.get(tid).is_some_and(|t| {
                     ha_operators::fsm::effective_runtime_slot(t) == holder
@@ -334,6 +384,28 @@ impl KernelRuntime {
         let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
 
         for mut item in loaded_tasks {
+            if !skip_recovery && self.store.has_task_quarantine(&item.tid).is_some() {
+                if self.has_live_turn_context(&item.tid) {
+                    self.clear_live_turn_context(&item.tid);
+                }
+                hydrated_batch.push((
+                    item.tid,
+                    item.snap,
+                    item.last_patrol_wakeup,
+                    item.last_review_wakeup,
+                    false,
+                ));
+                continue;
+            }
+            if !skip_recovery
+                && self.has_live_turn_context(&item.tid)
+                && should_sweep_stale_live_turn_context_on_boot(
+                    &item.snap,
+                    item.has_unfinished_turn,
+                )
+            {
+                self.clear_live_turn_context(&item.tid);
+            }
             let is_unsettled_review = !skip_recovery
                 && !item.snap.archived
                 && item.snap.stage != Some(TaskStage::Closed)
@@ -373,9 +445,7 @@ impl KernelRuntime {
                     }
                 }
             }
-            if !skip_recovery {
-                pre_stop_snapshots.push(item.snap.clone());
-            }
+            let prev_status_snapshot = item.snap.clone();
             let was_interrupted = !skip_recovery
                 && !item.snap.archived
                 && item.snap.stage != Some(TaskStage::Closed)
@@ -404,6 +474,108 @@ impl KernelRuntime {
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
                 Self::normalize_boot_interrupted_task_snapshot(&mut item.snap);
+            }
+            if !skip_recovery {
+                if !prev_status_snapshot.archived
+                    && prev_status_snapshot.stage != Some(TaskStage::Closed)
+                    && !prev_status_snapshot.status.is_terminal()
+                {
+                    let consecutive_strikes =
+                        self.store.count_consecutive_task_crash_strikes(&item.tid);
+                    let decision = evaluate_poison_pill_quarantine(
+                        false,
+                        consecutive_strikes,
+                        prev_status_snapshot.retry_count,
+                    );
+                    if let Some(reason) = match decision {
+                        PoisonPillDecision::QuarantineCrashLoop { strikes } => Some(format!(
+                            "poison_pill_crash_loop: {strikes} consecutive crash-interrupted boots (threshold {})",
+                            ha_types::POISON_PILL_CRASH_THRESHOLD
+                        )),
+                        PoisonPillDecision::QuarantineRetryExhausted { retry_count } => {
+                            Some(format!(
+                                "poison_pill_retry_exhausted: retry_count={retry_count} (threshold {})",
+                                ha_types::POISON_PILL_RETRY_THRESHOLD
+                            ))
+                        }
+                        PoisonPillDecision::Healthy | PoisonPillDecision::AlreadyQuarantined => None,
+                    } {
+                        let record = ha_types::TaskQuarantineRecord {
+                            task_id: item.tid.clone(),
+                            reason: reason.clone(),
+                            crash_strikes: consecutive_strikes,
+                            retry_count: prev_status_snapshot.retry_count,
+                            previous_status: format!("{:?}", prev_status_snapshot.status),
+                            evidence: format!(
+                                "taskId={} project={} title={} owner={} strikes={} retryCount={} turnCount={}",
+                                item.tid,
+                                prev_status_snapshot.project_id.as_deref().unwrap_or("none"),
+                                prev_status_snapshot.title,
+                                prev_status_snapshot.current_owner.as_deref().unwrap_or("none"),
+                                consecutive_strikes,
+                                prev_status_snapshot.retry_count,
+                                prev_status_snapshot.turn_count,
+                            ),
+                            quarantined_at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        if let Err(err) = self.store.append_task_quarantine(&item.tid, &record) {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] failed to persist task.quarantined for {}: {err}",
+                                item.tid
+                            );
+                        } else {
+                            item.snap.status = TaskStatus::Failed;
+                            item.snap.error = Some(ha_types::TaskErrorInfo {
+                                code: "poison_pill_quarantined".into(),
+                                message: reason.clone(),
+                                retryable: false,
+                            });
+                            shared_main_with_unfinished_turn.remove(&item.tid);
+                            self.broadcast_update(
+                                "task.state_anomaly",
+                                json!({
+                                    "taskId": item.tid,
+                                    "reason": "poison_pill_quarantined",
+                                    "message": reason,
+                                    "quarantine": record,
+                                }),
+                            );
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] quarantined poison-pill task={} reason={reason}",
+                                item.tid
+                            );
+                            hydrated_batch.push((
+                                item.tid,
+                                item.snap,
+                                item.last_patrol_wakeup,
+                                item.last_review_wakeup,
+                                false,
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(ckpt) = crate::turn_loop::context::active_resumed_checkpoint(&item.snap) {
+                        if let ha_types::CheckpointVersionCompat::Mismatch {
+                            checkpoint_policy,
+                            current_policy,
+                            checkpoint_tool_schema,
+                            current_tool_schema,
+                            ..
+                        } = ha_types::CheckpointVersionCompat::evaluate(ckpt)
+                        {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
+                                item.tid,
+                                ckpt.checkpoint_id,
+                                checkpoint_policy.as_deref().unwrap_or("legacy"),
+                                current_policy,
+                                checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
+                                current_tool_schema,
+                            );
+                        }
+                    }
+                }
+                pre_stop_snapshots.push(prev_status_snapshot);
             }
             hydrated_batch.push((
                 item.tid,
@@ -438,13 +610,14 @@ impl KernelRuntime {
         }
         let mut cleared_stale_review = false;
         {
-            let mut st = self.write_state();
-            st.tasks.reserve(hydrated_batch.len());
+            let mut sched = self.write_scheduler();
+            let mut patrol = self.write_patrol();
+            sched.tasks.reserve(hydrated_batch.len());
             for (tid, snap, last_patrol_wakeup, last_review_wakeup, is_unsettled_review) in
                 hydrated_batch
             {
                 if let Some(last_sig) = last_patrol_wakeup {
-                    st.patrol_woken_parents.insert(tid.clone(), last_sig);
+                    patrol.patrol_woken_parents.insert(tid.clone(), last_sig);
                 }
                 let current_sig = format!("review:{}:{}", tid, snap.owner_epoch);
                 let rev_prefix = format!("review:{tid}:");
@@ -458,7 +631,7 @@ impl KernelRuntime {
                 let journal_for_current = last_review_wakeup
                     .as_ref()
                     .filter(|(sig, _)| !is_unsettled_review || sig == &current_sig);
-                let persisted_marker = st.patrol_woken_parents.get(&current_sig).cloned();
+                let persisted_marker = patrol.patrol_woken_parents.get(&current_sig).cloned();
                 let hydration_action = ha_operators::fsm::evaluate_boot_review_wakeup_hydration(
                     ha_operators::fsm::BootReviewWakeupHydrationFacts {
                         is_unsettled_review: is_unsettled_review && !owner_settled_or_stopped,
@@ -467,10 +640,11 @@ impl KernelRuntime {
                     },
                 );
                 if is_unsettled_review {
-                    let before_len = st.patrol_woken_parents.len();
-                    st.patrol_woken_parents
+                    let before_len = patrol.patrol_woken_parents.len();
+                    patrol
+                        .patrol_woken_parents
                         .retain(|k, _| !k.starts_with(&rev_prefix) || k == &current_sig);
-                    if st.patrol_woken_parents.len() != before_len {
+                    if patrol.patrol_woken_parents.len() != before_len {
                         cleared_stale_review = true;
                     }
                 }
@@ -480,21 +654,28 @@ impl KernelRuntime {
                         let (_, j) = journal_for_current.expect("checked has_journal_marker");
                         let merged = ha_operators::fsm::merge_review_wakeup_markers(p, j);
                         if persisted_marker.as_deref() != Some(merged.as_str()) {
-                            st.patrol_woken_parents.insert(current_sig, merged);
+                            patrol.patrol_woken_parents.insert(current_sig, merged);
                             cleared_stale_review = true;
                         }
                     }
                     ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromJournalMarker => {
                         let (sig, marker) = journal_for_current.expect("checked has_journal_marker");
-                        if st.patrol_woken_parents.get(sig).map(String::as_str) != Some(marker.as_str()) {
-                            st.patrol_woken_parents.insert(sig.clone(), marker.clone());
+                        if patrol
+                            .patrol_woken_parents
+                            .get(sig)
+                            .map(String::as_str)
+                            != Some(marker.as_str())
+                        {
+                            patrol
+                                .patrol_woken_parents
+                                .insert(sig.clone(), marker.clone());
                             cleared_stale_review = true;
                         }
                     }
                     ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromPersistedMarker
                     | ha_operators::fsm::BootReviewWakeupHydrationAction::ClearOrNone => {}
                 }
-                st.tasks.insert(tid, Arc::new(snap));
+                sched.tasks.insert(tid, Arc::new(snap));
             }
         }
 
@@ -513,7 +694,7 @@ impl KernelRuntime {
         // Collect all tasks currently holding a persisted built-in timer so Boot Recovery does not
         // misclassify timer-waiting or managed-exec-waiting tasks as orphan/dying Waiting tasks.
         let mut pending_timer_task_ids: std::collections::HashSet<String> = self
-            .read_state()
+            .read_exec_pool()
             .pending_timers
             .values()
             .filter_map(|tmr| tmr.task_id.clone())
@@ -539,7 +720,7 @@ impl KernelRuntime {
             std::collections::HashSet<String>,
             std::collections::HashSet<String>,
         ) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             (
                 st.inference_pause
                     .paused_projects
@@ -640,7 +821,7 @@ impl KernelRuntime {
                 .map(PendingWakeHolder::from)
                 .collect();
             {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.write_scheduler();
                 st.startup_inference_gate = StartupInferenceGateState {
                     paused: true,
                     recent_restarts,
@@ -735,9 +916,7 @@ impl KernelRuntime {
     }
 
     pub fn get_startup_inference_gate(&self) -> StartupInferenceGateState {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_scheduler()
             .startup_inference_gate
             .clone()
     }
@@ -756,6 +935,11 @@ impl KernelRuntime {
             for (idx, item) in wh.items.iter().enumerate() {
                 let (ref_task_id, ref_ticket_id) =
                     ha_operators::fsm::extract_inbox_ref_ids_from_dedupe_key(Some(&item.dedupe_key));
+                if let Some(ref_tid) = ref_task_id {
+                    if self.store.has_task_quarantine(ref_tid).is_some() {
+                        continue;
+                    }
+                }
                 if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                     target_agent_key: wh.holder.clone(),
                     project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
@@ -800,7 +984,7 @@ impl KernelRuntime {
         allow_inference: bool,
     ) -> StartupInferenceGateState {
         let (pending_ids, pending_wake_holders) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             if !st.startup_inference_gate.paused {
                 return st.startup_inference_gate.clone();
             }
@@ -821,6 +1005,9 @@ impl KernelRuntime {
                 handle.spawn(async move {
                     let mut enqueued_any = false;
                     for tid in pending_ids {
+                        if rt.store.has_task_quarantine(&tid).is_some() {
+                            continue;
+                        }
                         match rt.enqueue_without_drain(&tid) {
                             Ok(true) => enqueued_any = true,
                             Ok(false) => {}
@@ -842,6 +1029,9 @@ impl KernelRuntime {
             } else {
                 let mut enqueued_any = false;
                 for tid in pending_ids {
+                    if self.store.has_task_quarantine(&tid).is_some() {
+                        continue;
+                    }
                     match self.enqueue_without_drain(&tid) {
                         Ok(true) => enqueued_any = true,
                         Ok(false) => {}
@@ -863,6 +1053,31 @@ impl KernelRuntime {
         let updated = self.get_startup_inference_gate();
         self.broadcast_update("runtime.startup_gate_updated", json!(updated));
         updated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_poison_pill_decision_thresholds_and_streak_reset() {
+        assert_eq!(
+            evaluate_poison_pill_quarantine(false, 2, 0),
+            PoisonPillDecision::Healthy
+        );
+        assert_eq!(
+            evaluate_poison_pill_quarantine(false, 3, 0),
+            PoisonPillDecision::QuarantineCrashLoop { strikes: 3 }
+        );
+        assert_eq!(
+            evaluate_poison_pill_quarantine(false, 0, 10),
+            PoisonPillDecision::QuarantineRetryExhausted { retry_count: 10 }
+        );
+        assert_eq!(
+            evaluate_poison_pill_quarantine(true, 5, 12),
+            PoisonPillDecision::AlreadyQuarantined
+        );
     }
 }
 

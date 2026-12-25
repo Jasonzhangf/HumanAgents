@@ -23,7 +23,6 @@ license = "MIT"
 appsdk-table-engine = { git = "https://github.com/Jasonzhangf/routecodex.git", rev = "c1a255e95c34f57a87df61ed36e4897f766c4b09" }
 pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b" }
 appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b" }
-wasmtime = { version = "49.0.4", default-features = false, features = ["runtime", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 ts-rs = "=11.1.0"
@@ -57,26 +56,3 @@ opt-level = 3
 [profile.dev.package.serde_json]
 opt-level = 3
 
-[profile.dev.package.wasmtime]
-opt-level = 3
-
-[profile.dev.package.wasmtime-environ]
-opt-level = 3
-
-[profile.dev.package.wasmtime-internal-core]
-opt-level = 3
-
-[profile.dev.package.wasmtime-internal-cranelift]
-opt-level = 3
-
-[profile.dev.package.cranelift-codegen]
-opt-level = 3
-
-[profile.dev.package.cranelift-frontend]
-opt-level = 3
-
-[profile.dev.package.regalloc2]
-opt-level = 3
-
-[profile.dev.package.wasmparser]
-opt-level = 3

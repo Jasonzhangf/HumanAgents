@@ -67,7 +67,7 @@ impl crate::KernelRuntime {
             })?;
             finalize_delegated_reviewer_turn_end_args_pure(&mut finish_plan.base_turn_end_args, step.verdict, &report_out)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
-                self.write_state().tasks.insert(snap.task_id.clone(), Arc::new(rebuilt.clone()));
+                self.write_scheduler().tasks.insert(snap.task_id.clone(), Arc::new(rebuilt.clone()));
                 latest_snap = rebuilt;
             }
         }
@@ -288,7 +288,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
     }).map_err(format_close_turn_operation_error_pure)??;
     if retain_from_queue || update_in_memory_task {
-        let mut st = ctx.rt.write_state();
+        let mut st = ctx.rt.write_scheduler();
         if retain_from_queue {
             st.queue.retain(|id| id != ctx.task_id);
         }

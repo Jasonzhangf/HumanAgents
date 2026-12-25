@@ -128,8 +128,6 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "checkpoint.op", label: "检查点管理", file_io_kind: "", summary_kind: "task_ref" },
     ToolDisplayRow { name: "ledger.op", label: "缺陷与账本", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "schedule.op", label: "定时与巡检", file_io_kind: "", summary_kind: "" },
-    ToolDisplayRow { name: "edge.op", label: "边缘与扩展", file_io_kind: "", summary_kind: "" },
-    ToolDisplayRow { name: "vdag.exec", label: "单轮微 DAG 流水线", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "turn.end", label: "结束本轮", file_io_kind: "", summary_kind: "turn_outcome" },
     ToolDisplayRow { name: "ask.user", label: "询问用户", file_io_kind: "", summary_kind: "task_generic" },
 ];

@@ -15,7 +15,7 @@ impl KernelRuntime {
         self: &Arc<Self>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Vec<String> {
-        if self.read_state().startup_inference_gate.paused {
+        if self.read_scheduler().startup_inference_gate.paused {
             return Vec::new();
         }
         let mut acted = Vec::new();
@@ -34,7 +34,7 @@ impl KernelRuntime {
     /// `inspect_task_anomalies` sweep, this never wakes, closes, re-enqueues,
     /// or mutates any task or ledger.
     pub fn diagnose_task_anomalies_readonly(&self) -> Value {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let mut live = 0usize;
         let mut inactive_running = Vec::new();
         let mut ready_for_review = Vec::new();
@@ -97,7 +97,7 @@ impl KernelRuntime {
         let absolute_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_TURN_ABSOLUTE_MAX_SECS",
         );
-        // Snapshot `last_activity_at` before taking `write_state()` to keep lock ordering acyclic.
+        // Snapshot `last_activity_at` before taking `write_scheduler()` to keep lock ordering acyclic.
         let last_progress_by_task: HashMap<String, chrono::DateTime<chrono::Utc>> = {
             let stats_map = self.task_live_stats.read().unwrap_or_else(|e| e.into_inner());
             stats_map
@@ -112,7 +112,7 @@ impl KernelRuntime {
                 .collect()
         };
         let candidates: Vec<(String, u64, ActiveTurnTimeoutDisposition, u64, u64)> = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let active_ids: Vec<String> = st.active.iter().cloned().collect();
             let mut jobs = Vec::new();
             for tid in active_ids {
@@ -178,11 +178,12 @@ impl KernelRuntime {
             {
                 Ok((_entry, failed)) => {
                     let abort_tx = {
-                        let mut st = self.write_state();
+                        let mut st = self.write_scheduler();
+                        let mut mailbox = self.write_mailbox();
                         st.tasks.insert(tid.clone(), Arc::new(failed.clone()));
                         st.queue.retain(|id| id != &tid);
                         st.pending_requeue.remove(&tid);
-                        Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
+                        Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, &tid);
                         st.active.remove(&tid);
                         st.active_started_at.remove(&tid);
                         st.done_notifies.remove(&tid);
@@ -233,7 +234,7 @@ impl KernelRuntime {
             "HA_READY_FOR_REVIEW_TIMEOUT_SECS",
         );
         let candidates: Vec<(TaskSnapshot, i64)> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -283,7 +284,7 @@ impl KernelRuntime {
             let tid = snap.task_id.clone();
             let marker = format!("rfr-timeout:{}:{}", tid, snap.owner_epoch);
             {
-                let mut st = self.write_state();
+                let mut st = self.write_patrol();
                 if st.patrol_woken_parents.contains_key(&marker) {
                     continue;
                 }
@@ -315,7 +316,7 @@ impl KernelRuntime {
                 eprintln!(
                     "[ha-runtime][deadline] failed to persist RFR timeout checkpoint for {tid}: {err}"
                 );
-                self.write_state()
+                self.write_patrol()
                     .patrol_woken_parents
                     .remove(&marker);
                 continue;
@@ -331,15 +332,17 @@ impl KernelRuntime {
             ) {
                 Ok(closed) => {
                     {
-                        let mut st = self.write_state();
+                        let mut st = self.write_scheduler();
+                        let mut mailbox = self.write_mailbox();
+                        let mut patrol = self.write_patrol();
                         st.tasks.insert(tid.clone(), Arc::new(closed.clone()));
                         st.queue.retain(|id| id != &tid);
                         st.pending_requeue.remove(&tid);
-                        Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
+                        Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, &tid);
                         st.active.remove(&tid);
                         st.active_started_at.remove(&tid);
                         st.abort_txs.remove(&tid);
-                        st.patrol_woken_parents.remove(&marker);
+                        patrol.patrol_woken_parents.remove(&marker);
                     }
                     self.broadcast_update(
                         "task.updated",
@@ -364,7 +367,7 @@ impl KernelRuntime {
                     eprintln!(
                         "[ha-runtime][deadline] failed to close timed-out ReadyForReview task {tid}: {err}"
                     );
-                    self.write_state()
+                    self.write_patrol()
                         .patrol_woken_parents
                         .remove(&marker);
                 }
@@ -387,7 +390,9 @@ impl KernelRuntime {
             i64,
             crate::review_gate::InflightWaitCounts,
         )> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
+            let mailbox = self.read_mailbox();
+            let exec_pool = self.read_exec_pool();
             let mut out = Vec::new();
             for snap in st.tasks.values() {
                 let approval_opt = snap.pending_approval.as_ref();
@@ -402,7 +407,7 @@ impl KernelRuntime {
                     .num_seconds()
                     .max(0) as u64;
                 let wait_counts =
-                    Self::inflight_wait_counts_in_state(&st, &ticket_idx, &snap.task_id);
+                    Self::inflight_wait_counts_in_state(&st, &exec_pool, &ticket_idx, &snap.task_id);
                 let facts = UnresolvedWaitFacts {
                     is_waiting_or_blocked: matches!(
                         snap.status,
@@ -411,7 +416,7 @@ impl KernelRuntime {
                     is_active_or_scheduled: st.active.contains(&snap.task_id)
                         || st.queue.iter().any(|id| id == &snap.task_id)
                         || st.pending_requeue.contains(&snap.task_id)
-                        || st.pending_coalesced_wakes.contains_key(&snap.task_id),
+                        || mailbox.pending_coalesced_wakes.contains_key(&snap.task_id),
                     is_paused_or_closed_or_design: snap.archived
                         || snap.is_design_member()
                         || snap.stage == Some(TaskStage::Closed)
@@ -483,7 +488,7 @@ impl KernelRuntime {
                     continue;
                 }
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                    self.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt));
+                    self.write_scheduler().tasks.insert(tid.clone(), Arc::new(rebuilt));
                 }
                 let notice = format!(
                     "任务「{}」（{tid}）的内部协调等待超过 {limit} 秒（实际 {elapsed} 秒）仍未收到回复，已自动转为人类审批，未将根任务判失败。原请示：{}",
@@ -563,11 +568,12 @@ impl KernelRuntime {
             ) {
                 Ok(closed) => {
                     {
-                        let mut st = self.write_state();
+                        let mut st = self.write_scheduler();
+                        let mut mailbox = self.write_mailbox();
                         st.tasks.insert(tid.clone(), Arc::new(closed.clone()));
                         st.queue.retain(|id| id != &tid);
                         st.pending_requeue.remove(&tid);
-                        Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
+                        Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, &tid);
                         st.active.remove(&tid);
                         st.active_started_at.remove(&tid);
                         st.abort_txs.remove(&tid);
@@ -624,7 +630,8 @@ impl KernelRuntime {
             options: Vec<String>,
         }
         let candidates: Vec<HumanWaitCandidate> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
+            let patrol = self.read_patrol();
             let mut out = Vec::new();
             for snap in st.tasks.values() {
                 if snap.archived
@@ -655,7 +662,7 @@ impl KernelRuntime {
                     .num_seconds()
                     .max(0);
                 let marker = format!("human-wait-deadline:{}:{}", snap.task_id, snap.owner_epoch);
-                let marker_raw = st.patrol_woken_parents.get(&marker).map(String::as_str);
+                let marker_raw = patrol.patrol_woken_parents.get(&marker).map(String::as_str);
                 let (mut stage, last_ts) = marker_raw
                     .and_then(|raw| raw.split_once(':'))
                     .and_then(|(s, ts)| {
@@ -716,7 +723,7 @@ impl KernelRuntime {
             let tid = c.snap.task_id.clone();
             let next_stage = c.stage.saturating_add(1);
             {
-                let mut st = self.write_state();
+                let mut st = self.write_patrol();
                 st.patrol_woken_parents
                     .insert(c.marker.clone(), format!("{next_stage}:{}", now.timestamp()));
             }
@@ -766,9 +773,9 @@ impl KernelRuntime {
     ) {
         let now = chrono::Utc::now();
         let pending: Vec<(String, String, String, String, String, String, bool)> = {
-            let mut st = self.write_state();
+            let tasks: Vec<Arc<TaskSnapshot>> = self.read_scheduler().tasks.values().cloned().collect();
+            let mut st = self.write_patrol();
             let mut out = Vec::new();
-            let tasks: Vec<Arc<TaskSnapshot>> = st.tasks.values().cloned().collect();
             for snap in tasks.iter() {
                 if snap.archived
                     || snap.is_design_member()
@@ -998,7 +1005,7 @@ mod active_turn_timeout_tests {
         // 1. Progress 10s ago past old 1800s wall-clock limit -> keep running.
         let (d1, rt1, tid1) = make_running("keep");
         {
-            let mut st = rt1.write_state();
+            let mut st = rt1.write_scheduler();
             st.active.insert(tid1.clone());
             st.active_started_at.insert(tid1.clone(), started_1807);
         }
@@ -1010,7 +1017,7 @@ mod active_turn_timeout_tests {
         // 2. True silence 1807s -> fail inactivity timeout.
         let (d2, rt2, tid2) = make_running("silence");
         {
-            let mut st = rt2.write_state();
+            let mut st = rt2.write_scheduler();
             st.active.insert(tid2.clone());
             st.active_started_at.insert(tid2.clone(), started_1807);
         }
@@ -1023,7 +1030,7 @@ mod active_turn_timeout_tests {
         // 3. Ongoing progress at 14405s (4h+) -> fail absolute ceiling.
         let (d3, rt3, tid3) = make_running("abs");
         {
-            let mut st = rt3.write_state();
+            let mut st = rt3.write_scheduler();
             st.active.insert(tid3.clone());
             st.active_started_at
                 .insert(tid3.clone(), now - chrono::Duration::seconds(14_405));

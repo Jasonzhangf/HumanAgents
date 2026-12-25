@@ -104,13 +104,14 @@ impl KernelRuntime {
                     "succeeded",
                     Some(&summary),
                 )?;
-                self.write_state().tasks.insert(task_id.into(), Arc::new(closed));
+                self.write_scheduler().tasks.insert(task_id.into(), Arc::new(closed));
             }
         }
         Ok(())
     }
 
-    pub(crate) fn finalize_turn(
+    #[doc(hidden)]
+    pub fn finalize_turn(
         self: &Arc<Self>,
         task_id: &str,
         live_turn_out: Option<crate::LiveTurnContext>,
@@ -120,34 +121,35 @@ impl KernelRuntime {
             let status_row = ha_operators::status_projection_op::classify_task_status(rebuilt.status);
             let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
                 || status_row.ended_terminally_by_status;
-            let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
-            let retain_warm_main_ctx =
-                ha_operators::subjects::s5_turn_settlement::should_retain_warm_context(
-                    is_shared_main,
-                    rebuilt.archived,
-                    rebuilt.status == ha_types::TaskStatus::Failed,
+            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
+            let committed_new_checkpoint = live_turn_out
+                .as_ref()
+                .is_some_and(|ctx| rebuilt_ckpt_count > ctx.checkpoint_count);
+            let retain_live_turn_ctx =
+                ha_operators::subjects::s5_turn_settlement::should_retain_live_turn_context(
+                    ended_terminally,
+                    committed_new_checkpoint,
                 );
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
-            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
             let mut to_store = rebuilt;
             if ended_terminally {
                 Self::slim_cold_task_snapshot(&mut to_store);
             }
             final_snap_for_notify = Some(to_store.clone());
-            self.write_state()
+            self.write_scheduler()
                 .tasks
                 .insert(task_id.to_string(), Arc::new(to_store));
             self.bump_tasks_version();
-            if ended_terminally && !retain_warm_main_ctx {
-                // Dedicated task ended terminally (or shared main session archived/Failed):
-                // clear live turn context so disk never retains cold task histories.
+            if !retain_live_turn_ctx {
+                // Turn ended terminally (`task.close` / `Succeeded` / `Failed`) OR committed a new
+                // Checkpoint (`turn.end`): always clear raw live turn history and stale peak usage
+                // (including shared Explicit/CEO sessions) so idle context resets to
+                // System + Tools + Checkpoints only.
                 self.clear_live_turn_context(task_id);
             } else if let Some(mut ctx) = live_turn_out {
-                // Non-terminal pause OR shared Explicit/CEO Main Session completing a turn
-                // (`turn.end` / `task.close` -> reopened on next chat/ticket): persist warm
-                // prefix so subsequent turns resume byte-identically (`can_resume_live = true`),
-                // clamping `seen_journal_len` before any mid-turn external `task.input` arrival.
+                // Mid-turn pause WITHOUT a newly committed checkpoint (e.g. mid-turn wait/abort):
+                // retain live prefix so resumption can continue without losing uncommitted steps.
                 ctx.checkpoint_count = rebuilt_ckpt_count;
                 ctx.seen_journal_len =
                     self.compute_next_seen_journal_len(task_id, ctx.seen_journal_len);
@@ -155,7 +157,8 @@ impl KernelRuntime {
             }
         }
         {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
+            let exec = self.read_exec_pool();
             st.active.remove(task_id);
             st.active_started_at.remove(task_id);
             st.abort_txs.remove(task_id);
@@ -163,7 +166,7 @@ impl KernelRuntime {
                 .as_ref()
                 .and_then(|s| s.agent_key.clone())
             {
-                Self::refresh_agent_idle_since_in_state(&mut st, &ak, None);
+                Self::refresh_agent_idle_since_in_state(&mut st, &exec, &ak, None);
             }
         }
         let is_patrol_job_task = final_snap_for_notify
@@ -328,7 +331,7 @@ impl KernelRuntime {
         );
         let has_automatic_successor = bucket
             == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
-            && self.read_state().tasks.values().any(|candidate| {
+            && self.read_scheduler().tasks.values().any(|candidate| {
                 !candidate.archived
                     && candidate.depends_on.iter().any(|dependency| dependency == &snap.task_id)
                     && ha_operators::dag_sched_op::dependency_edge_readiness(
@@ -456,7 +459,7 @@ impl KernelRuntime {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let parent_snap = parent_id.and_then(|pid| {
-                    self.read_state()
+                    self.read_scheduler()
                         .tasks
                         .get(pid)
                         .cloned()

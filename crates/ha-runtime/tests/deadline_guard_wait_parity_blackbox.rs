@@ -340,39 +340,26 @@ async fn exec_cancel_does_not_force_worker_into_orphaned_wait_on_turn_end() {
         .expect("create worker")
         .snapshot;
 
-    let mut vdag_args = BTreeMap::new();
-    vdag_args.insert(
-        "nodes".into(),
-        json!([
-            {
-                "id": "sleep_node",
-                "tool": "exec_command",
-                "args": {
-                    "command": "sleep 30",
-                    "managed": true,
-                    "timeoutSecs": 60
-                }
-            }
-        ]),
-    );
+    let mut exec_args = BTreeMap::new();
+    exec_args.insert("action".into(), json!("run"));
+    exec_args.insert("command".into(), json!("sleep 30"));
+    exec_args.insert("managed".into(), json!(true));
+    exec_args.insert("timeoutSecs".into(), json!(60));
     let start_res = rt
-        .handle_kernel_tool(
+        .handle_local_shell_tool(
             &worker.task_id,
-            &worker,
             &implicit_key,
+            &tmp.ws_dir,
             &ToolCall {
                 call_id: "c-start-exec".into(),
-                name: "vdag.exec".into(),
-                arguments: vdag_args,
+                name: "exec.op".into(),
+                arguments: exec_args,
             },
-            &[],
         )
-        .await
-        .expect("vdag.exec handled");
-    assert!(start_res.ok, "vdag.exec must start managed command: {}", start_res.output);
-    let start_json: Value = serde_json::from_str(&start_res.output).expect("vdag json");
-    let step_json = &start_json["steps"][0]["json"];
-    let job_id = step_json["jobId"]
+        .await;
+    assert!(start_res.ok, "exec.op must start managed command: {}", start_res.output);
+    let start_json: Value = serde_json::from_str(&start_res.output).expect("exec.op json");
+    let job_id = start_json["jobId"]
         .as_str()
         .expect("managed jobId")
         .to_string();

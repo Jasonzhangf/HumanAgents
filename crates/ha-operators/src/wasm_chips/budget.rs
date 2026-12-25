@@ -1,11 +1,11 @@
-//! Typed HumanAgent zero-clone bridge over `inference-budget-chip@0.1.0` (`appsdk-chip-wasm/v1`).
+//! Typed HumanAgent zero-copy bridge over native `inference-budget-chip@0.1.0`.
 
-use super::runtime::{SealedChipHost, WasmChipError};
-use ha_types::{MessageRole, ModelEndpointConfig, ModelMessage, ProviderProtocol, ToolDefinition};
+use super::native_budget;
+use super::runtime::{map_error_code, SealedChipHost, WasmChipError};
+use ha_types::{ModelEndpointConfig, ModelMessage, ProviderProtocol, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeMap;
 
 pub const BUDGET_CHIP_ID: &str = "inference-budget-chip";
 pub const BUDGET_CHIP_VERSION: &str = "0.1.0";
@@ -13,19 +13,44 @@ pub const BUDGET_CHIP_VERSION: &str = "0.1.0";
 pub static BUDGET_CHIP_HOST: SealedChipHost =
     SealedChipHost::new(BUDGET_CHIP_ID, BUDGET_CHIP_VERSION);
 
+fn default_output_reserve() -> usize {
+    4096
+}
+fn default_keep_recent() -> usize {
+    20
+}
+fn default_per_message_overhead() -> usize {
+    16
+}
+fn default_image_tokens() -> usize {
+    2048
+}
+fn default_reject_code() -> String {
+    "context.budget".to_string()
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct BudgetPolicyTable {
     pub window_tokens: usize,
     pub threshold_percent: usize,
+    #[serde(default = "default_output_reserve")]
     pub output_reserve_tokens: usize,
+    #[serde(default)]
     pub thinking_reserve_tokens: usize,
+    #[serde(default)]
     pub rotation_interval_steps: usize,
+    #[serde(default = "default_keep_recent")]
     pub keep_recent_steps: usize,
+    #[serde(default = "default_per_message_overhead")]
     pub per_message_overhead: usize,
+    #[serde(default = "default_image_tokens")]
     pub image_tokens: usize,
+    #[serde(default = "default_reject_code")]
     pub reject_code: String,
+    #[serde(default)]
     pub reject_prefix: Option<String>,
+    #[serde(default)]
     pub fail_closed_on_reject: bool,
 }
 
@@ -214,12 +239,7 @@ pub fn ha_budget_policy(
 
 pub fn model_message_to_budget_ref(msg: &ModelMessage) -> BudgetMessageRef<'_> {
     BudgetMessageRef {
-        role: match msg.role {
-            MessageRole::System => "system",
-            MessageRole::User => "user",
-            MessageRole::Assistant => "assistant",
-            MessageRole::Tool => "tool",
-        },
+        role: native_budget::role_str(msg.role),
         content: &msg.content,
         image_count: msg.images.len(),
         tool_calls: msg
@@ -235,133 +255,19 @@ pub fn model_message_to_budget_ref(msg: &ModelMessage) -> BudgetMessageRef<'_> {
     }
 }
 
-fn tool_def_to_budget_ref(tool: &ToolDefinition) -> BudgetToolSchemaRef<'_> {
-    BudgetToolSchemaRef {
-        name: &tool.name,
-        description: &tool.description,
-        parameters: &tool.parameters,
-    }
-}
-
 pub fn eval_budget_wasm(
     policy: &BudgetPolicyTable,
     input: &BudgetEvalInputRef<'_>,
 ) -> Result<BudgetStepPlan, WasmChipError> {
-    BUDGET_CHIP_HOST.eval_json(policy, input)
-}
-
-fn estimator_policy_bytes() -> &'static [u8] {
-    static POLICY_BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    POLICY_BYTES
-        .get_or_init(|| {
-            serde_json::to_vec(&BudgetPolicyTable {
-                window_tokens: 1_000_000_000,
-                threshold_percent: 100,
-                output_reserve_tokens: 0,
-                thinking_reserve_tokens: 0,
-                rotation_interval_steps: 0,
-                keep_recent_steps: 20,
-                per_message_overhead: 16,
-                image_tokens: 2048,
-                reject_code: "context.budget".to_string(),
-                reject_prefix: None,
-                fail_closed_on_reject: false,
-            })
-            .expect("static estimator policy serializes")
-        })
-        .as_slice()
-}
-
-fn text_only_estimator_policy_bytes() -> &'static [u8] {
-    static POLICY_BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    POLICY_BYTES
-        .get_or_init(|| {
-            serde_json::to_vec(&BudgetPolicyTable {
-                window_tokens: 1_000_000_000,
-                threshold_percent: 100,
-                output_reserve_tokens: 0,
-                thinking_reserve_tokens: 0,
-                rotation_interval_steps: 0,
-                keep_recent_steps: 20,
-                per_message_overhead: 0,
-                image_tokens: 0,
-                reject_code: "context.budget".to_string(),
-                reject_prefix: None,
-                fail_closed_on_reject: false,
-            })
-            .expect("static text estimator policy serializes")
-        })
-        .as_slice()
-}
-
-fn eval_with_cached_policy(
-    table_bytes: &[u8],
-    input: &BudgetEvalInputRef<'_>,
-) -> Result<BudgetStepPlan, WasmChipError> {
-    let input_bytes =
-        serde_json::to_vec(input).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    let out_bytes = BUDGET_CHIP_HOST.eval_bytes(table_bytes, &input_bytes)?;
-    serde_json::from_slice(&out_bytes).map_err(|e| WasmChipError::Codec(e.to_string()))
+    native_budget::evaluate_budget_ref(policy, input).map_err(map_error_code)
 }
 
 pub fn estimate_text_tokens_wasm(text: &str) -> Result<usize, WasmChipError> {
-    if text.is_empty() {
-        return Ok(0);
-    }
-    let plan = eval_with_cached_policy(
-        text_only_estimator_policy_bytes(),
-        &BudgetEvalInputRef {
-            stage: BudgetStage::Live,
-            cursor: TokenCursor::default(),
-            force_rescan: true,
-            frozen_len: 0,
-            steps_since_checkpoint: 0,
-            new_fold_boundary: 0,
-            tools_tokens: Some(0),
-            tools: Vec::new(),
-            messages: vec![BudgetMessageRef::text("user", text)],
-            transient_prompt: None,
-        },
-    )?;
-    Ok(plan.estimated_tokens)
+    Ok(native_budget::estimate_text_tokens(text))
 }
 
 pub fn estimate_tools_tokens_wasm(tools: &[ToolDefinition]) -> Result<usize, WasmChipError> {
-    if tools.is_empty() {
-        return Ok(0);
-    }
-    static TOOLS_CACHE: OnceLock<Mutex<HashMap<Vec<u8>, usize>>> = OnceLock::new();
-    let wire_tools: Vec<BudgetToolSchemaRef<'_>> = tools.iter().map(tool_def_to_budget_ref).collect();
-    let cache_key =
-        serde_json::to_vec(&wire_tools).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    let cache = TOOLS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(&tokens) = guard.get(&cache_key) {
-            return Ok(tokens);
-        }
-    }
-    let plan = eval_with_cached_policy(
-        estimator_policy_bytes(),
-        &BudgetEvalInputRef {
-            stage: BudgetStage::Live,
-            cursor: TokenCursor::default(),
-            force_rescan: true,
-            frozen_len: 0,
-            steps_since_checkpoint: 0,
-            new_fold_boundary: 0,
-            tools_tokens: None,
-            tools: wire_tools,
-            messages: Vec::new(),
-            transient_prompt: None,
-        },
-    )?;
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 128 {
-            guard.clear();
-        }
-        guard.insert(cache_key, plan.estimated_tokens);
-    }
-    Ok(plan.estimated_tokens)
+    Ok(native_budget::estimate_tools_tokens_direct(tools))
 }
 
 pub fn estimate_messages_tokens_wasm(
@@ -369,59 +275,13 @@ pub fn estimate_messages_tokens_wasm(
     messages: &[ModelMessage],
     prompt: Option<&ModelMessage>,
 ) -> Result<usize, WasmChipError> {
-    if messages.is_empty() && prompt.is_none() {
-        return Ok(tools_tokens);
-    }
-    let plan = eval_with_cached_policy(
-        estimator_policy_bytes(),
-        &BudgetEvalInputRef {
-            stage: BudgetStage::Live,
-            cursor: TokenCursor::default(),
-            force_rescan: true,
-            frozen_len: 0,
-            steps_since_checkpoint: 0,
-            new_fold_boundary: 0,
-            tools_tokens: Some(tools_tokens),
-            tools: Vec::new(),
-            messages: messages.iter().map(model_message_to_budget_ref).collect(),
-            transient_prompt: prompt.map(model_message_to_budget_ref),
-        },
-    )?;
-    Ok(plan.estimated_tokens)
+    Ok(native_budget::estimate_messages_tokens_direct(
+        tools_tokens,
+        messages,
+        prompt,
+    ))
 }
 
 pub fn compute_budget_bounds_wasm(policy: &BudgetPolicyTable) -> Result<(usize, usize), WasmChipError> {
-    static BOUNDS_CACHE: OnceLock<Mutex<HashMap<Vec<u8>, (usize, usize)>>> = OnceLock::new();
-    let cache_key =
-        serde_json::to_vec(policy).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    let cache = BOUNDS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(&bounds) = guard.get(&cache_key) {
-            return Ok(bounds);
-        }
-    }
-    let plan = eval_budget_wasm(
-        policy,
-        &BudgetEvalInputRef {
-            stage: BudgetStage::Live,
-            cursor: TokenCursor::default(),
-            force_rescan: true,
-            frozen_len: 0,
-            steps_since_checkpoint: 0,
-            new_fold_boundary: 0,
-            tools_tokens: Some(0),
-            tools: Vec::new(),
-            messages: Vec::new(),
-            transient_prompt: None,
-        },
-    )?;
-    let bounds = (plan.trigger, plan.limit);
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 128 {
-            guard.clear();
-        }
-        guard.insert(cache_key, bounds);
-    }
-    Ok(bounds)
+    native_budget::compute_bounds(policy).map_err(map_error_code)
 }
-

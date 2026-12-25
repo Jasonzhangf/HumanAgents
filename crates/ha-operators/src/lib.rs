@@ -119,11 +119,6 @@ impl ModelCodecSession {
             invoke_model_codec_inner(self, client, req, crate::first_response_timeout_op::first_response_signal().0, on_event).await;
             return;
         }
-        // Ensure one-time WASM chip JIT compilation does not consume the HTTP
-        // first-response deadline before the outbound request is even sent.
-        let _ = wasm_chips::hygiene::HYGIENE_CHIP_HOST.module();
-        let _ = wasm_chips::wire_encode::WIRE_ENCODE_CHIP_HOST.module();
-        let _ = wasm_chips::sse_decode::SSE_DECODE_CHIP_HOST.module();
         let (signal, receiver) = crate::first_response_timeout_op::first_response_signal();
         let mut on_event = on_event;
         let request = invoke_model_codec_inner(self, client, req, signal.clone(), |event| {

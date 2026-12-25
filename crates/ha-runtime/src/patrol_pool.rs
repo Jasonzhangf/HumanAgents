@@ -224,7 +224,7 @@ impl KernelRuntime {
 
     fn is_agent_currently_busy(&self, agent_key: &str) -> bool {
         let ak = agent_key.trim();
-        let st = self.read_state();
+        let st = self.read_scheduler();
         st.active.iter().any(|tid| {
             st.tasks.get(tid).is_some_and(|t| {
                 !t.archived

@@ -23,7 +23,10 @@ impl KernelRuntime {
         self.list_tasks_raw(project_id, false)
     }
 
-    fn find_project_cwd_in_state<'a>(st: &'a RuntimeState, project_id: Option<&str>) -> Option<&'a str> {
+    fn find_project_cwd_in_state<'a>(
+        st: &'a WorkspaceRegistryState,
+        project_id: Option<&str>,
+    ) -> Option<&'a str> {
         project_id.and_then(|pid| {
             st.workspaces
                 .global_projects
@@ -52,7 +55,7 @@ impl KernelRuntime {
     /// Note: `SubagentRole::TechMaster` subworkers under `<project>:implicit` have role `Implicit`
     /// and return `None` unless an ancestor is a direct `<project>:tech_master` session task.
     pub(crate) fn resolve_isolated_direct_session_owner_in_state(
-        st: &RuntimeState,
+        st: &TaskSchedulerState,
         t: &TaskSnapshot,
     ) -> Option<String> {
         let mut cur = Some(t);
@@ -96,7 +99,7 @@ impl KernelRuntime {
     }
 
     fn task_has_ancestor_owned_by_in_state(
-        st: &RuntimeState,
+        st: &TaskSchedulerState,
         t: &TaskSnapshot,
         viewer_key: &str,
     ) -> bool {
@@ -148,7 +151,7 @@ impl KernelRuntime {
     }
 
     fn task_matches_agent_filter_in_state(
-        st: &RuntimeState,
+        st: &TaskSchedulerState,
         t: &TaskSnapshot,
         key_opt: Option<&str>,
         scope_mode: Option<ha_operators::fsm::AgentSessionTaskScopeMode>,
@@ -229,7 +232,7 @@ impl KernelRuntime {
 
     /// O(1)-clone count of non-archived tasks (`GET /api/health`).
     pub fn non_archived_task_count(&self) -> usize {
-        self.read_state()
+        self.read_scheduler()
             .tasks
             .values()
             .filter(|t| !t.archived)
@@ -238,7 +241,7 @@ impl KernelRuntime {
 
     /// O(1)-clone count of active/live tasks (`GET /api/daemon/update/status`).
     pub fn live_task_count(&self) -> usize {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         st.tasks
             .values()
             .filter(|t| {
@@ -262,8 +265,9 @@ impl KernelRuntime {
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
         let (snaps, total, has_more): (Vec<TaskSnapshot>, usize, bool) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let proj_cwd = Self::find_project_cwd_in_state(&st, project_id);
+            let ws_st = self.read_workspaces();
+            let st = self.read_scheduler();
+            let proj_cwd = Self::find_project_cwd_in_state(&ws_st, project_id);
             let prefix = project_id.map(|pid| format!("{pid}:"));
             let mut matched: Vec<&TaskSnapshot> = st
                 .tasks
@@ -312,8 +316,9 @@ impl KernelRuntime {
         let key_opt = agent_key.map(str::trim).filter(|k| !k.is_empty());
         let (scope_mode, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
         let (snaps, completed_total, has_more_completed): (Vec<TaskSnapshot>, usize, bool) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let proj_cwd = Self::find_project_cwd_in_state(&st, scoped_pid.as_deref());
+            let ws_st = self.read_workspaces();
+            let st = self.read_scheduler();
+            let proj_cwd = Self::find_project_cwd_in_state(&ws_st, scoped_pid.as_deref());
             let prefix = scoped_pid.as_deref().map(|pid| format!("{pid}:"));
             let mut active_refs: Vec<&TaskSnapshot> = Vec::new();
             let mut completed_refs: Vec<&TaskSnapshot> = Vec::new();
@@ -365,8 +370,9 @@ impl KernelRuntime {
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
         let snaps: Vec<TaskSnapshot> = {
-            let st = self.read_state();
-            let proj_cwd = Self::find_project_cwd_in_state(&st, project_id);
+            let ws_st = self.read_workspaces();
+            let st = self.read_scheduler();
+            let proj_cwd = Self::find_project_cwd_in_state(&ws_st, project_id);
             let prefix = project_id.map(|pid| format!("{pid}:"));
             let mut refs: Vec<&TaskSnapshot> = st
                 .tasks
@@ -406,8 +412,9 @@ impl KernelRuntime {
         let key_opt = agent_key.map(str::trim).filter(|k| !k.is_empty());
         let (scope_mode, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
         let snaps: Vec<TaskSnapshot> = {
-            let st = self.read_state();
-            let proj_cwd = Self::find_project_cwd_in_state(&st, scoped_pid.as_deref());
+            let ws_st = self.read_workspaces();
+            let st = self.read_scheduler();
+            let proj_cwd = Self::find_project_cwd_in_state(&ws_st, scoped_pid.as_deref());
             let prefix = scoped_pid.as_deref().map(|pid| format!("{pid}:"));
             let mut refs: Vec<&TaskSnapshot> = st
                 .tasks
@@ -437,7 +444,7 @@ impl KernelRuntime {
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
         let snap = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(task_id)
             .map(|s| s.as_ref().clone())
@@ -449,7 +456,7 @@ impl KernelRuntime {
     /// For terminal/archived tasks whose in-memory snapshot was slimmed (or packed into cold
     /// monthly `.pack.jsonl` archives), rebuilds the complete `TaskSnapshot` directly from `ha-store`.
     pub fn get_task_full(&self, task_id: &str) -> Option<ProjectedTask> {
-        let Some(cached) = self.read_state().tasks.get(task_id).cloned() else {
+        let Some(cached) = self.read_scheduler().tasks.get(task_id).cloned() else {
             let cold = self.store.rebuild_task_snapshot(task_id)?;
             return Some(self.project_task_owned(cold));
         };
@@ -466,7 +473,7 @@ impl KernelRuntime {
 
     /// Share the same ticket-bounded ancestry walk for task updates and child references.
     fn with_origin<T>(&self, task_id: &str, project: impl FnOnce(&TaskSnapshot) -> T) -> Option<T> {
-        let state = self.read_state();
+        let state = self.read_scheduler();
         let mut root = state.tasks.get(task_id)?;
         let mut seen = HashSet::new();
         while seen.insert(root.task_id.as_str()) {
@@ -525,7 +532,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn subagent_role_has_provider(&self, rk: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_provider();
         ha_operators::provider_routing_op::resolve_role_default_config(rk, &st.subagent_defaults)
             .and_then(|c| c.provider.as_deref())
             .map(str::trim)

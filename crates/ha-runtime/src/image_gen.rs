@@ -622,7 +622,7 @@ impl KernelRuntime {
             return Err("image.generate requires non-empty `prompt`".to_string());
         }
         let (pool, subagent_defaults, img_cfg) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             (
                 st.provider_pool.clone(),
                 st.subagent_defaults.clone(),

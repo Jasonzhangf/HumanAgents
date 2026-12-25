@@ -214,6 +214,8 @@ pub fn render_history_index_only<'a>(
     (history, Some(current))
 }
 
+pub const MAX_ABANDONED_BRANCHES_IN_PROMPT: usize = 12;
+
 pub(crate) fn append_abandoned_branches_tail(
     out: &mut String,
     lineage: &crate::checkpoint_tree_op::CheckpointLineageProjection<'_>,
@@ -231,11 +233,13 @@ pub(crate) fn append_abandoned_branches_tail(
     if items.is_empty() {
         return;
     }
+    let start = items.len().saturating_sub(MAX_ABANDONED_BRANCHES_IN_PROMPT);
+    let recent_items = &items[start..];
     if !out.is_empty() {
         out.push_str("\n\n");
     }
     out.push_str("<abandoned-branches>");
-    for (anchor, n) in items {
+    for (anchor, n) in recent_items {
         let lesson = n
             .abandoned_lesson
             .as_deref()
@@ -336,4 +340,54 @@ pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, u
         crate::wasm_chips::hygiene::sanitize_pairing_wasm(messages, &[])
             .expect("inference-hygiene-chip sanitize_pairing succeeds");
     (synthesized, dropped)
+}
+
+#[cfg(test)]
+mod abandoned_branch_cap_tests {
+    use super::*;
+
+    #[test]
+    fn abandoned_branches_prompt_renders_only_most_recent_12_entries() {
+        let mut checkpoints = vec![CheckpointData {
+            checkpoint_id: "root".into(),
+            outcome: "succeeded".into(),
+            title: "root".into(),
+            summary: "root".into(),
+            detail: "root".into(),
+            created_at: "2026-12-24T00:00:00Z".into(),
+            turn_count: 0,
+            ..Default::default()
+        }];
+        for i in 1..=16 {
+            checkpoints.push(CheckpointData {
+                checkpoint_id: format!("ab-{i:02}"),
+                outcome: "failed".into(),
+                title: format!("wrong-{i:02}"),
+                summary: format!("sum-{i:02}"),
+                detail: format!("det-{i:02}"),
+                created_at: format!("2026-12-24T00:{i:02}:00Z"),
+                turn_count: i as u64,
+                parent_checkpoint_id: Some("root".into()),
+                branch_status: ha_types::CheckpointBranchStatus::Abandoned,
+                abandoned_lesson: Some(format!("lesson-{i:02}")),
+                ..Default::default()
+            });
+        }
+        let lineage =
+            crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(&checkpoints, Some("root"));
+        let mut out = String::new();
+        append_abandoned_branches_tail(&mut out, &lineage);
+        for old in 1..=4 {
+            assert!(
+                !out.contains(&format!("ref:ab-{old:02}")),
+                "older abandoned branch ab-{old:02} must be trimmed"
+            );
+        }
+        for recent in 5..=16 {
+            assert!(
+                out.contains(&format!("ref:ab-{recent:02}")),
+                "recent abandoned branch ab-{recent:02} must stay visible"
+            );
+        }
+    }
 }

@@ -1,22 +1,24 @@
-//! Pluggable runtime extension host contracts for external CLI inference backends (`agy`, `pi`)
-//! and peripheral edge gateways (`qqbot`).
+//! Pluggable runtime extension host contracts for external CLI inference backends (`agy`, `pi`),
+//! peripheral edge gateways (`qqbot`), hot-load overrides (`hot_override`), and scheduled patrol
+//! jobs (`patrol_jobs`).
 //!
-//! Keeps `ha-runtime` core 100% free of concrete third-party bot/CLI implementations and
+//! Keeps `ha-runtime` core 100% free of concrete third-party bot/CLI/peripheral implementations and
 //! independent of `ha-plugins` at the Cargo dependency level.
 
+use crate::patrol_jobs::{CreatePatrolJobParams, PatrolTriggerPayload, UpdatePatrolJobParams};
 use crate::KernelRuntime;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s5_turn_context_plan::{FoldCommitReceipt, PreloadedSwarmInputEntry};
 use ha_types::{
     ConsoleAgentRole, FileChangeRecord, ImageAttachment, KernelError, ModelEndpointConfig,
-    ModelMessage, ModelRequest, ModelUsage, SandboxMode, TaskSnapshot, ToolCall, ToolDefinition,
-    ToolResult,
+    ModelMessage, ModelRequest, ModelUsage, PatrolJob, SandboxMode, TaskSnapshot, ToolCall,
+    ToolDefinition, ToolResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -30,14 +32,16 @@ pub use ha_operators::subjects::s5_turn_context_plan::{
 pub use crate::PendingContextReset;
 
 pub type PluginFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-pub type PreparedCliRequest = Box<dyn Any + Send + Sync>;
+pub type PreparedExecutionRequest = Box<dyn Any + Send + Sync>;
+pub type PreparedCliRequest = PreparedExecutionRequest;
 
 /// Session persistence scope cleared when archiving/purging tasks or resetting design participants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CliSessionClearScope<'a> {
+pub enum ExecutionSessionClearScope<'a> {
     Agent(&'a str),
     Task(&'a str),
 }
+pub use ExecutionSessionClearScope as CliSessionClearScope;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,7 +85,7 @@ pub struct QqbotInboundPayload {
     pub quoted_text: Option<String>,
 }
 
-pub struct CliContextPrepArgs<'a> {
+pub struct ExecutionContextPrepArgs<'a> {
     pub task_id: &'a str,
     pub snap: &'a TaskSnapshot,
     pub holder: &'a str,
@@ -94,8 +98,9 @@ pub struct CliContextPrepArgs<'a> {
     pub messages: &'a mut Vec<ModelMessage>,
     pub prompt: Option<&'a TransientPrompt>,
 }
+pub type CliContextPrepArgs<'a> = ExecutionContextPrepArgs<'a>;
 
-pub struct CliStreamBranchArgs<'a> {
+pub struct ExecutionStreamStepArgs<'a> {
     pub task_id: &'a str,
     pub snap: &'a TaskSnapshot,
     pub holder: &'a str,
@@ -107,52 +112,106 @@ pub struct CliStreamBranchArgs<'a> {
     pub effort: Option<String>,
     pub abort_rx: &'a mut watch::Receiver<bool>,
 }
+pub type CliStreamBranchArgs<'a> = ExecutionStreamStepArgs<'a>;
 
-/// Pluggable external CLI inference backend contract (`"agy"`, `"pi"`).
-pub trait CliInferenceBackendPlugin: Send + Sync {
+/// Dynamic resolution result returned by [`KernelRuntime::resolve_execution_backend`].
+pub struct ResolvedExecutionBackend {
+    pub id: &'static str,
+    pub plugin: Arc<dyn ExecutionBackend>,
+    pub prompt_mode: String,
+    pub effort: Option<String>,
+}
+
+/// Unified narrow-waist contract for pluggable execution backends (`agy`, `pi`, and any future
+/// backend registered at runtime without changing the core turn loop).
+pub trait ExecutionBackend: Send + Sync {
     fn id(&self) -> &'static str;
 
     fn parse_endpoint_marker(&self, base_url: &str) -> Option<(String, Option<String>)>;
 
-    fn resolve_binary_path(&self) -> Result<PathBuf, String>;
+    fn clear_session(&self, data_root: &Path, scope: ExecutionSessionClearScope<'_>);
 
-    fn clear_session(&self, data_root: &Path, scope: CliSessionClearScope<'_>);
+    fn prepare_turn<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        args: ExecutionContextPrepArgs<'a>,
+    ) -> Result<PreparedExecutionRequest, RetryError>;
 
-    fn list_models(&self) -> PluginFuture<'_, Result<Vec<String>, String>>;
+    fn stream_step<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        args: ExecutionStreamStepArgs<'a>,
+    ) -> PluginFuture<'a, ControlFlow<(), RetryError>>;
+
+    fn steer<'a>(
+        &'a self,
+        _rt: &'a KernelRuntime,
+        _task_id: &'a str,
+        _message: &'a str,
+    ) -> PluginFuture<'a, Result<(), String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support live steering")) })
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _rt: &'a KernelRuntime,
+        _task_id: &'a str,
+    ) -> PluginFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn resolve_binary_path(&self) -> Result<PathBuf, String> {
+        Err(format!(
+            "execution backend '{}' does not expose a CLI binary path",
+            self.id()
+        ))
+    }
+
+    fn list_models(&self) -> PluginFuture<'_, Result<Vec<String>, String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support listing models")) })
+    }
 
     fn fetch_usage<'a>(
         &'a self,
-        target_model: Option<&'a str>,
-    ) -> PluginFuture<'a, Result<Value, String>>;
+        _target_model: Option<&'a str>,
+    ) -> PluginFuture<'a, Result<Value, String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support usage queries")) })
+    }
 
     fn probe_model<'a>(
         &'a self,
-        model: &'a str,
-        effort: Option<&'a str>,
-    ) -> PluginFuture<'a, Result<(String, u64), String>>;
+        _model: &'a str,
+        _effort: Option<&'a str>,
+    ) -> PluginFuture<'a, Result<(String, u64), String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support model probes")) })
+    }
 
     fn invoke_single_turn<'a>(
         &'a self,
-        rt: &'a KernelRuntime,
-        req: &'a ModelRequest,
-        prompt_mode: &'a str,
-        effort: Option<&'a str>,
-        abort_rx: Option<&'a mut watch::Receiver<bool>>,
-        on_text_delta: &'a mut (dyn FnMut(&str) + Send),
-    ) -> PluginFuture<'a, Result<(String, Option<ModelUsage>), RetryError>>;
-
-    fn prepare_turn_context<'a>(
-        &'a self,
-        rt: &'a KernelRuntime,
-        args: CliContextPrepArgs<'a>,
-    ) -> Result<PreparedCliRequest, RetryError>;
-
-    fn run_stream_branch<'a>(
-        &'a self,
-        rt: &'a Arc<KernelRuntime>,
-        args: CliStreamBranchArgs<'a>,
-    ) -> PluginFuture<'a, ControlFlow<(), RetryError>>;
+        _rt: &'a KernelRuntime,
+        _req: &'a ModelRequest,
+        _prompt_mode: &'a str,
+        _effort: Option<&'a str>,
+        _abort_rx: Option<&'a mut watch::Receiver<bool>>,
+        _on_text_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> PluginFuture<'a, Result<(String, Option<ModelUsage>), RetryError>> {
+        let id = self.id();
+        Box::pin(async move {
+            Err(RetryError {
+                code: "provider.unsupported_backend".into(),
+                message: format!("execution backend '{id}' does not support single-turn invocation"),
+                retryable: false,
+            })
+        })
+    }
 }
+
+/// Backward-compatible alias for [`ExecutionBackend`].
+pub use ExecutionBackend as CliInferenceBackendPlugin;
 
 /// Pluggable peripheral edge gateway contract (`"qqbot"`).
 pub trait EdgeGatewayPlugin: Send + Sync {
@@ -207,10 +266,187 @@ pub trait EdgeGatewayPlugin: Send + Sync {
     ) -> PluginFuture<'a, Result<Value, KernelError>>;
 }
 
+/// Bundled telemetry payload for `HotOverridePlugin::record_tool_telemetry_if_observed`.
+pub struct ToolTelemetryRecord<'a> {
+    pub tool_name: &'a str,
+    pub source: &'a str,
+    pub task_id: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub error: Option<&'a str>,
+}
+
+/// Bundled workspace tool event for `HotOverridePlugin::observe_workspace_tool_for_skill_telemetry`.
+pub struct WorkspaceSkillTelemetryEvent<'a> {
+    pub call: &'a ToolCall,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub output: &'a str,
+    pub task_id: &'a str,
+    pub role: &'a str,
+}
+
+/// Bundled query parameters for `HotOverridePlugin::query_override_telemetry_json`.
+pub struct HotOverrideTelemetryQuery<'a> {
+    pub action: &'a str,
+    pub kind: Option<ha_operators::fsm::HotOverrideKind>,
+    pub id: Option<&'a str>,
+    pub since_hours: u64,
+    pub only_failures: bool,
+    pub limit: usize,
+}
+
+/// Pluggable hot-load override engine (`skill | prompt | tool`) with dry-run shadow workers
+/// and telemetry aggregation (`"hot_override"`).
+pub trait HotOverridePlugin: Send + Sync {
+    fn id(&self) -> &'static str;
+
+    fn apply_hot_prompt_override_for_task(
+        &self,
+        rt: &KernelRuntime,
+        task_id: Option<&str>,
+        role_id: &str,
+        base_prompt: String,
+    ) -> (String, String);
+
+    fn try_execute_hot_tool_override(
+        &self,
+        rt: &KernelRuntime,
+        tool_name: &str,
+        args: &Value,
+        task_id: &str,
+        role: &str,
+        workspace_cwd: Option<&str>,
+    ) -> Option<Result<String, String>>;
+
+    fn record_tool_telemetry_if_observed(
+        &self,
+        rt: &KernelRuntime,
+        record: ToolTelemetryRecord<'_>,
+    );
+
+    fn observe_workspace_tool_for_skill_telemetry(
+        &self,
+        rt: &KernelRuntime,
+        event: WorkspaceSkillTelemetryEvent<'_>,
+    );
+
+    fn hot_override_status_json(&self, rt: &KernelRuntime) -> Value;
+
+    fn dry_run_report_json(
+        &self,
+        rt: &KernelRuntime,
+        shadow_task_id: &str,
+    ) -> Result<Value, String>;
+
+    fn query_override_telemetry_json(
+        &self,
+        rt: &KernelRuntime,
+        query: HotOverrideTelemetryQuery<'_>,
+    ) -> Result<Value, String>;
+
+    fn manage_hot_override_json_with_caller(
+        &self,
+        rt: &Arc<KernelRuntime>,
+        target_id: &str,
+        body: &Value,
+        caller_task_id: Option<&str>,
+    ) -> Result<Value, String>;
+}
+
+/// Pluggable patrol job manager, script runner, and periodic sweep scheduler (`"patrol_jobs"`).
+pub trait PatrolPlugin: Send + Sync {
+    fn id(&self) -> &'static str;
+
+    fn patrol_playbook_path(&self, rt: &KernelRuntime, project_id: &str, job_id: &str) -> PathBuf;
+
+    fn read_patrol_playbook(
+        &self,
+        rt: &KernelRuntime,
+        project_id: &str,
+        job_id: &str,
+    ) -> Option<String>;
+
+    fn write_patrol_playbook(
+        &self,
+        rt: &KernelRuntime,
+        project_id: &str,
+        job_id: &str,
+        content: &str,
+    ) -> Result<PathBuf, KernelError>;
+
+    fn list_patrol_jobs(&self, rt: &KernelRuntime, project_id: Option<&str>) -> Vec<PatrolJob>;
+
+    fn get_patrol_job(&self, rt: &KernelRuntime, id: &str) -> Option<PatrolJob>;
+
+    fn create_patrol_job(
+        &self,
+        rt: &KernelRuntime,
+        params: CreatePatrolJobParams,
+    ) -> Result<PatrolJob, KernelError>;
+
+    fn update_patrol_job(
+        &self,
+        rt: &KernelRuntime,
+        id: &str,
+        params: UpdatePatrolJobParams,
+    ) -> Result<PatrolJob, KernelError>;
+
+    fn reclassify_patrol_job(
+        &self,
+        rt: &Arc<KernelRuntime>,
+        id: &str,
+        mode: &str,
+        params: UpdatePatrolJobParams,
+    ) -> Result<Value, KernelError>;
+
+    fn delete_patrol_job(&self, rt: &KernelRuntime, id: &str) -> Result<bool, KernelError>;
+
+    fn run_builtin_host_cluster_health_probe(&self, rt: &KernelRuntime) -> (i32, String, String);
+
+    fn trigger_patrol_job_async<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        id: &'a str,
+        manual: bool,
+    ) -> PluginFuture<'a, Result<Value, KernelError>>;
+
+    fn trigger_patrol_job_with_payload(
+        &self,
+        rt: &Arc<KernelRuntime>,
+        id: &str,
+        manual: bool,
+        payload: Option<PatrolTriggerPayload>,
+    ) -> Result<Value, KernelError>;
+
+    fn on_patrol_task_turn_finalized(&self, rt: &KernelRuntime, snap: &TaskSnapshot) -> bool;
+
+    fn project_patrol_jobs_for_overview(
+        &self,
+        rt: &KernelRuntime,
+        project_id: Option<&str>,
+    ) -> Vec<Value>;
+
+    fn receive_project_patrol_event(
+        &self,
+        rt: &Arc<KernelRuntime>,
+        project_id: &str,
+        job_id: Option<&str>,
+        payload: PatrolTriggerPayload,
+    ) -> Result<Value, KernelError>;
+
+    fn enqueue_legacy_project_patrol_triage_for_ceo(&self, rt: &Arc<KernelRuntime>) -> usize;
+
+    fn restore_and_spawn_patrol_jobs(&self, rt: &Arc<KernelRuntime>);
+}
+
 #[derive(Default)]
 pub struct RuntimePluginRegistry {
-    cli_backends: RwLock<BTreeMap<&'static str, Arc<dyn CliInferenceBackendPlugin>>>,
+    cli_backends: RwLock<BTreeMap<&'static str, Arc<dyn ExecutionBackend>>>,
     edge_gateways: RwLock<BTreeMap<&'static str, Arc<dyn EdgeGatewayPlugin>>>,
+    hot_override: RwLock<Option<Arc<dyn HotOverridePlugin>>>,
+    patrol_jobs: RwLock<Option<Arc<dyn PatrolPlugin>>>,
 }
 
 impl RuntimePluginRegistry {
@@ -245,12 +481,16 @@ pub fn exec_read_image_tool(
 }
 
 impl KernelRuntime {
-    pub fn register_cli_backend_plugin(&self, plugin: Arc<dyn CliInferenceBackendPlugin>) {
+    pub fn register_execution_backend(&self, backend: Arc<dyn ExecutionBackend>) {
         self.plugins
             .cli_backends
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(plugin.id(), plugin);
+            .insert(backend.id(), backend);
+    }
+
+    pub fn register_cli_backend_plugin(&self, plugin: Arc<dyn ExecutionBackend>) {
+        self.register_execution_backend(plugin);
     }
 
     pub fn register_edge_gateway_plugin(&self, plugin: Arc<dyn EdgeGatewayPlugin>) {
@@ -259,6 +499,38 @@ impl KernelRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(plugin.id(), plugin);
+    }
+
+    pub fn register_hot_override_plugin(&self, plugin: Arc<dyn HotOverridePlugin>) {
+        *self
+            .plugins
+            .hot_override
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(plugin);
+    }
+
+    pub fn hot_override_plugin(&self) -> Option<Arc<dyn HotOverridePlugin>> {
+        self.plugins
+            .hot_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn register_patrol_plugin(&self, plugin: Arc<dyn PatrolPlugin>) {
+        *self
+            .plugins
+            .patrol_jobs
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(plugin);
+    }
+
+    pub fn patrol_plugin(&self) -> Option<Arc<dyn PatrolPlugin>> {
+        self.plugins
+            .patrol_jobs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn registered_cli_backend_ids(&self) -> Vec<&'static str> {
@@ -281,13 +553,37 @@ impl KernelRuntime {
             .collect()
     }
 
-    pub fn cli_backend_plugin(&self, id: &str) -> Option<Arc<dyn CliInferenceBackendPlugin>> {
+    pub fn execution_backend(&self, id: &str) -> Option<Arc<dyn ExecutionBackend>> {
         self.plugins
             .cli_backends
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
+    }
+
+    pub fn cli_backend_plugin(&self, id: &str) -> Option<Arc<dyn ExecutionBackend>> {
+        self.execution_backend(id)
+    }
+
+    /// Dynamically resolves the registered [`ExecutionBackend`] whose endpoint marker matches
+    /// `base_url`. Returns `None` for native HTTP/SSE endpoints or unregistered schemes.
+    pub fn resolve_execution_backend(&self, base_url: &str) -> Option<ResolvedExecutionBackend> {
+        let backends = self
+            .plugins
+            .cli_backends
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        backends.values().find_map(|plugin| {
+            plugin
+                .parse_endpoint_marker(base_url)
+                .map(|(prompt_mode, effort)| ResolvedExecutionBackend {
+                    id: plugin.id(),
+                    plugin: Arc::clone(plugin),
+                    prompt_mode,
+                    effort,
+                })
+        })
     }
 
     pub fn edge_gateway_plugin(&self, id: &str) -> Option<Arc<dyn EdgeGatewayPlugin>> {
@@ -309,7 +605,8 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn clear_all_cli_backend_sessions(&self, scope: CliSessionClearScope<'_>) {
+    #[doc(hidden)]
+    pub fn clear_all_cli_backend_sessions(&self, scope: CliSessionClearScope<'_>) {
         let plugins: Vec<Arc<dyn CliInferenceBackendPlugin>> = self
             .plugins
             .cli_backends
@@ -482,7 +779,7 @@ impl KernelRuntime {
         if requested.is_empty() {
             return None;
         }
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let short = requested.strip_prefix("task-").unwrap_or(requested);
         st.tasks
             .values()
@@ -512,27 +809,233 @@ impl KernelRuntime {
 
     // --- Narrow host bridges for ha-plugins ---
 
+    pub fn now_epoch_ms_for_plugin() -> u64 {
+        crate::cluster::now_epoch_ms()
+    }
+
+    pub fn format_version_id_for_plugin(seq: u64) -> String {
+        crate::runtime_helpers::format_version_id(seq)
+    }
+
+    pub fn truncate_tail_for_plugin(bytes: &[u8], max_bytes: usize) -> String {
+        crate::runtime_helpers::truncate_tail(bytes, max_bytes)
+    }
+
+    pub fn lock_hot_override(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.hot_override_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn with_hot_override_lock<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = self
+            .hot_override_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
+    pub fn enqueue_without_drain_for_plugin(&self, task_id: &str) -> Result<bool, KernelError> {
+        self.enqueue_without_drain(task_id)
+    }
+
+    pub fn drain_queue_for_plugin(self: &Arc<Self>) {
+        self.drain_queue();
+    }
+
+    pub fn resolve_shadow_worker_context(
+        &self,
+        caller_task_id: Option<&str>,
+        workspace_cwd: Option<String>,
+    ) -> (Option<String>, String, String, String) {
+        let clean_caller_tid = caller_task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let caller_snap = clean_caller_tid.and_then(|cid| {
+            self.read_scheduler()
+                .tasks
+                .get(cid)
+                .cloned()
+                .or_else(|| self.store.rebuild_task_snapshot(cid).map(Arc::new))
+        });
+        let inherited_cwd = workspace_cwd
+            .or_else(|| caller_snap.as_ref().and_then(|s| s.workspace_cwd.clone()));
+        let project_id = {
+            let ws_st = self.read_workspaces();
+            let sched = self.read_scheduler();
+            if let Some(ref csnap) = caller_snap {
+                let mut probe = csnap.as_ref().clone();
+                if inherited_cwd.is_some() {
+                    probe.workspace_cwd = inherited_cwd.clone();
+                }
+                Self::resolve_task_owning_project_in_state(&ws_st, &sched, &probe, None)
+            } else {
+                Self::match_workspace_cwd_project_id_in_state(&ws_st, inherited_cwd.as_deref())
+                    .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
+            }
+        };
+        let caller_agent_key = caller_snap
+            .as_ref()
+            .and_then(|s| s.agent_key.as_deref().or(s.current_owner.as_deref()))
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if ha_types::is_global_project(&project_id) {
+                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                } else {
+                    ha_types::default_explicit_agent_for_project(&project_id)
+                }
+            });
+        let shadow_agent_key =
+            ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Implicit);
+        (inherited_cwd, project_id, caller_agent_key, shadow_agent_key)
+    }
+
+    pub fn with_patrol_jobs<R>(&self, f: impl FnOnce(&HashMap<String, PatrolJob>) -> R) -> R {
+        let st = self.read_patrol();
+        f(&st.patrol_jobs)
+    }
+
+    pub fn with_patrol_jobs_mut<R>(&self, f: impl FnOnce(&mut HashMap<String, PatrolJob>) -> R) -> R {
+        let mut st = self.write_patrol();
+        f(&mut st.patrol_jobs)
+    }
+
+    pub fn snapshot_system_metrics_for_patrol(
+        &self,
+    ) -> (
+        usize,
+        usize,
+        Option<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
+    ) {
+        let cached_metrics = self.read_config().latest_system_metrics.clone();
+        let sched = self.read_scheduler();
+        (sched.active.len(), sched.queue.len(), cached_metrics)
+    }
+
+    pub fn snapshot_cluster_peers_for_patrol(&self) -> (String, usize, Vec<String>) {
+        let cluster = self.read_cluster();
+        let offline: Vec<String> = cluster
+            .peers
+            .values()
+            .filter(|p| !p.online)
+            .map(|p| p.node_id.clone())
+            .collect();
+        (cluster.local_node_id.clone(), cluster.peers.len(), offline)
+    }
+
+    pub fn list_workspace_projects_for_patrol(&self) -> Vec<(String, String, Option<String>)> {
+        let mut out = Vec::new();
+        let ws_st = self.read_workspaces();
+        for ws in &ws_st.workspaces.workspaces {
+            for p in &ws.projects {
+                let cwd = if !p.cwd.trim().is_empty() {
+                    Some(p.cwd.clone())
+                } else if !ws.cwd.trim().is_empty() {
+                    Some(ws.cwd.clone())
+                } else {
+                    None
+                };
+                out.push((p.id.clone(), p.name.clone(), cwd));
+            }
+        }
+        out
+    }
+
+    pub fn patrol_subagent_defaults(&self) -> (Option<String>, Option<String>) {
+        let st = self.read_provider();
+        let cfg = st.subagent_defaults.get("patrol");
+        (
+            cfg.and_then(|c| c.provider.clone())
+                .filter(|s| !s.trim().is_empty()),
+            cfg.and_then(|c| c.model.clone())
+                .filter(|s| !s.trim().is_empty()),
+        )
+    }
+
+    pub fn find_active_patrol_task_id(&self, job: &PatrolJob) -> Option<String> {
+        let sched = self.read_scheduler();
+        let marker = format!("(id={})", job.id);
+        let active_match = job
+            .last_task_id
+            .as_deref()
+            .and_then(|tid| sched.tasks.get(tid))
+            .filter(|t| {
+                ha_operators::fsm::patrol_fsm_op::is_patrol_task_active_status(
+                    t.archived, t.stage, t.status,
+                )
+            })
+            .map(|t| t.task_id.clone());
+        if active_match.is_some() {
+            return active_match;
+        }
+        sched
+            .tasks
+            .values()
+            .find(|t| {
+                ha_operators::fsm::patrol_fsm_op::is_patrol_task_active_status(
+                    t.archived, t.stage, t.status,
+                ) && t.agent_key.as_deref() == Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY)
+                    && t.directive.contains(&marker)
+            })
+            .map(|t| t.task_id.clone())
+    }
+
+    pub fn has_other_active_patrol_task(&self, exclude_task_id: &str, job_id: &str) -> bool {
+        let marker = format!("(id={job_id})");
+        self.read_scheduler().tasks.values().any(|t| {
+            t.task_id != exclude_task_id
+                && ha_operators::fsm::patrol_fsm_op::is_patrol_task_active_status(
+                    t.archived, t.stage, t.status,
+                )
+                && t.agent_key.as_deref() == Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY)
+                && t.directive.contains(&marker)
+        })
+    }
+
+    pub fn active_task_ids_snapshot(&self) -> HashSet<String> {
+        self.read_scheduler().active.clone()
+    }
+
+    pub fn is_task_live_running_for_patrol(&self, task_id: &str) -> bool {
+        self.read_scheduler().tasks.get(task_id).is_some_and(|t| {
+            ha_operators::fsm::patrol_fsm_op::is_patrol_task_live_running(
+                t.archived, t.stage, t.status,
+            )
+        })
+    }
+
+    pub fn mark_patrol_jobs_started_once(&self) -> bool {
+        if self.skip_recovery {
+            return false;
+        }
+        !self
+            .patrol_jobs_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn http_client(&self) -> &reqwest::Client {
         &self.client
     }
 
     pub fn active_task_count(&self) -> usize {
-        self.read_state().active.len()
+        self.read_scheduler().active.len()
     }
 
     pub fn current_sandbox_mode(&self) -> SandboxMode {
-        self.read_state().sandbox_mode
+        self.read_config().sandbox_mode
     }
 
     pub fn provider_custom_system_prompt(&self, provider_id: &str) -> Option<String> {
-        self.read_state()
+        self.read_provider()
             .provider_pool
             .get(provider_id)
             .and_then(|e| e.custom_system_prompt.clone())
     }
 
     pub fn is_task_inference_paused(&self, snap: &TaskSnapshot) -> bool {
-        Self::is_task_inference_paused_in_state(&self.read_state(), snap)
+        Self::is_task_inference_paused_in_state(&self.read_scheduler(), snap)
     }
 
     pub fn take_pending_context_reset_for_plugin(
@@ -670,7 +1173,7 @@ impl KernelRuntime {
             }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             st.tasks.insert(task_id.to_string(), Arc::new(rebuilt));
             st.pending_requeue.insert(task_id.to_string());
         }

@@ -10,9 +10,9 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | 编译期架构门禁共享扫描原语 | `crates/ha-compile-gate` |
 | 配置解析、角色 Prompt 切片组装表与工具动作掩码表 | `crates/ha-config` |
 | Append-Only WAL（`JsonlStore`）、快照折叠、检查点与冷归档索引回读 | `crates/ha-store` |
-| 零 I/O 纯算子层（`code_intel/`、协议编解码、`subjects/` 类型化策略芯片） | `crates/ha-operators` |
-| 运行时 PEP 状态机、Run-to-Yield 调度、启动对账、账本压缩与集群编排 | `crates/ha-runtime` |
-| 内核外置通道与执行后端插件（`qqbot`、`pi_backend`、`agy_backend`） | `crates/ha-plugins` |
+| 零 I/O 纯算子层（`code_intel/`、原生协议编解码与 `subjects/` 类型化纯芯片；无进程内 `wasmtime`） | `crates/ha-operators` |
+| 运行时 PEP 状态机、7 个 Bounded Context 锁（L1–L7）、Run-to-Yield 调度、启动对账、账本压缩与集群编排 | `crates/ha-runtime` |
+| 内核外置通道、统一 `ExecutionBackend` 与外围插件（`qqbot`、`pi_backend`、`agy_backend`、`hot_override`、`patrol_jobs`） | `crates/ha-plugins` |
 | 原生桌面感知与控制执行器（Computer Use Agent） | `crates/ha-cua` |
 | HTTP/SSE 入口、有界重放环、Daemon 与跨机代理（`humanagent-rs`） | `crates/ha-server` |
 | Web/WASM 只读呈现层与多端外壳（CQRS 纯投影，零推理逻辑） | `crates/ha-ui`、`docs/ui/`、`clients/` |
@@ -26,14 +26,14 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 ## 3. 四大持久化与控制面硬不变量（Durability & Control-Plane Invariants）
 
 - **Append-Only WAL & Tiered Storage**：`~/.humanagent` 为运行期唯一数据根（严禁在仓库内落盘 session、journal、checkpoint、memory 或 lock；DSH 日志不得作为真相）。`JsonlStore` WAL 为唯一权威写模型；内存 `Arc<TaskSnapshot>` COW 快照与月度冷归档索引（`.pack.jsonl` + `.pack.jsonl.idx` O(1) 透明回读）均为可重建派生视图；SSE 增量流统一由预编码 `Bytes` `SseReplayRing`（`sinceSeq` 追平 / `Gap->resync`）分发。
-- **Single-Owner Lease, Epoch Fencing & Deterministic Recovery**：任何未终态 `Task` 必有唯一持租方（`current_owner` + 单调 `owner_epoch`），任务关闭前租约须明确移交（`task.close` / `task.handoff` / 交回 `creator_id` / `ask.user`）。后台零启发式代填或自动抢救，仅保留确定性 SESE 启动对账（`boot_recovery`）、同任务有界暂态退避重试（最多 10 次）、硬超时 Fail-Fast 与显式 `InspectStall`；`steer/stop` 须生成收拢 Checkpoint。`External Side-Effect Idempotency (Reconcile-Before-Act)`：外部写操作跨崩溃重放属 At-Least-Once，重试前须带幂等键或先只读核验真实状态。`Poison Pill Quarantine`：超限或反复崩溃/不可收敛任务与邮箱项须隔离止损并留证，禁阻塞健康任务。
-- **KV-Cache Prefix Pinning & Context-Pressure Rotation**：运行期严禁人工工具调用次数或步数预算截断，仅以模型标准 `context_window_tokens × compact_threshold_percent` 触发检查点轮转及 `max_tokens` 输出约束；冻结 BP1–BP4 静态前缀，动态消息、唤醒回执与 `$skill` 仅尾部追加。`Four-Tier Cognitive Memory`：严格隔离 `Working` / `Episodic` / `Semantic` / `Procedural` 四层，`AGENTS.md` / `prompts/` / `SKILL.md` 属 Procedural 层禁堆一次性复盘。`Prompt & Policy Replay Compatibility`：跨 OTA 修改提示词、工具契约或状态表必须保障在途检查点兼容重放或版本钉扎。
-- **PDP / PEP Separation & Passive HITL**：一切策略统一由 `appsdk_table_engine`（固定 `rev = c1a255e9`）与零 I/O `#[compile_chips(typed)]` 纯芯片（PDP）裁决；严禁绕表分支、双写状态机、空冷槽 `CompositeChip<()>`、魔法字符串控制流或静默吞错（`let _ =` / `.catch(() => {})`）。框架严格被动，未经显式调用 `ask.user` 严禁伪造 `requiresHuman = true`（严格区分内部 Agent 请示与人类 HITL 中断）。
+- **Single-Owner Lease, Epoch Fencing & Deterministic Recovery**：任何未终态 `Task` 必有唯一持租方（`current_owner` + 单调 `owner_epoch`），任务关闭前租约须明确移交（`task.close` / `task.handoff` / 交回 `creator_id` / `ask.user`）。后台零启发式代填或自动抢救，仅保留确定性 SESE 启动对账（`boot_recovery`）、同任务有界暂态退避重试（最多 10 次）、硬超时 Fail-Fast 与显式 `InspectStall`；`steer/stop` 须生成收拢 Checkpoint。`External Side-Effect Idempotency (Reconcile-Before-Act)`：高风险外部写工具（`qqbot`/`zterm`/MCP 写操作）基于 `tool_call_id` 写入轻量 WAL 幂等去重记录，跨崩溃重放前先核验真实状态。`Poison Pill Quarantine`：`boot_recovery` 实施单任务级毒丸隔离止损并留证，禁阻塞同项目健康任务。
+- **KV-Cache Prefix Pinning & Context-Pressure Rotation**：运行期严禁人工工具调用次数或步数预算截断，仅以模型标准 `context_window_tokens × compact_threshold_percent` 触发检查点轮转及 `max_tokens` 输出约束；冻结 BP1–BP4 静态前缀，动态消息、唤醒回执与 `$skill` 仅尾部追加。`Four-Tier Cognitive Memory`：严格隔离 `Working` / `Episodic` / `Semantic` / `Procedural` 四层，`AGENTS.md` / `prompts/` / `SKILL.md` 属 Procedural 层禁堆一次性复盘。`Prompt & Policy Replay Compatibility`：Checkpoint 落盘钉扎 `policy_version`（`policy-v2`）与 `tool_schema_version`（`tool-schema-v2`），跨 OTA 变更保障在途检查点兼容重放。
+- **PDP / PEP Separation & Passive HITL**：一切策略统一由 `appsdk_table_engine`（固定 `rev = c1a255e9`）与零 I/O `#[compile_chips(typed)]` 原生纯芯片（PDP）裁决；`KernelRuntime` 按 7 个 Bounded Context 拆锁（`L1 config -> L2 workspaces -> L3 scheduler -> L4 mailbox -> L5 exec_pool -> L6 provider -> L7 patrol`），外部后端经统一 `ExecutionBackend` 窄腰挂载；严禁绕表分支、双写状态机、空冷槽 `CompositeChip<()>`、魔法字符串控制流或静默吞错（`let _ =` / `.catch(() => {})`）。框架严格被动，未经显式调用 `ask.user` 严禁伪造 `requiresHuman = true`。
 
 ## 4. 分层多智能体拓扑、本体与安全边界（Topology, Ontology & Safety）
 
-- **分层拓扑与跨项目封装**：`Supervision Tree` 经 `Durable Actor Mailbox`（`agent-inbox.json`）驱动分层故障吸收与分级升级：`Front-Stage Interaction Coordinator (<project>:explicit)` 负责单并发人机交互、只读查询与零歧义微修改（`<= 2` 个非高危文件），复杂工程经 `swarm.spawn` 整体移交单一 `Back-Stage DAG Orchestrator (<project>:implicit)` 并发扇出 `Scoped Leaf Worker`；外部可寻址边界严格止步于 `<project>:explicit` 与 `Top-Level Governance Supervisor (global:ceo)`，严禁跨项目直连 `:implicit`。对账与巡检遵循 `Level-Triggered Reconciliation`（按真实状态幂等收敛）。
-- **单一账本入口与验收解耦**：`bugs.jsonl` 仅 `crates/ha-runtime/src/bugs.rs` 读写，`tickets.jsonl` 仅 `crates/ha-runtime/src/tickets.rs` 读写。`Ticket` 仅承载跨项目 SLA 协作承诺，同项目执行与核验使用 `Task` + 版本绑定 `ReviewReceipt`（`Version-Bound Verification Attestation`）；`SWARM_DISPATCH_ADMISSION_TABLE` 为唯一 Fail-Closed 准入真源（`bugIds` 可选，非法/跨项目 ID 拒绝）；`turn.end` 与工程验收解耦，仅 `adjudicate_engineering_delivery_acceptance` 驱动成功关单。
+- **分层拓扑与工具面**：确定性 Intake 优先，`Front-Stage Interaction Coordinator (<project>:explicit)` 负责单并发人机交互、微改直办及默认 2 跳直接扇出 Worker/Verifier，`:implicit` 仅留给超大型多子图并发；外部可寻址边界严格止步于 `<project>:explicit` 与 `global:ceo`。工具面收敛为 `tool-schema-v2` 20 个通用直调原语（淘汰 `vdag.exec` 与 `edge.op`/`tool.help` 间接层）。对账与巡检遵循 `Level-Triggered Reconciliation`。
+- **单一账本入口与插件边界**：`bugs.jsonl`（受 `ha-runtime/build.rs` G4 约束）与 `tickets.jsonl` 仍由内核 `ha-runtime/src/{bugs,tickets}.rs` 唯一读写；`hot_override` 与 `patrol_jobs`（4,072L）已剥离至 `ha-plugins`（内核仅留薄代理门面，`watchdog/`/`timers.rs`/`patrol_sub.rs` 受 G7a 与核心锁序约束保留内核）。`Ticket` 仅承载跨项目 SLA 协作承诺，同项目核验使用 `Task` + `ReviewReceipt`；`turn.end` 与工程验收解耦，仅 `adjudicate_engineering_delivery_acceptance` 驱动成功关单。
 - **只读与宿主机安全红线**：只读请求严禁升级为写操作；拒接危及宿主机的命令（`diskutil erase*`、`mkfs*`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server`）；主界面不透传内部机械标识；`global:memory` 离线记忆巩固只读隔离；`~/.rcc` 为只读外部 Provider 真源。
 
 ## 5. 工作边界、门禁与 Staged Drain OTA 交付

@@ -7,7 +7,7 @@ user-invocable: true
 
 # HumanAgent Durable Runtime Tools Guide
 
-已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `Progressive Tool & Skill Disclosure`（13 个 L1 热工具默认可见，冷工具组经 `edge.op(action="tool_help")` / `tool.help(group="...")` 按需展开）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
+已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 的 20 个通用直调原语（`read_file`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.close`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`；独立读查直接走原生并行工具调用，不再经 `tool_help` 或 micro-DAG 包装）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
 
 ## 1. 文件、代码检索与异步卸载（`Sync-to-Async Job Offloading`）
 - `read_file` / `write_file` / `edit_file` & `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`
@@ -20,17 +20,17 @@ user-invocable: true
 - 联网检索与浏览器：按需读取 `web-search` Skill。
 
 ## 2. 上下文检查点与分支回溯（`Context Checkpointing & Branching`）
-- `checkpoint.save(title, conclusion, verifiedFacts, nextGoal)`：持久化已验证里程碑，配合 `Context-Pressure Checkpoint Rotation` 释放上下文窗口水位。
-- `checkpoint.tree` / `checkpoint.load(checkpointId, reason, lessonLearned, reclaimChildren)`：探索受阻时切换检查点分支（不自动回滚工作区磁盘文件，需配合 `git diff` 对齐）。
+- `checkpoint.op(action="save", title, conclusion)`：持久化已验证里程碑并清理当前轮现场，配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）释放窗口。
+- `checkpoint.op(action="tree")` / `checkpoint.op(action="rollback", checkpointId, reason, lessonLearned, reclaimChildren?)`（兼容旧别名 `"load"`）：探索受阻时标记旧分支为 `Abandoned` 并从祖先节点分出新分支；仅注入精简 `<abandoned-branches>` 教训（最近 12 条），不自动回滚工作区磁盘文件，需配合 `git diff` 对齐。
 - `checkpoint.read(checkpointId, includeTrace=true)`：只读回溯历史分支工具轨迹（支持 `.pack.jsonl.idx` 冷归档透明回读）。
 
 ## 3. 多机集群、排空热升级与桌面感知（`Cluster, Staged Drain OTA & CUA`）
-- `remote.machines()` / `remote.exec(...)`：归属冷工具组 `edge`（`tool.help(group="edge")` + `tool.call(...)`），完整跨机与 `Staged Drain OTA` / `LKG Rollback` 规范按需读取 `multi-machine-ota` Skill。
+- `exec.op(action="machines" | "remote_run")`（对应底层 `remote.machines` / `remote.exec`）：完整跨机与 `Staged Drain OTA` / `LKG Rollback` 规范按需读取 `multi-machine-ota` Skill。
 - `node.upgrade({ nodeId, onlySilentPlatforms?, force?, restart? })` / `workspace.create(...)`
 - `file.deliver` / `file.hub` / `file.sync`（跨端投递与增量同步，详见 `zterm-file-delivery` Skill）
 - `patrol.create` / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete` / `patrol.trigger`（归属 `global:patrol` `Dual-Track Reconciliation Sentinel` 单例，与串行 `global:memory` 共享低优先后台容量）
 - `browser.nodes()` / `browser.op(...)` / `browser.takeover(...)` / `vault.request_credential(...)`
-- 原生 macOS 桌面 CUA（`cua.op` / `cua.batch` / `cua.reset`）：冷工具组 `edge`，通过 `Invalid Action Masking` 仅向 `Scoped Leaf Worker` 与 `TechMaster` 开放；Coordinator / Orchestrator 需委托 `Worker` 执行 GUI/AX/截图任务。
+- 原生 macOS 桌面 CUA（`cua.op` / `cua.batch` / `cua.reset`）：通过 `Invalid Action Masking` 仅向 `Scoped Leaf Worker` 与 `TechMaster` 开放；Coordinator / Orchestrator 需委托 `Worker` 执行 GUI/AX/截图任务。
 
 ## 4. 租约任务、跨项目 SLA Ticket、定时器与结构化 HITL 中断
 - `scope.status()` / `board.read()` / `session.list()` / `task.inspect({ taskId })`（显式停滞探针 `InspectStall`） / `comm.send` / `comm.inbox`

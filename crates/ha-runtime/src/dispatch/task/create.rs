@@ -117,7 +117,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
     let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let admitted_plan = {
         let tasks_snap: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = {
-            let st = ctx.rt.read_state();
+            let st = ctx.rt.read_scheduler();
             let mut map: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = st
                 .tasks
                 .iter()
@@ -173,7 +173,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
         let format_bugs_context = |bids: &[String]| ctx.rt.format_bugs_context_for_ticket(bids);
         let subagent_role_has_provider = |rk: &str| ctx.rt.subagent_role_has_provider(rk);
         let is_task_effectively_terminal = |t: &ha_types::TaskSnapshot| {
-            let st = ctx.rt.read_state();
+            let st = ctx.rt.read_scheduler();
             crate::KernelRuntime::effective_task_status_in_state(&st, t).is_terminal()
         };
         let list_agent_tasks = |ak: &str| {
@@ -538,7 +538,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
 
             let live_parent_title = ctx
                 .rt
-                .read_state()
+                .read_scheduler()
                 .tasks
                 .get(ctx.task_id)
                 .map(|s| s.title.clone())

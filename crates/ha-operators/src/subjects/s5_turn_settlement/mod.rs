@@ -37,72 +37,53 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WarmContextRetentionRule {
-    pub shared_main: bool,
-    pub archived: bool,
-    pub failed: bool,
+pub struct LiveTurnContextRetentionRule {
+    pub ended_terminally: bool,
+    pub committed_new_checkpoint: bool,
     pub retain: bool,
 }
 
-// @table:decisions object=WarmContextRetention module=s5_turn_settlement
-pub const WARM_CONTEXT_RETENTION_TABLE: &[WarmContextRetentionRule] = &[
-    WarmContextRetentionRule {
-        shared_main: true,
-        archived: false,
-        failed: false,
+// @table:decisions object=LiveTurnContextRetention module=s5_turn_settlement
+pub const LIVE_TURN_CONTEXT_RETENTION_TABLE: &[LiveTurnContextRetentionRule] = &[
+    LiveTurnContextRetentionRule {
+        ended_terminally: true,
+        committed_new_checkpoint: false,
+        retain: false,
+    },
+    LiveTurnContextRetentionRule {
+        ended_terminally: true,
+        committed_new_checkpoint: true,
+        retain: false,
+    },
+    LiveTurnContextRetentionRule {
+        ended_terminally: false,
+        committed_new_checkpoint: true,
+        retain: false,
+    },
+    LiveTurnContextRetentionRule {
+        ended_terminally: false,
+        committed_new_checkpoint: false,
         retain: true,
-    },
-    WarmContextRetentionRule {
-        shared_main: true,
-        archived: false,
-        failed: true,
-        retain: false,
-    },
-    WarmContextRetentionRule {
-        shared_main: true,
-        archived: true,
-        failed: false,
-        retain: false,
-    },
-    WarmContextRetentionRule {
-        shared_main: true,
-        archived: true,
-        failed: true,
-        retain: false,
-    },
-    WarmContextRetentionRule {
-        shared_main: false,
-        archived: false,
-        failed: false,
-        retain: false,
-    },
-    WarmContextRetentionRule {
-        shared_main: false,
-        archived: false,
-        failed: true,
-        retain: false,
-    },
-    WarmContextRetentionRule {
-        shared_main: false,
-        archived: true,
-        failed: false,
-        retain: false,
-    },
-    WarmContextRetentionRule {
-        shared_main: false,
-        archived: true,
-        failed: true,
-        retain: false,
     },
 ];
 
-pub fn should_retain_warm_context(shared_main: bool, archived: bool, failed: bool) -> bool {
-    appsdk_table_engine::find_rule(WARM_CONTEXT_RETENTION_TABLE, |r| {
-        r.shared_main == shared_main && r.archived == archived && r.failed == failed
+/// Determines whether a task's `LiveTurnContext` may remain warm after `finalize_turn`.
+///
+/// Only a turn that paused mid-flight WITHOUT ending terminally or committing a new Checkpoint
+/// (for example a mid-turn `ask.user` wait or pause/abort) retains its raw live message history.
+/// Once a turn ends (`task.close`) or folds into a newly committed Checkpoint (`turn.end`), the
+/// live history MUST be cleared so interactive sessions stay bounded to System + Tools + Checkpoints.
+pub fn should_retain_live_turn_context(
+    ended_terminally: bool,
+    committed_new_checkpoint: bool,
+) -> bool {
+    appsdk_table_engine::find_rule(LIVE_TURN_CONTEXT_RETENTION_TABLE, |r| {
+        r.ended_terminally == ended_terminally
+            && r.committed_new_checkpoint == committed_new_checkpoint
     })
-    .expect("WARM_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
+    .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
     .map(|r| r.retain)
-    .expect("WARM_CONTEXT_RETENTION_TABLE covers all combinations")
+    .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE covers all combinations")
 }
 
 // ---------------------------------------------------------------------------
@@ -1351,4 +1332,25 @@ pub fn classify_pi_rpc_stream_failure(
     .ok()
     .flatten()
     .map_or(PiRpcStreamFailureKind::None, |r| r.kind)
+}
+
+#[cfg(test)]
+mod live_turn_context_retention_tests {
+    use super::*;
+
+    #[test]
+    fn retention_table_is_exhaustive_mutually_exclusive_and_clears_on_close_or_checkpoint() {
+        assert_eq!(LIVE_TURN_CONTEXT_RETENTION_TABLE.len(), 4);
+        for ended_terminally in [false, true] {
+            for committed_new_checkpoint in [false, true] {
+                let retain =
+                    should_retain_live_turn_context(ended_terminally, committed_new_checkpoint);
+                let expected = !ended_terminally && !committed_new_checkpoint;
+                assert_eq!(
+                    retain, expected,
+                    "ended_terminally={ended_terminally}, committed_new_checkpoint={committed_new_checkpoint}"
+                );
+            }
+        }
+    }
 }

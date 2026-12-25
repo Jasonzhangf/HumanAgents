@@ -1853,6 +1853,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, false);
+    ha_plugins::install_default_plugins(&rt);
     let ws = rt.create_workspace_with_machine("AlphaOps", &alpha_dir.display().to_string(), None, None);
     let alpha_id = ws.projects[0].id.clone();
     let alpha_name = ws.projects[0].name.clone();

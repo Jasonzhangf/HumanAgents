@@ -403,7 +403,7 @@ pub fn validate_macos_daemon_entitlements_output(entitlements_output: &str) -> R
     let lower = entitlements_output.to_ascii_lowercase();
     if !lower.contains("com.apple.security.cs.allow-jit") {
         return Err(
-            "校验失败：Hardened Runtime 守护进程缺少 com.apple.security.cs.allow-jit 权限，wasmtime JIT 将触发 SIGKILL (CODESIGNING Invalid Page)。".to_string(),
+            "校验失败：Hardened Runtime 守护进程缺少 com.apple.security.cs.allow-jit 权限，Hardened Runtime JIT 能力校验未通过。".to_string(),
         );
     }
     Ok(())

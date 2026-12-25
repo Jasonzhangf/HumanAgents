@@ -23,7 +23,7 @@ pub(crate) struct ActiveTaskGuard {
 
 fn commit_queue_transition(
     rt: &KernelRuntime,
-    st: &mut RuntimeState,
+    st: &mut TaskSchedulerState,
     id: &str,
 ) -> Result<bool, KernelError> {
     let cached = st.tasks.get(id).ok_or_else(|| KernelError::UnknownTask(id.into()))?;
@@ -94,7 +94,7 @@ pub(crate) fn append_queue_plan(
     Ok(queued)
 }
 
-pub(crate) fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
+pub(crate) fn publish_queued(st: &mut TaskSchedulerState, id: &str, queued: TaskSnapshot) {
     st.tasks.insert(id.into(), Arc::new(queued));
     if !st.queue.iter().any(|queued_id| queued_id == id) {
         st.queue.push_back(id.into());
@@ -104,11 +104,13 @@ pub(crate) fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapsh
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
         let (requeued, idle_agent_with_queue, coalesce_delay) = {
-            let mut st = self.rt.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.rt.write_scheduler();
+            let mut mailbox = self.rt.write_mailbox();
             st.active.remove(&self.task_id);
             st.abort_txs.remove(&self.task_id);
             st.done_notifies.remove(&self.task_id);
-            st.last_notification_wake_at
+            mailbox
+                .last_notification_wake_at
                 .insert(self.task_id.clone(), Instant::now());
             let agent_key_opt = st
                 .tasks
@@ -187,7 +189,7 @@ impl Drop for ActiveTaskGuard {
                 }
                 ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::WakeNow => {
                     KernelRuntime::cancel_coalesced_notification_wake_in_state(
-                        &mut st,
+                        &mut mailbox,
                         &self.task_id,
                     );
                     match commit_queue_transition(&self.rt, &mut st, &self.task_id) {
@@ -204,7 +206,9 @@ impl Drop for ActiveTaskGuard {
                 }
             };
             let idle_agent = if let Some(ak) = agent_key_opt {
-                KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &ak, None);
+                let exec_pool = self.rt.read_exec_pool();
+                KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &exec_pool, &ak, None);
+                drop(exec_pool);
                 let is_user_facing =
                     ha_operators::fsm::lookup_role_policy_for_key(&ak, None, false)
                         .can_emit_user_chat;
@@ -214,7 +218,7 @@ impl Drop for ActiveTaskGuard {
                         .map(|t| ha_operators::fsm::effective_runtime_slot(t) == ak.as_str())
                         .unwrap_or(false)
                 });
-                let has_queued = st.queued_prompts.iter().any(|q| q.agent_key == ak);
+                let has_queued = mailbox.queued_prompts.iter().any(|q| q.agent_key == ak);
                 if is_user_facing && !still_active && has_queued && !requeued {
                     Some(ak)
                 } else {
@@ -246,7 +250,7 @@ impl Drop for ActiveTaskGuard {
 
 impl KernelRuntime {
     pub(crate) fn cancel_coalesced_notification_wake_in_state(
-        st: &mut RuntimeState,
+        st: &mut MailboxHubState,
         task_id: &str,
     ) {
         if let Some(handle) = st.pending_coalesced_wakes.remove(task_id) {
@@ -261,9 +265,12 @@ impl KernelRuntime {
         parent_task_id: &str,
     ) {
         let should_flush = {
-            let st = self.read_state();
-            st.pending_coalesced_wakes.contains_key(parent_task_id)
-                && !st.tasks.values().any(|child| {
+            let has_pending = self
+                .read_mailbox()
+                .pending_coalesced_wakes
+                .contains_key(parent_task_id);
+            has_pending
+                && !self.read_scheduler().tasks.values().any(|child| {
                     !child.archived
                         && child.parent_task_id.as_deref() == Some(parent_task_id)
                         && !matches!(
@@ -277,8 +284,9 @@ impl KernelRuntime {
             return;
         }
         let enqueued = {
-            let mut st = self.write_state();
-            Self::cancel_coalesced_notification_wake_in_state(&mut st, parent_task_id);
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, parent_task_id);
             let usable = st.tasks.get(parent_task_id).is_some_and(|p| {
                 !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
             });
@@ -288,8 +296,10 @@ impl KernelRuntime {
             {
                 false
             } else {
-                st.last_notification_wake_at
+                mailbox
+                    .last_notification_wake_at
                     .insert(parent_task_id.to_string(), Instant::now());
+                drop(mailbox);
                 st.pending_requeue.insert(parent_task_id.to_string());
                 match commit_queue_transition(self, &mut st, parent_task_id) {
                     Ok(queued) => {
@@ -318,10 +328,13 @@ impl KernelRuntime {
     ) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             let queued = {
-                let mut st = self.write_state();
-                Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
-                st.last_notification_wake_at
+                let mut st = self.write_scheduler();
+                let mut mailbox = self.write_mailbox();
+                Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
+                mailbox
+                    .last_notification_wake_at
                     .insert(task_id.to_string(), Instant::now());
+                drop(mailbox);
                 st.pending_requeue.insert(task_id.to_string());
                 match commit_queue_transition(self, &mut st, task_id) {
                     Ok(queued) => {
@@ -343,7 +356,7 @@ impl KernelRuntime {
             return;
         };
 
-        let mut st = self.write_state();
+        let mut st = self.write_mailbox();
         if st.pending_coalesced_wakes.contains_key(task_id) {
             return;
         }
@@ -353,8 +366,9 @@ impl KernelRuntime {
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             let should_wake = rt.has_unconsumed_midturn_input(&tid);
             let enqueued = {
-                let mut st = rt.write_state();
-                st.pending_coalesced_wakes.remove(&tid);
+                let mut st = rt.write_scheduler();
+                let mut mailbox = rt.write_mailbox();
+                mailbox.pending_coalesced_wakes.remove(&tid);
                 if !should_wake {
                     st.pending_requeue.remove(&tid);
                     false
@@ -367,8 +381,10 @@ impl KernelRuntime {
                     if is_busy_or_closed {
                         false
                     } else {
-                        st.last_notification_wake_at
+                        mailbox
+                            .last_notification_wake_at
                             .insert(tid.clone(), Instant::now());
+                        drop(mailbox);
                         st.pending_requeue.insert(tid.clone());
                         match commit_queue_transition(&rt, &mut st, &tid) {
                             Ok(queued) => {
@@ -399,7 +415,7 @@ impl KernelRuntime {
     pub(crate) fn reserve_direct_turn(self: &Arc<Self>, task_id: &str)
         -> Result<(ActiveTaskGuard, u64, watch::Receiver<bool>), KernelError>
     {
-        let mut st = self.write_state();
+        let mut st = self.write_scheduler();
         let epoch = st.tasks.get(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?.owner_epoch;
         if st.done_notifies.contains_key(task_id) || !st.active.insert(task_id.into()) {
@@ -424,9 +440,7 @@ impl KernelRuntime {
         }
         let mut dependency_write_failures = HashSet::new();
         let startup_gate_paused = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_scheduler()
             .startup_inference_gate
             .paused;
         loop {
@@ -435,7 +449,8 @@ impl KernelRuntime {
             let effective_max =
                 ha_operators::fsm::evaluate_effective_worker_concurrency(self.effective_max_concurrency());
             let (picked_with_abort, failed_dep_blocks, preempt_txs) = {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let cfg = self.read_config();
+                let mut st = self.write_scheduler();
                 let is_control_plane_role = |key: &str| {
                     ha_operators::fsm::lookup_role_policy_for_key(key, None, false)
                         .is_control_plane_slot
@@ -616,7 +631,7 @@ impl KernelRuntime {
                                 .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
                         );
                         let proj_cfg = self.resolve_project_concurrency_in_state(
-                            &st,
+                            &cfg,
                             snap.project_id.as_deref(),
                         );
                         let proj_cap = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
@@ -790,7 +805,7 @@ impl KernelRuntime {
                 let failure_event_id = Some(format!("{blocked_tid}:task.failed:{}", fail_entry.seq));
                 let mut rebuilt_failed: Option<TaskSnapshot> = None;
                 {
-                    let mut st = self.write_state();
+                    let mut st = self.write_scheduler();
                     st.queue.retain(|id| id != &blocked_tid);
                     st.pending_requeue.remove(&blocked_tid);
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(&blocked_tid) {
@@ -845,7 +860,7 @@ impl KernelRuntime {
                                 .as_deref()
                                 .map(ha_types::canonical_project_id);
                             let mgr_tid = {
-                                let st = self.read_state();
+                                let st = self.read_scheduler();
                                 let from_dep_parent = failed_deps.iter().find_map(|dep_id| {
                                     st.tasks
                                         .get(dep_id)
@@ -923,7 +938,7 @@ impl KernelRuntime {
             }
             let Some((tid, epoch, abort_rx, done_notify)) = picked_with_abort else { break };
             let Ok(handle) = tokio::runtime::Handle::try_current() else {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.write_scheduler();
                 st.active.remove(&tid);
                 st.abort_txs.remove(&tid);
                 st.done_notifies.remove(&tid);
@@ -968,7 +983,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|pid| !pid.is_empty())
             .map(|pid| {
-                self.read_state()
+                self.read_scheduler()
                     .tasks
                     .get(pid)
                     .cloned()
@@ -1123,7 +1138,7 @@ pub fn admit_task_create_via_chip(
         bound_ticket: bound_ticket.map(Box::new),
     };
 
-    let st = rt.read_state();
+    let st = rt.read_scheduler();
     s4_task_create_admission()
         .run(&st.tasks, req)
         .map_err(KernelError::Invalid)?
@@ -1162,7 +1177,7 @@ pub async fn mutate_task_via_chip(
         }
     });
     let existing_queued_followup_id = target_snapshot.as_ref().and_then(|snap| {
-        let st = rt.read_state();
+        let st = rt.read_scheduler();
         st.tasks.values().find_map(|t| {
             (!t.archived
                 && t.stage != Some(TaskStage::Closed)
@@ -1322,7 +1337,7 @@ fn collect_close_turn_delivery_facts(
         latest_receipt,
         delegated_children,
     ) = {
-        let st = rt.read_state();
+        let st = rt.read_scheduler();
         let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
         for c in st.tasks.values() {
             if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
@@ -1753,7 +1768,7 @@ pub fn admit_turn_end_via_chip(
         .and_then(|id| rt.get_structured_ticket(id))
         .map(|t| t.from_agent_key);
     let parent_agent = expected_snap.parent_task_id.as_deref().and_then(|pid| {
-        let st = rt.read_state();
+        let st = rt.read_scheduler();
         st.tasks
             .get(pid)
             .and_then(|p| p.agent_key.clone().or_else(|| p.current_owner.clone()))
@@ -1868,7 +1883,7 @@ pub fn admit_dead_upstream_audit_dispatch(
     requested_task_ids: &[String],
     focus: Option<&str>,
 ) -> Result<AdmittedDeadUpstreamAuditDispatch, KernelError> {
-    let st = rt.read_state();
+    let st = rt.read_scheduler();
     let ctx = DeadUpstreamAuditDispatchContext {
         tasks: &st.tasks,
         active_ids: &st.active,
@@ -1890,7 +1905,7 @@ pub fn admit_dead_upstream_cleanup_handoff(
     rt: &Arc<KernelRuntime>,
     audit_task_id: &str,
 ) -> Result<AdmittedDeadUpstreamCleanupHandoff, KernelError> {
-    let st = rt.read_state();
+    let st = rt.read_scheduler();
     let ctx = DeadUpstreamCleanupHandoffContext {
         tasks: &st.tasks,
         cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,

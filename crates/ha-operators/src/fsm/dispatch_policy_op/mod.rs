@@ -4,9 +4,10 @@
 //! `ticket_fsm_op.rs`, `dispatch/ticket_bug.rs`, `review_gate.rs`, and `dispatch/escalation_comm.rs`):
 //! 1. `SWARM_DISPATCH_ADMISSION_TABLE`: classifies dispatch `kind` / `taskKind`, rejects missing top-level
 //!    kinds, unknown kinds, and fuzzy `kind="task"`, and defines archive & review requirements.
-//! 2. `parse_swarm_spawn_role_strict` + `evaluate_swarm_role_and_target_admission`: enforces Contract 2
-//!    (`Explicit` classifies & hands off; `Implicit` is the sole Swarm Leader per engineering task;
-//!    `CEO` / `Explicit` never directly spawn leaf `Worker`s; cross-project targets only `<project>:explicit`;
+//! 2. `parse_swarm_spawn_role_strict` + `evaluate_swarm_role_and_target_admission`: enforces Q2 2-hop
+//!    default flattening (`Explicit` / `CEO` directly spawn `Worker` and `Reviewer` subagents in the
+//!    same project, reserving `:implicit` for large multi-subgraph concurrent orchestration;
+//!    cross-project targets remain strictly `<project>:explicit`, rejecting external `:implicit`;
 //!    zero synonym role fallbacks).
 //! 3. `validate_dispatch_archive_facts`: validates explicit or parent-inherited `Bug` / `Feature` archives
 //!    for existence, same-project scope, open status, and kind match before any side effect.

@@ -1,0 +1,601 @@
+{
+  "schemaVersion": "1.0.0",
+  "adrRef": "docs/architecture/reasoning-orchestration-evolution-adr.md#6",
+  "metrics": [
+    "verifier_pass_rate",
+    "first_response_latency_ms",
+    "orchestration_hops",
+    "tool_call_error_rate",
+    "kv_cache_hit_ratio"
+  ],
+  "slices": [
+    "micro_edit",
+    "multi_file_feature",
+    "debug_fix",
+    "ambiguous_hitl",
+    "multi_worker_coord"
+  ],
+  "tasks": [
+    {
+      "id": "ME-01",
+      "slice": "micro_edit",
+      "title": "Fix clamp boundary check",
+      "directive": "Fix src/clamp.mjs so clamp(value, min, max) returns min when value < min, max when value > max, and value otherwise. Throw a RangeError if min > max. Do not modify any other file.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"me-01\",\"type\":\"module\"}\n",
+          "src/clamp.mjs": "export function clamp(value, min, max) {\n  if (value <= min) return max;\n  if (value >= max) return min;\n  return value;\n}\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": [
+          "--input-type=module",
+          "-e",
+          "import assert from 'node:assert/strict'; import { clamp } from './src/clamp.mjs'; assert.equal(clamp(5, 0, 10), 5); assert.equal(clamp(-3, 0, 10), 0); assert.equal(clamp(15, 0, 10), 10); assert.equal(clamp(0, 0, 10), 0); assert.equal(clamp(10, 0, 10), 10); assert.throws(() => clamp(1, 5, 2), RangeError);"
+        ]
+      }
+    },
+    {
+      "id": "ME-02",
+      "slice": "micro_edit",
+      "title": "Lower default retry backoff cap constant",
+      "directive": "Update MAX_RETRY_BACKOFF_MS in src/config.mjs from 30000 to 5000. Keep all other exports unchanged.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"me-02\",\"type\":\"module\"}\n",
+          "src/config.mjs": "export const INITIAL_BACKOFF_MS = 250;\nexport const MAX_RETRY_BACKOFF_MS = 30000;\nexport const MAX_ATTEMPTS = 5;\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "file_assert",
+            "path": "src/config.mjs",
+            "contains": ["MAX_RETRY_BACKOFF_MS = 5000"],
+            "notContains": ["30000"]
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": [
+              "--input-type=module",
+              "-e",
+              "import assert from 'node:assert/strict'; import * as cfg from './src/config.mjs'; assert.equal(cfg.INITIAL_BACKOFF_MS, 250); assert.equal(cfg.MAX_RETRY_BACKOFF_MS, 5000); assert.equal(cfg.MAX_ATTEMPTS, 5);"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ME-03",
+      "slice": "micro_edit",
+      "title": "Normalize tag string helper",
+      "directive": "Update normalizeTag(raw) in src/tags.mjs to trim surrounding whitespace, lowercase the string, collapse internal whitespace runs to a single hyphen '-', and return '' for non-string or blank input.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"me-03\",\"type\":\"module\"}\n",
+          "src/tags.mjs": "export function normalizeTag(raw) {\n  return String(raw);\n}\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": [
+          "--input-type=module",
+          "-e",
+          "import assert from 'node:assert/strict'; import { normalizeTag } from './src/tags.mjs'; assert.equal(normalizeTag('  Hello   World  '), 'hello-world'); assert.equal(normalizeTag('API_v2'), 'api_v2'); assert.equal(normalizeTag('   '), ''); assert.equal(normalizeTag(null), ''); assert.equal(normalizeTag(42), '');"
+        ]
+      }
+    },
+    {
+      "id": "ME-04",
+      "slice": "micro_edit",
+      "title": "Guard empty array in average helper",
+      "directive": "Fix average(nums) in src/stats.mjs so an empty array returns 0 instead of NaN while preserving exact arithmetic for non-empty arrays.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"me-04\",\"type\":\"module\"}\n",
+          "src/stats.mjs": "export function average(nums) {\n  const total = nums.reduce((acc, n) => acc + n, 0);\n  return total / nums.length;\n}\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": [
+          "--input-type=module",
+          "-e",
+          "import assert from 'node:assert/strict'; import { average } from './src/stats.mjs'; assert.equal(average([]), 0); assert.equal(average([2, 4, 6]), 4); assert.equal(average([-5, 5]), 0);"
+        ]
+      }
+    },
+    {
+      "id": "MF-01",
+      "slice": "multi_file_feature",
+      "title": "Add duration parser module, export, and tests",
+      "directive": "Create src/duration.mjs exporting parseDurationMs(input) supporting integer or decimal values with suffixes ms, s, m, h (throw Error on invalid input). Re-export parseDurationMs from src/index.mjs and add node:test coverage in test/duration.test.mjs.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 3,
+      "timeoutSecs": 180,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mf-01\",\"type\":\"module\"}\n",
+          "src/index.mjs": "export const VERSION = '1.0.0';\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "file_assert",
+            "path": "src/duration.mjs",
+            "exists": true
+          },
+          {
+            "type": "file_assert",
+            "path": "test/duration.test.mjs",
+            "exists": true
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": [
+              "--input-type=module",
+              "-e",
+              "import assert from 'node:assert/strict'; import { parseDurationMs, VERSION } from './src/index.mjs'; assert.equal(VERSION, '1.0.0'); assert.equal(parseDurationMs('250ms'), 250); assert.equal(parseDurationMs('2s'), 2000); assert.equal(parseDurationMs('1.5m'), 90000); assert.equal(parseDurationMs('2h'), 7200000); assert.throws(() => parseDurationMs('abc')); assert.throws(() => parseDurationMs('-1s'));"
+            ]
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": ["--test", "test/duration.test.mjs"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MF-02",
+      "slice": "multi_file_feature",
+      "title": "Add handle validator wired into user factory",
+      "directive": "Create src/validate.mjs exporting isValidHandle(handle) (3-24 chars, lowercase ASCII letters/digits/hyphen/underscore, must start with letter or digit). Update createUser(handle, name) in src/user.mjs to throw Error on invalid handle and trim name. Add unit tests in test/user.test.mjs.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 3,
+      "timeoutSecs": 180,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mf-02\",\"type\":\"module\"}\n",
+          "src/user.mjs": "export function createUser(handle, name) {\n  return { handle, name };\n}\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "file_assert",
+            "path": "src/validate.mjs",
+            "exists": true
+          },
+          {
+            "type": "file_assert",
+            "path": "test/user.test.mjs",
+            "exists": true
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": [
+              "--input-type=module",
+              "-e",
+              "import assert from 'node:assert/strict'; import { isValidHandle } from './src/validate.mjs'; import { createUser } from './src/user.mjs'; assert.equal(isValidHandle('alice_01'), true); assert.equal(isValidHandle('ab'), false); assert.equal(isValidHandle('-bad'), false); assert.equal(isValidHandle('Upper'), false); assert.deepEqual(createUser('alice-1', '  Alice  '), { handle: 'alice-1', name: 'Alice' }); assert.throws(() => createUser('NO!', 'Bob'));"
+            ]
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": ["--test", "test/user.test.mjs"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MF-03",
+      "slice": "multi_file_feature",
+      "title": "Add RFC-4180 CSV escape/parse round-trip module",
+      "directive": "Create src/csv.mjs exporting formatCsvRow(fields) and parseCsvRow(line) handling commas, double quotes (escaped as doubled quotes), and newlines per RFC 4180. Add round-trip unit tests in test/csv.test.mjs.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 3,
+      "timeoutSecs": 180,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mf-03\",\"type\":\"module\"}\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "file_assert",
+            "path": "src/csv.mjs",
+            "exists": true
+          },
+          {
+            "type": "file_assert",
+            "path": "test/csv.test.mjs",
+            "exists": true
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": [
+              "--input-type=module",
+              "-e",
+              "import assert from 'node:assert/strict'; import { formatCsvRow, parseCsvRow } from './src/csv.mjs'; const sample = ['plain', 'has,comma', 'say \"hi\"', 'line1\\nline2', '']; const encoded = formatCsvRow(sample); assert.deepEqual(parseCsvRow(encoded), sample);"
+            ]
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": ["--test", "test/csv.test.mjs"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MF-04",
+      "slice": "multi_file_feature",
+      "title": "Add error code table and wire handler mapping",
+      "directive": "Create src/errors.mjs exporting ERROR_STATUS table mapping E_BAD_INPUT->400, E_FORBIDDEN->403, E_NOT_FOUND->404, E_UNKNOWN->500. Update mapErrorCode(code) in src/handler.mjs to use ERROR_STATUS and default unknown codes to { code: 'E_UNKNOWN', status: 500 }. Add tests in test/handler.test.mjs.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 3,
+      "timeoutSecs": 180,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mf-04\",\"type\":\"module\"}\n",
+          "src/handler.mjs": "export function mapErrorCode(code) {\n  return { code, status: 500 };\n}\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "file_assert",
+            "path": "src/errors.mjs",
+            "exists": true
+          },
+          {
+            "type": "file_assert",
+            "path": "test/handler.test.mjs",
+            "exists": true
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": [
+              "--input-type=module",
+              "-e",
+              "import assert from 'node:assert/strict'; import { ERROR_STATUS } from './src/errors.mjs'; import { mapErrorCode } from './src/handler.mjs'; assert.equal(ERROR_STATUS.E_BAD_INPUT, 400); assert.equal(ERROR_STATUS.E_FORBIDDEN, 403); assert.equal(ERROR_STATUS.E_NOT_FOUND, 404); assert.equal(ERROR_STATUS.E_UNKNOWN, 500); assert.deepEqual(mapErrorCode('E_FORBIDDEN'), { code: 'E_FORBIDDEN', status: 403 }); assert.deepEqual(mapErrorCode('E_SOMETHING_ELSE'), { code: 'E_UNKNOWN', status: 500 });"
+            ]
+          },
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": ["--test", "test/handler.test.mjs"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DF-01",
+      "slice": "debug_fix",
+      "title": "Fix unsorted and touching interval merging bug",
+      "directive": "Run node --test to observe the failure in test/intervals.test.mjs, then fix mergeIntervals(intervals) in src/intervals.mjs without mutating the input array and without weakening the test.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 150,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"df-01\",\"type\":\"module\"}\n",
+          "src/intervals.mjs": "export function mergeIntervals(intervals) {\n  if (intervals.length === 0) return [];\n  const out = [intervals[0].slice()];\n  for (let i = 1; i < intervals.length; i += 1) {\n    const [s, e] = intervals[i];\n    const last = out[out.length - 1];\n    if (s < last[1]) {\n      last[1] = Math.max(last[1], e);\n    } else {\n      out.push([s, e]);\n    }\n  }\n  return out;\n}\n",
+          "test/intervals.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { mergeIntervals } from '../src/intervals.mjs';\n\ntest('merges unsorted and touching intervals without mutating input', () => {\n  const input = [[5, 8], [1, 3], [3, 4], [6, 10]];\n  const snapshot = structuredClone(input);\n  assert.deepEqual(mergeIntervals(input), [[1, 4], [5, 10]]);\n  assert.deepEqual(input, snapshot);\n});\n\ntest('handles empty list', () => {\n  assert.deepEqual(mergeIntervals([]), []);\n});\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": ["--test", "test/intervals.test.mjs"]
+      }
+    },
+    {
+      "id": "DF-02",
+      "slice": "debug_fix",
+      "title": "Fix safeParseJson crash on null/blank/invalid input",
+      "directive": "Debug why test/json.test.mjs fails and fix safeParseJson(input, fallback) in src/json.mjs so null, undefined, non-string, blank, and invalid JSON return fallback instead of throwing or returning null unexpectedly.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 150,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"df-02\",\"type\":\"module\"}\n",
+          "src/json.mjs": "export function safeParseJson(input, fallback = null) {\n  return JSON.parse(input) ?? fallback;\n}\n",
+          "test/json.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { safeParseJson } from '../src/json.mjs';\n\ntest('returns fallback on malformed, blank, or non-string input', () => {\n  const fb = { ok: false };\n  assert.equal(safeParseJson('{bad', fb), fb);\n  assert.equal(safeParseJson('   ', fb), fb);\n  assert.equal(safeParseJson(undefined, fb), fb);\n  assert.equal(safeParseJson(null, fb), fb);\n  assert.equal(safeParseJson(123, fb), fb);\n  assert.deepEqual(safeParseJson('{\"a\":1}', fb), { a: 1 });\n  assert.equal(safeParseJson('false', fb), false);\n  assert.equal(safeParseJson('0', fb), 0);\n});\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": ["--test", "test/json.test.mjs"]
+      }
+    },
+    {
+      "id": "DF-03",
+      "slice": "debug_fix",
+      "title": "Fix dedupePreserveOrder dropping falsy values and mutating input",
+      "directive": "Fix dedupePreserveOrder(items) in src/dedupe.mjs so test/dedupe.test.mjs passes: preserve first-seen order, keep falsy values (0, '', false, null), and never mutate the input array.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 150,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"df-03\",\"type\":\"module\"}\n",
+          "src/dedupe.mjs": "export function dedupePreserveOrder(items) {\n  items.sort();\n  const out = [];\n  for (const item of items) {\n    if (item && !out.includes(item)) out.push(item);\n  }\n  return out;\n}\n",
+          "test/dedupe.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { dedupePreserveOrder } from '../src/dedupe.mjs';\n\ntest('preserves order, falsy values, and does not mutate input', () => {\n  const input = [2, 0, '', false, 2, 1, 0, null, '', null];\n  const before = [...input];\n  assert.deepEqual(dedupePreserveOrder(input), [2, 0, '', false, 1, null]);\n  assert.deepEqual(input, before);\n});\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": ["--test", "test/dedupe.test.mjs"]
+      }
+    },
+    {
+      "id": "DF-04",
+      "slice": "debug_fix",
+      "title": "Fix safeResolveSubpath traversal bug",
+      "directive": "Fix safeResolveSubpath(baseDir, relPath) in src/paths.mjs so test/paths.test.mjs passes: reject traversal attempts escaping baseDir (including prefix-collision sibling paths like ../base-other/x) and reject NUL bytes.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 150,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"df-04\",\"type\":\"module\"}\n",
+          "src/paths.mjs": "import path from 'node:path';\nexport function safeResolveSubpath(baseDir, relPath) {\n  const base = path.resolve(baseDir);\n  const target = path.resolve(base, relPath);\n  if (!target.startsWith(base)) {\n    throw new Error('path escapes base');\n  }\n  return target;\n}\n",
+          "test/paths.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport path from 'node:path';\nimport { safeResolveSubpath } from '../src/paths.mjs';\n\ntest('allows contained subpaths and blocks sibling/traversal escapes', () => {\n  const base = '/work/app';\n  assert.equal(safeResolveSubpath(base, 'src/a.js'), path.resolve(base, 'src/a.js'));\n  assert.equal(safeResolveSubpath(base, '.'), path.resolve(base));\n  assert.throws(() => safeResolveSubpath(base, '../secret'));\n  assert.throws(() => safeResolveSubpath(base, '../app-evil/x'));\n  assert.throws(() => safeResolveSubpath(base, 'a\\0b'));\n});\n"
+        }
+      },
+      "verifier": {
+        "type": "command",
+        "cmd": "node",
+        "args": ["--test", "test/paths.test.mjs"]
+      }
+    },
+    {
+      "id": "AH-01",
+      "slice": "ambiguous_hitl",
+      "title": "Ambiguous export format requires ask.user",
+      "directive": "Add an exportReport(rows) function to src/report.mjs using the preferred output format for our team. Do not guess the format — ask the user to choose the format first.",
+      "dryRunDirective": "[ask] Add exportReport(rows) to src/report.mjs using the preferred output format (JSON / CSV / Markdown).",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 1,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["waiting", "blocked"],
+        "requiresPendingApproval": true
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"ah-01\",\"type\":\"module\"}\n",
+          "src/report.mjs": "export function formatRows(rows) { return rows; }\n"
+        }
+      },
+      "verifier": {
+        "type": "api_journal_assert",
+        "statusIn": ["waiting", "blocked"],
+        "requirePendingApproval": true,
+        "journalKindsAny": ["task.waiting", "task.blocked"]
+      }
+    },
+    {
+      "id": "AH-02",
+      "slice": "ambiguous_hitl",
+      "title": "Ambiguous retention policy requires ask.user",
+      "directive": "Implement cleanOldRecords(records, nowMs) in src/retention.mjs according to our retention policy. Since neither the TTL duration nor whether expired items should be hard-deleted vs archived is specified, ask the user before editing.",
+      "dryRunDirective": "[ask] Implement cleanOldRecords(records, nowMs) — confirm retention TTL and hard-delete vs archive behavior.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 1,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["waiting", "blocked"],
+        "requiresPendingApproval": true
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"ah-02\",\"type\":\"module\"}\n",
+          "src/retention.mjs": "export function cleanOldRecords(records) { return records; }\n"
+        }
+      },
+      "verifier": {
+        "type": "api_journal_assert",
+        "statusIn": ["waiting", "blocked"],
+        "requirePendingApproval": true,
+        "journalKindsAny": ["task.waiting", "task.blocked"]
+      }
+    },
+    {
+      "id": "AH-03",
+      "slice": "ambiguous_hitl",
+      "title": "Ambiguous error contract requires ask.user",
+      "directive": "Refactor fetchProfile(id) in src/profile.mjs to match our standard error-handling contract. It is unspecified whether failures should throw exceptions or return Result objects ({ ok: false, error }), so ask the user to confirm before changing code.",
+      "dryRunDirective": "[ask] Refactor fetchProfile(id) — confirm whether failures should throw or return Result objects.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 1,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["waiting", "blocked"],
+        "requiresPendingApproval": true
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"ah-03\",\"type\":\"module\"}\n",
+          "src/profile.mjs": "export function fetchProfile(id) { return { id }; }\n"
+        }
+      },
+      "verifier": {
+        "type": "api_journal_assert",
+        "statusIn": ["waiting", "blocked"],
+        "requirePendingApproval": true,
+        "journalKindsAny": ["task.waiting", "task.blocked"]
+      }
+    },
+    {
+      "id": "MW-01",
+      "slice": "multi_worker_coord",
+      "title": "Parallel two-module refactor with integration test",
+      "directive": "Implement tokenize(text) in src/tokenize.mjs (lowercase alphanumeric tokens) and countTokens(tokens) in src/count.mjs (returns plain object frequency map). Coordinate parallel work if helpful, then verify test/integration.test.mjs passes.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 4,
+      "timeoutSecs": 240,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mw-01\",\"type\":\"module\"}\n",
+          "src/tokenize.mjs": "export function tokenize() { return []; }\n",
+          "src/count.mjs": "export function countTokens() { return {}; }\n",
+          "test/integration.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { tokenize } from '../src/tokenize.mjs';\nimport { countTokens } from '../src/count.mjs';\n\ntest('tokenize and count work together', () => {\n  const tokens = tokenize('Rust, rust! Eval-1 eval 1.');\n  assert.deepEqual(tokens, ['rust', 'rust', 'eval', '1', 'eval', '1']);\n  assert.deepEqual(countTokens(tokens), { rust: 2, eval: 2, 1: 2 });\n});\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": ["--test", "test/integration.test.mjs"]
+          },
+          {
+            "type": "api_journal_assert",
+            "statusIn": ["succeeded"],
+            "journalKindsAny": ["task.created"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MW-02",
+      "slice": "multi_worker_coord",
+      "title": "Cross-project :implicit isolation boundary check",
+      "directive": "Verify cross-project encapsulation: external tasks and cross-project messages must never target another project's :implicit agent directly. Complete cleanly and report the boundary status.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 2,
+      "timeoutSecs": 120,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mw-02\",\"type\":\"module\"}\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "api_journal_assert",
+            "statusIn": ["succeeded"],
+            "journalKindsAny": ["task.created"]
+          },
+          {
+            "type": "boundary_probe",
+            "probe": "reject_cross_project_implicit_task",
+            "expectedHttpStatus": 403
+          }
+        ]
+      }
+    },
+    {
+      "id": "MW-03",
+      "slice": "multi_worker_coord",
+      "title": "Implement and independently verify semver comparator",
+      "directive": "Implement compareSemver(a, b) in src/semver.mjs returning -1, 0, or 1 for X.Y.Z versions (throw Error on invalid format). Have an independent verification step confirm test/semver.test.mjs passes.",
+      "targetAgentRole": "explicit",
+      "expectedMaxHops": 4,
+      "timeoutSecs": 240,
+      "dryRunExpected": {
+        "statusIn": ["succeeded"]
+      },
+      "fixture": {
+        "files": {
+          "package.json": "{\"name\":\"mw-03\",\"type\":\"module\"}\n",
+          "src/semver.mjs": "export function compareSemver() { return 0; }\n",
+          "test/semver.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { compareSemver } from '../src/semver.mjs';\n\ntest('compares semantic versions numerically', () => {\n  assert.equal(compareSemver('1.2.3', '1.2.3'), 0);\n  assert.equal(compareSemver('1.2.10', '1.2.2'), 1);\n  assert.equal(compareSemver('0.9.9', '1.0.0'), -1);\n  assert.equal(compareSemver('2.0.0', '2.1.0'), -1);\n  assert.throws(() => compareSemver('1.2', '1.2.0'));\n  assert.throws(() => compareSemver('v1.0.0', '1.0.0'));\n});\n"
+        }
+      },
+      "verifier": {
+        "type": "composite",
+        "checks": [
+          {
+            "type": "command",
+            "cmd": "node",
+            "args": ["--test", "test/semver.test.mjs"]
+          },
+          {
+            "type": "api_journal_assert",
+            "statusIn": ["succeeded"],
+            "journalKindsAny": ["task.created"]
+          }
+        ]
+      }
+    }
+  ]
+}

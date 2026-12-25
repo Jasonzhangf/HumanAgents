@@ -46,7 +46,6 @@ SKIP_DIRS = {
 SCAN_EXTS = {".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"}
 TEST_PATH_HINTS = ("/tests/", "/__tests__/", "_test.rs", ".test.", ".spec.", "/fixtures/")
 ONTOLOGY_HINTS = ("ontology", "objects.rs", "relations.rs")
-WASM_BRIDGE_HINTS = ("wasm_chips", "sealed", "wasm", "chip_host", "chip-host")
 
 
 def is_test_path(rel_path: str) -> bool:
@@ -846,7 +845,6 @@ def build_file_index(
                 "kind": "unknown",
                 "circuits": [],
                 "tables": [],
-                "wasm_chips": [],
             }
         return index[rel]
 
@@ -855,9 +853,6 @@ def build_file_index(
         entry["kind"] = "circuit"
         if circ["id"] not in entry["circuits"]:
             entry["circuits"].append(circ["id"])
-        for wc in circ.get("wasm_calls", []):
-            if wc not in entry["wasm_chips"]:
-                entry["wasm_chips"].append(wc)
 
     for kind, items in tables.items():
         if not isinstance(items, list):
@@ -881,9 +876,7 @@ def build_file_index(
     for sr in sealed_refs:
         entry = ensure(sr["file"])
         if entry["kind"] == "unknown":
-            entry["kind"] = "wasm_bridge"
-        if sr["chip_id"] not in entry["wasm_chips"]:
-            entry["wasm_chips"].append(sr["chip_id"])
+            entry["kind"] = "native_chip"
 
     # Index ontology source files even if objects table lacks per-row Source lines
     for fpath in files:
@@ -893,9 +886,6 @@ def build_file_index(
             entry = ensure(rel)
             if entry["kind"] == "unknown":
                 entry["kind"] = "ontology"
-        elif any(h in lower for h in WASM_BRIDGE_HINTS) and rel in index:
-            if index[rel]["kind"] == "unknown":
-                index[rel]["kind"] = "wasm_bridge"
 
     return dict(sorted(index.items()))
 
@@ -1222,7 +1212,6 @@ def build_netlist(
                 "kind": "circuit",
                 "circuits": [],
                 "tables": [],
-                "wasm_chips": [],
             }
     file_index = dict(sorted(file_index.items()))
 

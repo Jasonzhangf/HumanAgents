@@ -486,6 +486,7 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
 
     let runtime = KernelRuntime::new(cfg.clone(), false);
     ha_plugins::install_default_plugins(&runtime);
+    runtime.restore_and_spawn_patrol_jobs();
     release_unused_allocator_pages();
     {
         let rt_lkg = Arc::clone(&runtime);
@@ -704,6 +705,7 @@ async fn async_main(args: Vec<String>) {
             if action == ServerCliAction::Acp {
                 let runtime = KernelRuntime::new(cfg, false);
                 ha_plugins::install_default_plugins(&runtime);
+                runtime.restore_and_spawn_patrol_jobs();
                 ha_server::acp::run_acp_stdio(runtime, Arc::new(AllowAllPolicy)).await;
                 return;
             }

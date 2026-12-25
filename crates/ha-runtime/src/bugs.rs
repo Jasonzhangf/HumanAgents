@@ -153,7 +153,7 @@ impl KernelRuntime {
     /// Structured archive responsibility survives an idle Explicit turn and a paused
     /// Created task. Only formal task closure or archival releases that responsibility.
     pub(crate) fn has_open_task_for_bug(&self, bug: &BugArchiveRef) -> bool {
-        self.read_state().tasks.values().any(|task| {
+        self.read_scheduler().tasks.values().any(|task| {
             !task.archived && task.stage != Some(ha_types::TaskStage::Closed)
                 && task.task_category.is_standard()
                 && task.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(bug.bug_id()))
@@ -688,7 +688,7 @@ impl KernelRuntime {
     pub fn resolve_bug_ids_for_task(&self, task_id: &str) -> Vec<String> {
         let mut ancestry: Vec<ha_types::TaskSnapshot> = Vec::new();
         {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let mut cur_id = Some(task_id.trim().to_string());
             for _ in 0..8 {
                 let Some(tid) = cur_id.take().filter(|s| !s.is_empty()) else {
@@ -820,7 +820,7 @@ impl KernelRuntime {
             .get_structured_ticket(ticket_id)
             .ok_or_else(|| KernelError::Invalid(format!("未找到目标 Ticket {ticket_id}")))?;
         let existing_tid = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.ticket_id.as_deref() == Some(ticket_id))
@@ -978,17 +978,21 @@ impl KernelRuntime {
     ) -> Vec<AutoDispatchProjectSpec> {
         use std::time::Duration;
         let (projects, live_audit_projects): (Vec<crate::ProjectNode>, std::collections::HashSet<String>) = {
-            let st = self.read_state();
-            let projs = st
-                .workspaces
-                .global_projects
-                .iter()
-                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                .filter(|p| !only_enabled || p.auto_audit_enabled || p.auto_dispatch_bugs_enabled)
-                .cloned()
-                .collect();
+            let projs = {
+                let ws_st = self.read_workspaces();
+                ws_st
+                    .workspaces
+                    .global_projects
+                    .iter()
+                    .chain(ws_st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                    .filter(|p| !only_enabled || p.auto_audit_enabled || p.auto_dispatch_bugs_enabled)
+                    .cloned()
+                    .collect()
+            };
             let live_audits = if only_enabled {
-                st.tasks
+                let sched = self.read_scheduler();
+                sched
+                    .tasks
                     .values()
                     .filter(|t| {
                         !t.archived
@@ -1724,11 +1728,11 @@ pub fn dispatch_bug_via_chip_with_mode(
             // Re-dispatch of an already queued bug task must still actively wake the
             // explicit Agent queue (never leave it parked after a daemon freeze/restart).
             let queued_in_queue = {
-                let st = rt.read_state();
+                let st = rt.read_scheduler();
                 st.queue.iter().any(|id| id == &task.snapshot.task_id)
             };
             if !queued_in_queue {
-                let mut st = rt.write_state();
+                let mut st = rt.write_scheduler();
                 if !st.active.contains(&task.snapshot.task_id)
                     && st.tasks.contains_key(&task.snapshot.task_id)
                 {
@@ -1888,11 +1892,11 @@ pub fn dispatch_bugs_batch_to_explicit(
                     }
                     TaskStatus::Queued => {
                         let queued = {
-                            let st = rt.read_state();
+                            let st = rt.read_scheduler();
                             st.queue.iter().any(|id| id == &task_id)
                         };
                         if !queued {
-                            let mut st = rt.write_state();
+                            let mut st = rt.write_scheduler();
                             if !st.active.contains(&task_id) && st.tasks.contains_key(&task_id) {
                                 st.queue.push_back(task_id.clone());
                             }
@@ -2015,11 +2019,11 @@ pub fn dispatch_bugs_batch_to_explicit(
                     rt.enqueue_created_task_verified(task_id.as_str(), &explicit)?;
                 } else if task.snapshot.status == TaskStatus::Queued {
                     let queued = {
-                        let st = rt.read_state();
+                        let st = rt.read_scheduler();
                         st.queue.iter().any(|id| id == &task_id)
                     };
                     if !queued {
-                        let mut st = rt.write_state();
+                        let mut st = rt.write_scheduler();
                         if !st.active.contains(&task_id) && st.tasks.contains_key(&task_id) {
                             st.queue.push_back(task_id.clone());
                         }

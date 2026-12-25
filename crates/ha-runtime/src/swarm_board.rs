@@ -150,7 +150,7 @@ impl KernelRuntime {
         if trimmed.is_empty() {
             return String::new();
         }
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let mut cur = ha_types::task_ancestry_root(&st.tasks, trimmed, 32);
         if st.tasks.contains_key(&cur) {
             return cur;
@@ -178,7 +178,7 @@ impl KernelRuntime {
     }
 
     pub fn collect_swarm_member_tasks(&self, root_task_id: &str) -> Vec<TaskSnapshot> {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let mut members: Vec<TaskSnapshot> = st
             .tasks
             .values()
@@ -259,7 +259,7 @@ impl KernelRuntime {
 
         let members = self.collect_swarm_member_tasks(&clean_root);
         let active_set = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.active.clone()
         };
         let is_interrupt_kind = is_board_interrupt_kind(kind);
@@ -343,7 +343,7 @@ impl KernelRuntime {
             }
         }
         if !cursor_updates.is_empty() {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             for (tid, seq) in cursor_updates {
                 if let Some(snap) = st.tasks.get_mut(&tid) {
                     let snap = Arc::make_mut(snap);
@@ -402,7 +402,7 @@ impl KernelRuntime {
         board_seq: u64,
     ) -> Result<(), KernelError> {
         if self.append_task_board_cursor_journal(task_id, board_seq)? {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             if let Some(snap) = st.tasks.get_mut(task_id) {
                 let snap = Arc::make_mut(snap);
                 snap.last_board_seq =
@@ -484,7 +484,7 @@ impl KernelRuntime {
 
         if include_roster {
             let members = self.collect_swarm_member_tasks(&clean_root);
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let roster: Vec<Value> = members
                 .into_iter()
                 .map(|m| {
@@ -575,7 +575,7 @@ impl KernelRuntime {
 
         let is_closed = snap.archived || snap.stage == Some(TaskStage::Closed);
         let eff_status = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             Self::effective_task_status_in_state(&st, snap)
         };
         match evaluate_swarm_model_switch(SwarmModelSwitchFacts {
@@ -593,7 +593,7 @@ impl KernelRuntime {
 
         if let Some(pid) = clean_pid {
             let exists_in_pool = {
-                let st = self.read_state();
+                let st = self.read_provider();
                 let canon = ha_config::canonical_provider_id(pid);
                 st.provider_pool.contains_key(pid) || st.provider_pool.contains_key(canon)
             };
@@ -628,7 +628,7 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
-        self.write_state()
+        self.write_scheduler()
             .tasks
             .insert(task_id.to_string(), Arc::new(rebuilt.clone()));
         self.bump_tasks_version();
@@ -694,7 +694,7 @@ impl KernelRuntime {
 
     pub fn resolve_project_swarm_root_task_id(&self, project_id: &str) -> Option<String> {
         let canon = ha_types::canonical_project_id(project_id);
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let mut roots: Vec<&TaskSnapshot> = st
             .tasks
             .values()

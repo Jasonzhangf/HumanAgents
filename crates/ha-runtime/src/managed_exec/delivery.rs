@@ -14,7 +14,7 @@ impl KernelRuntime {
         file_changes_recorded: usize,
     ) {
         let task_id_opt = {
-            let mut st = self.write_state();
+            let mut st = self.write_exec_pool();
             st.managed_exec_abort_txs.remove(job_id);
             st.managed_exec_timeout_txs.remove(job_id);
             let Some(job) = st.managed_exec_jobs.get_mut(job_id) else {
@@ -81,26 +81,28 @@ impl KernelRuntime {
             cached_snap,
             has_timer,
         ) = {
-            let st = self.read_state();
-            let batch: Vec<ManagedExecJobRecord> = st
+            let sched = self.read_scheduler();
+            let active = sched.active.contains(task_id);
+            let snap = sched.tasks.get(task_id).cloned();
+            drop(sched);
+            let exec = self.read_exec_pool();
+            let batch: Vec<ManagedExecJobRecord> = exec
                 .managed_exec_jobs
                 .values()
                 .filter(|j| j.task_id == task_id && j.status.is_terminal() && !j.delivered)
                 .cloned()
                 .collect();
-            let remaining_running = st
+            let remaining_running = exec
                 .managed_exec_jobs
                 .values()
                 .filter(|j| j.task_id == task_id && j.status == ManagedExecStatus::Running)
                 .count();
-            let wait_all_policy = st.managed_exec_jobs.values().any(|j| {
+            let wait_all_policy = exec.managed_exec_jobs.values().any(|j| {
                 j.task_id == task_id
                     && Self::is_managed_exec_pending(j)
                     && j.wake_policy == ManagedExecWakePolicy::All
             });
-            let active = st.active.contains(task_id);
-            let snap = st.tasks.get(task_id).cloned();
-            let has_timer = st.managed_exec_coalesce_timers.contains_key(task_id);
+            let has_timer = exec.managed_exec_coalesce_timers.contains_key(task_id);
             (
                 batch,
                 remaining_running,
@@ -114,7 +116,7 @@ impl KernelRuntime {
         if batch.is_empty() {
             if has_timer {
                 if let Some(h) = self
-                    .write_state()
+                    .write_exec_pool()
                     .managed_exec_coalesce_timers
                     .remove(task_id)
                 {
@@ -137,7 +139,7 @@ impl KernelRuntime {
             s.archived || s.stage == Some(TaskStage::Closed) || s.status.is_terminal()
         });
         let task_paused = base_snap.as_ref().is_some_and(|s| {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             Self::is_task_inference_paused_in_state(&st, s)
         });
 
@@ -160,7 +162,7 @@ impl KernelRuntime {
         let plan = match action {
             ManagedExecDeliveryAction::BufferWaitAll => DeliveryCommitPlan::None,
             ManagedExecDeliveryAction::DropTaskTerminal => {
-                let mut st = self.write_state();
+                let mut st = self.write_exec_pool();
                 if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
                     h.abort();
                 }
@@ -172,7 +174,7 @@ impl KernelRuntime {
                 DeliveryCommitPlan::Dropped
             }
             ManagedExecDeliveryAction::BufferCoalesceWindow => {
-                let mut st = self.write_state();
+                let mut st = self.write_exec_pool();
                 if !st.managed_exec_coalesce_timers.contains_key(task_id) {
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
                         let delay_ms = self.managed_exec_coalesce_window_ms.load(Ordering::Relaxed);
@@ -183,7 +185,7 @@ impl KernelRuntime {
                                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                             }
                             {
-                                let mut st = rt.write_state();
+                                let mut st = rt.write_exec_pool();
                                 st.managed_exec_coalesce_timers.remove(&tid);
                             }
                             rt.evaluate_and_dispatch_managed_exec_delivery(&tid, true, true);
@@ -201,7 +203,7 @@ impl KernelRuntime {
                     format_managed_exec_batch_notice(&batch, remaining_running);
                 let batch_ids: Vec<String> = batch.iter().map(|j| j.job_id.clone()).collect();
                 let still_live_batch = {
-                    let st = self.read_state();
+                    let st = self.read_exec_pool();
                     batch_ids.iter().any(|jid| {
                         st.managed_exec_jobs.get(jid).is_some_and(|j| {
                             !j.delivered
@@ -211,7 +213,7 @@ impl KernelRuntime {
                     })
                 };
                 if !still_live_batch {
-                    let mut st = self.write_state();
+                    let mut st = self.write_exec_pool();
                     for jid in &batch_ids {
                         if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
                             let no_wakeup =
@@ -249,7 +251,7 @@ impl KernelRuntime {
 
                 match input_res {
                     Ok(Ok(None)) => {
-                        let mut st = self.write_state();
+                        let mut st = self.write_exec_pool();
                         if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
                             h.abort();
                         }
@@ -261,8 +263,9 @@ impl KernelRuntime {
                         DeliveryCommitPlan::Dropped
                     }
                     Ok(Ok(Some(fresh_after_input))) => {
-                        let mut st = self.write_state();
-                        if let Some(h) = st.managed_exec_coalesce_timers.remove(task_id) {
+                        let mut st = self.write_scheduler();
+                        let mut exec = self.write_exec_pool();
+                        if let Some(h) = exec.managed_exec_coalesce_timers.remove(task_id) {
                             h.abort();
                         }
                         let became_terminal = st.tasks.get(task_id).is_some_and(|s| {
@@ -272,7 +275,7 @@ impl KernelRuntime {
                         });
                         if became_terminal {
                             for jid in &batch_ids {
-                                if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
+                                if let Some(j) = exec.managed_exec_jobs.get_mut(jid) {
                                     j.delivered = true;
                                 }
                             }
@@ -354,7 +357,7 @@ impl KernelRuntime {
                                 DeliveryCommitPlan::None
                             } else {
                                 for jid in &batch_ids {
-                                    if let Some(j) = st.managed_exec_jobs.get_mut(jid) {
+                                    if let Some(j) = exec.managed_exec_jobs.get_mut(jid) {
                                         j.delivered = true;
                                         j.delivery_event_id = Some(event_id.clone());
                                     }
@@ -438,7 +441,7 @@ impl KernelRuntime {
         let mut mutated = false;
         let mut pending_task_ids = HashSet::new();
         {
-            let mut st = self.write_state();
+            let mut st = self.write_exec_pool();
             for mut rec in items {
                 if rec.status == ManagedExecStatus::Running {
                     if let Err(err) = evaluate_managed_exec_transition(
@@ -472,7 +475,7 @@ impl KernelRuntime {
         drain_if_queued: bool,
     ) -> bool {
         let task_ids: Vec<String> = {
-            let st = self.read_state();
+            let st = self.read_exec_pool();
             let mut ids: HashSet<String> = HashSet::new();
             for j in st.managed_exec_jobs.values() {
                 if !j.delivered && j.status.is_terminal() {

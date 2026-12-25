@@ -23,15 +23,14 @@ fn job_remaining_secs(job: &ManagedExecJobRecord, now: chrono::DateTime<chrono::
 }
 
 fn job_access_facts_in_state(
-    st: &RuntimeState,
+    tasks: &std::collections::HashMap<String, std::sync::Arc<ha_types::TaskSnapshot>>,
     ctx: &KernelToolCtx<'_>,
     job: &ManagedExecJobRecord,
     is_read_op: bool,
 ) -> ExecJobAccessFacts {
     let is_owner_task = job.task_id == ctx.task_id;
     let caller_proj = ctx.snap.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let job_proj = st
-        .tasks
+    let job_proj = tasks
         .get(&job.task_id)
         .and_then(|t| t.project_id.as_deref())
         .map(str::trim)
@@ -62,7 +61,8 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     let scope = ctx.args.trimmed_or("scope", "task");
     let tail_lines = ctx.args.u64_or("tailLines", 40).clamp(1, 200) as usize;
     let visible_jobs: Vec<ManagedExecJobRecord> = {
-        let st = ctx.rt.read_state();
+        let sched = ctx.rt.read_scheduler();
+        let st = ctx.rt.read_exec_pool();
         let mut jobs: Vec<ManagedExecJobRecord> = if let Some(jid) = job_id_opt {
             let Some(job) = st.managed_exec_jobs.get(jid) else {
                 return Err(ha_operators::fsm::format_agent_error(
@@ -70,7 +70,7 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
                     &format!("未找到托管作业 `{jid}`"),
                 ));
             };
-            let facts = job_access_facts_in_state(&st, ctx, job, true);
+            let facts = job_access_facts_in_state(&sched.tasks, ctx, job, true);
             match evaluate_exec_job_access(facts) {
                 Ok(ExecJobAccessAction::Allow) => vec![job.clone()],
                 Ok(ExecJobAccessAction::Deny) => {
@@ -91,7 +91,7 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
                 .values()
                 .filter(|j| {
                     matches!(
-                        evaluate_exec_job_access(job_access_facts_in_state(&st, ctx, j, true)),
+                        evaluate_exec_job_access(job_access_facts_in_state(&sched.tasks, ctx, j, true)),
                         Ok(ExecJobAccessAction::Allow)
                     )
                 })
@@ -192,14 +192,15 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     })?;
     let reason = ctx.args.str_or("reason", "caller cancelled via exec.cancel");
     let (task_id, abort_tx) = {
-        let mut st = ctx.rt.write_state();
+        let sched = ctx.rt.read_scheduler();
+        let mut st = ctx.rt.write_exec_pool();
         let Some(job) = st.managed_exec_jobs.get(jid) else {
             return Err(ha_operators::fsm::format_agent_error(
                 AgentErrorCode::InvalidInput,
                 &format!("未找到托管作业 `{jid}`"),
             ));
         };
-        let facts = job_access_facts_in_state(&st, ctx, job, false);
+        let facts = job_access_facts_in_state(&sched.tasks, ctx, job, false);
         match evaluate_exec_job_access(facts) {
             Ok(ExecJobAccessAction::Allow) => {}
             Ok(ExecJobAccessAction::Deny) => {
@@ -281,14 +282,15 @@ pub(crate) fn op_exec_set_timeout(ctx: &KernelToolCtx<'_>) -> Result<String, Str
         )
     })?;
     let (task_id, previous_timeout_secs, validated_secs, remaining_secs, timeout_tx) = {
-        let mut st = ctx.rt.write_state();
+        let sched = ctx.rt.read_scheduler();
+        let mut st = ctx.rt.write_exec_pool();
         let Some(job_ro) = st.managed_exec_jobs.get(jid) else {
             return Err(ha_operators::fsm::format_agent_error(
                 AgentErrorCode::InvalidInput,
                 &format!("未找到托管作业 `{jid}`"),
             ));
         };
-        let facts = job_access_facts_in_state(&st, ctx, job_ro, false);
+        let facts = job_access_facts_in_state(&sched.tasks, ctx, job_ro, false);
         match evaluate_exec_job_access(facts) {
             Ok(ExecJobAccessAction::Allow) => {}
             Ok(ExecJobAccessAction::Deny) => {

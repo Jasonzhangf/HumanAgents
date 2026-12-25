@@ -107,7 +107,7 @@ impl KernelRuntime {
         audit_snap: &ha_types::TaskSnapshot,
         covered_task_ids: &[String],
     ) -> Result<ha_types::DeadUpstreamAuditProjection, ha_types::KernelError> {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let cleanup_snap = ha_operators::project_center_op::find_cleanup_task_for_dead_audit(
             &st.tasks,
             &audit_snap.task_id,
