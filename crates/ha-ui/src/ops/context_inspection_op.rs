@@ -382,11 +382,20 @@ fn group_meta(key: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+fn truncate_inline(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let mut out: String = raw.chars().take(max_chars).collect();
+    out.push_str("…");
+    out
+}
+
 fn render_layer_node(layer: &DebugContextLayerRow) -> String {
     let order = layer.order;
     let title = escape_html(&layer.layer);
     let summary = escape_html(&layer.summary);
-    let content = escape_html(&layer.content);
+    let content = escape_html(&truncate_inline(&layer.content, 700));
     let (group, badge) = layer_scope(&layer.role);
     let est_tokens = layer.bytes / 4;
     let size = mux::mux2_lazy(
@@ -395,14 +404,13 @@ fn render_layer_node(layer: &DebugContextLayerRow) -> String {
         |_| "未加载".to_string(),
         |_| format!("~{} tok", format_tokens_k(est_tokens)),
     );
-    let summary_html = mux::mux2_lazy(
-        summary.is_empty(),
-        summary,
-        |_| String::new(),
-        |s| format!(r#"<div class="ctx-layer-summary">{s}</div>"#),
-    );
+    let summary_html = if layer.summary.trim().is_empty() {
+        String::new()
+    } else {
+        format!(r#"<div class="ctx-layer-summary">{summary}</div>"#)
+    };
     format!(
-        r#"<details class="ctx-layer-node" data-ctx-layer="{order}" data-morph-key="ctx-layer-{order}"><summary class="ctx-layer-head"><span class="ctx-layer-order">#{order}</span><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-layer-name">{title}</span><span class="ctx-layer-bytes">{size}</span></summary><div class="ctx-layer-body">{summary_html}<pre class="ctx-layer-content">{content}</pre></div></details>"#,
+        r#"<details class="ctx-layer-node" data-ctx-layer="{order}" data-morph-key="ctx-layer-{order}"><summary class="ctx-layer-head"><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-layer-name">{title}</span><span class="ctx-layer-bytes">{size}</span><button type="button" class="ctx-layer-detail-btn" data-ui-act="ctx-layer-detail" data-layer-order="{order}">详情 ›</button></summary><div class="ctx-layer-body">{summary_html}<pre class="ctx-layer-content ctx-layer-excerpt">{content}</pre></div></details>"#,
         group = group,
         badge = badge,
     )
@@ -415,7 +423,7 @@ fn render_layer_nodes(layers: &[DebugContextLayerRow]) -> String {
 fn render_layer_group(key: &str, layers: &[&DebugContextLayerRow]) -> String {
     let (badge, title, meta) = group_meta(key);
     let mut out = format!(
-        r#"<div class="ctx-layer-group" data-ctx-group="{key}"><div class="ctx-group-head"><span class="ctx-life-badge is-{key}">{badge}</span><span class="ctx-group-title">{title}</span><span class="ctx-group-meta">{meta}</span></div><div class="ctx-group-body">"#,
+        r#"<details class="ctx-layer-group" data-ctx-group="{key}" open><summary class="ctx-group-head"><span class="ctx-life-badge is-{key}">{badge}</span><span class="ctx-group-title">{title}</span><span class="ctx-group-meta">{meta}</span></summary><div class="ctx-group-body">"#,
         key = key,
         badge = badge,
         title = title,
@@ -424,7 +432,7 @@ fn render_layer_group(key: &str, layers: &[&DebugContextLayerRow]) -> String {
     for layer in layers {
         out.push_str(&render_layer_node(layer));
     }
-    out.push_str("</div></div>");
+    out.push_str("</div></details>");
     out
 }
 
@@ -495,8 +503,7 @@ fn render_request_view_body(req: &DebugContextRequestView) -> String {
     } else {
         for (idx, msg) in req.messages.iter().enumerate() {
             out.push_str(&format!(
-                r#"<details class="ctx-msg-node" data-ctx-msg="{idx}" data-morph-key="ctx-msg-{idx}"><summary class="ctx-msg-head"><span class="ctx-msg-index">#{}</span><span class="ctx-msg-role">{}</span></summary><pre class="ctx-msg-content">{}</pre></details>"#,
-                idx + 1,
+                r#"<details class="ctx-msg-node" data-ctx-msg="{idx}" data-morph-key="ctx-msg-{idx}"><summary class="ctx-msg-head"><span class="ctx-msg-role">{}</span></summary><pre class="ctx-msg-content">{}</pre></details>"#,
                 escape_html(&msg.role),
                 escape_html(&msg.content)
             ));
@@ -611,9 +618,8 @@ fn render_live_context(ctx: &DebugContextLiveContext) -> String {
         let content = escape_html(&msg.content);
         let trunc_mark = if msg.truncated { " · 已截断" } else { "" };
         out.push_str(&format!(
-            r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head ctx-live-msg-head"><span class="ctx-msg-index">#{num}</span><span class="ctx-msg-role {role_cls}">{role_label}</span><span class="ctx-msg-tokens">~{tok} tok · {chars} 字{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
+            r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head ctx-live-msg-head"><span class="ctx-msg-role {role_cls}">{role_label}</span><span class="ctx-msg-tokens">~{tok} tok · {chars} 字{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
             idx = msg.index,
-            num = msg.index + 1,
             role_label = role_label(&msg.role),
             role_cls = role_cls,
             tok = format_tokens_k(msg.estimated_tokens),
@@ -648,6 +654,7 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     ));
     out.push_str(r#"</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>"#);
     out.push_str(&render_context_budget(ctx, store));
+    out.push_str(r#"<div class="ctx-relation-flow" data-ctx-relation-flow="1"><span class="ctx-flow-label">装配关系（从上到下）</span><span class="ctx-flow-chip">LIFETIME 固定前缀</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">TASK 任务上下文</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">HISTORY 持久化历史</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">TURN 当前轮动态</span></div>"#);
 
     let group_order = ["lifetime", "task", "history", "turn", "other"];
     let mut rendered_any = false;
@@ -700,9 +707,8 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
                 ""
             };
             out.push_str(&format!(
-                r#"<details class="ctx-request-node{selected_cls}" data-ctx-req="{idx}" data-morph-key="ctx-req-{idx}"{open_attr}><summary class="ctx-request-head"><span class="ctx-request-num">#{num}</span><span class="ctx-request-phase">[{phase}]</span><span class="ctx-request-model">{model}</span>{newest_badge}<span class="ctx-request-meta">{ts_short}</span></summary><div class="ctx-request-body">"#,
+                r#"<details class="ctx-request-node{selected_cls}" data-ctx-req="{idx}" data-morph-key="ctx-req-{idx}"{open_attr}><summary class="ctx-request-head"><span class="ctx-request-phase">[{phase}]</span><span class="ctx-request-model">{model}</span>{newest_badge}<span class="ctx-request-meta">{ts_short}</span></summary><div class="ctx-request-body">"#,
                 idx = row.index,
-                num = row.index + 1,
             ));
             let matching = ctx.active_request.as_ref().filter(|r| r.index == row.index);
             if let Some(req) = matching {
@@ -721,10 +727,45 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     out
 }
 
+fn render_layer_detail_drawer(store: &UiV2AppStore) -> String {
+    let Some(order) = store.selected_context_layer else {
+        return String::new();
+    };
+    let Some(layer) = store
+        .debug_context
+        .task_layers
+        .iter()
+        .find(|l| l.order == order)
+    else {
+        return String::new();
+    };
+    let (group, badge) = layer_scope(&layer.role);
+    let (_, group_title, group_meta) = group_meta(group);
+    let size = mux::mux2_lazy(
+        layer.bytes == 0,
+        (),
+        |_| "未加载".to_string(),
+        |_| format!("~{} tok", format_tokens_k(layer.bytes / 4)),
+    );
+    format!(
+        r#"<div class="ctx-detail-overlay" data-ctx-detail="1"><button type="button" class="ctx-detail-backdrop" data-ui-act="ctx-layer-detail-close" aria-label="关闭详情"></button><aside class="ctx-detail-drawer" role="dialog" aria-label="上下文分层详情"><div class="ctx-detail-head"><div class="ctx-detail-title-wrap"><span class="ctx-life-badge is-{group}">{badge}</span><b class="ctx-detail-title">{title}</b></div><button type="button" class="subtle-btn" data-ui-act="ctx-layer-detail-close">关闭</button></div><div class="ctx-detail-meta"><span>关系：{group_title} · {group_meta}</span><span>生命周期：{badge}</span><span>大小：{size}</span><span>角色：{role}</span></div><div class="ctx-detail-summary">{summary}</div><pre class="ctx-detail-content">{content}</pre></aside></div>"#,
+        group = group,
+        badge = badge,
+        title = escape_html(&layer.layer),
+        group_title = group_title,
+        group_meta = escape_html(group_meta),
+        size = size,
+        role = escape_html(&layer.role),
+        summary = escape_html(&layer.summary),
+        content = escape_html(&layer.content),
+    )
+}
+
 pub fn render_context_inspection_drawer(store: &UiV2AppStore) -> String {
-    let mut out = String::with_capacity(9000);
+    let mut out = String::with_capacity(10000);
     out.push_str(&render_context_inspection_html(store));
     out.push_str(r#"<div class="ctx-compact-row"><button type="button" class="subtle-btn" data-slash-cmd="/compact" title="将当前轮对话提纯写入 L3 Checkpoint">立即执行 /compact 归档压缩</button></div>"#);
+    out.push_str(&render_layer_detail_drawer(store));
     out
 }
 
@@ -827,6 +868,38 @@ mod tests {
         assert!(html.contains("tool live body"));
         assert!(html.contains("data-ctx-live-msg=\"0\""));
         assert!(html.contains("data-ctx-live-msg=\"1\""));
+    }
+
+    #[test]
+    fn context_registry_rows_are_unnumbered_foldable_and_open_layer_detail_drawer() {
+        let mut store = UiV2AppStore::new(1440);
+        store.debug_context = parse_debug_context(&sample_debug_context());
+        let html = render_context_inspection_drawer(&store);
+        assert!(html.contains("ctx-relation-flow"));
+        assert!(html.contains("data-ctx-group=\"lifetime\" open"));
+        assert!(html.contains("data-ctx-layer=\"1\""));
+        assert!(html.contains("ctx-layer-detail-btn"));
+        assert!(!html.contains("ctx-layer-order"));
+        assert!(!html.contains("ctx-request-num"));
+        assert!(!html.contains("ctx-msg-index"));
+        assert!(!html.contains("data-ctx-detail"));
+
+        let action = crate::store::UiV2Action::from_json_value(
+            &json!({"act": "select_context_layer", "layer_order": 1}),
+        )
+        .unwrap();
+        store.apply_action(action).unwrap();
+        assert_eq!(store.selected_context_layer, Some(1));
+        let html = render_context_inspection_drawer(&store);
+        assert!(html.contains("data-ctx-detail=\"1\""));
+        assert!(html.contains("ctx-detail-drawer"));
+        assert!(html.contains("关系："));
+        assert!(html.contains("system body"));
+
+        store
+            .apply_action(crate::store::UiV2Action::SelectContextLayer { order: None })
+            .unwrap();
+        assert!(!render_context_inspection_drawer(&store).contains("data-ctx-detail"));
     }
 
     #[test]

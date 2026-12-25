@@ -604,6 +604,9 @@ pub enum UiV2Action {
     SelectDebugRequest {
         index: usize,
     },
+    SelectContextLayer {
+        order: Option<u64>,
+    },
     RaiseSystemDanger {
         message: String,
     },
@@ -820,6 +823,12 @@ impl UiV2Action {
                     .get("req_index")
                     .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
                     .unwrap_or(0) as usize,
+            }),
+            "select_context_layer" => Ok(Self::SelectContextLayer {
+                order: v
+                    .get("layer_order")
+                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+                    .filter(|n| *n > 0),
             }),
             "raise_system_danger" => Ok(Self::RaiseSystemDanger {
                 message: str_field("message"),
@@ -1098,6 +1107,7 @@ pub struct UiV2AppStore {
     pub checkpoints: Vec<CheckpointNodeEntry>,
     pub context_layers: Vec<(String, String)>,
     pub debug_context: DebugContextSnapshot,
+    pub selected_context_layer: Option<u64>,
     pub bugs: Vec<BugLedgerItem>,
     pub auto_dispatch_status: BTreeMap<String, AutoDispatchStatusEntry>,
     pub memory_candidates: Vec<MemoryReviewItem>,
@@ -1232,6 +1242,7 @@ impl UiV2AppStore {
             checkpoints: Vec::new(),
             context_layers: Vec::new(),
             debug_context: DebugContextSnapshot::default(),
+            selected_context_layer: None,
             bugs: Vec::new(),
             auto_dispatch_status: BTreeMap::new(),
             memory_candidates: Vec::new(),
@@ -1662,6 +1673,7 @@ impl UiV2AppStore {
             checkpoints,
             context_layers: Vec::new(),
             debug_context: DebugContextSnapshot::default(),
+            selected_context_layer: None,
             bugs,
             auto_dispatch_status: BTreeMap::new(),
             memory_candidates,
@@ -2748,6 +2760,9 @@ impl UiV2AppStore {
                 self.debug_context.selected_index = Some(index);
                 live_sync::on_debug_request_selected(self, index);
             }
+            UiV2Action::SelectContextLayer { order } => {
+                self.selected_context_layer = order.filter(|n| *n > 0);
+            }
             UiV2Action::RaiseSystemDanger { message } => {
                 let clean = message.trim().to_string();
                 if !clean.is_empty() {
@@ -2797,6 +2812,7 @@ impl UiV2AppStore {
                 self.drawer.close_overlays();
                 self.slash_menu_open = false;
                 self.skill_menu_open = false;
+                self.selected_context_layer = None;
             }
             UiV2Action::ToggleDrawerFullscreen => {
                 self.drawer.drawer_fullscreen = !self.drawer.drawer_fullscreen;

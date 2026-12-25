@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="7ad89686ed268918" />
+  <meta name="ha-ui-build-id" content="145c545b6bb76e18" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2169,9 +2169,28 @@
           }
           return;
         }
+        if (ds.uiAct === 'ctx-layer-detail') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const order = Number(ds.layerOrder);
+          if (Number.isFinite(order) && order > 0) {
+            return void dispatchAction({ act: 'select_context_layer', layer_order: order });
+          }
+          return;
+        }
+        if (ds.uiAct === 'ctx-layer-detail-close') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          return void dispatchAction({ act: 'select_context_layer', layer_order: 0 });
+        }
         if (ds.uiAct === 'ctx-collapse-all') {
           const root = document.querySelector('.ctx-inspect');
-          if (root) root.querySelectorAll('details').forEach((d) => { d.open = false; });
+          if (root) {
+            const all = Array.from(root.querySelectorAll('details'));
+            const anyOpen = all.some((d) => d.open);
+            all.forEach((d) => { d.open = !anyOpen; });
+            btn.textContent = anyOpen ? '全部展开' : '全部折叠';
+          }
           return;
         }
         if (ds.uiAct === 'toggle-voice') {
