@@ -273,6 +273,7 @@ class LocalKernelService : Service() {
                     return@thread
                 }
 
+                val localIps = DeviceNetworkInfo.detectLocalIps()
                 val pb = ProcessBuilder(
                     binary.absolutePath,
                     "serve",
@@ -285,6 +286,13 @@ class LocalKernelService : Service() {
                     environment()["HOME"] = filesDir.absolutePath
                     environment()["TMPDIR"] = cacheDir.absolutePath
                     environment()["HUMANAGENT_DATA_ROOT"] = dataRoot.absolutePath
+                    environment()["HA_NODE_ID"] = DeviceNetworkInfo.deviceNodeId()
+                    if (localIps.lanIp != null) {
+                        environment()["HA_LOCAL_LAN_IP"] = localIps.lanIp
+                    }
+                    if (localIps.tailscaleIp != null) {
+                        environment()["HA_LOCAL_TAILSCALE_IP"] = localIps.tailscaleIp
+                    }
                     if (prootWrapper != null) {
                         environment()["HA_PROOT_SHELL"] = prootWrapper.absolutePath
                     } else {

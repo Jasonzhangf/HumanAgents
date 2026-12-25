@@ -213,10 +213,32 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         "offline",
         mux::mux2(freshness_waiting, "degraded", "live"),
     );
-    let fresh_label = mux::mux2(
+    let active_host_badge = store
+        .hosts
+        .iter()
+        .find(|h| h.host_id == store.conn.connected_host_id)
+        .or_else(|| store.hosts.iter().find(|h| h.is_self))
+        .map(|h| {
+            let role_tag = if h.is_self { "本机" } else { "远端" };
+            let name = h.display_name.trim();
+            if name.is_empty() || name.eq_ignore_ascii_case("localhost") {
+                role_tag.to_string()
+            } else {
+                format!("{name} · {role_tag}")
+            }
+        });
+    let fresh_label = mux::mux2_lazy(
         freshness_offline,
-        "离线 · 已降级",
-        mux::mux2(freshness_waiting, "等待同步", "全局在线"),
+        (),
+        |_| "离线 · 已降级".to_string(),
+        |_| {
+            mux::mux2_lazy(
+                freshness_waiting,
+                (),
+                |_| "等待同步".to_string(),
+                |_| active_host_badge.clone().unwrap_or_else(|| "全局在线".to_string()),
+            )
+        },
     );
     let fresh_dot = mux::mux2(
         freshness_offline,
@@ -251,7 +273,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let fresh_html = format!(
         r#"<div class="ha-freshness-wrap"><button type="button" class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" data-ui-act="toggle-freshness" aria-expanded="{expanded}" aria-controls="ha-freshness-panel" title="全局数据新鲜度 · {fresh_label}"><span class="fresh-dot" aria-hidden="true"></span><span class="fresh-label">{fresh_label}</span><span class="fresh-caret" aria-hidden="true">▾</span></button>{freshness_panel}</div>"#,
         expanded = store.freshness_open,
-        fresh_label = escape_html(fresh_label),
+        fresh_label = escape_html(&fresh_label),
     );
     let workspace_focus_html = mux::mux2_lazy(
         store.scene == PrimaryScene::ProjectExplicitSession,

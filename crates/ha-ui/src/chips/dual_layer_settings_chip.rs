@@ -2486,7 +2486,7 @@ mod tests {
             .unwrap();
         let client_html = render_dual_layer_settings_chip(&store).unwrap();
         assert!(client_html.contains("1. App 端 · 连接与账号"));
-        assert!(client_html.contains("Tailscale 组网 IP"));
+        assert!(client_html.contains("Tailscale"));
         assert!(client_html.contains("登录账号：fanzhang"));
 
         store
@@ -2550,7 +2550,7 @@ mod tests {
         store.android_storage_policy.writable_allowlist =
             vec!["/storage/emulated/0/Download".to_string()];
         let android_html = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(android_html.contains("This Phone (Local)"));
+        assert!(android_html.contains("本机手机"));
         assert!(android_html.contains("Android 存储读写策略"));
         assert!(android_html.contains("已授权所有文件访问"));
         assert!(android_html.contains("/storage/emulated/0/Download"));

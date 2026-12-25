@@ -188,6 +188,13 @@ pub fn on_generic_backend_op(
             "正在请求外部存储所有文件访问权限...",
         );
     });
+    when(resource == "android" && op == "open_permission_setup", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::OpenPermissionSetup,
+            "正在打开权限向导页面...",
+        );
+    });
     when(resource == "android" && op == "get_storage_status", || {
         push_android_bridge_cmd(
             store,

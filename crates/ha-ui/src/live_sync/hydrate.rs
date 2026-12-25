@@ -998,23 +998,53 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             .unwrap_or(mux2_lazy(is_self, || { "active_ceo" }, || { "node" }));
         let name = n
             .get("nickname")
+            .or_else(|| n.get("displayName"))
             .or_else(|| n.get("machineName"))
             .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or(node_id)
             .to_string();
-        let ep = n
-            .get("endpointUrl")
+        let strip_host = |raw: &str| -> String {
+            let clean = raw
+                .split("://")
+                .nth(1)
+                .unwrap_or(raw)
+                .split('/')
+                .next()
+                .unwrap_or(raw)
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim();
+            if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(clean) {
+                String::new()
+            } else {
+                clean.to_string()
+            }
+        };
+        let mut tailscale_host = n
+            .get("tailscaleUrl")
+            .or_else(|| n.get("tailscaleIp"))
             .and_then(Value::as_str)
-            .unwrap_or("127.0.0.1:10086");
-        let host_only = ep
-            .split("://")
-            .nth(1)
-            .unwrap_or(ep)
-            .split(':')
-            .next()
-            .unwrap_or("127.0.0.1")
-            .to_string();
+            .map(strip_host)
+            .unwrap_or_default();
+        let mut lan_host = n
+            .get("lanUrl")
+            .or_else(|| n.get("lanIp"))
+            .and_then(Value::as_str)
+            .map(strip_host)
+            .unwrap_or_default();
+        if tailscale_host.is_empty() && lan_host.is_empty() {
+            if let Some(ep_raw) = n.get("endpointUrl").and_then(Value::as_str) {
+                let h = strip_host(ep_raw);
+                if h.starts_with("100.") {
+                    tailscale_host = h;
+                } else if !h.is_empty() {
+                    lan_host = h;
+                }
+            }
+        }
         let online = n.get("online").and_then(Value::as_bool).unwrap_or(true);
 
         when(is_self, || { on_some(n
@@ -1105,9 +1135,10 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             host_id: node_id.to_string(),
             display_name: name,
             lease_role_label: role.to_string(),
-            tailscale_host: host_only.clone(),
-            lan_host: host_only,
+            tailscale_host,
+            lan_host,
             online,
+            is_self,
         });
     }
 
