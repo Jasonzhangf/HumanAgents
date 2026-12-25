@@ -46,12 +46,13 @@ fn classify_dependency_milestone(prerequisite: &TaskSnapshot) -> Result<Dependen
         verified,
         failed,
     };
-    let refs: Vec<&DependencyMilestoneRule> = DEPENDENCY_MILESTONE_TABLE.iter().collect();
+    let refs: Vec<&(DependencyMilestoneFact, DependencyMilestone)> =
+        DEPENDENCY_MILESTONE_TABLE.iter().collect();
     let mut matched = appsdk_table_engine::decide(
         &refs,
         appsdk_table_engine::Mode::Ordered,
-        |rule| milestone_facts.matches(rule.fact),
-        |rule| Ok(rule.op),
+        |rule| milestone_facts.matches(rule.0),
+        |rule| Ok(rule.1),
     )
     .map_err(|code| format!("DEPENDENCY_MILESTONE_TABLE error: {code}"))?;
     matched

@@ -213,8 +213,8 @@ fn render_role_budget_tokens(content: &str) -> String {
         };
         rendered = rendered.replace(token, &value.to_string());
     }
-    for rule in prompt_kernel_table::PROMPT_KERNEL_TOKEN_TABLE {
-        rendered = rendered.replace(rule.token, &rule.value.to_string());
+    for (token, value) in prompt_kernel_table::PROMPT_KERNEL_TOKEN_TABLE {
+        rendered = rendered.replace(*token, &value.to_string());
     }
     for leftover in rendered.split("{{").skip(1) {
         let token_head = leftover.split("}}").next().unwrap_or("");

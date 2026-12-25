@@ -319,10 +319,10 @@ impl TaskSnapshotAcc {
         );
         on_some(
             appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
-                r.kind == entry.kind.as_str()
+                r.0 == entry.kind.as_str()
             })
             .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free"),
-            |row| (row.apply)(self, entry),
+            |row| (row.1)(self, entry),
         );
     }
 
@@ -1755,20 +1755,15 @@ fn reduce_review_receipt_from_map(acc: &mut TaskSnapshotAcc, data: BTreeMap<Stri
     );
 }
 
-pub struct TaskJournalReducerRow {
-    pub kind: &'static str,
-    apply: fn(&mut TaskSnapshotAcc, &JournalEntry),
-}
-
 const fn reducer_row(
     kind: &'static str,
     apply: fn(&mut TaskSnapshotAcc, &JournalEntry),
-) -> TaskJournalReducerRow {
-    TaskJournalReducerRow { kind, apply }
+) -> (&'static str, fn(&mut TaskSnapshotAcc, &JournalEntry)) {
+    (kind, apply)
 }
 
 // @table:protocols object=TaskJournal module=ha_store protocol=task_journal dir=fold
-pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
+pub(crate) static TASK_JOURNAL_REDUCER_TABLE: &[(&'static str, fn(&mut TaskSnapshotAcc, &JournalEntry))] = &[
     reducer_row("task.patrol_wakeup", reduce_patrol_wakeup),
     reducer_row("task.review_wakeup", reduce_review_wakeup),
     reducer_row("task.created", reduce_created),
@@ -1886,7 +1881,7 @@ impl JsonlStore {
     fn fold_snapshot_line(acc: &mut TaskSnapshotAcc, trimmed: &str) -> Result<(), serde_json::Error> {
         let light = serde_json::from_str::<LightJournalLine<'_>>(trimmed)?;
         let recognized = appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
-            r.kind == light.kind.as_ref()
+            r.0 == light.kind.as_ref()
         })
         .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
         .is_some();

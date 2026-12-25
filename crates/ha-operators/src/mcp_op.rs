@@ -230,27 +230,21 @@ pub enum McpRoleAccessPolicy {
     OptInOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct McpRoleAccessPolicyRow {
-    pub role_profile: RoleProfileId,
-    pub policy: McpRoleAccessPolicy,
-}
-
 // @table:decisions object=McpRoleAccessPolicy module=mcp_op
-pub const MCP_ROLE_ACCESS_POLICY_TABLE: &[McpRoleAccessPolicyRow] = &[
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Ceo, policy: McpRoleAccessPolicy::Denied },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Explicit, policy: McpRoleAccessPolicy::Denied },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Implicit, policy: McpRoleAccessPolicy::Denied },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Memory, policy: McpRoleAccessPolicy::Denied },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Worker, policy: McpRoleAccessPolicy::DefaultOnConfigured },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::TechMasterRole, policy: McpRoleAccessPolicy::DefaultOnConfigured },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::TechMasterSubagent, policy: McpRoleAccessPolicy::DefaultOnConfigured },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Patrol, policy: McpRoleAccessPolicy::OptInOnly },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::AuditorRole, policy: McpRoleAccessPolicy::OptInOnly },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Reviewer, policy: McpRoleAccessPolicy::OptInOnly },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::AuditorSubagent, policy: McpRoleAccessPolicy::OptInOnly },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::DesignAuthor, policy: McpRoleAccessPolicy::OptInOnly },
-    McpRoleAccessPolicyRow { role_profile: RoleProfileId::DesignReadOnly, policy: McpRoleAccessPolicy::OptInOnly },
+pub const MCP_ROLE_ACCESS_POLICY_TABLE: &[(RoleProfileId, McpRoleAccessPolicy)] = &[
+    (RoleProfileId::Ceo, McpRoleAccessPolicy::Denied),
+    (RoleProfileId::Explicit, McpRoleAccessPolicy::Denied),
+    (RoleProfileId::Implicit, McpRoleAccessPolicy::Denied),
+    (RoleProfileId::Memory, McpRoleAccessPolicy::Denied),
+    (RoleProfileId::Worker, McpRoleAccessPolicy::DefaultOnConfigured),
+    (RoleProfileId::TechMasterRole, McpRoleAccessPolicy::DefaultOnConfigured),
+    (RoleProfileId::TechMasterSubagent, McpRoleAccessPolicy::DefaultOnConfigured),
+    (RoleProfileId::Patrol, McpRoleAccessPolicy::OptInOnly),
+    (RoleProfileId::AuditorRole, McpRoleAccessPolicy::OptInOnly),
+    (RoleProfileId::Reviewer, McpRoleAccessPolicy::OptInOnly),
+    (RoleProfileId::AuditorSubagent, McpRoleAccessPolicy::OptInOnly),
+    (RoleProfileId::DesignAuthor, McpRoleAccessPolicy::OptInOnly),
+    (RoleProfileId::DesignReadOnly, McpRoleAccessPolicy::OptInOnly),
 ];
 
 pub fn resolve_mcp_role_access_policy(
@@ -260,10 +254,10 @@ pub fn resolve_mcp_role_access_policy(
     has_write_scope: bool,
 ) -> McpRoleAccessPolicy {
     let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    appsdk_table_engine::find_rule(MCP_ROLE_ACCESS_POLICY_TABLE, |r| r.role_profile == profile)
+    appsdk_table_engine::find_rule(MCP_ROLE_ACCESS_POLICY_TABLE, |r| r.0 == profile)
         .expect("MCP_ROLE_ACCESS_POLICY_TABLE must be disjoint")
         .expect("MCP_ROLE_ACCESS_POLICY_TABLE must cover every RoleProfileId")
-        .policy
+        .1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -666,35 +660,20 @@ fn format_mcp_image_content_block(block: &Value) -> Option<String> {
     Some(format!("[image content: {mime}]"))
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct McpContentBlockFormatRule {
-    pub block_type: &'static str,
-    pub format: fn(&Value) -> Option<String>,
-}
-
 // @table:protocols object=McpContentBlockFormat module=mcp_op
-pub const MCP_CONTENT_BLOCK_TABLE: &[McpContentBlockFormatRule] = &[
-    McpContentBlockFormatRule {
-        block_type: "text",
-        format: format_mcp_text_content_block,
-    },
-    McpContentBlockFormatRule {
-        block_type: "resource",
-        format: format_mcp_resource_content_block,
-    },
-    McpContentBlockFormatRule {
-        block_type: "image",
-        format: format_mcp_image_content_block,
-    },
+pub const MCP_CONTENT_BLOCK_TABLE: &[(&'static str, fn(&Value) -> Option<String>)] = &[
+    ("text", format_mcp_text_content_block),
+    ("resource", format_mcp_resource_content_block),
+    ("image", format_mcp_image_content_block),
 ];
 
 pub fn format_mcp_content_block(block: &Value) -> Option<String> {
     let kind = block.get("type").and_then(Value::as_str).unwrap_or("text");
-    appsdk_table_engine::find_rule(MCP_CONTENT_BLOCK_TABLE, |row| row.block_type == kind)
+    appsdk_table_engine::find_rule(MCP_CONTENT_BLOCK_TABLE, |row| row.0 == kind)
         .expect("MCP_CONTENT_BLOCK_TABLE block types must be unique")
         .map_or_else(
             || Some(format!("[{kind}] {}", canonicalize_json_value(block.clone()))),
-            |rule| (rule.format)(block),
+            |rule| (rule.1)(block),
         )
 }
 

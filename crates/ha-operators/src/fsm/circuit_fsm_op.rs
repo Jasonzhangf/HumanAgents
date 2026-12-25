@@ -5,7 +5,7 @@ use ha_types::circuit_ops::{when, mux2_lazy};
 use super::table_engine::ontology_guard_allow;
 use crate::provider_health_op::CircuitState;
 use ha_config::ha_ontology;
-use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
+use pipeline_runtime::ontology::{TransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -33,75 +33,117 @@ pub struct CircuitTransitionFacts {
     pub cooldown_expired: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CircuitTransitionRule {
-    pub from: CircuitState,
-    pub op: CircuitOp,
-    pub threshold_reached: Option<bool>,
-    pub cooldown_expired: Option<bool>,
-    pub to: CircuitState,
-}
-
-impl CircuitTransitionRule {
-    pub const fn new(
-        from: CircuitState,
-        op: CircuitOp,
-        threshold_reached: Option<bool>,
-        cooldown_expired: Option<bool>,
-        to: CircuitState,
-    ) -> Self {
-        Self {
-            from,
-            op,
-            threshold_reached,
-            cooldown_expired,
-            to,
-        }
+// @table:transitions id=circuit-breaker.fsm initial=Unknown terminal= object=CircuitBreaker
+const fn circuit_fact(
+    op: CircuitOp,
+    threshold_reached: bool,
+    cooldown_expired: bool,
+) -> CircuitFactOp {
+    CircuitFactOp {
+        op,
+        threshold_reached,
+        cooldown_expired,
     }
 }
 
-// @table:decisions object=CircuitBreaker module=circuit-fsm
-pub const CIRCUIT_TRANSITIONS: &[CircuitTransitionRule] = &[
-    // RouteRequest: permitted in every state except Open
-    CircuitTransitionRule::new(CircuitState::Unknown, CircuitOp::RouteRequest, None, None, CircuitState::Unknown),
-    CircuitTransitionRule::new(CircuitState::Healthy, CircuitOp::RouteRequest, None, None, CircuitState::Healthy),
-    CircuitTransitionRule::new(CircuitState::Degraded, CircuitOp::RouteRequest, None, None, CircuitState::Degraded),
-    CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::RouteRequest, None, None, CircuitState::HalfOpen),
-    // RecordSuccess: always closes circuit to Healthy
-    CircuitTransitionRule::new(CircuitState::Unknown, CircuitOp::RecordSuccess, None, None, CircuitState::Healthy),
-    CircuitTransitionRule::new(CircuitState::Healthy, CircuitOp::RecordSuccess, None, None, CircuitState::Healthy),
-    CircuitTransitionRule::new(CircuitState::Degraded, CircuitOp::RecordSuccess, None, None, CircuitState::Healthy),
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::RecordSuccess, None, None, CircuitState::Healthy),
-    CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::RecordSuccess, None, None, CircuitState::Healthy),
-    // RecordFailure: discrete facts (threshold_reached, cooldown_expired) uniquely determine `to`
-    CircuitTransitionRule::new(CircuitState::Unknown, CircuitOp::RecordFailure, Some(false), None, CircuitState::Degraded),
-    CircuitTransitionRule::new(CircuitState::Unknown, CircuitOp::RecordFailure, Some(true), Some(false), CircuitState::Open),
-    CircuitTransitionRule::new(CircuitState::Unknown, CircuitOp::RecordFailure, Some(true), Some(true), CircuitState::HalfOpen),
-    CircuitTransitionRule::new(CircuitState::Healthy, CircuitOp::RecordFailure, Some(false), None, CircuitState::Degraded),
-    CircuitTransitionRule::new(CircuitState::Healthy, CircuitOp::RecordFailure, Some(true), Some(false), CircuitState::Open),
-    CircuitTransitionRule::new(CircuitState::Healthy, CircuitOp::RecordFailure, Some(true), Some(true), CircuitState::HalfOpen),
-    CircuitTransitionRule::new(CircuitState::Degraded, CircuitOp::RecordFailure, Some(false), None, CircuitState::Degraded),
-    CircuitTransitionRule::new(CircuitState::Degraded, CircuitOp::RecordFailure, Some(true), Some(false), CircuitState::Open),
-    CircuitTransitionRule::new(CircuitState::Degraded, CircuitOp::RecordFailure, Some(true), Some(true), CircuitState::HalfOpen),
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::RecordFailure, Some(false), None, CircuitState::Degraded),
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::RecordFailure, Some(true), Some(false), CircuitState::Open),
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::RecordFailure, Some(true), Some(true), CircuitState::HalfOpen),
-    CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::RecordFailure, Some(false), None, CircuitState::Degraded),
-    CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::RecordFailure, Some(true), Some(false), CircuitState::Open),
-    CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::RecordFailure, Some(true), Some(true), CircuitState::HalfOpen),
-    // ProbeCooldown: Open transitions to HalfOpen once cooldown expires, else stays Open
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::ProbeCooldown, None, Some(true), CircuitState::HalfOpen),
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::ProbeCooldown, None, Some(false), CircuitState::Open),
-    // ResetToUnknown: always resets back to Unknown
-    CircuitTransitionRule::new(CircuitState::Unknown, CircuitOp::ResetToUnknown, None, None, CircuitState::Unknown),
-    CircuitTransitionRule::new(CircuitState::Healthy, CircuitOp::ResetToUnknown, None, None, CircuitState::Unknown),
-    CircuitTransitionRule::new(CircuitState::Degraded, CircuitOp::ResetToUnknown, None, None, CircuitState::Unknown),
-    CircuitTransitionRule::new(CircuitState::Open, CircuitOp::ResetToUnknown, None, None, CircuitState::Unknown),
-    CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::ResetToUnknown, None, None, CircuitState::Unknown),
+const fn circuit_transition(
+    from: CircuitState,
+    op: CircuitFactOp,
+    to: CircuitState,
+) -> TransitionRule<CircuitState, CircuitFactOp, ()> {
+    TransitionRule {
+        from,
+        op,
+        to,
+        guard: ontology_guard_allow,
+    }
+}
+
+pub const CIRCUIT_TRANSITIONS: &[TransitionRule<CircuitState, CircuitFactOp, ()>] = &[
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RouteRequest, false, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RouteRequest, false, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RouteRequest, true, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RouteRequest, true, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordSuccess, false, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordSuccess, false, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordSuccess, true, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordSuccess, true, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordFailure, false, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordFailure, false, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordFailure, true, false), CircuitState::Open),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::RecordFailure, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::ResetToUnknown, false, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::ResetToUnknown, false, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::ResetToUnknown, true, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Unknown, circuit_fact(CircuitOp::ResetToUnknown, true, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RouteRequest, false, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RouteRequest, false, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RouteRequest, true, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RouteRequest, true, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordSuccess, false, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordSuccess, false, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordSuccess, true, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordSuccess, true, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordFailure, false, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordFailure, false, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordFailure, true, false), CircuitState::Open),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::RecordFailure, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::ResetToUnknown, false, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::ResetToUnknown, false, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::ResetToUnknown, true, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Healthy, circuit_fact(CircuitOp::ResetToUnknown, true, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RouteRequest, false, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RouteRequest, false, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RouteRequest, true, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RouteRequest, true, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordSuccess, false, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordSuccess, false, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordSuccess, true, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordSuccess, true, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordFailure, false, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordFailure, false, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordFailure, true, false), CircuitState::Open),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::RecordFailure, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::ResetToUnknown, false, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::ResetToUnknown, false, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::ResetToUnknown, true, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Degraded, circuit_fact(CircuitOp::ResetToUnknown, true, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordSuccess, false, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordSuccess, false, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordSuccess, true, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordSuccess, true, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordFailure, false, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordFailure, false, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordFailure, true, false), CircuitState::Open),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::RecordFailure, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ProbeCooldown, false, false), CircuitState::Open),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ProbeCooldown, false, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ProbeCooldown, true, false), CircuitState::Open),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ProbeCooldown, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ResetToUnknown, false, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ResetToUnknown, false, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ResetToUnknown, true, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::Open, circuit_fact(CircuitOp::ResetToUnknown, true, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RouteRequest, false, false), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RouteRequest, false, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RouteRequest, true, false), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RouteRequest, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordSuccess, false, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordSuccess, false, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordSuccess, true, false), CircuitState::Healthy),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordSuccess, true, true), CircuitState::Healthy),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordFailure, false, false), CircuitState::Degraded),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordFailure, false, true), CircuitState::Degraded),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordFailure, true, false), CircuitState::Open),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::RecordFailure, true, true), CircuitState::HalfOpen),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::ResetToUnknown, false, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::ResetToUnknown, false, true), CircuitState::Unknown),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::ResetToUnknown, true, false), CircuitState::Unknown),
+    circuit_transition(CircuitState::HalfOpen, circuit_fact(CircuitOp::ResetToUnknown, true, true), CircuitState::Unknown),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct CircuitFactOp {
+pub struct CircuitFactOp {
     pub op: CircuitOp,
     pub threshold_reached: bool,
     pub cooldown_expired: bool,
@@ -116,18 +158,16 @@ const ALL_CIRCUIT_STATES: &[CircuitState] = &[
 ];
 
 const fn rule_matches_const(
-    rule: &CircuitTransitionRule,
+    rule: &TransitionRule<CircuitState, CircuitFactOp, ()>,
     state: CircuitState,
     op: CircuitOp,
     threshold_reached: bool,
     cooldown_expired: bool,
 ) -> bool {
     let st_eq = (rule.from as u8) == (state as u8);
-    let op_eq = (rule.op as u8) == (op as u8);
-    let tr_eq = matches!(rule.threshold_reached, None)
-        || (matches!(rule.threshold_reached, Some(true)) == threshold_reached);
-    let cd_eq = matches!(rule.cooldown_expired, None)
-        || (matches!(rule.cooldown_expired, Some(true)) == cooldown_expired);
+    let op_eq = (rule.op.op as u8) == (op as u8);
+    let tr_eq = rule.op.threshold_reached == threshold_reached;
+    let cd_eq = rule.op.cooldown_expired == cooldown_expired;
     st_eq && op_eq && tr_eq && cd_eq
 }
 
@@ -166,9 +206,9 @@ const fn count_circuit_ontology_edges() -> usize {
 const CIRCUIT_ONTOLOGY_LEN: usize = count_circuit_ontology_edges();
 
 const fn compile_circuit_ontology_transitions(
-) -> [OntologyTransitionRule<CircuitState, CircuitFactOp, ()>; CIRCUIT_ONTOLOGY_LEN + 1] {
+) -> [TransitionRule<CircuitState, CircuitFactOp, ()>; CIRCUIT_ONTOLOGY_LEN + 1] {
     let mut out = [const {
-        OntologyTransitionRule {
+        TransitionRule {
             from: CircuitState::Unknown,
             op: CircuitFactOp {
                 op: CircuitOp::RouteRequest,
@@ -201,7 +241,7 @@ const fn compile_circuit_ontology_transitions(
                         );
                         let idx = [CIRCUIT_ONTOLOGY_LEN, k][(k < CIRCUIT_ONTOLOGY_LEN) as usize];
                         let previous = out[idx];
-                        let candidate = OntologyTransitionRule {
+                        let candidate = TransitionRule {
                             from: ALL_CIRCUIT_STATES[si],
                             op: CircuitFactOp {
                                 op: ALL_CIRCUIT_OPS[oi],
@@ -226,7 +266,7 @@ const fn compile_circuit_ontology_transitions(
     out
 }
 
-const CIRCUIT_ONTOLOGY_TRANSITIONS_BUF: [OntologyTransitionRule<
+const CIRCUIT_ONTOLOGY_TRANSITIONS_BUF: [TransitionRule<
     CircuitState,
     CircuitFactOp,
     (),
@@ -269,25 +309,24 @@ fn circuit_deny_reason(state: CircuitState, op: CircuitOp) -> &'static str {
 }
 
 fn rule_matches(
-    rule: &CircuitTransitionRule,
+    rule: &TransitionRule<CircuitState, CircuitFactOp, ()>,
     state: CircuitState,
     op: CircuitOp,
     facts: CircuitTransitionFacts,
 ) -> bool {
     rule.from == state
-        && rule.op == op
-        && rule
-            .threshold_reached
-            .is_none_or(|expected| expected == facts.threshold_reached)
-        && rule
-            .cooldown_expired
-            .is_none_or(|expected| expected == facts.cooldown_expired)
+        && rule.op
+            == CircuitFactOp {
+                op,
+                threshold_reached: facts.threshold_reached,
+                cooldown_expired: facts.cooldown_expired,
+            }
 }
 
 /// Checks whether `(state, op)` is enabled in `rules` through the shared AppSDK Table Engine.
 /// Any overlapping conflict across fact combinations returns `Err("TABLE_RULE_AMBIGUOUS")`.
 pub fn check_circuit_op_enabled_with_rules(
-    rules: &[CircuitTransitionRule],
+    rules: &[TransitionRule<CircuitState, CircuitFactOp, ()>],
     state: CircuitState,
     op: CircuitOp,
 ) -> Result<bool, &'static str> {
@@ -343,7 +382,7 @@ pub fn check_circuit_op_enabled_with_rules(
 /// Pure table-driven deterministic transition evaluator using explicit `rules` and `facts`.
 /// The matched row's `to` field IS the exact next state; no post-table secondary decision exists.
 pub fn evaluate_circuit_transition_with_rules(
-    rules: &[CircuitTransitionRule],
+    rules: &[TransitionRule<CircuitState, CircuitFactOp, ()>],
     state: CircuitState,
     op: CircuitOp,
     facts: CircuitTransitionFacts,

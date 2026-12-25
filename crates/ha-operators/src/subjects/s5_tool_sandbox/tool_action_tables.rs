@@ -469,35 +469,22 @@ pub enum TechMasterEvolutionInspectAction {
     Retrospectives,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TechMasterEvolutionInspectActionRule {
-    pub wire_action: &'static str,
-    pub action: TechMasterEvolutionInspectAction,
-}
-
-impl ToolActionRule for TechMasterEvolutionInspectActionRule {
-    fn wire_action(&self) -> &'static str {
-        self.wire_action
-    }
-}
-
 // @table:protocols object=TechMasterEvolutionInspectAction module=tool-action
-pub const TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE: &[TechMasterEvolutionInspectActionRule] = &[
-    TechMasterEvolutionInspectActionRule { wire_action: "status", action: TechMasterEvolutionInspectAction::Status },
-    TechMasterEvolutionInspectActionRule { wire_action: "history", action: TechMasterEvolutionInspectAction::History },
-    TechMasterEvolutionInspectActionRule { wire_action: "diff", action: TechMasterEvolutionInspectAction::Diff },
-    TechMasterEvolutionInspectActionRule { wire_action: "traces", action: TechMasterEvolutionInspectAction::Traces },
-    TechMasterEvolutionInspectActionRule { wire_action: "retrospectives", action: TechMasterEvolutionInspectAction::Retrospectives },
+pub const TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE: &[(&'static str, TechMasterEvolutionInspectAction)] = &[
+    ("status", TechMasterEvolutionInspectAction::Status),
+    ("history", TechMasterEvolutionInspectAction::History),
+    ("diff", TechMasterEvolutionInspectAction::Diff),
+    ("traces", TechMasterEvolutionInspectAction::Traces),
+    ("retrospectives", TechMasterEvolutionInspectAction::Retrospectives),
 ];
 
 pub fn resolve_tech_master_evolution_inspect_action(
     raw: &str,
-) -> Result<&'static TechMasterEvolutionInspectActionRule, String> {
-    find_rule(TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE, |row| {
-        row.wire_action() == raw
-    })
-    .expect("TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE wire actions must be unique")
-    .ok_or_else(|| format!("unsupported action `{raw}`"))
+) -> Result<TechMasterEvolutionInspectAction, String> {
+    find_rule(TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE, |row| row.0 == raw)
+        .expect("TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE wire actions must be unique")
+        .map(|row| row.1)
+        .ok_or_else(|| format!("unsupported action `{raw}`"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,33 +494,20 @@ pub enum TechMasterEvolutionTransitionAction {
     Rollback,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TechMasterEvolutionTransitionActionRule {
-    pub wire_action: &'static str,
-    pub action: TechMasterEvolutionTransitionAction,
-}
-
-impl ToolActionRule for TechMasterEvolutionTransitionActionRule {
-    fn wire_action(&self) -> &'static str {
-        self.wire_action
-    }
-}
-
 // @table:protocols object=TechMasterEvolutionTransitionAction module=tool-action
-pub const TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE: &[TechMasterEvolutionTransitionActionRule] = &[
-    TechMasterEvolutionTransitionActionRule { wire_action: "promote", action: TechMasterEvolutionTransitionAction::Promote },
-    TechMasterEvolutionTransitionActionRule { wire_action: "confirm", action: TechMasterEvolutionTransitionAction::Confirm },
-    TechMasterEvolutionTransitionActionRule { wire_action: "rollback", action: TechMasterEvolutionTransitionAction::Rollback },
+pub const TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE: &[(&'static str, TechMasterEvolutionTransitionAction)] = &[
+    ("promote", TechMasterEvolutionTransitionAction::Promote),
+    ("confirm", TechMasterEvolutionTransitionAction::Confirm),
+    ("rollback", TechMasterEvolutionTransitionAction::Rollback),
 ];
 
 pub fn resolve_tech_master_evolution_transition_action(
     raw: &str,
-) -> Result<&'static TechMasterEvolutionTransitionActionRule, String> {
-    find_rule(TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE, |row| {
-        row.wire_action() == raw
-    })
-    .expect("TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE wire actions must be unique")
-    .ok_or_else(|| format!("unsupported action `{raw}`"))
+) -> Result<TechMasterEvolutionTransitionAction, String> {
+    find_rule(TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE, |row| row.0 == raw)
+        .expect("TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE wire actions must be unique")
+        .map(|row| row.1)
+        .ok_or_else(|| format!("unsupported action `{raw}`"))
 }
 
 fn extract_skill_slug_from_read_path(raw_path: &str) -> Vec<String> {

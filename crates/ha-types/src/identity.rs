@@ -355,43 +355,20 @@ pub const DEFAULT_GLOBAL_MEMORY_AGENT_KEY: &str = "global:memory";
 pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
 pub const PENDING_REQUIREMENT_TITLE: &str = "新需求（命名中）";
 
-pub struct GlobalProjectAliasRow {
-    pub alias: &'static str,
-    pub canonical_id: &'static str,
-}
-
 // @table:protocols object=GlobalProjectAlias module=ha-types
-pub const GLOBAL_PROJECT_ALIAS_TABLE: &[GlobalProjectAliasRow] = &[
-    GlobalProjectAliasRow {
-        alias: DEFAULT_GLOBAL_PROJECT_ID,
-        canonical_id: DEFAULT_GLOBAL_PROJECT_ID,
-    },
-    GlobalProjectAliasRow {
-        alias: LEGACY_GLOBAL_PROJECT_ID,
-        canonical_id: DEFAULT_GLOBAL_PROJECT_ID,
-    },
+pub const GLOBAL_PROJECT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
+    (DEFAULT_GLOBAL_PROJECT_ID, DEFAULT_GLOBAL_PROJECT_ID),
+    (LEGACY_GLOBAL_PROJECT_ID, DEFAULT_GLOBAL_PROJECT_ID),
 ];
 
 pub fn global_project_aliases() -> Vec<&'static str> {
-    GLOBAL_PROJECT_ALIAS_TABLE.iter().map(|r| r.alias).collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpecialActorIdentityRow {
-    pub actor_key: &'static str,
-    pub display_name: &'static str,
+    GLOBAL_PROJECT_ALIAS_TABLE.iter().map(|r| r.0).collect()
 }
 
 // @table:protocols object=SpecialActorIdentity module=ha-types
-pub const SPECIAL_ACTOR_IDENTITY_TABLE: &[SpecialActorIdentityRow] = &[
-    SpecialActorIdentityRow {
-        actor_key: "",
-        display_name: "默认执行器",
-    },
-    SpecialActorIdentityRow {
-        actor_key: "user",
-        display_name: "用户（待回复）",
-    },
+pub const SPECIAL_ACTOR_IDENTITY_TABLE: &[(&'static str, &'static str)] = &[
+    ("", "默认执行器"),
+    ("user", "用户（待回复）"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,7 +627,7 @@ pub fn is_tech_master_agent_key(agent_key: &str) -> bool {
 
 pub fn is_global_project(project_id: &str) -> bool {
     let trimmed = project_id.trim();
-    appsdk_table_engine::find_rule(GLOBAL_PROJECT_ALIAS_TABLE, |row| row.alias == trimmed)
+    appsdk_table_engine::find_rule(GLOBAL_PROJECT_ALIAS_TABLE, |row| row.0 == trimmed)
         .expect("GLOBAL_PROJECT_ALIAS_TABLE must have unique aliases")
         .is_some()
 }
@@ -664,9 +641,9 @@ pub fn canonical_project_id(project_id: &str) -> &str {
     if trimmed.is_empty() {
         return DEFAULT_GLOBAL_PROJECT_ID;
     }
-    appsdk_table_engine::find_rule(GLOBAL_PROJECT_ALIAS_TABLE, |row| row.alias == trimmed)
+    appsdk_table_engine::find_rule(GLOBAL_PROJECT_ALIAS_TABLE, |row| row.0 == trimmed)
         .expect("GLOBAL_PROJECT_ALIAS_TABLE must have unique aliases")
-        .map(|row| row.canonical_id)
+        .map(|row| row.1)
         .unwrap_or(trimmed)
 }
 
@@ -746,11 +723,11 @@ pub fn sanitize_agent_dir_key(agent_key: &str) -> String {
 pub fn display_name_for_agent_key(agent_key: &str) -> String {
     if let Some(special) =
         appsdk_table_engine::find_rule(SPECIAL_ACTOR_IDENTITY_TABLE, |row| {
-            row.actor_key == agent_key
+            row.0 == agent_key
         })
         .expect("SPECIAL_ACTOR_IDENTITY_TABLE must have unique actor keys")
     {
-        return special.display_name.to_string();
+        return special.1.to_string();
     }
     if let Some(row) = lookup_agent_role_identity_by_key(agent_key) {
         return row.display_name.to_string();

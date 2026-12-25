@@ -43,12 +43,6 @@ pub struct ReviewTierPlanDecision {
     pub evaluate_delegated_children: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ReviewTierModeRule {
-    mode: ReviewTierPlanMode,
-    route: ReviewTierModeRoute,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReviewTierModeRoute {
     EvaluateFacts,
@@ -59,24 +53,16 @@ enum ReviewTierModeRoute {
 }
 
 // @table:decisions object=ReviewTierMode module=s5_turn_verification
-const REVIEW_TIER_MODE_TABLE: &[ReviewTierModeRule] = &[
-    ReviewTierModeRule { mode: ReviewTierPlanMode::TaskPaths, route: ReviewTierModeRoute::EvaluateFacts },
-    ReviewTierModeRule { mode: ReviewTierPlanMode::PendingEdits, route: ReviewTierModeRoute::PendingEdits },
-    ReviewTierModeRule { mode: ReviewTierPlanMode::RemoteReceipt, route: ReviewTierModeRoute::RemoteReceipt },
-    ReviewTierModeRule { mode: ReviewTierPlanMode::TicketLinked, route: ReviewTierModeRoute::Precomputed },
-    ReviewTierModeRule { mode: ReviewTierPlanMode::TicketDefault, route: ReviewTierModeRoute::DefaultL1 },
+const REVIEW_TIER_MODE_TABLE: &[(ReviewTierPlanMode, ReviewTierModeRoute)] = &[
+    (ReviewTierPlanMode::TaskPaths, ReviewTierModeRoute::EvaluateFacts),
+    (ReviewTierPlanMode::PendingEdits, ReviewTierModeRoute::PendingEdits),
+    (ReviewTierPlanMode::RemoteReceipt, ReviewTierModeRoute::RemoteReceipt),
+    (ReviewTierPlanMode::TicketLinked, ReviewTierModeRoute::Precomputed),
+    (ReviewTierPlanMode::TicketDefault, ReviewTierModeRoute::DefaultL1),
 ];
 
-// @table:decisions object=ReviewDelegationGate module=s5_turn_verification
-const REVIEW_DELEGATION_GATE_TABLE: &[ReviewDelegationGateRule] = &[
-    ReviewDelegationGateRule { required_mask: 0b111111, evaluate: true },
-];
-
-#[derive(Debug, Clone, Copy)]
-struct ReviewDelegationGateRule {
-    required_mask: u8,
-    evaluate: bool,
-}
+// Non-table constant allowlist of delegation-gate masks that clear review.
+const REVIEW_DELEGATION_GATE_TABLE: &[u8] = &[0b111111];
 
 /// Typed cold policy slot for `S5ReviewTierPlan`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -86,11 +72,11 @@ fn plan_review_tier_step(
     _policy: &S5ReviewTierPlanPolicyTable,
     req: ReviewTierPlanRequest,
 ) -> Result<(ReviewTierPlanRequest, ReviewTier), String> {
-    let rule = appsdk_table_engine::find_rule(REVIEW_TIER_MODE_TABLE, |r| r.mode == req.mode)
+    let rule = appsdk_table_engine::find_rule(REVIEW_TIER_MODE_TABLE, |r| r.0 == req.mode)
         .map_err(str::to_string)?
         .ok_or_else(|| "REVIEW_TIER_MODE_TABLE missing mode".to_string())?;
     let tier = mux::mux2_lazy(
-        cmp::eq(rule.route, ReviewTierModeRoute::EvaluateFacts),
+        cmp::eq(rule.1, ReviewTierModeRoute::EvaluateFacts),
         req,
         |req| {
             crate::review_op::evaluate_review_tier(crate::review_op::ReviewTierFacts {
@@ -105,11 +91,11 @@ fn plan_review_tier_step(
             Ok(mux::priority_mux(
                 [
                     (
-                        cmp::eq(rule.route, ReviewTierModeRoute::RemoteReceipt),
+                        cmp::eq(rule.1, ReviewTierModeRoute::RemoteReceipt),
                         ReviewTier::L2MandatoryFull,
                     ),
                     (
-                        cmp::eq(rule.route, ReviewTierModeRoute::Precomputed),
+                        cmp::eq(rule.1, ReviewTierModeRoute::Precomputed),
                         req.precomputed_tier,
                     ),
                 ],
@@ -131,11 +117,7 @@ fn decide_review_delegation_step(
         | (u8::from(!d.has_own_edits) << 3)
         | (u8::from(!d.has_receipts) << 4)
         | (u8::from(d.has_direct_eng_children) << 5);
-    let evaluate = appsdk_table_engine::find_rule(REVIEW_DELEGATION_GATE_TABLE, |r| {
-        mask & r.required_mask == r.required_mask
-    })
-    .map_err(str::to_string)?
-    .is_some_and(|r| r.evaluate);
+    let evaluate = REVIEW_DELEGATION_GATE_TABLE.contains(&mask);
     Ok(ReviewTierPlanDecision {
         tier,
         evaluate_delegated_children: evaluate,

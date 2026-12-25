@@ -8,27 +8,22 @@ pub enum TelemetryRoleClass {
     Leaf,
 }
 
-struct TelemetryRoleClassRule {
-    role: ConsoleAgentRole,
-    class: TelemetryRoleClass,
-}
-
 // @table:decisions object=TelemetryRoleClassRule module=context_op
-const TELEMETRY_ROLE_CLASS_TABLE: &[TelemetryRoleClassRule] = &[
-    TelemetryRoleClassRule { role: ConsoleAgentRole::Implicit, class: TelemetryRoleClass::Implicit },
-    TelemetryRoleClassRule { role: ConsoleAgentRole::Ceo, class: TelemetryRoleClass::UserFacing },
-    TelemetryRoleClassRule { role: ConsoleAgentRole::Explicit, class: TelemetryRoleClass::UserFacing },
-    TelemetryRoleClassRule { role: ConsoleAgentRole::Memory, class: TelemetryRoleClass::Leaf },
-    TelemetryRoleClassRule { role: ConsoleAgentRole::Patrol, class: TelemetryRoleClass::Leaf },
-    TelemetryRoleClassRule { role: ConsoleAgentRole::Auditor, class: TelemetryRoleClass::Leaf },
-    TelemetryRoleClassRule { role: ConsoleAgentRole::TechMaster, class: TelemetryRoleClass::Leaf },
+const TELEMETRY_ROLE_CLASS_TABLE: &[(ConsoleAgentRole, TelemetryRoleClass)] = &[
+    (ConsoleAgentRole::Implicit, TelemetryRoleClass::Implicit),
+    (ConsoleAgentRole::Ceo, TelemetryRoleClass::UserFacing),
+    (ConsoleAgentRole::Explicit, TelemetryRoleClass::UserFacing),
+    (ConsoleAgentRole::Memory, TelemetryRoleClass::Leaf),
+    (ConsoleAgentRole::Patrol, TelemetryRoleClass::Leaf),
+    (ConsoleAgentRole::Auditor, TelemetryRoleClass::Leaf),
+    (ConsoleAgentRole::TechMaster, TelemetryRoleClass::Leaf),
 ];
 
 pub fn telemetry_role_class_from_role(role: ConsoleAgentRole) -> TelemetryRoleClass {
-    appsdk_table_engine::find_rule(TELEMETRY_ROLE_CLASS_TABLE, |rule| rule.role == role)
+    appsdk_table_engine::find_rule(TELEMETRY_ROLE_CLASS_TABLE, |rule| rule.0 == role)
         .expect("TELEMETRY_ROLE_CLASS_TABLE roles must be unique")
         .expect("TELEMETRY_ROLE_CLASS_TABLE covers every console role")
-        .class
+        .1
 }
 
 impl TelemetryRoleClass {

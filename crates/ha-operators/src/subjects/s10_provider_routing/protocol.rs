@@ -60,36 +60,18 @@ pub fn fallback_provider_meta_for_protocol(
         .expect("registered provider protocol")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ProviderTransportRow {
-    kind: &'static str,
-    mode: ProviderTransportMode,
-}
-
 // @table:protocols object=ProviderTransport module=s10_provider_routing dir=transport
-const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
-    ProviderTransportRow {
-        kind: "codex-oauth",
-        mode: ProviderTransportMode::CodexOauth,
-    },
-    ProviderTransportRow {
-        kind: "agy",
-        mode: ProviderTransportMode::AgyCli,
-    },
-    ProviderTransportRow {
-        kind: "pi",
-        mode: ProviderTransportMode::PiCli,
-    },
-    ProviderTransportRow {
-        kind: "http",
-        mode: ProviderTransportMode::HttpEndpoint,
-    },
+const PROVIDER_TRANSPORT_TABLE: &[(&'static str, ProviderTransportMode)] = &[
+    ("codex-oauth", ProviderTransportMode::CodexOauth),
+    ("agy", ProviderTransportMode::AgyCli),
+    ("pi", ProviderTransportMode::PiCli),
+    ("http", ProviderTransportMode::HttpEndpoint),
 ];
 
 pub fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
     let trimmed = kind.trim();
-    appsdk_table_engine::find_rule(PROVIDER_TRANSPORT_TABLE, |r| r.kind == trimmed)
+    appsdk_table_engine::find_rule(PROVIDER_TRANSPORT_TABLE, |r| r.0 == trimmed)
         .expect("unambiguous provider transport")
-        .map(|r| r.mode)
+        .map(|r| r.1)
         .unwrap_or(ProviderTransportMode::HttpEndpoint)
 }

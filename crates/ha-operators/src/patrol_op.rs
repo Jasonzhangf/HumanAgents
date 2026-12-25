@@ -249,26 +249,21 @@ pub fn compute_next_run_at(
             Err("could not find next daily patrol trigger within 8 days".into())
 }
 
-struct PatrolWeekdayLabelRule {
-    day: u8,
-    label: &'static str,
-}
-
 // @table:decisions object=PatrolWeekdayLabel module=patrol_op
-const PATROL_WEEKDAY_LABEL_TABLE: &[PatrolWeekdayLabelRule] = &[
-    PatrolWeekdayLabelRule { day: 1, label: "一" },
-    PatrolWeekdayLabelRule { day: 2, label: "二" },
-    PatrolWeekdayLabelRule { day: 3, label: "三" },
-    PatrolWeekdayLabelRule { day: 4, label: "四" },
-    PatrolWeekdayLabelRule { day: 5, label: "五" },
-    PatrolWeekdayLabelRule { day: 6, label: "六" },
-    PatrolWeekdayLabelRule { day: 7, label: "日" },
+const PATROL_WEEKDAY_LABEL_TABLE: &[(u8, &'static str)] = &[
+    (1, "一"),
+    (2, "二"),
+    (3, "三"),
+    (4, "四"),
+    (5, "五"),
+    (6, "六"),
+    (7, "日"),
 ];
 
 pub fn patrol_weekday_label(day: u8) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(PATROL_WEEKDAY_LABEL_TABLE, |rule| rule.day == day)
+    appsdk_table_engine::find_rule(PATROL_WEEKDAY_LABEL_TABLE, |rule| rule.0 == day)
         .expect("PATROL_WEEKDAY_LABEL_TABLE days must be unique")
-        .map(|rule| rule.label)
+        .map(|rule| rule.1)
 }
 
 pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
@@ -529,24 +524,18 @@ pub struct ParsedPatrolScriptOutput {
     pub metrics: serde_json::Value,
 }
 
-#[derive(Clone, Copy)]
-struct PatrolScriptAlertStatusRule {
-    status: &'static str,
-    is_alert: bool,
-}
-
 // @table:decisions object=PatrolScriptAlertStatus module=patrol_op
-const PATROL_SCRIPT_ALERT_STATUS_TABLE: &[PatrolScriptAlertStatusRule] = &[
-    PatrolScriptAlertStatusRule { status: "ok", is_alert: false },
-    PatrolScriptAlertStatusRule { status: "healthy", is_alert: false },
-    PatrolScriptAlertStatusRule { status: "pass", is_alert: false },
-    PatrolScriptAlertStatusRule { status: "unchanged", is_alert: false },
-    PatrolScriptAlertStatusRule { status: "alert", is_alert: true },
-    PatrolScriptAlertStatusRule { status: "error", is_alert: true },
-    PatrolScriptAlertStatusRule { status: "failed", is_alert: true },
-    PatrolScriptAlertStatusRule { status: "degraded", is_alert: true },
-    PatrolScriptAlertStatusRule { status: "blocked", is_alert: true },
-    PatrolScriptAlertStatusRule { status: "critical", is_alert: true },
+const PATROL_SCRIPT_ALERT_STATUS_TABLE: &[(&'static str, bool)] = &[
+    ("ok", false),
+    ("healthy", false),
+    ("pass", false),
+    ("unchanged", false),
+    ("alert", true),
+    ("error", true),
+    ("failed", true),
+    ("degraded", true),
+    ("blocked", true),
+    ("critical", true),
 ];
 
 /// Parses stdout/stderr of a Track-1 zero-token patrol script.
@@ -579,10 +568,10 @@ pub fn parse_patrol_script_output(
             .trim()
             .to_ascii_lowercase();
         let status_alert = appsdk_table_engine::find_rule(PATROL_SCRIPT_ALERT_STATUS_TABLE, |r| {
-            r.status == status_raw
+            r.0 == status_raw
         })
         .expect("PATROL_SCRIPT_ALERT_STATUS_TABLE unique")
-        .is_some_and(|r| r.is_alert);
+        .is_some_and(|r| r.1);
         let alert_flag = obj.get("alert").and_then(|v| v.as_bool()).unwrap_or(false)
             || obj
                 .get("alerts")

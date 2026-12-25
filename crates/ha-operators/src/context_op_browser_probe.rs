@@ -46,7 +46,7 @@ pub fn probe_local_browser_capabilities_with_env(
     };
 
     for row in LOCAL_BROWSER_PROBE_CANDIDATE_TABLE {
-        let slot = match row.kind {
+        let slot = match row.0 {
             LocalBrowserProbeKind::NnBrowser => &mut caps.nn_browser_bin,
             LocalBrowserProbeKind::EgoBrowser => &mut caps.ego_browser_bin,
             LocalBrowserProbeKind::SystemChrome => &mut caps.system_chrome_bin,
@@ -54,7 +54,7 @@ pub fn probe_local_browser_capabilities_with_env(
         if slot.is_some() {
             continue;
         }
-        if let Some(found) = resolve_candidate(row.location) {
+        if let Some(found) = resolve_candidate(row.1) {
             *slot = Some(found);
         }
     }

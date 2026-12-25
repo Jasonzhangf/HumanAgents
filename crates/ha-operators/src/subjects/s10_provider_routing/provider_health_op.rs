@@ -182,7 +182,7 @@ fn is_latency_window_expired(now_ms: u64, sample_ts_ms: u64) -> bool {
 pub fn effective_circuit_state_with_rules(
     st: &ProviderHealthState,
     now_ms: u64,
-    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+    rules: &[pipeline_runtime::ontology::TransitionRule<crate::provider_health_op::CircuitState, crate::fsm::circuit_fsm_op::CircuitFactOp, ()>],
 ) -> Result<CircuitState, String> {
     let mut has_recent = false;
     let mut tail_failures: u32 = 0;
@@ -284,7 +284,7 @@ pub fn rolling_10m_outcome_count(st: &ProviderHealthState, now_ms: u64) -> usize
 pub fn try_is_provider_routable_with_rules(
     st: &ProviderHealthState,
     now_ms: u64,
-    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+    rules: &[pipeline_runtime::ontology::TransitionRule<crate::provider_health_op::CircuitState, crate::fsm::circuit_fsm_op::CircuitFactOp, ()>],
 ) -> Result<bool, String> {
     let eff = effective_circuit_state_with_rules(st, now_ms, rules)?;
     crate::fsm::circuit_fsm_op::check_circuit_op_enabled_with_rules(
@@ -481,7 +481,7 @@ pub fn try_record_probe_success_with_rules(
     now_ms: u64,
     latency_ms: u64,
     model: Option<&str>,
-    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+    rules: &[pipeline_runtime::ontology::TransitionRule<crate::provider_health_op::CircuitState, crate::fsm::circuit_fsm_op::CircuitFactOp, ()>],
 ) -> Result<CircuitState, String> {
     let next_circuit = crate::fsm::circuit_fsm_op::evaluate_circuit_transition_with_rules(
         rules,
@@ -545,7 +545,7 @@ pub fn try_record_probe_failure_with_rules(
     latency_ms: u64,
     model: Option<&str>,
     error: &str,
-    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+    rules: &[pipeline_runtime::ontology::TransitionRule<crate::provider_health_op::CircuitState, crate::fsm::circuit_fsm_op::CircuitFactOp, ()>],
 ) -> Result<CircuitState, String> {
     let next_consecutive_failures = st.consecutive_failures.saturating_add(1);
     let next_circuit = crate::fsm::circuit_fsm_op::evaluate_circuit_transition_with_rules(

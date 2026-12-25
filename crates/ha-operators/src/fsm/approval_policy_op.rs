@@ -1260,52 +1260,25 @@ pub enum AgentSessionTaskScopeMode {
     OwnTasksOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentSessionTaskScopeRule {
-    pub role: ConsoleAgentRole,
-    pub mode: AgentSessionTaskScopeMode,
-}
-
 // @table:decisions object=AgentSessionTaskScope module=approval_authority
 // Strictly separates session task visibility from `is_control_plane_slot` so CEO and TechMaster
 // keep control-plane privileges while remaining strictly isolated to their own session tasks.
-pub const AGENT_SESSION_TASK_SCOPE_TABLE: &[AgentSessionTaskScopeRule] = &[
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::Ceo,
-        mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
-    },
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::Explicit,
-        mode: AgentSessionTaskScopeMode::ProjectHub,
-    },
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::TechMaster,
-        mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
-    },
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::Implicit,
-        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
-    },
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::Memory,
-        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
-    },
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::Patrol,
-        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
-    },
-    AgentSessionTaskScopeRule {
-        role: ConsoleAgentRole::Auditor,
-        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
-    },
+pub const AGENT_SESSION_TASK_SCOPE_TABLE: &[(ConsoleAgentRole, AgentSessionTaskScopeMode)] = &[
+    (ConsoleAgentRole::Ceo, AgentSessionTaskScopeMode::IsolatedDirectSession),
+    (ConsoleAgentRole::Explicit, AgentSessionTaskScopeMode::ProjectHub),
+    (ConsoleAgentRole::TechMaster, AgentSessionTaskScopeMode::IsolatedDirectSession),
+    (ConsoleAgentRole::Implicit, AgentSessionTaskScopeMode::OwnTasksOnly),
+    (ConsoleAgentRole::Memory, AgentSessionTaskScopeMode::OwnTasksOnly),
+    (ConsoleAgentRole::Patrol, AgentSessionTaskScopeMode::OwnTasksOnly),
+    (ConsoleAgentRole::Auditor, AgentSessionTaskScopeMode::OwnTasksOnly),
 ];
 
 pub fn resolve_agent_session_task_scope(agent_key: &str) -> AgentSessionTaskScopeMode {
     let role = ConsoleAgentRole::from_agent_key(agent_key);
-    appsdk_table_engine::find_rule(AGENT_SESSION_TASK_SCOPE_TABLE, |r| r.role == role)
+    appsdk_table_engine::find_rule(AGENT_SESSION_TASK_SCOPE_TABLE, |r| r.0 == role)
         .expect("unique table rule")
         .expect("AGENT_SESSION_TASK_SCOPE_TABLE covers every ConsoleAgentRole")
-        .mode
+        .1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

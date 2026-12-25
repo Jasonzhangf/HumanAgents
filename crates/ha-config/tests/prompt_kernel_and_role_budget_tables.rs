@@ -10,8 +10,8 @@ fn prompt_kernel_tokens_match_kernel_limits() {
     assert_eq!(RETRY_MAX_ATTEMPTS, 10);
     assert_eq!(REVIEW_TIER_L0_MAX_FILES, 3);
     for rule in PROMPT_KERNEL_TOKEN_TABLE {
-        assert!(rule.token.starts_with("{{") && rule.token.ends_with("}}"));
-        assert_eq!(rule.token.matches("{{").count(), 1);
+        assert!(rule.0.starts_with("{{") && rule.0.ends_with("}}"));
+        assert_eq!(rule.0.matches("{{").count(), 1);
     }
 }
 

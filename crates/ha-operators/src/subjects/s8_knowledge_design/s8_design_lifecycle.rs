@@ -37,11 +37,6 @@ struct DesignTurnFoldAcc {
     last_error: Option<String>,
 }
 
-struct DesignJournalReducerRow {
-    kind: &'static str,
-    apply: fn(&mut DesignTurnFoldAcc, &JournalEntry),
-}
-
 fn has_non_empty_str(raw: Option<&str>) -> bool {
     cmp::is_some(&parse_gate::first_non_empty(&[raw]))
 }
@@ -115,39 +110,15 @@ fn reduce_design_task_error(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
 }
 
 // @table:protocols module=design object=DesignTurnOutput
-static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[DesignJournalReducerRow] = &[
-    DesignJournalReducerRow {
-        kind: "tool.call",
-        apply: reduce_design_tool_boundary,
-    },
-    DesignJournalReducerRow {
-        kind: "tool.result",
-        apply: reduce_design_tool_boundary,
-    },
-    DesignJournalReducerRow {
-        kind: "model.text",
-        apply: reduce_design_model_text,
-    },
-    DesignJournalReducerRow {
-        kind: "tool.turn_end",
-        apply: reduce_design_turn_end,
-    },
-    DesignJournalReducerRow {
-        kind: "task.closed",
-        apply: reduce_design_task_closed,
-    },
-    DesignJournalReducerRow {
-        kind: "checkpoint",
-        apply: reduce_design_checkpoint,
-    },
-    DesignJournalReducerRow {
-        kind: "task.error",
-        apply: reduce_design_task_error,
-    },
-    DesignJournalReducerRow {
-        kind: "task.failed",
-        apply: reduce_design_task_error,
-    },
+static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[(&'static str, fn(&mut DesignTurnFoldAcc, &JournalEntry))] = &[
+    ("tool.call", reduce_design_tool_boundary),
+    ("tool.result", reduce_design_tool_boundary),
+    ("model.text", reduce_design_model_text),
+    ("tool.turn_end", reduce_design_turn_end),
+    ("task.closed", reduce_design_task_closed),
+    ("checkpoint", reduce_design_checkpoint),
+    ("task.error", reduce_design_task_error),
+    ("task.failed", reduce_design_task_error),
 ];
 
 /// Pure single-pass fold over a Design member task's `JournalEntry` log.
@@ -155,11 +126,11 @@ pub fn fold_design_turn_journal(entries: &[JournalEntry]) -> (String, Option<Str
     let mut acc = DesignTurnFoldAcc::default();
     for e in entries {
         lut::lookup_unique(DESIGN_TURN_JOURNAL_REDUCER_TABLE, |r| {
-            cmp::eq(r.kind, e.kind.as_str())
+            cmp::eq(r.0, e.kind.as_str())
         })
         .ok()
         .into_iter()
-        .for_each(|row| (row.apply)(&mut acc, e));
+        .for_each(|row| (row.1)(&mut acc, e));
     }
     let has_trailing = has_non_empty_str(Some(acc.current_turn_text.as_str()));
     acc.last_non_empty_turn_text = mux::mux2_owned(

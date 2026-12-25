@@ -13,8 +13,8 @@ pub fn build_live_turn_compaction_instruction(
 ) -> String {
     use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
     let recent = completed_checkpoints.iter().rev().filter(|c| {
-        appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome).expect("unique table rule")
-            .is_some_and(|row| !row.is_rejected)
+        appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.0 == c.outcome).expect("unique table rule")
+            .is_some_and(|row| !row.1)
     }).take(5).collect::<Vec<_>>();
     let completed_brief = render_references(recent.into_iter().rev(), 0, true, &[]);
     format!(

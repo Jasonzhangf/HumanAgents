@@ -316,26 +316,11 @@ pub fn classify_ticket_status(status: TicketStatus) -> &'static TicketStatusClas
         .expect("TICKET_STATUS_CLASSIFICATION_TABLE must cover every TicketStatus")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TaskOutcomeClassificationRow {
-    pub outcome: &'static str,
-    pub is_rejected: bool,
-}
-
 // @table:protocols object=TaskOutcome module=status-projection
-pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[TaskOutcomeClassificationRow] = &[
-    TaskOutcomeClassificationRow {
-        outcome: "succeeded",
-        is_rejected: false,
-    },
-    TaskOutcomeClassificationRow {
-        outcome: "failed",
-        is_rejected: true,
-    },
-    TaskOutcomeClassificationRow {
-        outcome: "stopped",
-        is_rejected: true,
-    },
+pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[(&'static str, bool)] = &[
+    ("succeeded", false),
+    ("failed", true),
+    ("stopped", true),
 ];
 
 pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {

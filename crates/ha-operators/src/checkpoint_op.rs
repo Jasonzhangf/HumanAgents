@@ -134,7 +134,7 @@ fn commit_with_outcomes(
     store: &dyn JournalSink,
     task_id: &str,
     input: CheckpointData,
-    outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
+    outcomes: &[(&'static str, bool)],
     task_status: Option<ha_types::TaskStatus>,
 ) -> Result<CheckpointData, KernelError> {
     if input.summary.trim().is_empty() {
@@ -168,7 +168,7 @@ fn commit_with_outcomes(
             terminal: classify_task_status(snap.status).terminal_outcome_str,
             existing: existing.is_some(),
             same_summary: existing.is_some_and(|c| c.summary == input.summary),
-            task_outcome: appsdk_table_engine::find_rule(outcomes, |r| r.outcome == input.outcome)
+            task_outcome: appsdk_table_engine::find_rule(outcomes, |r| r.0 == input.outcome)
                 .map_err(|code| KernelError::Invalid(code.into()))?.is_some(),
         };
         match appsdk_table_engine::decide(&(COMMIT).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts, &input.outcome) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("commit policy").1 {

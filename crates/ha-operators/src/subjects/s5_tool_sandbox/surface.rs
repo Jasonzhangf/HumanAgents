@@ -60,18 +60,18 @@ pub(crate) fn classify_tool_surface(
     _req: ToolSandboxRequest,
 ) -> Result<ClassifiedToolSurface, String> {
     let name = ctx.call.name.as_str();
-    let matched = appsdk_table_engine::find_rule(TOOL_SURFACE_ROUTE_TABLE, |r| r.wire_name == name)
+    let matched = appsdk_table_engine::find_rule(TOOL_SURFACE_ROUTE_TABLE, |r| r.0 == name)
         .map_err(|code| format!("TOOL_SURFACE_ROUTE_TABLE conflict: {code}"))?;
     let Some(rule) = matched else {
         return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
             format!("unknown tool: {name}"),
         )));
     };
-    let ToolSurfaceKind::ReadFile = rule.surface else {
-        let ToolSurfaceKind::WriteFile = rule.surface else {
-            let ToolSurfaceKind::EditFile = rule.surface else {
-                let ToolSurfaceKind::ExecShell = rule.surface else {
-                    let ToolSurfaceKind::CodeIntel(kind) = rule.surface else {
+    let ToolSurfaceKind::ReadFile = rule.1 else {
+        let ToolSurfaceKind::WriteFile = rule.1 else {
+            let ToolSurfaceKind::EditFile = rule.1 else {
+                let ToolSurfaceKind::ExecShell = rule.1 else {
+                    let ToolSurfaceKind::CodeIntel(kind) = rule.1 else {
                         return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
                             format!("unknown tool surface: {name}"),
                         )));

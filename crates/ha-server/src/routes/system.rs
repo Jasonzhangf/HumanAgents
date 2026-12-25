@@ -215,8 +215,8 @@ pub fn build_system_ui_schema_value() -> Value {
         obj.insert(
             "httpGatewayRoutes".to_string(),
             json!(crate::HTTP_PROTOCOL_ROUTE_TABLE.iter().map(|r| json!({
-                "path": r.path,
-                "guard": ha_config::http_gateway_route_guard(r.path),
+                "path": r.0,
+                "guard": ha_config::http_gateway_route_guard(r.0),
             })).collect::<Vec<_>>()),
         );
         obj.insert(

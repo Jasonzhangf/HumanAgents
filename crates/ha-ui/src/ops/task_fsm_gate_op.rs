@@ -261,25 +261,11 @@ pub fn resolve_live_journal_transient_step(
         .expect("LIVE_JOURNAL_TRANSIENT_STEP_TABLE must not contain duplicate kinds")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TaskStatusTransientEligibleRule {
-    pub status: &'static str,
-    pub eligible: bool,
-}
-
-// @table:decisions object=TaskStatusTransientErrorEligible module=task_fsm_gate_op
-pub const TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE: &[TaskStatusTransientEligibleRule] = &[
-    TaskStatusTransientEligibleRule { status: "running", eligible: true },
-    TaskStatusTransientEligibleRule { status: "queued",  eligible: true },
-    TaskStatusTransientEligibleRule { status: "created", eligible: true },
-];
+// Non-table constant whitelist of task statuses eligible for transient error display.
+pub const TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE: &[&str] = &["running", "queued", "created"];
 
 pub fn task_status_allows_transient_error(status_label: &str) -> bool {
-    appsdk_table_engine::find_rule(TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE, |r| {
-        r.status == status_label
-    })
-    .expect("TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE must not contain duplicate statuses")
-    .is_some_and(|r| r.eligible)
+    TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE.contains(&status_label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

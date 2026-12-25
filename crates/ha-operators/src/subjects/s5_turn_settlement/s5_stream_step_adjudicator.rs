@@ -186,22 +186,10 @@ pub enum StreamOutputToolCallVisibility {
     PassThroughTools,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamOutputToolVisibilityRow {
-    pub pending_rotation_active: bool,
-    pub visibility: StreamOutputToolCallVisibility,
-}
-
 // @table:decisions object=StreamOutputToolVisibility module=s5_stream_step_adjudicator
-pub const STREAM_OUTPUT_TOOL_VISIBILITY_TABLE: &[StreamOutputToolVisibilityRow] = &[
-    StreamOutputToolVisibilityRow {
-        pending_rotation_active: true,
-        visibility: StreamOutputToolCallVisibility::CompactionMaskTools,
-    },
-    StreamOutputToolVisibilityRow {
-        pending_rotation_active: false,
-        visibility: StreamOutputToolCallVisibility::PassThroughTools,
-    },
+pub const STREAM_OUTPUT_TOOL_VISIBILITY_TABLE: &[(bool, StreamOutputToolCallVisibility)] = &[
+    (true, StreamOutputToolCallVisibility::CompactionMaskTools),
+    (false, StreamOutputToolCallVisibility::PassThroughTools),
 ];
 
 /// Declarative chat-preamble policy for user-facing `ExecuteToolCalls` steps.
@@ -365,11 +353,11 @@ fn normalize_model_output_telemetry(
     let pending_rotation_active = ctx.pending_rotation_active || req.pending_rotation_active;
     let tool_call_visibility =
         appsdk_table_engine::find_rule(STREAM_OUTPUT_TOOL_VISIBILITY_TABLE, |r| {
-            r.pending_rotation_active == pending_rotation_active
+            r.0 == pending_rotation_active
         })
         .map_err(|code| code.to_string())?
         .ok_or_else(|| "missing stream output tool visibility rule".to_string())?
-        .visibility;
+        .1;
     let effective_tool_calls: &[ToolCall] = mux::mux2_lazy(
         cmp::eq(tool_call_visibility, StreamOutputToolCallVisibility::CompactionMaskTools),
         (),

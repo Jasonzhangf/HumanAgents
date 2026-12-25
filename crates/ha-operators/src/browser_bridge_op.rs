@@ -714,31 +714,16 @@ pub fn pick_browser_stream_target(
         .map(|t| t.stream_target_id.clone())
 }
 
-#[derive(Clone, Copy)]
-struct BrowserControlModeReasonRule {
-    mode: BrowserControlMode,
-    reason: &'static str,
-}
-
 // @table:decisions object=BrowserControlModeReason module=browser_bridge_op
-const BROWSER_CONTROL_MODE_REASON_TABLE: &[BrowserControlModeReasonRule] = &[
-    BrowserControlModeReasonRule {
-        mode: BrowserControlMode::HumanControl,
-        reason: "人工接管中",
-    },
-    BrowserControlModeReasonRule {
-        mode: BrowserControlMode::AgentActive,
-        reason: "Agent 已恢复控制",
-    },
-    BrowserControlModeReasonRule {
-        mode: BrowserControlMode::TakeoverPending,
-        reason: "等待当前操作完成",
-    },
+const BROWSER_CONTROL_MODE_REASON_TABLE: &[(BrowserControlMode, &'static str)] = &[
+    (BrowserControlMode::HumanControl, "人工接管中"),
+    (BrowserControlMode::AgentActive, "Agent 已恢复控制"),
+    (BrowserControlMode::TakeoverPending, "等待当前操作完成"),
 ];
 
 pub fn browser_control_mode_reason(mode: BrowserControlMode) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(BROWSER_CONTROL_MODE_REASON_TABLE, |r| r.mode == mode)
+    appsdk_table_engine::find_rule(BROWSER_CONTROL_MODE_REASON_TABLE, |r| r.0 == mode)
         .expect("BROWSER_CONTROL_MODE_REASON_TABLE unique")
-        .map(|r| r.reason)
+        .map(|r| r.1)
 }
 

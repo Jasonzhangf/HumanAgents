@@ -241,33 +241,18 @@ pub enum DispatchDependencyAdmissionAction {
     RejectDead,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DispatchDependencyAdmissionRule {
-    pub readiness: DependencyReadiness,
-    pub action: DispatchDependencyAdmissionAction,
-}
-
 // @table:decisions object=DispatchDependencyAdmission module=dag_sched_op
-pub const DISPATCH_DEPENDENCY_ADMISSION_TABLE: &[DispatchDependencyAdmissionRule] = &[
-    DispatchDependencyAdmissionRule {
-        readiness: DependencyReadiness::Satisfied,
-        action: DispatchDependencyAdmissionAction::Allow,
-    },
-    DispatchDependencyAdmissionRule {
-        readiness: DependencyReadiness::Waiting,
-        action: DispatchDependencyAdmissionAction::Allow,
-    },
-    DispatchDependencyAdmissionRule {
-        readiness: DependencyReadiness::Failed,
-        action: DispatchDependencyAdmissionAction::RejectDead,
-    },
+pub const DISPATCH_DEPENDENCY_ADMISSION_TABLE: &[(DependencyReadiness, DispatchDependencyAdmissionAction)] = &[
+    (DependencyReadiness::Satisfied, DispatchDependencyAdmissionAction::Allow),
+    (DependencyReadiness::Waiting, DispatchDependencyAdmissionAction::Allow),
+    (DependencyReadiness::Failed, DispatchDependencyAdmissionAction::RejectDead),
 ];
 
 pub fn evaluate_dispatch_dependency_admission(
     readiness: DependencyReadiness,
 ) -> Result<DispatchDependencyAdmissionAction, String> {
     let row = appsdk_table_engine::find_rule(DISPATCH_DEPENDENCY_ADMISSION_TABLE, |r| {
-        r.readiness == readiness
+        r.0 == readiness
     })
     .map_err(|code| format!("DISPATCH_DEPENDENCY_ADMISSION_TABLE conflict: {code}"))?
     .ok_or_else(|| {
@@ -276,7 +261,7 @@ pub fn evaluate_dispatch_dependency_admission(
             readiness
         )
     })?;
-    Ok(row.action)
+    Ok(row.1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

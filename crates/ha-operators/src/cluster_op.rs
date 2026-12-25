@@ -324,26 +324,20 @@ pub fn evaluate_lease_timeout(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ClusterEnvelopeKindPolicyRow {
-    kind: ClusterEnvelopeKind,
-    is_leadership: bool,
-}
-
 // @table:decisions object=ClusterEnvelopeKindPolicy module=cluster_op
-const CLUSTER_ENVELOPE_KIND_POLICY_TABLE: &[ClusterEnvelopeKindPolicyRow] = &[
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::NodeOnline, is_leadership: false },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoHeartbeat, is_leadership: true },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoElect, is_leadership: true },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoHandover, is_leadership: true },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::InfraSyncSnapshot, is_leadership: false },
+const CLUSTER_ENVELOPE_KIND_POLICY_TABLE: &[(ClusterEnvelopeKind, bool)] = &[
+    (ClusterEnvelopeKind::NodeOnline, false),
+    (ClusterEnvelopeKind::CeoHeartbeat, true),
+    (ClusterEnvelopeKind::CeoElect, true),
+    (ClusterEnvelopeKind::CeoHandover, true),
+    (ClusterEnvelopeKind::InfraSyncSnapshot, false),
 ];
 
 fn is_leadership_envelope_kind(kind: ClusterEnvelopeKind) -> bool {
-    appsdk_table_engine::find_rule(CLUSTER_ENVELOPE_KIND_POLICY_TABLE, |r| r.kind == kind)
+    appsdk_table_engine::find_rule(CLUSTER_ENVELOPE_KIND_POLICY_TABLE, |r| r.0 == kind)
         .expect("CLUSTER_ENVELOPE_KIND_POLICY_TABLE must be conflict-free")
         .expect("CLUSTER_ENVELOPE_KIND_POLICY_TABLE covers every ClusterEnvelopeKind")
-        .is_leadership
+        .1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

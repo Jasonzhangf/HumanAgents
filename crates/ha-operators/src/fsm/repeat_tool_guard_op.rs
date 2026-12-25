@@ -6,6 +6,7 @@
 //! tools transparent, and clears the streak after successful wait/status-resetting tools.
 //! Zero I/O, zero hand-written `if`/`else`/`match`/`for`/`while`.
 
+use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,32 +20,26 @@ pub enum RepeatToolClass {
     Track,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RepeatToolClassRule {
-    pub tool_name: &'static str,
-    pub class: RepeatToolClass,
-}
-
 /// Ordered classification table for repeat-tool tracking.
 /// - `Exclude`: bookkeeping/communication calls that neither increment nor reset the streak.
 /// - `RestartAfterSuccess`: waiting/scheduling/escalation calls whose success resets the streak.
 /// - `*` -> `Track`: tracked for exact canonical duplicate streaks (including `exec_command`).
 // @table:decisions object=RepeatToolClass module=repeat_tool_guard_op
-pub const REPEAT_TOOL_CLASS_TABLE: &[RepeatToolClassRule] = &[
-    RepeatToolClassRule { tool_name: "todo.write", class: RepeatToolClass::Exclude },
-    RepeatToolClassRule { tool_name: "todo_write", class: RepeatToolClass::Exclude },
-    RepeatToolClassRule { tool_name: "plan.update", class: RepeatToolClass::Exclude },
-    RepeatToolClassRule { tool_name: "swarm.board.post", class: RepeatToolClass::Exclude },
-    RepeatToolClassRule { tool_name: "comm.send", class: RepeatToolClass::Exclude },
-    RepeatToolClassRule { tool_name: "memory.write", class: RepeatToolClass::Exclude },
-    RepeatToolClassRule { tool_name: "wait_agent", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "timer.schedule", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "ask.user", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "ask.agent", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "permission.request", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "swarm.list", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "swarm.read", class: RepeatToolClass::RestartAfterSuccess },
-    RepeatToolClassRule { tool_name: "*", class: RepeatToolClass::Track },
+pub const REPEAT_TOOL_CLASS_TABLE: &[(&'static str, RepeatToolClass)] = &[
+    ("todo.write", RepeatToolClass::Exclude),
+    ("todo_write", RepeatToolClass::Exclude),
+    ("plan.update", RepeatToolClass::Exclude),
+    ("swarm.board.post", RepeatToolClass::Exclude),
+    ("comm.send", RepeatToolClass::Exclude),
+    ("memory.write", RepeatToolClass::Exclude),
+    ("wait_agent", RepeatToolClass::RestartAfterSuccess),
+    ("timer.schedule", RepeatToolClass::RestartAfterSuccess),
+    ("ask.user", RepeatToolClass::RestartAfterSuccess),
+    ("ask.agent", RepeatToolClass::RestartAfterSuccess),
+    ("permission.request", RepeatToolClass::RestartAfterSuccess),
+    ("swarm.list", RepeatToolClass::RestartAfterSuccess),
+    ("swarm.read", RepeatToolClass::RestartAfterSuccess),
+    ("*", RepeatToolClass::Track),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,17 +49,11 @@ pub enum RepeatReminderTier {
     Detailed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RepeatToolThresholdRule {
-    pub count: u32,
-    pub tier: RepeatReminderTier,
-}
-
 // @table:decisions object=RepeatToolThreshold module=repeat_tool_guard_op
-pub const REPEAT_TOOL_THRESHOLD_TABLE: &[RepeatToolThresholdRule] = &[
-    RepeatToolThresholdRule { count: 3, tier: RepeatReminderTier::Gentle },
-    RepeatToolThresholdRule { count: 5, tier: RepeatReminderTier::Detailed },
-    RepeatToolThresholdRule { count: 8, tier: RepeatReminderTier::Detailed },
+pub const REPEAT_TOOL_THRESHOLD_TABLE: &[(u32, RepeatReminderTier)] = &[
+    (3, RepeatReminderTier::Gentle),
+    (5, RepeatReminderTier::Detailed),
+    (8, RepeatReminderTier::Detailed),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,52 +64,20 @@ pub enum RepeatChainAction {
     StartNew,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RepeatToolTransitionRule {
-    pub class: RepeatToolClass,
-    pub call_ok: Option<bool>,
-    pub same_key: Option<bool>,
-    pub action: RepeatChainAction,
-}
-
-// @table:decisions object=RepeatToolTransition module=repeat_tool_guard_op
-pub const REPEAT_TOOL_TRANSITION_TABLE: &[RepeatToolTransitionRule] = &[
-    RepeatToolTransitionRule {
-        class: RepeatToolClass::Exclude,
-        call_ok: None,
-        same_key: None,
-        action: RepeatChainAction::Transparent,
-    },
-    RepeatToolTransitionRule {
-        class: RepeatToolClass::RestartAfterSuccess,
-        call_ok: Some(true),
-        same_key: None,
-        action: RepeatChainAction::Clear,
-    },
-    RepeatToolTransitionRule {
-        class: RepeatToolClass::RestartAfterSuccess,
-        call_ok: Some(false),
-        same_key: Some(true),
-        action: RepeatChainAction::Increment,
-    },
-    RepeatToolTransitionRule {
-        class: RepeatToolClass::RestartAfterSuccess,
-        call_ok: Some(false),
-        same_key: Some(false),
-        action: RepeatChainAction::StartNew,
-    },
-    RepeatToolTransitionRule {
-        class: RepeatToolClass::Track,
-        call_ok: None,
-        same_key: Some(true),
-        action: RepeatChainAction::Increment,
-    },
-    RepeatToolTransitionRule {
-        class: RepeatToolClass::Track,
-        call_ok: None,
-        same_key: Some(false),
-        action: RepeatChainAction::StartNew,
-    },
+// @table:transitions id=repeat-tool.fsm initial=Track
+pub const REPEAT_TOOL_TRANSITION_TABLE: &[TransitionRow<RepeatToolClass, (bool, bool), RepeatChainAction>] = &[
+    TransitionRow { from: RepeatToolClass::Exclude, on: (false, false), to: RepeatToolClass::Exclude, action: RepeatChainAction::Transparent },
+    TransitionRow { from: RepeatToolClass::Exclude, on: (false, true), to: RepeatToolClass::Exclude, action: RepeatChainAction::Transparent },
+    TransitionRow { from: RepeatToolClass::Exclude, on: (true, false), to: RepeatToolClass::Exclude, action: RepeatChainAction::Transparent },
+    TransitionRow { from: RepeatToolClass::Exclude, on: (true, true), to: RepeatToolClass::Exclude, action: RepeatChainAction::Transparent },
+    TransitionRow { from: RepeatToolClass::RestartAfterSuccess, on: (true, false), to: RepeatToolClass::RestartAfterSuccess, action: RepeatChainAction::Clear },
+    TransitionRow { from: RepeatToolClass::RestartAfterSuccess, on: (true, true), to: RepeatToolClass::RestartAfterSuccess, action: RepeatChainAction::Clear },
+    TransitionRow { from: RepeatToolClass::RestartAfterSuccess, on: (false, true), to: RepeatToolClass::RestartAfterSuccess, action: RepeatChainAction::Increment },
+    TransitionRow { from: RepeatToolClass::RestartAfterSuccess, on: (false, false), to: RepeatToolClass::RestartAfterSuccess, action: RepeatChainAction::StartNew },
+    TransitionRow { from: RepeatToolClass::Track, on: (false, true), to: RepeatToolClass::Track, action: RepeatChainAction::Increment },
+    TransitionRow { from: RepeatToolClass::Track, on: (true, true), to: RepeatToolClass::Track, action: RepeatChainAction::Increment },
+    TransitionRow { from: RepeatToolClass::Track, on: (false, false), to: RepeatToolClass::Track, action: RepeatChainAction::StartNew },
+    TransitionRow { from: RepeatToolClass::Track, on: (true, false), to: RepeatToolClass::Track, action: RepeatChainAction::StartNew },
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -169,20 +126,20 @@ pub fn classify_repeat_tool(tool_name: &str) -> RepeatToolClass {
     appsdk_table_engine::decide(
         &REPEAT_TOOL_CLASS_TABLE.iter().collect::<Vec<_>>(),
         appsdk_table_engine::Mode::Ordered,
-        |r| logic::or(cmp::eq(r.tool_name, "*"), cmp::eq(r.tool_name, normalized)),
+        |r| logic::or(cmp::eq(r.0, "*"), cmp::eq(r.0, normalized)),
         |r| Ok(*r),
     )
     .ok()
     .and_then(|v| v.into_iter().next())
-    .map(|r| r.class)
+    .map(|r| r.1)
     .expect("REPEAT_TOOL_CLASS_TABLE has terminal wildcard rule")
 }
 
 fn lookup_reminder_tier(count: u32) -> RepeatReminderTier {
-    appsdk_table_engine::find_rule(REPEAT_TOOL_THRESHOLD_TABLE, |r| cmp::eq(r.count, count))
+    appsdk_table_engine::find_rule(REPEAT_TOOL_THRESHOLD_TABLE, |r| cmp::eq(r.0, count))
         .ok()
         .flatten()
-        .map_or(RepeatReminderTier::None, |r| r.tier)
+        .map_or(RepeatReminderTier::None, |r| r.1)
 }
 
 fn lookup_transition_action(
@@ -190,20 +147,11 @@ fn lookup_transition_action(
     call_ok: bool,
     same_key: bool,
 ) -> RepeatChainAction {
-    appsdk_table_engine::decide(
-        &REPEAT_TOOL_TRANSITION_TABLE.iter().collect::<Vec<_>>(),
-        appsdk_table_engine::Mode::Ordered,
-        |r| {
-            logic::and3(
-                cmp::eq(r.class, class),
-                r.call_ok.is_none_or(|v| cmp::eq(v, call_ok)),
-                r.same_key.is_none_or(|v| cmp::eq(v, same_key)),
-            )
-        },
-        |r| Ok(*r),
-    )
+    appsdk_table_engine::find_rule(REPEAT_TOOL_TRANSITION_TABLE, |r| {
+        cmp::eq(r.from, class) && cmp::eq(r.on, (call_ok, same_key))
+    })
     .ok()
-    .and_then(|v| v.into_iter().next())
+    .flatten()
     .map(|r| r.action)
     .expect("REPEAT_TOOL_TRANSITION_TABLE covers all combinations")
 }

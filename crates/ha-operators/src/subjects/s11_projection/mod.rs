@@ -763,44 +763,20 @@ pub fn s11_board_projection(
 //    ValidateBugViewInputs -> EvaluateBugViewProjection -> AdmittedBugViewProjection
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BugOpWireRow {
-    op: BugOp,
-    wire: &'static str,
-}
-
 // @table:decisions module=s11_projection object=BugOpWire
-const BUG_OP_WIRE_TABLE: &[BugOpWireRow] = &[
-    BugOpWireRow {
-        op: BugOp::DispatchTicket,
-        wire: "dispatch_ticket",
-    },
-    BugOpWireRow {
-        op: BugOp::StartProgress,
-        wire: "start_progress",
-    },
-    BugOpWireRow {
-        op: BugOp::Resolve,
-        wire: "resolve",
-    },
-    BugOpWireRow {
-        op: BugOp::Close,
-        wire: "close",
-    },
-    BugOpWireRow {
-        op: BugOp::Reopen,
-        wire: "reopen",
-    },
-    BugOpWireRow {
-        op: BugOp::Audit,
-        wire: "audit",
-    },
+const BUG_OP_WIRE_TABLE: &[(BugOp, &'static str)] = &[
+    (BugOp::DispatchTicket, "dispatch_ticket"),
+    (BugOp::StartProgress, "start_progress"),
+    (BugOp::Resolve, "resolve"),
+    (BugOp::Close, "close"),
+    (BugOp::Reopen, "reopen"),
+    (BugOp::Audit, "audit"),
 ];
 
 fn bug_op_wire_name(op: BugOp) -> &'static str {
-    appsdk_table_engine::find_rule(BUG_OP_WIRE_TABLE, |r| r.op == op)
+    appsdk_table_engine::find_rule(BUG_OP_WIRE_TABLE, |r| r.0 == op)
         .expect("unambiguous BugOp wire")
-        .map(|r| r.wire)
+        .map(|r| r.1)
         .expect("all BugOp variants registered")
 }
 

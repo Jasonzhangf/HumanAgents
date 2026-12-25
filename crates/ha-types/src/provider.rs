@@ -17,37 +17,19 @@ impl ProviderProtocol {
     pub fn parse_wire(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_SPEC_TABLE, |r| {
-            r.wire.eq_ignore_ascii_case(trimmed)
+            r.0.eq_ignore_ascii_case(trimmed)
         })
         .expect("unambiguous provider protocol wire")
-        .map(|r| r.protocol)
+        .map(|r| r.1)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProviderProtocolWireSpec {
-    pub wire: &'static str,
-    pub protocol: ProviderProtocol,
-}
-
 // @table:protocols object=ProviderProtocolWireSpec module=provider dir=wire
-pub const PROVIDER_PROTOCOL_WIRE_SPEC_TABLE: &[ProviderProtocolWireSpec] = &[
-    ProviderProtocolWireSpec {
-        wire: "anthropic",
-        protocol: ProviderProtocol::Anthropic,
-    },
-    ProviderProtocolWireSpec {
-        wire: "responses",
-        protocol: ProviderProtocol::Responses,
-    },
-    ProviderProtocolWireSpec {
-        wire: "codex-responses",
-        protocol: ProviderProtocol::CodexResponses,
-    },
-    ProviderProtocolWireSpec {
-        wire: "openai-chat",
-        protocol: ProviderProtocol::OpenAiChat,
-    },
+pub const PROVIDER_PROTOCOL_WIRE_SPEC_TABLE: &[(&'static str, ProviderProtocol)] = &[
+    ("anthropic", ProviderProtocol::Anthropic),
+    ("responses", ProviderProtocol::Responses),
+    ("codex-responses", ProviderProtocol::CodexResponses),
+    ("openai-chat", ProviderProtocol::OpenAiChat),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

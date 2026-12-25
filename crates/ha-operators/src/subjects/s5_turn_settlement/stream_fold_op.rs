@@ -1,8 +1,6 @@
 //! AGY CLI subprocess policy tables.
 
-use crate::cli_backend_op::{
-    classify_cli_error_message, parse_cli_endpoint_marker, CliErrorMarkerRow,
-};
+use crate::cli_backend_op::{classify_cli_error_message, parse_cli_endpoint_marker};
 use crate::retry_op::RetryError;
 use ha_types::SubagentRole;
 use serde_json::{json, Value};
@@ -359,49 +357,19 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
 }
 
 // @table:decisions object=AgyErrorMarker module=stream_fold_op
-pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[CliErrorMarkerRow] = &[
-    CliErrorMarkerRow {
-        pattern: "未找到本机 agy CLI",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "AGY init.model 不一致",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "AGY 任务已被中止",
-        case_insensitive_ascii: false,
-    },
+pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[(&'static str, bool)] = &[
+    ("未找到本机 agy CLI", false),
+    ("AGY init.model 不一致", false),
+    ("AGY 任务已被中止", false),
     // An AGY process that already wrote files but never proved its completion must not be
     // replayed: a second run would duplicate the tool effects instead of settling them.
-    CliErrorMarkerRow {
-        pattern: "AGY 输出流缺少成功结束事件",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "AGY 未返回有效正文结果",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "停止 AGY 失败",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "invalid value",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "flag provided but not defined",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "unknown model",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "not logged in",
-        case_insensitive_ascii: true,
-    },
+    ("AGY 输出流缺少成功结束事件", false),
+    ("AGY 未返回有效正文结果", false),
+    ("停止 AGY 失败", false),
+    ("invalid value", true),
+    ("flag provided but not defined", true),
+    ("unknown model", true),
+    ("not logged in", true),
 ];
 
 pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {

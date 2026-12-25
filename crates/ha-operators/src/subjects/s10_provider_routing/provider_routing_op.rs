@@ -242,11 +242,11 @@ pub fn role_routing_key_for_task_with_subagent(
     let owner_role = ConsoleAgentRole::from_agent_key(owner);
     appsdk_table_engine::find_rule(
         crate::subjects::s10_provider_routing::policy::INTAKE_AGENT_ROLE_ROUTING_TABLE,
-        |r| r.agent_role == owner_role,
+        |r| r.0 == owner_role,
     )
     .expect("INTAKE_AGENT_ROLE_ROUTING_TABLE must be conflict free")
     .expect("INTAKE_AGENT_ROLE_ROUTING_TABLE must cover every ConsoleAgentRole")
-    .role_key
+    .1
 }
 
 /// Resolves the effective `SubagentDefaultConfig` for `role_key`, preserving backward

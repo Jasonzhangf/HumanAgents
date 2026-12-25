@@ -2,30 +2,21 @@
 //! Pure deterministic operators with zero filesystem or network side effects.
 
 use crate::provider_routing_op::normalize_thinking_effort;
-use crate::cli_backend_op::{
-    classify_cli_error_message, parse_cli_endpoint_marker,
-    CliErrorMarkerRow,
-};
+use crate::cli_backend_op::{classify_cli_error_message, parse_cli_endpoint_marker};
 use crate::retry_op::RetryError;
 use ha_types::SubagentRole;
 use serde_json::Value;
 use pipeline_runtime::operators::parse_gate;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PiThinkingEffortRule {
-    pub canonical: &'static str,
-    pub pi_flag_value: &'static str,
-}
-
 // @table:decisions object=PiThinkingEffort module=pi_cli_op
-pub const PI_THINKING_EFFORT_TABLE: &[PiThinkingEffortRule] = &[
-    PiThinkingEffortRule { canonical: "off", pi_flag_value: "off" },
-    PiThinkingEffortRule { canonical: "minimal", pi_flag_value: "minimal" },
-    PiThinkingEffortRule { canonical: "low", pi_flag_value: "low" },
-    PiThinkingEffortRule { canonical: "medium", pi_flag_value: "medium" },
-    PiThinkingEffortRule { canonical: "high", pi_flag_value: "high" },
-    PiThinkingEffortRule { canonical: "xhigh", pi_flag_value: "xhigh" },
-    PiThinkingEffortRule { canonical: "max", pi_flag_value: "max" },
+pub const PI_THINKING_EFFORT_TABLE: &[(&'static str, &'static str)] = &[
+    ("off", "off"),
+    ("minimal", "minimal"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("max", "max"),
 ];
 
 pub fn map_pi_thinking_effort(effort: &str) -> Option<&'static str> {
@@ -35,9 +26,9 @@ pub fn map_pi_thinking_effort(effort: &str) -> Option<&'static str> {
     } else {
         normalize_thinking_effort(Some(&trimmed))?
     };
-    appsdk_table_engine::find_rule(PI_THINKING_EFFORT_TABLE, |r| r.canonical == canonical)
+    appsdk_table_engine::find_rule(PI_THINKING_EFFORT_TABLE, |r| r.0 == canonical)
         .expect("unique PI thinking effort")
-        .map(|r| r.pi_flag_value)
+        .map(|r| r.1)
         .filter(|v| *v != "off")
 }
 
@@ -76,42 +67,21 @@ pub fn resolve_pi_checkpoint_tools_allowlist(is_readonly_role: bool) -> &'static
         .checkpoint_tools_allowlist
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PiGuardToolMappingRow {
-    pub pi_tool_name: &'static str,
-    pub ha_wire_name: &'static str,
-}
-
 // @table:protocols object=PiGuardToolMapping module=pi_cli_op
-pub const PI_GUARD_TOOL_MAPPING_TABLE: &[PiGuardToolMappingRow] = &[
-    PiGuardToolMappingRow {
-        pi_tool_name: "read",
-        ha_wire_name: "file.read",
-    },
-    PiGuardToolMappingRow {
-        pi_tool_name: "write",
-        ha_wire_name: "file.write",
-    },
-    PiGuardToolMappingRow {
-        pi_tool_name: "edit",
-        ha_wire_name: "file.edit",
-    },
-    PiGuardToolMappingRow {
-        pi_tool_name: "bash",
-        ha_wire_name: "shell",
-    },
-    PiGuardToolMappingRow {
-        pi_tool_name: "powershell",
-        ha_wire_name: "shell",
-    },
+pub const PI_GUARD_TOOL_MAPPING_TABLE: &[(&'static str, &'static str)] = &[
+    ("read", "file.read"),
+    ("write", "file.write"),
+    ("edit", "file.edit"),
+    ("bash", "shell"),
+    ("powershell", "shell"),
 ];
 
 pub fn map_pi_tool_for_sandbox_guard(pi_tool_name: &str) -> Option<&'static str> {
     appsdk_table_engine::find_rule(PI_GUARD_TOOL_MAPPING_TABLE, |r| {
-        r.pi_tool_name == pi_tool_name
+        r.0 == pi_tool_name
     })
     .expect("unique Pi sandbox guard mapping")
-    .map(|r| r.ha_wire_name)
+    .map(|r| r.1)
 }
 
 /// Encodes a HumanAgent dotted kernel tool name (e.g. `turn.end`) into an API-safe
@@ -416,43 +386,16 @@ pub fn normalize_pi_usage(u: &Value) -> Option<PiStepUsage> {
 }
 
 // @table:decisions object=PiErrorMarker module=pi_cli_op
-pub const PI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[CliErrorMarkerRow] = &[
-    CliErrorMarkerRow {
-        pattern: "未找到本机 pi CLI",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "Pi 任务已被",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "停止 Pi 失败",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "Pi 输出流缺少 agent_settled 结束事件",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "Pi 未返回有效正文结果",
-        case_insensitive_ascii: false,
-    },
-    CliErrorMarkerRow {
-        pattern: "model not found",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "unknown option",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "no credentials",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "context.budget",
-        case_insensitive_ascii: true,
-    },
+pub const PI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[(&'static str, bool)] = &[
+    ("未找到本机 pi CLI", false),
+    ("Pi 任务已被", false),
+    ("停止 Pi 失败", false),
+    ("Pi 输出流缺少 agent_settled 结束事件", false),
+    ("Pi 未返回有效正文结果", false),
+    ("model not found", true),
+    ("unknown option", true),
+    ("no credentials", true),
+    ("context.budget", true),
 ];
 
 pub fn classify_pi_error_message(msg: &str, aborted: bool) -> RetryError {

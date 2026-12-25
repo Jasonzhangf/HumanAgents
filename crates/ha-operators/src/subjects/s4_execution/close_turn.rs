@@ -262,7 +262,7 @@ fn validate_task_close_mode(
     let alias_default_stop_reason = alias_row.and_then(|row| row.default_stop_reason);
 
     let found_outcome = appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| {
-        cmp::eq(row.outcome, outcome.as_str())
+        cmp::eq(row.0, outcome.as_str())
     })
     .map_err(|code| {
         KernelError::Invalid(format!("TASK_OUTCOME_CLASSIFICATION_TABLE error: {code}"))
