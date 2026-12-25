@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="2e80a4bc2a945905" />
+  <meta name="ha-ui-build-id" content="9f27ca80d8d1be56" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2562,10 +2562,18 @@
       return raw && raw !== '__HA_UI_BUILD_ID__' ? raw : '';
     };
     const readUiReloadGuard = () => {
-      try { return String(sessionStorage.getItem(UI_RELOAD_GUARD_KEY) || ''); } catch { return ''; }
+      try {
+        const raw = String(sessionStorage.getItem(UI_RELOAD_GUARD_KEY) || '');
+        if (!raw || !raw.startsWith('{')) return '';
+        const parsed = JSON.parse(raw);
+        const at = Number(parsed && parsed.at) || 0;
+        return Date.now() - at < 8000 ? String(parsed.buildId || '') : '';
+      } catch { return ''; }
     };
     const writeUiReloadGuard = (buildId) => {
-      try { sessionStorage.setItem(UI_RELOAD_GUARD_KEY, buildId || ''); } catch {}
+      try {
+        sessionStorage.setItem(UI_RELOAD_GUARD_KEY, JSON.stringify({ buildId: buildId || '', at: Date.now() }));
+      } catch {}
     };
     const fetchUiBuildId = async () => {
       const res = await fetch(UI_MANIFEST_URL, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
