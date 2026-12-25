@@ -1355,13 +1355,25 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
                             String::new(),
                             String::new(),
                             "http",
-                            "chat-completions",
+                            "responses",
                             String::new(),
                             String::new(),
                             32768,
                         )
                     },
                 );
+            let proto_norm = mux::priority_mux(
+                [
+                    (proto_val == "chat-completions", "openai-chat"),
+                    (proto_val == "anthropic-messages", "anthropic"),
+                ],
+                mux::mux2(proto_val.is_empty(), "responses", proto_val),
+            );
+            let key_placeholder = mux::mux2(
+                existing.is_some(),
+                "留空保持原 API Key 不变",
+                "sk-...（本机加密存储，无鉴权可留空）",
+            );
             let sel = |cur: &str, v: &str| mux::mux2(cur == v, " selected", "");
             let adv_lbl = mux::mux2(
                 store.provider_ui_show_advanced,
@@ -1371,14 +1383,14 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
             let adv_html = mux::mux2_owned(
                 store.provider_ui_show_advanced,
                 format!(
-                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID（如 gpt-4o-mini / qwen3）" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+                    r#"<div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-prov-model">默认模型 ID</label><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;" value="{model_val}" placeholder="例如 gpt-4o-mini / auto" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-prov-maxtok">最大输出 maxTokens</label><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div></div>"#
                 ),
                 format!(
                     r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
                 ),
             );
             format!(
-                r#"<div class="group-box" style="margin-bottom:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID（如 byom-openai）" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="chat-completions"{}>chat-completions (OpenAI 兼容)</option><option value="responses"{}>responses</option><option value="anthropic-messages"{}>anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="OpenAI 兼容 Base URL（如 https://api.openai.com/v1）" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机加密存储）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
+                r#"<div class="group-box" style="margin-bottom:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="font-size:13px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-prov-base"><span>Base URL</span><span class="v2-form-hint">支持 Tailscale IP</span></label><input type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" id="input-prov-base" class="mono-input" style="margin-top:0;" value="{base_val}" placeholder="http://100.66.1.82:4444 或 https://api.openai.com/v1" autocomplete="off" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-prov-key"><span>API Key</span><button type="button" class="text-link-mini" data-ui-act="toggle-prov-key-vis">显示</button></label><input type="password" autocapitalize="off" autocorrect="off" spellcheck="false" id="input-prov-key" class="mono-input" style="margin-top:0;" placeholder="{key_placeholder}" autocomplete="new-password" /></div><div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-prov-id">Provider ID</label><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;" value="{id_val}" placeholder="例如 byom-openai" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-prov-label">显示名称</label><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;" value="{lbl_val}" placeholder="例如 RCC Responses" autocomplete="off" /></div></div><div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-prov-kind">类型</label><select id="input-prov-kind" class="mono-input" style="margin-top:0;"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select></div><div class="v2-form-field"><label class="v2-form-label" for="input-prov-proto">协议</label><select id="input-prov-proto" class="mono-input" style="margin-top:0;"><option value="responses"{}>responses (OpenAI / RCC)</option><option value="openai-chat"{}>openai-chat (OpenAI Chat 兼容)</option><option value="anthropic"{}>anthropic (Anthropic Messages)</option></select></div></div><div><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop="provider_ui::close_cell">取消</button><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div></div>"#,
                 mux::mux2_owned(
                     existing.is_some(),
                     format!("编辑 {id_val}"),
@@ -1388,9 +1400,9 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
                 sel(kind_val, "codex-oauth"),
                 sel(kind_val, "agy"),
                 sel(kind_val, "pi"),
-                sel(proto_val, "chat-completions"),
-                sel(proto_val, "responses"),
-                sel(proto_val, "anthropic-messages"),
+                sel(proto_norm, "responses"),
+                sel(proto_norm, "openai-chat"),
+                sel(proto_norm, "anthropic"),
             )
         },
         String::new,
@@ -1420,8 +1432,19 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
             p.quota_note.clone(),
             mux::mux2_owned(p.enabled, "可用".to_string(), "已停用".to_string()),
         );
+        let url_html = mux::mux2_lazy(
+            !p.base_url.trim().is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<div class="v2-prov-pool-url">{}</div>"#,
+                    escape_html(p.base_url.trim())
+                )
+            },
+            |_| String::new(),
+        );
         pool_rows.push_str(&format!(
-            r#"<tr class="v2-prov-pool-row"><td class="v2-prov-pool-dot" data-label="状态"><span class="dot {dot_cls}"></span></td><td class="v2-prov-pool-name" data-label="名称"><strong>{}</strong>{def_tag}<span class="v2-pick-meta"> {pid_esc}</span></td><td class="v2-pick-meta" data-label="类型">{}</td><td class="is-num" data-label="模型">{}</td><td class="v2-pick-meta" data-label="状态">{}</td><td class="is-ops"><button type="button" class="chip-btn" data-bop="provider_ui:pool_edit:open_cell" data-bop-arg1="{pid_esc}">编辑</button><button type="button" class="chip-btn" data-bop="provider_ui:pool_menu:open_cell" data-bop-arg1="{pid_esc}">···</button></td></tr>"#,
+            r#"<tr class="v2-prov-pool-row"><td class="v2-prov-pool-dot" data-label="状态"><span class="dot {dot_cls}"></span></td><td class="v2-prov-pool-name" data-label="名称"><strong>{}</strong>{def_tag}<span class="v2-pick-meta"> {pid_esc}</span>{url_html}</td><td class="v2-pick-meta" data-label="类型">{}</td><td class="is-num" data-label="模型">{}</td><td class="v2-pick-meta" data-label="状态">{}</td><td class="is-ops"><button type="button" class="chip-btn" data-bop="provider_ui:pool_edit:open_cell" data-bop-arg1="{pid_esc}">编辑</button><button type="button" class="chip-btn" data-bop="provider_ui:pool_menu:open_cell" data-bop-arg1="{pid_esc}">···</button></td></tr>"#,
             escape_html(&p.label),
             escape_html(&type_lbl),
             p.models.len(),
@@ -1739,7 +1762,7 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
         },
     ));
     out.push_str(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-vault-dev" class="mono-input" style="margin-top:0;flex:1;" placeholder="机器标识 (如 hk-vps)" autocomplete="off" /><input type="text" id="input-vault-user" class="mono-input" style="margin-top:0;flex:1;" placeholder="账号 (如 root)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="password" id="input-vault-pw" class="mono-input" style="margin-top:0;flex:1;" placeholder="sudo / SSH 密码（绝不回传明文）" autocomplete="new-password" /><button type="button" class="mini-pill-action" data-bop-form="vault-save" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">保存保险箱</button></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-hint">新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）</div><div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-vault-dev">机器标识</label><input type="text" id="input-vault-dev" class="mono-input" style="margin-top:0;" placeholder="例如 hk-vps" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-vault-user">账号</label><input type="text" id="input-vault-user" class="mono-input" style="margin-top:0;" placeholder="例如 root" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div></div><div class="v2-form-field"><label class="v2-form-label" for="input-vault-pw">sudo / SSH 密码</label><input type="password" id="input-vault-pw" class="mono-input" style="margin-top:0;" placeholder="绝不回传明文" autocomplete="new-password" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="vault-save" style="background:var(--text);color:var(--bg);font-weight:650;">保存保险箱</button></div></div></div></div>"#,
     );
     out
 }
@@ -1904,7 +1927,7 @@ fn render_android_storage_policy_section(store: &UiV2AppStore) -> String {
         format!(r#"<div class="group-box" style="margin-top:6px;">{allowlist_html}</div>"#),
     ));
     out.push_str(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>添加可写白名单目录（如 /storage/emulated/0/Download）</span><button type="button" class="text-link-mini" data-bop="android:local:refresh_storage_policy">刷新策略</button></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-android-allowlist-dir" class="mono-input" style="margin-top:0;flex:1;" placeholder="/storage/emulated/0/Documents" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="android-storage-allowlist-add" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">授权目录</button></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-android-allowlist-dir"><span>添加可写白名单目录</span><button type="button" class="text-link-mini" data-bop="android:local:refresh_storage_policy">刷新策略</button></label><input type="text" id="input-android-allowlist-dir" class="mono-input" style="margin-top:0;" placeholder="/storage/emulated/0/Documents" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="android-storage-allowlist-add" style="background:var(--text);color:var(--bg);font-weight:650;">授权目录</button></div></div></div></div>"#,
     );
     out
 }
@@ -2059,7 +2082,7 @@ fn render_proot_sandbox_card(store: &UiV2AppStore) -> String {
         badge.label,
     ));
     out.push_str(&format!(
-        r#"<details class="group-box" style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：在本地 Linux 环境内执行命令</summary><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-sandbox-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="sandbox-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></details>"#
+        r#"<details class="group-box" style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：在本地 Linux 环境内执行命令</summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-sandbox-exec-cmd">命令</label><input type="text" id="input-sandbox-exec-cmd" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="sandbox-exec" style="background:var(--text);color:var(--bg);font-weight:650;">{run_lbl}</button></div>{exec_output_html}</div></div></details>"#
     ));
     out
 }
@@ -2104,7 +2127,7 @@ fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
         let relay_esc = escape_html(&zt.relay_base_url);
         let user_esc = escape_html(&zt.username);
         format!(
-            r#"<details class="group-box"><summary style="cursor:pointer;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{badge_cls}"></span><span>ZTerm 跨机账号 · 未登录</span></span><span style="color:var(--text-2);">点击登录 ›</span></summary><div class="mono-field-row"><input type="text" id="input-zterm-relay-url" class="mono-input" value="{relay_esc}" placeholder="中继地址（可选，默认官方中继）" autocomplete="off" /><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-zterm-username" class="mono-input" style="margin-top:0;flex:1;" value="{user_esc}" placeholder="ZTerm 用户名" autocomplete="username" /><input type="password" id="input-zterm-password" class="mono-input" style="margin-top:0;flex:1;" placeholder="密码" autocomplete="current-password" /></div>{auth_err_html}<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;"><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新状态</button><button type="button" class="mini-pill-action" data-bop-form="zterm-login" style="background:var(--text);color:var(--bg);font-weight:650;">登录 ZTerm</button></div></div></details>"#
+            r#"<details class="group-box"><summary style="cursor:pointer;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{badge_cls}"></span><span>ZTerm 跨机账号 · 未登录</span></span><span style="color:var(--text-2);">点击登录 ›</span></summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-relay-url">中继地址（可选）</label><input type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" id="input-zterm-relay-url" class="mono-input" style="margin-top:0;" value="{relay_esc}" placeholder="默认官方中继" autocomplete="off" /></div><div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-username">ZTerm 用户名</label><input type="text" id="input-zterm-username" class="mono-input" style="margin-top:0;" value="{user_esc}" placeholder="用户名" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-password">密码</label><input type="password" id="input-zterm-password" class="mono-input" style="margin-top:0;" placeholder="密码" autocomplete="current-password" /></div></div>{auth_err_html}<div class="v2-form-actions" style="justify-content:space-between;"><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新状态</button><button type="button" class="mini-pill-action" data-bop-form="zterm-login" style="background:var(--text);color:var(--bg);font-weight:650;">登录 ZTerm</button></div></div></div></details>"#
         )
     };
     let logged_in_body = || {
@@ -2226,7 +2249,7 @@ fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
             )
         });
         let exec_box = format!(
-            r#"<details class="group-box" style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：远端快速执行命令</summary><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">目标：<span style="font-family:var(--mono);color:var(--text-2);">{sel_lbl}</span></div><div style="display:flex;gap:6px;"><input type="text" id="input-zterm-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="zterm-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></details>"#
+            r#"<details class="group-box" style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：远端快速执行命令</summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-exec-cmd"><span>命令</span><span style="font-family:var(--mono);color:var(--text-muted);">{sel_lbl}</span></label><input type="text" id="input-zterm-exec-cmd" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="zterm-exec" style="background:var(--text);color:var(--bg);font-weight:650;">{run_lbl}</button></div>{exec_output_html}</div></div></details>"#
         );
         format!(
             r#"<details class="group-box"><summary style="cursor:pointer;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{badge_cls}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">ZTerm 跨机账号 · {user_lbl}（在线 {online_count}/{}）</span></span><span style="color:var(--text-2);flex-shrink:0;">展开管理 ›</span></summary><div style="padding:0 8px 8px;">{header_html}{machines_box}{exec_box}</div></details>"#,
@@ -2709,7 +2732,11 @@ mod tests {
         let byom_html = render_dual_layer_settings_chip(&store).unwrap();
         assert!(byom_html.contains("BYOM"));
         assert!(byom_html.contains("RCC"));
-        assert!(byom_html.contains("chat-completions"));
+        assert!(byom_html.contains("openai-chat"));
+        assert!(byom_html.contains("responses"));
+        assert!(byom_html.contains("anthropic"));
+        assert!(byom_html.contains("100.66.1.82"));
+        assert!(byom_html.contains("toggle-prov-key-vis"));
     }
 
     #[test]
