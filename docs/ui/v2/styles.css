@@ -2318,3 +2318,25 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 .ctx-request-frame>.ctx-inspect-head{margin-bottom:0;padding-bottom:7px;border-bottom:1px solid color-mix(in srgb,var(--text) 24%,var(--edge))}
 .ctx-request-frame>.ctx-inspect-head .ctx-inspect-title{font-weight:700;color:var(--text)}
 .ctx-request-frame .ctx-inspect-head{margin-top:2px}
+
+/* Mobile Codex command-center polish & OpenMinis grouped local config */
+.ha-android-quick-btn{padding:4px 9px;border-radius:999px;font-size:11.5px;font-weight:550;white-space:nowrap;flex-shrink:0}
+.ha-mirror-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--edge)}
+.ha-mirror-label{font-size:11px;color:var(--text-muted);flex-shrink:0}
+.ha-mirror-pills{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+@media (max-width:768px){
+  .ha-ui-v2-shell.v1-replica .toolbar-wrap > .toolbar-row:first-child{flex-wrap:nowrap !important}
+  .toolbar-wrap.ha-top-bar-stack .toolbar-row{gap:6px;flex-wrap:nowrap;min-width:0}
+  .toolbar-wrap.ha-top-bar-stack .toolbar-row > .group:first-child{flex:1 1 auto;min-width:0;overflow:hidden}
+  #header-title,.ha-workspace-focus{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34vw}
+  .ha-global-freshness .fresh-label{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #header-right-actions{gap:4px;flex-shrink:0}
+  #toolbar-row-2{flex-wrap:nowrap;justify-content:space-between}
+  #toolbar-row-2 .toolbar-nav-group{width:auto;flex:0 1 auto}
+  .ha-android-quick-bar{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex-shrink:0}
+  .ha-android-quick-btn{min-height:34px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center}
+  .toolbar-wrap .icon-only-btn,.toolbar-wrap .sidebar-toggle-btn,.mini-pill-action,.ha-mobile-toolbox .group-item{min-height:40px}
+  .ha-mobile-toolbox,.ha-ui-v2-shell .group-box{border-radius:12px;border-color:color-mix(in srgb,var(--text) 10%,transparent);overflow:hidden}
+  .ha-stream-canvas pre,.ha-stream-canvas .code-block,.ha-stream-canvas .diff-block,.v2-live-stream pre{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .ha-ui-v2-shell .group-item{padding:11px 12px}
+}

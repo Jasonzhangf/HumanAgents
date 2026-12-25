@@ -97,8 +97,13 @@ android {
         applicationId = "ai.humanagent.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.4.1"
+        versionCode = 24
+        versionName = "0.4.2"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
@@ -151,4 +156,7 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
 }

@@ -18,9 +18,9 @@ use crate::chips::{
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::ops::{
-    escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind,
-    PrimaryScene, ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard,
-    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_storage_bridge_client, lookup_remote_auth_issue_meta, ui_l0_dom_projection,
+    ui_l0_view_guard, DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -442,8 +442,13 @@ fn step_assemble_slots_opts(
     );
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
+    let android_quick_btns = mux::mux2(
+        is_storage_bridge_client(&store.bootstrap),
+        r#"<div class="ha-android-quick-bar"><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-browser" data-android-cmd="openBrowser" title="打开本机浏览器" aria-label="浏览器">浏览器</button><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-files" data-android-cmd="openFileBrowser" data-android-tab="workspace" title="打开本地文件" aria-label="文件">文件</button></div>"#,
+        "",
+    );
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{header_approval_html}{fresh_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{header_approval_html}{fresh_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}{android_quick_btns}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;

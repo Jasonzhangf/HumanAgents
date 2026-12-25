@@ -131,6 +131,23 @@ object AndroidLocalBridgeServer {
                     return
                 }
 
+                if (BuildConfig.DEBUG && method == "GET" && rawPath == "/debug/info") {
+                    val info = JSONObject().apply {
+                        put("ok", true)
+                        put("debug", true)
+                        put("applicationId", BuildConfig.APPLICATION_ID)
+                        put("versionName", BuildConfig.VERSION_NAME)
+                        put("versionCode", BuildConfig.VERSION_CODE)
+                        put("bridgePort", DEFAULT_PORT)
+                        put("a11yConnected", HumanAgentAccessibilityService.isConnected())
+                        put("shizukuReady", ShizukuPrivilegeBridge.isReady())
+                        put("sandboxInstalled", PRootSandboxManager.getStatus(context).optBoolean("installed", false))
+                        put("browserTabs", AndroidBrowserEngine.getStatusJson().optInt("tabCount", 0))
+                    }
+                    writeJson(output, 200, "OK", info)
+                    return
+                }
+
                 val expected = cachedToken.ifEmpty { ensureToken(context) }
                 if (!validateToken(expected, headers[TOKEN_HEADER])) {
                     writeJson(output, 401, "Unauthorized", JSONObject().put("ok", false).put("error", "unauthorized"))
