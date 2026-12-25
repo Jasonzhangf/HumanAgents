@@ -649,9 +649,9 @@ button[data-set-button-style][aria-pressed="true"]{background-color:var(--text-m
 .waiting-form{display:flex;gap:8px;width:100%;align-items:flex-end}
 .waiting-form input,.waiting-form textarea{flex:1;min-width:0;background:var(--surface);color:var(--text);border:1px solid var(--edge);border-radius:6px;padding:7px 10px;font-size:13px;font-family:inherit;line-height:1.45}
 .waiting-form textarea.waiting-reply-textarea{min-height:52px;max-height:150px;resize:vertical;overflow-y:auto}
-.composer{position:relative;display:flex;flex-direction:column;gap:8px;background:var(--surface);border:1px solid var(--edge-strong);border-radius:14px;padding:12px 14px 10px;box-shadow:0 6px 20px color-mix(in srgb, var(--overlay) 28%, transparent);transition:border-color 0.15s ease,box-shadow 0.15s ease}
+.composer{position:relative;display:flex;flex-direction:column;gap:6px;background:var(--surface);border:1px solid var(--edge-strong);border-radius:14px;padding:10px 12px 8px;box-shadow:0 6px 20px color-mix(in srgb, var(--overlay) 28%, transparent);transition:border-color 0.15s ease,box-shadow 0.15s ease}
 .composer:focus-within{border-color:var(--edge-strong);box-shadow:0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),0 8px 24px color-mix(in srgb, var(--overlay) 36%, transparent)}
-.composer textarea{width:100%;background:transparent;color:var(--text);border:none;resize:none;padding:2px 2px 4px;font-size:13.5px;line-height:21px;font-family:inherit;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;min-height:44px;max-height:208px;overflow-y:hidden}
+.composer textarea{display:block;width:100%;background:transparent;color:var(--text);border:none;resize:none;padding:7px 9px;font-size:13.5px;line-height:20px;font-family:inherit;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;min-height:56px;max-height:min(196px,32dvh);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--text) 22%,transparent) transparent}
 .composer textarea::placeholder{color:var(--text-muted)}
 .composer-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;width:100%;min-width:0;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--text) 6%, transparent)}
 .composer-toolbar-left{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:1 1 160px;min-width:0}
@@ -1133,7 +1133,10 @@ input,textarea,select,.mono-input{background:var(--surface);border:1px solid var
 input:focus,textarea:focus,select:focus,.mono-input:focus{border-color:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 24%,transparent)}
 input::placeholder,textarea::placeholder{color:var(--text-muted);opacity:.8}
 textarea{resize:none;background:var(--surface);border:1px solid var(--edge);color:var(--text);border-radius:13px}
-#ha-composer-input{background:var(--surface);border:1px solid var(--edge);color:var(--text);border-radius:13px}
+#ha-composer-input{background:var(--surface);border:1px solid var(--edge);color:var(--text);border-radius:11px;overflow-y:auto;scrollbar-gutter:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--text) 22%,transparent) transparent}
+#ha-composer-input::-webkit-scrollbar{width:6px}
+#ha-composer-input::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--text) 22%,transparent);border-radius:999px}
+#ha-composer-input::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--text) 34%,transparent)}
 #ha-composer-input:focus{border-color:var(--focus);box-shadow:0 0 0 3px color-mix(in srgb,var(--focus) 20%,transparent);outline:none}
 .v2-ask-custom-input{background:var(--surface);border:1px solid var(--edge);color:var(--text)}
 .v2-ask-custom-send{background:var(--text);color:var(--bg);border-radius:8px;font-weight:650;padding:6px 12px}

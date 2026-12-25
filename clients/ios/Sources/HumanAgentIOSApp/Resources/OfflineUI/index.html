@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="9f27ca80d8d1be56" />
+  <meta name="ha-ui-build-id" content="f2a85416652c26dc" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -705,6 +705,7 @@
         }
         tickLiveTimers();
         syncLiveAutoscroll();
+        resizeComposerInput();
         return;
       }
       const prevStream = document.getElementById('ha-stream-scroll');
@@ -831,12 +832,20 @@
         if (curDock && !nxtDock) {
           curDock.remove();
         } else if (!curDock && nxtDock) {
-          curStage.appendChild(nxtDock.cloneNode(true));
+          const freshDock = nxtDock.cloneNode(true);
+          curStage.appendChild(freshDock);
+          resizeComposerInput(freshDock.querySelector('#ha-composer-input'));
         } else if (curDock && nxtDock && activeId !== 'ha-composer-input') {
           const nextDockHtml = nxtDock.innerHTML;
           if (curDock.innerHTML !== nextDockHtml) {
             morphInto(curDock, nxtDock);
           }
+          const curInp = curDock.querySelector('#ha-composer-input');
+          const nxtInp = nxtDock.querySelector('#ha-composer-input');
+          if (curInp && nxtInp && document.activeElement !== curInp && curInp.value !== nxtInp.value) {
+            curInp.value = nxtInp.value;
+          }
+          resizeComposerInput(curInp);
         } else if (curDock && nxtDock && activeId === 'ha-composer-input') {
           const curPopup = curDock.querySelector('.slash-popup');
           const nxtPopup = nxtDock.querySelector('.slash-popup');
@@ -1147,8 +1156,43 @@
         dispatchAction({ act: 'refresh_live_state' }, true);
       }
     }
+    let composerResizeRaf = 0;
+    window.addEventListener('resize', () => {
+      if (composerResizeRaf) return;
+      composerResizeRaf = requestAnimationFrame(() => {
+        composerResizeRaf = 0;
+        resizeComposerInput();
+      });
+    });
+
     document.addEventListener('visibilitychange', handleForegroundResync);
     window.addEventListener('online', handleForegroundResync);
+
+    function resizeComposerInput(el) {
+      const ta = el && el.id === 'ha-composer-input' ? el : document.getElementById('ha-composer-input');
+      if (!ta) return;
+      const cs = getComputedStyle(ta);
+      const minH = parseFloat(cs.minHeight) || 56;
+      const maxH = parseFloat(cs.maxHeight) || 196;
+      const widthKey = String(ta.clientWidth);
+      const valueKey = ta.value;
+      if (ta.dataset.haSizedValue === valueKey && ta.dataset.haSizedWidth === widthKey && ta.style.height) return;
+      const borderY = Math.max(0, ta.offsetHeight - ta.clientHeight);
+      const prevTop = ta.scrollTop;
+      const prevDistBottom = ta.scrollHeight - ta.scrollTop - ta.clientHeight;
+      ta.style.height = 'auto';
+      const contentH = ta.scrollHeight + borderY;
+      const nextH = Math.max(minH, Math.min(maxH, contentH));
+      ta.style.height = `${nextH}px`;
+      const maxScroll = Math.max(0, ta.scrollHeight - ta.clientHeight);
+      if (maxScroll > 0) {
+        ta.scrollTop = prevDistBottom <= 8 ? maxScroll : Math.min(prevTop, maxScroll);
+      } else {
+        ta.scrollTop = 0;
+      }
+      ta.dataset.haSizedValue = valueKey;
+      ta.dataset.haSizedWidth = widthKey;
+    }
 
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
@@ -1185,6 +1229,7 @@
           scheduleHttpEffect(ef, debounceGets);
         }
       }
+      resizeComposerInput();
       return res;
     }
 
@@ -1406,7 +1451,10 @@
           if (!transcript) return;
           const inp = document.getElementById('ha-composer-input');
           const nextVal = inp && inp.value ? `${inp.value} ${transcript}` : transcript;
-          if (inp) inp.value = nextVal;
+          if (inp) {
+            inp.value = nextVal;
+            resizeComposerInput(inp);
+          }
           dispatchAction({ act: 'composer_input', text: nextVal }, true);
         };
         rec.onerror = (ev) => {
@@ -1708,6 +1756,34 @@
           const u = valOf('input-browser-url');
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'browser', target_id: 'local', op: 'open', arg1: u, arg2: '', arg3: '' });
+        }
+        if (f === 'android-storage-allowlist-add') {
+          const dir = valOf('input-android-allowlist-dir');
+          if (!dir) return;
+          clearEl('input-android-allowlist-dir');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'android', target_id: 'local', op: 'add_storage_allowlist', arg1: dir, arg2: '', arg3: '' });
+        }
+        if (f === 'zterm-login') {
+          const relay = valOf('input-zterm-relay-url');
+          const user = valOf('input-zterm-username');
+          const pw = valOf('input-zterm-password');
+          if (!user || !pw) return;
+          clearEl('input-zterm-password');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'zterm', target_id: 'local', op: 'login', arg1: relay, arg2: user, arg3: pw });
+        }
+        if (f === 'zterm-exec') {
+          const cmd = valOf('input-zterm-exec-cmd');
+          if (!cmd) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'zterm', target_id: 'local', op: 'run_exec', arg1: cmd, arg2: '', arg3: '' });
+        }
+        if (f === 'sandbox-exec') {
+          const cmd = valOf('input-sandbox-exec-cmd');
+          if (!cmd) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'sandbox', target_id: 'local', op: 'run_exec', arg1: cmd, arg2: '', arg3: '' });
         }
         if (f === 'mcp-upsert') {
           const name = valOf('input-mcp-name');
@@ -2152,7 +2228,10 @@
         if (ds.uiAct === 'submit-prompt' || ds.uiAct === 'submit-prompt-queue' || ds.uiAct === 'submit-prompt-steer') {
           const inp = document.getElementById('ha-composer-input');
           const text = inp ? inp.value : '';
-          if (inp) inp.value = '';
+          if (inp) {
+            inp.value = '';
+            resizeComposerInput(inp);
+          }
           const explicitMode = ds.uiAct === 'submit-prompt-queue'
             ? 'queue'
             : ds.uiAct === 'submit-prompt-steer'
@@ -2278,12 +2357,14 @@
 
     rootEl.addEventListener('input', (ev) => {
       if (ev.target && ev.target.id === 'ha-composer-input') {
+        resizeComposerInput(ev.target);
         const res = callWasm({
           cmd: 'dispatch_action',
           action: { act: 'composer_input', text: ev.target.value },
           include_shell_html: true,
         });
         processWasmResponse(res, false);
+        resizeComposerInput(ev.target);
         return;
       }
       const filterInp = ev.target && ev.target.closest ? ev.target.closest('[data-session-filter-input]') : null;
@@ -2347,6 +2428,7 @@
         ev.preventDefault();
         const text = ev.target.value;
         ev.target.value = '';
+        resizeComposerInput(ev.target);
         dispatchAction({ act: 'submit_prompt', text, ...techMasterModeSubmitFields() }, true);
       }
     });
