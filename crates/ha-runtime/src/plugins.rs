@@ -30,14 +30,16 @@ pub use ha_operators::subjects::s5_turn_context_plan::{
 pub use crate::PendingContextReset;
 
 pub type PluginFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-pub type PreparedCliRequest = Box<dyn Any + Send + Sync>;
+pub type PreparedExecutionRequest = Box<dyn Any + Send + Sync>;
+pub type PreparedCliRequest = PreparedExecutionRequest;
 
 /// Session persistence scope cleared when archiving/purging tasks or resetting design participants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CliSessionClearScope<'a> {
+pub enum ExecutionSessionClearScope<'a> {
     Agent(&'a str),
     Task(&'a str),
 }
+pub use ExecutionSessionClearScope as CliSessionClearScope;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,7 +83,7 @@ pub struct QqbotInboundPayload {
     pub quoted_text: Option<String>,
 }
 
-pub struct CliContextPrepArgs<'a> {
+pub struct ExecutionContextPrepArgs<'a> {
     pub task_id: &'a str,
     pub snap: &'a TaskSnapshot,
     pub holder: &'a str,
@@ -94,8 +96,9 @@ pub struct CliContextPrepArgs<'a> {
     pub messages: &'a mut Vec<ModelMessage>,
     pub prompt: Option<&'a TransientPrompt>,
 }
+pub type CliContextPrepArgs<'a> = ExecutionContextPrepArgs<'a>;
 
-pub struct CliStreamBranchArgs<'a> {
+pub struct ExecutionStreamStepArgs<'a> {
     pub task_id: &'a str,
     pub snap: &'a TaskSnapshot,
     pub holder: &'a str,
@@ -107,52 +110,106 @@ pub struct CliStreamBranchArgs<'a> {
     pub effort: Option<String>,
     pub abort_rx: &'a mut watch::Receiver<bool>,
 }
+pub type CliStreamBranchArgs<'a> = ExecutionStreamStepArgs<'a>;
 
-/// Pluggable external CLI inference backend contract (`"agy"`, `"pi"`).
-pub trait CliInferenceBackendPlugin: Send + Sync {
+/// Dynamic resolution result returned by [`KernelRuntime::resolve_execution_backend`].
+pub struct ResolvedExecutionBackend {
+    pub id: &'static str,
+    pub plugin: Arc<dyn ExecutionBackend>,
+    pub prompt_mode: String,
+    pub effort: Option<String>,
+}
+
+/// Unified narrow-waist contract for pluggable execution backends (`agy`, `pi`, and any future
+/// backend registered at runtime without changing the core turn loop).
+pub trait ExecutionBackend: Send + Sync {
     fn id(&self) -> &'static str;
 
     fn parse_endpoint_marker(&self, base_url: &str) -> Option<(String, Option<String>)>;
 
-    fn resolve_binary_path(&self) -> Result<PathBuf, String>;
+    fn clear_session(&self, data_root: &Path, scope: ExecutionSessionClearScope<'_>);
 
-    fn clear_session(&self, data_root: &Path, scope: CliSessionClearScope<'_>);
+    fn prepare_turn<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        args: ExecutionContextPrepArgs<'a>,
+    ) -> Result<PreparedExecutionRequest, RetryError>;
 
-    fn list_models(&self) -> PluginFuture<'_, Result<Vec<String>, String>>;
+    fn stream_step<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        args: ExecutionStreamStepArgs<'a>,
+    ) -> PluginFuture<'a, ControlFlow<(), RetryError>>;
+
+    fn steer<'a>(
+        &'a self,
+        _rt: &'a KernelRuntime,
+        _task_id: &'a str,
+        _message: &'a str,
+    ) -> PluginFuture<'a, Result<(), String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support live steering")) })
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _rt: &'a KernelRuntime,
+        _task_id: &'a str,
+    ) -> PluginFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn resolve_binary_path(&self) -> Result<PathBuf, String> {
+        Err(format!(
+            "execution backend '{}' does not expose a CLI binary path",
+            self.id()
+        ))
+    }
+
+    fn list_models(&self) -> PluginFuture<'_, Result<Vec<String>, String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support listing models")) })
+    }
 
     fn fetch_usage<'a>(
         &'a self,
-        target_model: Option<&'a str>,
-    ) -> PluginFuture<'a, Result<Value, String>>;
+        _target_model: Option<&'a str>,
+    ) -> PluginFuture<'a, Result<Value, String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support usage queries")) })
+    }
 
     fn probe_model<'a>(
         &'a self,
-        model: &'a str,
-        effort: Option<&'a str>,
-    ) -> PluginFuture<'a, Result<(String, u64), String>>;
+        _model: &'a str,
+        _effort: Option<&'a str>,
+    ) -> PluginFuture<'a, Result<(String, u64), String>> {
+        let id = self.id();
+        Box::pin(async move { Err(format!("execution backend '{id}' does not support model probes")) })
+    }
 
     fn invoke_single_turn<'a>(
         &'a self,
-        rt: &'a KernelRuntime,
-        req: &'a ModelRequest,
-        prompt_mode: &'a str,
-        effort: Option<&'a str>,
-        abort_rx: Option<&'a mut watch::Receiver<bool>>,
-        on_text_delta: &'a mut (dyn FnMut(&str) + Send),
-    ) -> PluginFuture<'a, Result<(String, Option<ModelUsage>), RetryError>>;
-
-    fn prepare_turn_context<'a>(
-        &'a self,
-        rt: &'a KernelRuntime,
-        args: CliContextPrepArgs<'a>,
-    ) -> Result<PreparedCliRequest, RetryError>;
-
-    fn run_stream_branch<'a>(
-        &'a self,
-        rt: &'a Arc<KernelRuntime>,
-        args: CliStreamBranchArgs<'a>,
-    ) -> PluginFuture<'a, ControlFlow<(), RetryError>>;
+        _rt: &'a KernelRuntime,
+        _req: &'a ModelRequest,
+        _prompt_mode: &'a str,
+        _effort: Option<&'a str>,
+        _abort_rx: Option<&'a mut watch::Receiver<bool>>,
+        _on_text_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> PluginFuture<'a, Result<(String, Option<ModelUsage>), RetryError>> {
+        let id = self.id();
+        Box::pin(async move {
+            Err(RetryError {
+                code: "provider.unsupported_backend".into(),
+                message: format!("execution backend '{id}' does not support single-turn invocation"),
+                retryable: false,
+            })
+        })
+    }
 }
+
+/// Backward-compatible alias for [`ExecutionBackend`].
+pub use ExecutionBackend as CliInferenceBackendPlugin;
 
 /// Pluggable peripheral edge gateway contract (`"qqbot"`).
 pub trait EdgeGatewayPlugin: Send + Sync {
@@ -209,7 +266,7 @@ pub trait EdgeGatewayPlugin: Send + Sync {
 
 #[derive(Default)]
 pub struct RuntimePluginRegistry {
-    cli_backends: RwLock<BTreeMap<&'static str, Arc<dyn CliInferenceBackendPlugin>>>,
+    cli_backends: RwLock<BTreeMap<&'static str, Arc<dyn ExecutionBackend>>>,
     edge_gateways: RwLock<BTreeMap<&'static str, Arc<dyn EdgeGatewayPlugin>>>,
 }
 
@@ -245,12 +302,16 @@ pub fn exec_read_image_tool(
 }
 
 impl KernelRuntime {
-    pub fn register_cli_backend_plugin(&self, plugin: Arc<dyn CliInferenceBackendPlugin>) {
+    pub fn register_execution_backend(&self, backend: Arc<dyn ExecutionBackend>) {
         self.plugins
             .cli_backends
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(plugin.id(), plugin);
+            .insert(backend.id(), backend);
+    }
+
+    pub fn register_cli_backend_plugin(&self, plugin: Arc<dyn ExecutionBackend>) {
+        self.register_execution_backend(plugin);
     }
 
     pub fn register_edge_gateway_plugin(&self, plugin: Arc<dyn EdgeGatewayPlugin>) {
@@ -281,13 +342,37 @@ impl KernelRuntime {
             .collect()
     }
 
-    pub fn cli_backend_plugin(&self, id: &str) -> Option<Arc<dyn CliInferenceBackendPlugin>> {
+    pub fn execution_backend(&self, id: &str) -> Option<Arc<dyn ExecutionBackend>> {
         self.plugins
             .cli_backends
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
+    }
+
+    pub fn cli_backend_plugin(&self, id: &str) -> Option<Arc<dyn ExecutionBackend>> {
+        self.execution_backend(id)
+    }
+
+    /// Dynamically resolves the registered [`ExecutionBackend`] whose endpoint marker matches
+    /// `base_url`. Returns `None` for native HTTP/SSE endpoints or unregistered schemes.
+    pub fn resolve_execution_backend(&self, base_url: &str) -> Option<ResolvedExecutionBackend> {
+        let backends = self
+            .plugins
+            .cli_backends
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        backends.values().find_map(|plugin| {
+            plugin
+                .parse_endpoint_marker(base_url)
+                .map(|(prompt_mode, effort)| ResolvedExecutionBackend {
+                    id: plugin.id(),
+                    plugin: Arc::clone(plugin),
+                    prompt_mode,
+                    effort,
+                })
+        })
     }
 
     pub fn edge_gateway_plugin(&self, id: &str) -> Option<Arc<dyn EdgeGatewayPlugin>> {
@@ -744,5 +829,188 @@ mod qq_approval_reply_tests {
         assert_eq!(parse_qq_approval_reply("拒绝 #f813461f"), Some((false, "f813461f")));
         assert_eq!(parse_qq_approval_reply("批准"), None);
         assert_eq!(parse_qq_approval_reply("普通聊天内容"), None);
+    }
+}
+
+#[cfg(test)]
+mod execution_backend_narrow_waist_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::fsm::{TurnLoopState, TurnStepCounters};
+    use ha_operators::subjects::s5_turn_verification::{
+        s5_stream_step_route, StreamStepRouteRequest, StreamStepStage,
+        DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+    };
+    use ha_types::{StreamStepRoute, TurnStepRef};
+    use pipeline_runtime::ontology::CompositeChip;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MockThirdBackend {
+        cleared: AtomicUsize,
+        prepared: AtomicUsize,
+    }
+
+    impl ExecutionBackend for MockThirdBackend {
+        fn id(&self) -> &'static str {
+            "mock_third"
+        }
+
+        fn parse_endpoint_marker(&self, base_url: &str) -> Option<(String, Option<String>)> {
+            let rest = base_url.strip_prefix("mock-third://")?;
+            let (mode, query) = rest.split_once('?').unwrap_or((rest, ""));
+            let effort = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("effort="))
+                .map(str::to_string);
+            Some((mode.to_string(), effort))
+        }
+
+        fn clear_session(&self, _data_root: &Path, _scope: ExecutionSessionClearScope<'_>) {
+            self.cleared.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn prepare_turn<'a>(
+            &'a self,
+            _rt: &'a KernelRuntime,
+            _args: ExecutionContextPrepArgs<'a>,
+        ) -> Result<PreparedExecutionRequest, RetryError> {
+            self.prepared.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new("mock-prepared".to_string()))
+        }
+
+        fn stream_step<'a>(
+            &'a self,
+            _rt: &'a Arc<KernelRuntime>,
+            _args: ExecutionStreamStepArgs<'a>,
+        ) -> PluginFuture<'a, ControlFlow<(), RetryError>> {
+            Box::pin(async { ControlFlow::Break(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn third_mock_backend_resolves_and_routes_without_core_changes() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "exec-backend-mock-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let mock = Arc::new(MockThirdBackend {
+            cleared: AtomicUsize::new(0),
+            prepared: AtomicUsize::new(0),
+        });
+        rt.register_execution_backend(mock.clone());
+
+        assert_eq!(rt.registered_cli_backend_ids(), vec!["mock_third"]);
+        assert!(rt.resolve_execution_backend("https://api.example.com/v1").is_none());
+
+        let resolved = rt
+            .resolve_execution_backend("mock-third://fast?effort=low")
+            .expect("mock backend should resolve dynamically by endpoint marker");
+        assert_eq!(resolved.id, "mock_third");
+        assert_eq!(resolved.prompt_mode, "fast");
+        assert_eq!(resolved.effort.as_deref(), Some("low"));
+
+        // Default steer/abort/clear_session contract works out of the box.
+        assert!(resolved.plugin.steer(&rt, "t-1", "hi").await.is_err());
+        assert!(resolved.plugin.abort(&rt, "t-1").await.is_ok());
+        rt.clear_all_cli_backend_sessions(ExecutionSessionClearScope::Task("t-1"));
+        assert_eq!(mock.cleared.load(Ordering::SeqCst), 1);
+
+        // Route table handles any external backend agnostically (prepare -> run -> failover reset).
+        let active_counters = TurnStepCounters {
+            phase: TurnLoopState::Preparing,
+            ..Default::default()
+        };
+        let needs_prepare_route = s5_stream_step_route()
+            .run(
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+                StreamStepRouteRequest {
+                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
+                    counters: active_counters,
+                    stage: StreamStepStage::Entry {
+                        has_external_backend: true,
+                        backend_prepared: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            needs_prepare_route.route,
+            StreamStepRoute::ExternalBackend {
+                needs_prepare: true
+            }
+        );
+
+        let ready_route = s5_stream_step_route()
+            .run(
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+                StreamStepRouteRequest {
+                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
+                    counters: active_counters,
+                    stage: StreamStepStage::Entry {
+                        has_external_backend: true,
+                        backend_prepared: true,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            ready_route.route,
+            StreamStepRoute::ExternalBackend {
+                needs_prepare: false
+            }
+        );
+
+        let http_route = s5_stream_step_route()
+            .run(
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+                StreamStepRouteRequest {
+                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
+                    counters: active_counters,
+                    stage: StreamStepStage::Entry {
+                        has_external_backend: false,
+                        backend_prepared: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(http_route.route, StreamStepRoute::PrepareAndCompact);
+
+        let failover_post = s5_stream_step_route()
+            .run(
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+                StreamStepRouteRequest {
+                    turn_step: TurnStepRef::new("t-mock", 0).unwrap(),
+                    counters: TurnStepCounters {
+                        phase: TurnLoopState::FailingOver,
+                        ..Default::default()
+                    },
+                    stage: StreamStepStage::PostStep {
+                        step_ended: false,
+                        has_tool_calls: false,
+                        rotated_checkpoint: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            failover_post.route,
+            StreamStepRoute::RetryBackoffOrRotate {
+                reset_codec_session: true,
+                reset_backend_request: true,
+            }
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

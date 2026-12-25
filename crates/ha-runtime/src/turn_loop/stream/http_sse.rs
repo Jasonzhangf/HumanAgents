@@ -79,8 +79,7 @@ impl KernelRuntime {
             resolve_stream_stat_project_id_pure(holder, snap.project_id.as_deref());
 
         let mut codec = ha_operators::ModelCodecSession::default();
-        let mut agy_request = None;
-        let mut pi_request = None;
+        let mut backend_request: Option<(&'static str, crate::plugins::PreparedExecutionRequest)> = None;
         let result: Result<(), String> = async {
             loop {
                 let mut next = committed;
@@ -88,19 +87,19 @@ impl KernelRuntime {
                 let mut rotated_this_step = false;
                 let mut saw_tool_calls = false;
 
-                let agy_plugin = self.cli_backend_plugin("agy");
-                let pi_plugin = self.cli_backend_plugin("pi");
-                let agy_marker = agy_plugin
+                let resolved_backend = self.resolve_execution_backend(&endpoint.base_url);
+                let backend_prepared = resolved_backend
                     .as_ref()
-                    .and_then(|p| p.parse_endpoint_marker(&endpoint.base_url));
-                let pi_marker = pi_plugin
-                    .as_ref()
-                    .and_then(|p| p.parse_endpoint_marker(&endpoint.base_url));
+                    .zip(backend_request.as_ref())
+                    .is_some_and(|(resolved, (prepared_id, _))| *prepared_id == resolved.id);
 
                 let entry_route = route_stream_step(
                     task_id,
                     turn,
-                    StreamStepStage::Entry { is_agy_backend: agy_marker.is_some(), agy_prepared: agy_request.is_some(), is_pi_backend: pi_marker.is_some(), pi_prepared: pi_request.is_some(), },
+                    StreamStepStage::Entry {
+                        has_external_backend: resolved_backend.is_some(),
+                        backend_prepared,
+                    },
                     *abort_rx.borrow(),
                 )?;
 
@@ -109,21 +108,20 @@ impl KernelRuntime {
                         turn.transition(TurnOp::Abort)?;
                         ControlFlow::Break(())
                     }
-                    StreamStepRoute::AgyBranch { needs_prepare } => {
-                        let plugin = agy_plugin.expect("AgyBranch route requires loaded AGY plugin");
-                        let (agy_prompt_mode, agy_effort) =
-                            agy_marker.expect("AgyBranch route requires valid AGY endpoint marker");
+                    StreamStepRoute::ExternalBackend { needs_prepare } => {
+                        let resolved = resolved_backend
+                            .expect("ExternalBackend route requires a registered ExecutionBackend");
                         if needs_prepare {
                             turn.transition(TurnOp::CompactContext)?;
-                            match plugin.prepare_turn_context(
+                            match resolved.plugin.prepare_turn(
                                 self,
-                                crate::plugins::CliContextPrepArgs {
+                                crate::plugins::ExecutionContextPrepArgs {
                                     task_id,
                                     snap,
                                     holder,
                                     provider: &resolved_provider_id,
                                     endpoint: &endpoint,
-                                    mode: &agy_prompt_mode,
+                                    mode: &resolved.prompt_mode,
                                     role,
                                     tools,
                                     layout,
@@ -131,108 +129,33 @@ impl KernelRuntime {
                                     prompt: prompt.as_ref(),
                                 },
                             ) {
-                                Ok(input) => agy_request = Some(input),
+                                Ok(input) => backend_request = Some((resolved.id, input)),
                                 Err(reason) => {
                                     turn.transition(TurnOp::Fail)?;
                                     self.fail_context_preparation(task_id, &reason, &turn_file_changes);
                                 }
                             }
                         }
-                        if let Some(req) = agy_request
-                            .as_deref()
+                        if let Some((_, req)) = backend_request
+                            .as_ref()
                             .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
                         {
                             turn.transition(TurnOp::CallModel)?;
                             let started = std::time::Instant::now();
-                            match plugin
-                                .run_stream_branch(
+                            match resolved
+                                .plugin
+                                .stream_step(
                                     self,
-                                    crate::plugins::CliStreamBranchArgs {
+                                    crate::plugins::ExecutionStreamStepArgs {
                                         task_id,
                                         snap,
                                         holder,
                                         endpoint: &endpoint,
                                         resolved_provider_id: &resolved_provider_id,
                                         turn_file_changes: &mut turn_file_changes,
-                                        prepared_request: req,
-                                        prompt_mode: agy_prompt_mode,
-                                        effort: agy_effort,
-                                        abort_rx,
-                                    },
-                                )
-                                .await
-                            {
-                                ControlFlow::Break(()) => {
-                                    self.confirm_turn_resume(task_id, layout)?;
-                                    self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
-                                        .map_err(|err| err.to_string())?;
-                                    turn.transition(TurnOp::Finish)?;
-                                    self.clear_task_error_backoff(task_id);
-                                    ControlFlow::Break(())
-                                }
-                                ControlFlow::Continue(err) => {
-                                    let call_latency_ms = started.elapsed().as_millis() as u64;
-                                    self.handle_stream_step_model_error(
-                                        task_id, snap, holder, abort_rx, tools, &messages,
-                                        &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
-                                        turn, &mut tried_providers, &turn_file_changes,
-                                        &stat_project_id, stat_agent_cat, stat_work_role,
-                                        call_latency_ms, err,
-                                    ).await?
-                                }
-                            }
-                        } else {
-                            ControlFlow::Break(())
-                        }
-                    }
-                    StreamStepRoute::PiBranch { needs_prepare } => {
-                        let plugin = pi_plugin.expect("PiBranch route requires loaded Pi plugin");
-                        let (pi_prompt_mode, pi_effort) =
-                            pi_marker.expect("PiBranch route requires valid Pi endpoint marker");
-                        if needs_prepare {
-                            turn.transition(TurnOp::CompactContext)?;
-                            match plugin.prepare_turn_context(
-                                self,
-                                crate::plugins::CliContextPrepArgs {
-                                    task_id,
-                                    snap,
-                                    holder,
-                                    provider: &resolved_provider_id,
-                                    endpoint: &endpoint,
-                                    mode: &pi_prompt_mode,
-                                    role,
-                                    tools,
-                                    layout,
-                                    messages: &mut messages,
-                                    prompt: prompt.as_ref(),
-                                },
-                            ) {
-                                Ok(input) => pi_request = Some(input),
-                                Err(reason) => {
-                                    turn.transition(TurnOp::Fail)?;
-                                    self.fail_context_preparation(task_id, &reason, &turn_file_changes);
-                                }
-                            }
-                        }
-                        if let Some(req) = pi_request
-                            .as_deref()
-                            .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
-                        {
-                            turn.transition(TurnOp::CallModel)?;
-                            let started = std::time::Instant::now();
-                            match plugin
-                                .run_stream_branch(
-                                    self,
-                                    crate::plugins::CliStreamBranchArgs {
-                                        task_id,
-                                        snap,
-                                        holder,
-                                        endpoint: &endpoint,
-                                        resolved_provider_id: &resolved_provider_id,
-                                        turn_file_changes: &mut turn_file_changes,
-                                        prepared_request: req,
-                                        prompt_mode: pi_prompt_mode,
-                                        effort: pi_effort,
+                                        prepared_request: req.as_ref(),
+                                        prompt_mode: resolved.prompt_mode,
+                                        effort: resolved.effort,
                                         abort_rx,
                                     },
                                 )
@@ -510,15 +433,14 @@ impl KernelRuntime {
                 }
                 if let StreamStepRoute::RetryBackoffOrRotate {
                     reset_codec_session,
-                    reset_agy_request,
+                    reset_backend_request,
                 } = post_route.route
                 {
                     if reset_codec_session {
                         codec = ha_operators::ModelCodecSession::default();
                     }
-                    if reset_agy_request {
-                        agy_request = None;
-                        pi_request = None;
+                    if reset_backend_request {
+                        backend_request = None;
                     }
                 }
                 committed = next;

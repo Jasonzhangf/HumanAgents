@@ -12,9 +12,9 @@ pub mod qqbot;
 use ha_runtime::KernelRuntime;
 use std::sync::Arc;
 
-/// Mounts the default external CLI backends (`agy`, `pi`) and edge gateway (`qqbot`) onto `runtime`.
+/// Mounts the default external execution backends (`agy`, `pi`) and edge gateway (`qqbot`) onto `runtime`.
 pub fn install_default_plugins(runtime: &KernelRuntime) {
-    runtime.register_cli_backend_plugin(Arc::new(agy_backend::AgyCliBackendPlugin));
-    runtime.register_cli_backend_plugin(Arc::new(pi_backend::PiCliBackendPlugin));
+    runtime.register_execution_backend(Arc::new(agy_backend::AgyCliBackendPlugin));
+    runtime.register_execution_backend(Arc::new(pi_backend::PiCliBackendPlugin));
     runtime.register_edge_gateway_plugin(Arc::new(qqbot::QqbotEdgeGatewayPlugin));
 }

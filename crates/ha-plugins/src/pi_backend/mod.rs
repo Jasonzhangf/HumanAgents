@@ -446,7 +446,7 @@ impl PiHostExt for KernelRuntime {
 
 pub struct PiCliBackendPlugin;
 
-impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
+impl ha_runtime::plugins::ExecutionBackend for PiCliBackendPlugin {
     fn id(&self) -> &'static str {
         "pi"
     }
@@ -462,11 +462,11 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
     fn clear_session(
         &self,
         data_root: &std::path::Path,
-        scope: ha_runtime::plugins::CliSessionClearScope<'_>,
+        scope: ha_runtime::plugins::ExecutionSessionClearScope<'_>,
     ) {
         let mapped = match scope {
-            ha_runtime::plugins::CliSessionClearScope::Agent(a) => PiSessionScope::Agent(a),
-            ha_runtime::plugins::CliSessionClearScope::Task(t) => PiSessionScope::Task(t),
+            ha_runtime::plugins::ExecutionSessionClearScope::Agent(a) => PiSessionScope::Agent(a),
+            ha_runtime::plugins::ExecutionSessionClearScope::Task(t) => PiSessionScope::Task(t),
         };
         clear_pi_session(data_root, mapped);
     }
@@ -502,11 +502,11 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
         Box::pin(rt.invoke_pi_single_turn(req, abort_rx, on_text_delta))
     }
 
-    fn prepare_turn_context<'a>(
+    fn prepare_turn<'a>(
         &'a self,
         rt: &'a KernelRuntime,
-        args: ha_runtime::plugins::CliContextPrepArgs<'a>,
-    ) -> Result<ha_runtime::plugins::PreparedCliRequest, RetryError> {
+        args: ha_runtime::plugins::ExecutionContextPrepArgs<'a>,
+    ) -> Result<ha_runtime::plugins::PreparedExecutionRequest, RetryError> {
         use ha_operators::context_op::budget::Budget;
         use ha_operators::subjects::s5_turn_context_plan::{
             context_retry_error as context_error, resolve_agy_role_readonly_pure,
@@ -517,7 +517,7 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
         use pipeline_runtime::ontology::CompositeChip;
         use pipeline_runtime::operators::parse_gate;
 
-        let ha_runtime::plugins::CliContextPrepArgs {
+        let ha_runtime::plugins::ExecutionContextPrepArgs {
             task_id,
             snap,
             holder,
@@ -754,14 +754,14 @@ impl ha_runtime::plugins::CliInferenceBackendPlugin for PiCliBackendPlugin {
         }
     }
 
-    fn run_stream_branch<'a>(
+    fn stream_step<'a>(
         &'a self,
         rt: &'a Arc<KernelRuntime>,
-        args: ha_runtime::plugins::CliStreamBranchArgs<'a>,
+        args: ha_runtime::plugins::ExecutionStreamStepArgs<'a>,
     ) -> ha_runtime::plugins::PluginFuture<'a, std::ops::ControlFlow<(), RetryError>> {
         Box::pin(async move {
             use std::ops::ControlFlow;
-            let ha_runtime::plugins::CliStreamBranchArgs {
+            let ha_runtime::plugins::ExecutionStreamStepArgs {
                 task_id,
                 snap,
                 holder,

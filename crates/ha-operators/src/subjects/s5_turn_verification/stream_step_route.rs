@@ -9,12 +9,10 @@ use pipeline_runtime::operators::{cmp, logic, mux};
 /// Stage within one live turn stream step evaluated by `S5_STREAM_STEP_ROUTE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamStepStage {
-    /// Entry of one loop iteration: abort check vs AGY/Pi branch vs HTTP prepare/compact.
+    /// Entry of one loop iteration: abort check vs registered external backend vs HTTP prepare/compact.
     Entry {
-        is_agy_backend: bool,
-        agy_prepared: bool,
-        is_pi_backend: bool,
-        pi_prepared: bool,
+        has_external_backend: bool,
+        backend_prepared: bool,
     },
     /// After HTTP context preparation succeeded: abort check vs model invocation.
     Prepared,
@@ -53,10 +51,8 @@ pub enum StreamStepStageKind {
 #[derive(Debug, Clone, Copy)]
 pub struct StreamStepEntryRouteRule {
     pub aborted: Option<bool>,
-    pub is_agy_backend: Option<bool>,
-    pub agy_prepared: Option<bool>,
-    pub is_pi_backend: Option<bool>,
-    pub pi_prepared: Option<bool>,
+    pub has_external_backend: Option<bool>,
+    pub backend_prepared: Option<bool>,
     pub route: fn() -> (StreamStepRoute, bool),
 }
 
@@ -64,29 +60,23 @@ pub struct StreamStepEntryRouteRule {
 pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
     StreamStepEntryRouteRule {
         aborted: Some(true),
-        is_agy_backend: None,
-        agy_prepared: None,
-        is_pi_backend: None,
-        pi_prepared: None,
+        has_external_backend: None,
+        backend_prepared: None,
         route: || (StreamStepRoute::Abort, false),
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
-        is_agy_backend: Some(false),
-        agy_prepared: None,
-        is_pi_backend: Some(false),
-        pi_prepared: None,
+        has_external_backend: Some(false),
+        backend_prepared: None,
         route: || (StreamStepRoute::PrepareAndCompact, true),
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
-        is_agy_backend: Some(true),
-        agy_prepared: Some(false),
-        is_pi_backend: Some(false),
-        pi_prepared: None,
+        has_external_backend: Some(true),
+        backend_prepared: Some(false),
         route: || {
             (
-                StreamStepRoute::AgyBranch {
+                StreamStepRoute::ExternalBackend {
                     needs_prepare: true,
                 },
                 true,
@@ -95,43 +85,11 @@ pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
-        is_agy_backend: Some(true),
-        agy_prepared: Some(true),
-        is_pi_backend: Some(false),
-        pi_prepared: None,
+        has_external_backend: Some(true),
+        backend_prepared: Some(true),
         route: || {
             (
-                StreamStepRoute::AgyBranch {
-                    needs_prepare: false,
-                },
-                true,
-            )
-        },
-    },
-    StreamStepEntryRouteRule {
-        aborted: Some(false),
-        is_agy_backend: Some(false),
-        agy_prepared: None,
-        is_pi_backend: Some(true),
-        pi_prepared: Some(false),
-        route: || {
-            (
-                StreamStepRoute::PiBranch {
-                    needs_prepare: true,
-                },
-                true,
-            )
-        },
-    },
-    StreamStepEntryRouteRule {
-        aborted: Some(false),
-        is_agy_backend: Some(false),
-        agy_prepared: None,
-        is_pi_backend: Some(true),
-        pi_prepared: Some(true),
-        route: || {
-            (
-                StreamStepRoute::PiBranch {
+                StreamStepRoute::ExternalBackend {
                     needs_prepare: false,
                 },
                 true,
@@ -276,7 +234,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
                 turn_step: g.turn_step.clone(),
                 route: StreamStepRoute::RetryBackoffOrRotate {
                     reset_codec_session: failing_over,
-                    reset_agy_request: failing_over,
+                    reset_backend_request: failing_over,
                 },
                 continue_loop: true,
             }
@@ -297,7 +255,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
                 turn_step: g.turn_step.clone(),
                 route: StreamStepRoute::RetryBackoffOrRotate {
                     reset_codec_session: true,
-                    reset_agy_request: failing_over,
+                    reset_backend_request: failing_over,
                 },
                 continue_loop: true,
             }
@@ -335,10 +293,8 @@ fn evaluate_turn_step_guard(
     let required_op = 'op: {
         let StreamStepStage::PostStep { step_ended, .. } = req.stage else {
             let StreamStepStage::Entry {
-                is_agy_backend,
-                agy_prepared,
-                is_pi_backend,
-                pi_prepared,
+                has_external_backend,
+                backend_prepared,
             } = req.stage
             else {
                 let Some(()) = logic::not(req.aborted).then_some(()) else {
@@ -349,10 +305,7 @@ fn evaluate_turn_step_guard(
             let Some(()) = logic::not(req.aborted).then_some(()) else {
                 break 'op mux::mux2(terminal_phase, TurnOp::Finalize, TurnOp::Abort);
             };
-            let prepared = logic::or(
-                logic::and(is_agy_backend, agy_prepared),
-                logic::and(is_pi_backend, pi_prepared),
-            );
+            let prepared = logic::and(has_external_backend, backend_prepared);
             break 'op mux::mux2(prepared, TurnOp::CallModel, TurnOp::CompactContext);
         };
         let Some(()) = logic::not(step_ended).then_some(()) else {
@@ -392,10 +345,8 @@ fn route_backend_or_model_step(
     guarded: GuardedTurnStep,
 ) -> Result<AdmittedStreamStepRoute, String> {
     let StreamStepStage::Entry {
-        is_agy_backend,
-        agy_prepared,
-        is_pi_backend,
-        pi_prepared,
+        has_external_backend,
+        backend_prepared,
     } = guarded.stage
     else {
         let (stage_kind, step_ended, has_tool_calls, rotated_checkpoint) = 'stage: {
@@ -447,10 +398,8 @@ fn route_backend_or_model_step(
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let rule = appsdk_table_engine::find_rule(policy.entry_rules, |r| {
         m(r.aborted, guarded.aborted)
-            && m(r.is_agy_backend, is_agy_backend)
-            && m(r.agy_prepared, agy_prepared)
-            && m(r.is_pi_backend, is_pi_backend)
-            && m(r.pi_prepared, pi_prepared)
+            && m(r.has_external_backend, has_external_backend)
+            && m(r.backend_prepared, backend_prepared)
     })
     .map_err(str::to_string)?
     .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
