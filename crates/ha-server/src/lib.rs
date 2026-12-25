@@ -136,6 +136,7 @@ pub fn build_router_with_options(
     auth_policy: Arc<dyn auth::AuthPolicy>,
 ) -> Router {
     ha_plugins::install_default_plugins(&runtime);
+    runtime.restore_and_spawn_patrol_jobs();
     let state = AppState {
         runtime,
         ui_root,

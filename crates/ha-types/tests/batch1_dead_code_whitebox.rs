@@ -9,7 +9,7 @@ const SSE_DECODE: &str = include_str!("../../ha-operators/src/wasm_chips/sse_dec
 const STALL_DETECT: &str =
     include_str!("../../ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs");
 const OTA_UPGRADE: &str = include_str!("../../ha-server/src/daemon/ota_upgrade.rs");
-const HOT_OVERRIDE: &str = include_str!("../../ha-runtime/src/hot_override.rs");
+const HOT_OVERRIDE: &str = include_str!("../../ha-plugins/src/hot_override.rs");
 const STORAGE: &str = include_str!("../../ha-runtime/src/storage.rs");
 const TECH_MASTER_EVOLUTION: &str = include_str!("../../ha-runtime/src/tech_master_evolution.rs");
 const BRIDGE_JS: &str = include_str!("../../../clients/shared-bridge/bridge.js");

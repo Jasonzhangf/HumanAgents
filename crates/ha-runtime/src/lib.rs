@@ -346,6 +346,8 @@ pub struct KernelRuntime {
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) exec_sync_grace_ms: std::sync::atomic::AtomicU64,
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
+    pub(crate) skip_recovery: bool,
+    pub(crate) patrol_jobs_started: std::sync::atomic::AtomicBool,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
 }
@@ -554,6 +556,8 @@ impl KernelRuntime {
             managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64::new(
                 ha_operators::fsm::DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
             ),
+            skip_recovery,
+            patrol_jobs_started: std::sync::atomic::AtomicBool::new(false),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
         });
@@ -584,7 +588,6 @@ impl KernelRuntime {
                 runtime.ensure_today_daily_backup();
             }
             runtime.restore_patrol_subscriptions();
-            runtime.restore_and_spawn_patrol_jobs();
             runtime.spawn_patrol_comparator_loop();
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
