@@ -157,6 +157,12 @@ class MainActivity : AppCompatActivity() {
             settings.builtInZoomControls = false
             settings.displayZoomControls = false
         }
+        val webViewPrefs = getSharedPreferences("ha_webview_prefs", MODE_PRIVATE)
+        val curVersionCode = runCatching { AppUpdater.currentVersionCode(this) }.getOrDefault(-1L)
+        if (curVersionCode >= 0L && webViewPrefs.getLong("last_version_code", -1L) != curVersionCode) {
+            webView.clearCache(true)
+            webViewPrefs.edit().putLong("last_version_code", curVersionCode).apply()
+        }
 
         val bridge = NativeBridge(
             onNotify = { title, body -> runOnUiThread { postNotification(title, body) } },

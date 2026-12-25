@@ -45,7 +45,7 @@ pub struct RemoteAuthIssueMeta {
 }
 
 pub const REMOTE_AUTH_ISSUE_TABLE: &[RemoteAuthIssueMeta] = &[
-    RemoteAuthIssueMeta { kind: RemoteAuthIssueKind::Http401Unauthorized, title: "远端访问令牌未授权 (401)", guidance: "请在「1. 选择机器（本地 / 远端）」中更新访问令牌后重试探活。", dot: DotSemantic::Abnormal, },
+    RemoteAuthIssueMeta { kind: RemoteAuthIssueKind::Http401Unauthorized, title: "远端访问令牌未授权 (401)", guidance: "请在「1. 本机 / 远端」中更新访问令牌后重试探活。", dot: DotSemantic::Abnormal, },
     RemoteAuthIssueMeta { kind: RemoteAuthIssueKind::Http403Forbidden, title: "远端访问被拒绝 (403)", guidance: "当前账号或令牌无权执行此守护进程操作，请核对远端节点权限。", dot: DotSemantic::Abnormal, },
     RemoteAuthIssueMeta { kind: RemoteAuthIssueKind::AuthRedirectHtmlOnApi, title: "网关 SSO / HTML 登录拦截", guidance: "API 接口返回了 HTML 登录页而非 JSON，请先在外部浏览器完成网关认证或切换 Tailscale 直连。", dot: DotSemantic::Abnormal, },
     RemoteAuthIssueMeta { kind: RemoteAuthIssueKind::RemotePermissionOrNetworkBlocked, title: "远端节点不可达或本地网络权限受阻", guidance: "请检查 Tailscale / 局域网 IP 与端口 10086 是否可达，并确认系统已允许本地网络访问。", dot: DotSemantic::Abnormal, },

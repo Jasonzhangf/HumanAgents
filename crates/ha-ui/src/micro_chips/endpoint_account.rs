@@ -147,70 +147,6 @@ fn emit_endpoint_account_chip(
     bootstrap: Option<&ClientBootstrap>,
 ) -> String {
     let android_local_host = bootstrap.is_some_and(is_android_local_host_mode);
-    let active_host = hosts
-        .iter()
-        .find(|h| h.host_id == conn.connected_host_id)
-        .or_else(|| hosts.first());
-
-    let mut presets: Vec<(ConnProfileKind, String, String, &str)> = Vec::new();
-    if android_local_host {
-        let local_name = hosts
-            .iter()
-            .find(|h| h.is_self)
-            .map(|h| h.display_name.as_str())
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost"))
-            .unwrap_or("本机手机");
-        let has_local_lan = hosts
-            .iter()
-            .any(|h| h.is_self && !is_loopback_or_empty_host(&h.lan_host));
-        presets.push((
-            ConnProfileKind::Localhost,
-            format!("本机手机 · {local_name}"),
-            "http://127.0.0.1:10086".to_string(),
-            if has_local_lan { "本机直连" } else { "本机内核" },
-        ));
-    }
-    active_host
-        .into_iter()
-        .for_each(|host| {
-            if !is_loopback_or_empty_host(&host.tailscale_host) {
-                presets.push((
-                    ConnProfileKind::Tailscale,
-                    format!("{} · Tailscale", host.display_name),
-                    format!("{}:10086", host.tailscale_host.trim()),
-                    "Tailscale",
-                ));
-            }
-            if !is_loopback_or_empty_host(&host.lan_host) {
-                presets.push((
-                    ConnProfileKind::Lan,
-                    format!("{} · LAN", host.display_name),
-                    format!("{}:10086", host.lan_host.trim()),
-                    "局域网",
-                ));
-            }
-        });
-    presets.extend(
-        (!conn.connected_host_id.trim().is_empty()
-            && !conn.connected_host_id.eq_ignore_ascii_case("localhost"))
-        .then(|| {
-            (
-                ConnProfileKind::Relay,
-                ConnProfileKind::Relay.label().to_string(),
-                format!("relay.zterm.internal/{}", conn.connected_host_id),
-                "中继",
-            )
-        }),
-    );
-    if !android_local_host {
-        presets.push((
-            ConnProfileKind::Localhost,
-            ConnProfileKind::Localhost.label().to_string(),
-            "127.0.0.1:10086".to_string(),
-            "本机",
-        ));
-    }
-
     let latency_text = conn
         .last_probe_latency_ms
         .map(|ms| format!("{ms} ms"))
@@ -225,6 +161,249 @@ fn emit_endpoint_account_chip(
             escape_html(meta.guidance)
         )
     }));
+
+    let health_label = mux::priority_mux_owned(
+        [
+            (
+                conn.last_probe_ok == Some(false),
+                render_dot_label(DotSemantic::Abnormal, "连接异常 · 请核对 IP 或令牌", true),
+            ),
+            (
+                conn.last_probe_ok == Some(true),
+                render_dot_label(DotSemantic::Normal, "连接验证通过", true),
+            ),
+        ],
+        render_dot_label(DotSemantic::None, "尚未探活", false),
+    );
+    let manual_fields_html = format!(
+        r#"<div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>访问令牌</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:var(--text);">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:var(--text);color:var(--bg);font-weight:650;">保存并探活</button></div></div>"#,
+        escape_html(&conn.active_url),
+        mux::mux2(conn.token_masked, "显示明文", "隐藏"),
+        escape_html(&conn.display_token())
+    );
+
+    if android_local_host {
+        let local_name = hosts
+            .iter()
+            .find(|h| h.is_self)
+            .map(|h| h.display_name.as_str())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost"))
+            .unwrap_or("本机手机");
+        let connected_is_local = conn.profile == ConnProfileKind::Localhost
+            || hosts
+                .iter()
+                .find(|h| h.host_id == conn.connected_host_id)
+                .is_some_and(|h| h.is_self);
+        let remote_hosts: Vec<&DiscoveredHostNode> = hosts.iter().filter(|h| !h.is_self).collect();
+        let remote_online = remote_hosts.iter().filter(|h| h.online).count();
+
+        out.push_str(&render_sec_label_raw(
+            "运行模式（本机 / 远端）",
+            &render_dot_label(conn.status_dot(), &latency_text, false),
+        ));
+
+        let local_dot = mux::mux2(
+            connected_is_local,
+            mux::mux2(
+                conn.last_probe_ok == Some(false),
+                DotSemantic::Abnormal,
+                DotSemantic::Normal,
+            ),
+            DotSemantic::None,
+        );
+        let local_badge = mux::mux2(connected_is_local, "当前使用", "切回本机");
+        let local_row = format!(
+            r#"<button type="button" class="group-item" data-pick-conn="{:?}" data-conn-raw="http://127.0.0.1:10086"><div style="display:flex;align-items:center;gap:10px;min-width:0;">{}<div style="min-width:0;"><div style="font-weight:{};color:var(--text);">本机独立运行 · {}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;font-family:var(--mono);">http://127.0.0.1:10086</div></div></div><span style="font-size:11.5px;color:{};flex-shrink:0;">{}</span></button>"#,
+            ConnProfileKind::Localhost,
+            render_icon_svg(ConnProfileKind::Localhost.icon(), 18, local_dot),
+            mux::mux2(connected_is_local, "650", "500"),
+            escape_html(local_name),
+            mux::mux2(connected_is_local, "var(--text);font-weight:600", "var(--text-3)"),
+            escape_html(local_badge),
+        );
+
+        let mut mode_rows_html = local_row;
+        if !connected_is_local {
+            if let Some(host) = hosts.iter().find(|h| h.host_id == conn.connected_host_id) {
+                let mut remote_presets: Vec<(ConnProfileKind, String, String, &str)> = Vec::new();
+                if !is_loopback_or_empty_host(&host.tailscale_host) {
+                    remote_presets.push((
+                        ConnProfileKind::Tailscale,
+                        format!("{} · Tailscale", host.display_name),
+                        format!("{}:10086", host.tailscale_host.trim()),
+                        "Tailscale",
+                    ));
+                }
+                if !is_loopback_or_empty_host(&host.lan_host) {
+                    remote_presets.push((
+                        ConnProfileKind::Lan,
+                        format!("{} · LAN", host.display_name),
+                        format!("{}:10086", host.lan_host.trim()),
+                        "局域网",
+                    ));
+                }
+                if !host.host_id.trim().is_empty() && !host.host_id.eq_ignore_ascii_case("localhost") {
+                    remote_presets.push((
+                        ConnProfileKind::Relay,
+                        format!("{} · ZTerm 中继", host.display_name),
+                        format!("relay.zterm.internal/{}", host.host_id),
+                        "中继",
+                    ));
+                }
+                for (kind, preset_title, host_spec, est_lat) in remote_presets {
+                    let is_active = conn.profile == kind;
+                    let dot = mux::mux2(
+                        is_active,
+                        mux::mux2(
+                            conn.last_probe_ok == Some(false),
+                            DotSemantic::Abnormal,
+                            DotSemantic::Normal,
+                        ),
+                        DotSemantic::None,
+                    );
+                    let right_txt = mux::mux2(is_active, "当前连接", est_lat);
+                    mode_rows_html.push_str(&format!(
+                        r#"<button type="button" class="group-item" data-pick-conn="{:?}" data-conn-raw="{}"><div style="display:flex;align-items:center;gap:10px;min-width:0;">{}<div style="min-width:0;"><div style="font-weight:{};color:var(--text);">{}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;font-family:var(--mono);">{}</div></div></div><span style="font-size:11.5px;color:{};flex-shrink:0;">{}</span></button>"#,
+                        kind,
+                        escape_html(&host_spec),
+                        render_icon_svg(kind.icon(), 18, dot),
+                        mux::mux2(is_active, "650", "500"),
+                        escape_html(&preset_title),
+                        escape_html(&host_spec),
+                        mux::mux2(is_active, "var(--text);font-weight:600", "var(--text-3)"),
+                        escape_html(right_txt),
+                    ));
+                }
+            }
+        }
+        out.push_str(&format!(r#"<div class="group-box">{mode_rows_html}</div>"#));
+
+        let cta_row = if connected_is_local {
+            PlanarGroupRow {
+                leading_icon: Some((IconId::SysProvider, DotSemantic::Normal)),
+                title: "配置本机 Provider 与模型".to_string(),
+                subtitle: Some("添加或编辑本机模型接口（BYOM / RCC）".to_string()),
+                trailing_text: Some("去配置 Provider →".to_string()),
+                trailing_dot: DotSemantic::None,
+                action_attr: Some(("data-server-tab".to_string(), "providers".to_string())),
+                highlighted: true,
+            }
+        } else {
+            PlanarGroupRow {
+                leading_icon: Some((IconId::SysProvider, DotSemantic::Normal)),
+                title: "配置远端 Provider 与模型".to_string(),
+                subtitle: Some("编辑当前所连远端机器的模型连接池与路由".to_string()),
+                trailing_text: Some("去配置 Provider →".to_string()),
+                trailing_dot: DotSemantic::None,
+                action_attr: Some(("data-server-tab".to_string(), "providers".to_string())),
+                highlighted: true,
+            }
+        };
+        out.push_str(&render_planar_group_box(&[cta_row]));
+
+        let mut remote_rows_html = String::new();
+        for h in &remote_hosts {
+            let is_cur = h.host_id == conn.connected_host_id;
+            let dot = mux::mux2(
+                !h.online,
+                DotSemantic::Abnormal,
+                mux::mux2(is_cur, DotSemantic::Normal, DotSemantic::None),
+            );
+            let right_txt = mux::mux2(is_cur, "当前连接", "切到此机");
+            remote_rows_html.push_str(&format!(
+                r#"<button type="button" class="group-item" data-pick-host="{}"><div style="display:flex;align-items:center;gap:10px;min-width:0;">{}<div style="min-width:0;"><div style="font-weight:{};color:var(--text);">[远端] {}（{}）</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;font-family:var(--mono);">{}</div></div></div><span style="font-size:11.5px;color:{};flex-shrink:0;">{}</span></button>"#,
+                escape_html(&h.host_id),
+                render_icon_svg(IconId::SysHost, 18, dot),
+                mux::mux2(is_cur, "650", "500"),
+                escape_html(&h.display_name),
+                escape_html(&h.lease_role_label),
+                escape_html(&format_host_endpoint_summary(h)),
+                mux::mux2(is_cur, "var(--text);font-weight:600", "var(--text-3)"),
+                escape_html(right_txt),
+            ));
+        }
+        if remote_rows_html.is_empty() {
+            remote_rows_html.push_str(
+                r#"<div class="mono-field-row" style="font-size:11.5px;color:var(--text-3);">暂未发现远端机器，可在下方登录 ZTerm 或手动填地址</div>"#,
+            );
+        }
+
+        if connected_is_local {
+            let open_attr = mux::mux2(active_auth_issue.is_some(), " open", "");
+            out.push_str(&format!(
+                r#"<details class="group-box" style="margin-top:8px;"{open_attr}><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);font-weight:500;">切换到远端机器（在线 {remote_online}/{}）</summary>{remote_rows_html}{manual_fields_html}</details>"#,
+                remote_hosts.len(),
+            ));
+        } else {
+            out.push_str(&render_sec_label(
+                "远端机器列表",
+                &format!("在线 {remote_online}/{}", remote_hosts.len()),
+            ));
+            out.push_str(&format!(r#"<div class="group-box">{remote_rows_html}</div>"#));
+            let manual_open = mux::mux2(
+                active_auth_issue.is_some() || conn.last_probe_ok == Some(false),
+                " open",
+                "",
+            );
+            out.push_str(&format!(
+                r#"<details class="group-box" style="margin-top:8px;"{manual_open}><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);font-weight:500;">手动输入地址与访问令牌（高级）</summary>{manual_fields_html}</details>"#,
+            ));
+        }
+
+        let footer_rows = vec![PlanarGroupRow::interactive(
+            None,
+            "App 客户端版本检查",
+            None,
+            "v0.3.5-wasm · 检查更新 ›",
+            "data-ui-act",
+            "client-check-update",
+        )];
+        out.push_str(&render_planar_group_box(&footer_rows));
+        return out;
+    }
+
+    let active_host = hosts
+        .iter()
+        .find(|h| h.host_id == conn.connected_host_id)
+        .or_else(|| hosts.first());
+
+    let mut presets: Vec<(ConnProfileKind, String, String, &str)> = Vec::new();
+    active_host.into_iter().for_each(|host| {
+        if !is_loopback_or_empty_host(&host.tailscale_host) {
+            presets.push((
+                ConnProfileKind::Tailscale,
+                format!("{} · Tailscale", host.display_name),
+                format!("{}:10086", host.tailscale_host.trim()),
+                "Tailscale",
+            ));
+        }
+        if !is_loopback_or_empty_host(&host.lan_host) {
+            presets.push((
+                ConnProfileKind::Lan,
+                format!("{} · LAN", host.display_name),
+                format!("{}:10086", host.lan_host.trim()),
+                "局域网",
+            ));
+        }
+    });
+    presets.extend(
+        (!conn.connected_host_id.trim().is_empty()
+            && !conn.connected_host_id.eq_ignore_ascii_case("localhost"))
+        .then(|| {
+            (
+                ConnProfileKind::Relay,
+                ConnProfileKind::Relay.label().to_string(),
+                format!("relay.zterm.internal/{}", conn.connected_host_id),
+                "中继",
+            )
+        }),
+    );
+    presets.push((
+        ConnProfileKind::Localhost,
+        ConnProfileKind::Localhost.label().to_string(),
+        "127.0.0.1:10086".to_string(),
+        "本机",
+    ));
 
     out.push_str(&render_sec_label_raw(
         "选择当前机器（本机 / 远端）",
@@ -259,29 +438,13 @@ fn emit_endpoint_account_chip(
     }
     out.push_str("</div>");
 
-    let health_label = mux::priority_mux_owned(
-        [
-            (
-                conn.last_probe_ok == Some(false),
-                render_dot_label(DotSemantic::Abnormal, "连接异常 · 请核对 IP 或令牌", true),
-            ),
-            (
-                conn.last_probe_ok == Some(true),
-                render_dot_label(DotSemantic::Normal, "连接验证通过", true),
-            ),
-        ],
-        render_dot_label(DotSemantic::None, "尚未探活", false),
-    );
     let manual_open = mux::mux2(
         active_auth_issue.is_some() || conn.last_probe_ok == Some(false),
         " open",
         "",
     );
     out.push_str(&format!(
-        r#"<details class="group-box" style="margin-top:8px;"{manual_open}><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);font-weight:500;">手动输入地址与访问令牌（高级）</summary><div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>访问令牌</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:var(--text);">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:var(--text);color:var(--bg);font-weight:650;">保存并探活</button></div></div></details>"#,
-        escape_html(&conn.active_url),
-        mux::mux2(conn.token_masked, "显示明文", "隐藏"),
-        escape_html(&conn.display_token())
+        r#"<details class="group-box" style="margin-top:8px;"{manual_open}><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);font-weight:500;">手动输入地址与访问令牌（高级）</summary>{manual_fields_html}</details>"#,
     ));
 
     let online_cnt = hosts.iter().filter(|h| h.online).count();
@@ -323,33 +486,22 @@ fn emit_endpoint_account_chip(
     }
     out.push_str(&render_planar_group_box(&account_rows));
 
-    let connected_is_local = android_local_host
-        && (conn.profile == ConnProfileKind::Localhost
-            || hosts
-                .iter()
-                .find(|h| h.host_id == conn.connected_host_id)
-                .is_some_and(|h| h.is_self));
-    let config_cta_title = mux::mux2(
-        connected_is_local,
-        "配置当前本机（Provider / 权限 / 本机能力）",
-        "配置当前远端服务器（Provider / MCP / QQBot / OTA）",
-    );
     let footer_rows = vec![
         PlanarGroupRow::interactive(
             None,
             "App 客户端版本检查",
             None,
-            "v0.3.4-wasm · 检查更新 ›",
+            "v0.3.5-wasm · 检查更新 ›",
             "data-ui-act",
             "client-check-update",
         ),
         PlanarGroupRow::interactive(
             Some((IconId::SysProvider, DotSemantic::Normal)),
-            config_cta_title,
+            "配置当前远端服务器（Provider / MCP / QQBot / OTA）",
             None,
             "去配置 Provider →",
-            "data-s-layer",
-            "server",
+            "data-server-tab",
+            "providers",
         ),
     ];
     out.push_str(&render_planar_group_box(&footer_rows));
@@ -433,12 +585,26 @@ mod tests {
             is_self: false,
         }];
         let html = render_endpoint_account_chip_with_bootstrap(&conn, &hosts, None, Some(&boot));
-        let local_pos = html.find("本机手机").expect("missing local label");
-        let ts_pos = html.find("Tailscale").expect("missing remote preset");
-        assert!(local_pos < ts_pos, "local phone entry should appear before remote presets");
+        let local_pos = html.find("本机独立运行").expect("missing local label");
+        let cta_pos = html.find("去配置 Provider →").expect("missing provider cta");
+        assert!(local_pos < cta_pos, "local mode row should appear before provider CTA");
         assert!(html.contains(r#"data-conn-raw="http://127.0.0.1:10086""#));
-        assert!(html.contains("配置当前本机（Provider / 权限 / 本机能力）"));
-        assert!(html.contains("100.88.14.22:10086"));
+        assert!(html.contains(r#"data-server-tab="providers""#));
+        assert!(html.contains("配置本机 Provider 与模型"));
+        assert!(html.contains("切换到远端机器（在线 1/1）"));
+        assert!(html.contains("<details class=\"group-box\""));
+        assert!(html.contains("Mac Studio"));
         assert!(html.contains("LAN 192.168.31.18"));
+        assert!(!html.contains("本机手机 · LAN"));
+        assert!(html.contains("v0.3.5-wasm"));
+
+        // When connected to a remote host on Android, show remote presets and remote host list
+        conn.connected_host_id = "mac-studio".into();
+        conn.set_endpoint("http://100.88.14.22:10086").unwrap();
+        let remote_html = render_endpoint_account_chip_with_bootstrap(&conn, &hosts, None, Some(&boot));
+        assert!(remote_html.contains("切回本机"));
+        assert!(remote_html.contains("配置远端 Provider 与模型"));
+        assert!(remote_html.contains("100.88.14.22:10086"));
+        assert!(remote_html.contains("远端机器列表"));
     }
 }

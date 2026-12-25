@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="9dad7346d756167b" />
+  <meta name="ha-ui-build-id" content="581e423834ec3b79" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -158,7 +158,7 @@
     function restoreScrollTopAfterSwap(el, targetTop, slot, scrollTsBeforeSwap) {
       if (!el) return;
       setProgrammaticScrollTop(el, targetTop, slot);
-      const raf = typeof window.requestAnimationFrame === 'function'
+      const raf = (!document.hidden && typeof window.requestAnimationFrame === 'function')
         ? window.requestAnimationFrame
         : (fn) => setTimeout(fn, 16);
       raf(() => {
@@ -633,7 +633,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-pick-host', 'data-pick-conn'];
     function morphKeyOf(node) {
       if (!node || node.nodeType !== 1) return null;
       if (node.id) return `#${node.id}`;
@@ -667,13 +667,14 @@
       let cursor = curEl.firstChild;
       for (const nk of nxtKids) {
         if (nk.nodeType === 3) {
-          while (cursor && (cursor.nodeType !== 3 || used.has(cursor))) cursor = cursor.nextSibling;
-          if (cursor) {
+          if (cursor && cursor.nodeType === 3 && !used.has(cursor)) {
             if (cursor.nodeValue !== nk.nodeValue) cursor.nodeValue = nk.nodeValue;
             used.add(cursor);
             cursor = cursor.nextSibling;
           } else {
-            curEl.appendChild(nk.cloneNode(true));
+            const freshText = document.createTextNode(nk.nodeValue || '');
+            curEl.insertBefore(freshText, cursor);
+            used.add(freshText);
           }
           continue;
         }
@@ -1349,7 +1350,7 @@
       bgRenderDirty = true;
       if (bgRenderRafId || bgRenderTimerId) return;
       const elapsed = performance.now() - lastBgRenderAt;
-      const raf = typeof window.requestAnimationFrame === 'function'
+      const raf = (!document.hidden && typeof window.requestAnimationFrame === 'function')
         ? window.requestAnimationFrame
         : (fn) => setTimeout(fn, 16);
       if (elapsed >= BACKGROUND_RENDER_MIN_INTERVAL_MS) {
@@ -1801,7 +1802,12 @@
       if (isBackgroundAction) {
         const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: false, include_shell_diff: false });
         const out = processWasmResponse(res, isBackgroundSse, false);
-        if (includeShell) scheduleShellDiffRender(false);
+        const urgentHttp = Boolean(
+          action
+          && action.act === 'ingest_http_response'
+          && (String(action.tag || '').startsWith('op:') || action.tag === 'providers_config'),
+        );
+        if (includeShell) scheduleShellDiffRender(urgentHttp);
         return out;
       }
       const res = callWasm({
