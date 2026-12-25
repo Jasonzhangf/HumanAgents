@@ -1014,6 +1014,8 @@ body{font-family:var(--font-sans);font-size:13px;line-height:1.5}
 .ha-debug-strip{display:none;padding:6px 16px;background:var(--surface-raised);border-bottom:1px dashed var(--edge-strong);color:var(--text-muted);font-family:var(--font-mono);font-size:10.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
 html[data-debug="on"] .ha-debug-strip{display:block}
 .ha-debug-strip::before{content:attr(data-debug-info);white-space:pre-wrap;word-break:break-word}
+.ha-debug-strip .ha-debug-ctx-btn{margin-left:10px;padding:1px 8px;border:1px solid var(--edge-strong);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-size:10.5px;line-height:1.6;cursor:pointer;white-space:nowrap}
+.ha-debug-strip .ha-debug-ctx-btn:hover{border-color:var(--focus);color:var(--focus)}
 .debug-only{display:none !important}
 html[data-debug="on"] .debug-only{display:inline-flex !important}
 html[data-debug="on"] .debug-only.block{display:block !important}

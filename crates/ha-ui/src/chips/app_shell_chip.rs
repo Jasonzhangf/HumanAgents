@@ -291,7 +291,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         (),
         |_| {
             format!(
-                r#"<div class="ha-debug-strip" id="ha-debug-strip" data-debug-strip="1" data-debug-info="{}"></div>"#,
+                r#"<div class="ha-debug-strip" id="ha-debug-strip" data-debug-strip="1" data-debug-info="{}"><button type="button" class="ha-debug-ctx-btn" data-open-drawer="context" title="查看上下文窗口与压缩">查看上下文</button></div>"#,
                 escape_html(&debug_info),
             )
         },
@@ -558,6 +558,18 @@ mod tests {
         assert!(!m_html.contains("CEO · 2"));
         assert!(m_html.contains(">CEO<"));
         assert!(!m_html.to_ascii_lowercase().contains("3b82f6"));
+        assert!(!m_html.contains("ha-debug-strip"));
+
+        mobile
+            .apply_action(UiV2Action::SetDebugMode { on: true })
+            .unwrap();
+        let debug_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(debug_html.contains("id=\"ha-debug-strip\""));
+        assert!(debug_html.contains("data-open-drawer=\"context\""));
+        assert!(debug_html.contains("查看上下文"));
+        mobile
+            .apply_action(UiV2Action::SetDebugMode { on: false })
+            .unwrap();
 
         mobile
             .apply_action(UiV2Action::SetSettingsLayer {

@@ -1753,45 +1753,54 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
         escape_html(&proj_exp)
     ));
 
-    out.push_str(
-        r#"<div class="settings-sec-label"><span>当前会话免审批安全目录白名单</span><span>Allowed Paths</span></div><div class="group-box">"#,
-    );
     out.push_str(&mux::mux2_lazy(
-        store.allowed_paths.is_empty(),
+        store.provider_model.turbo_enabled,
         (),
+        |_| String::new(),
         |_| {
-            let fallback_p = store
-                .active_project()
-                .map(|p| p.cwd.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("默认受工作区目录沙箱保护");
-            format!(
-                r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:var(--text);">{}</span></div>"#,
-                escape_html(fallback_p)
-            )
+            let mut section = String::new();
+            section.push_str(
+                r#"<div class="settings-sec-label"><span>当前会话免审批安全目录白名单</span><span>Allowed Paths</span></div><div class="group-box">"#,
+            );
+            section.push_str(&mux::mux2_lazy(
+                store.allowed_paths.is_empty(),
+                (),
+                |_| {
+                    let fallback_p = store
+                        .active_project()
+                        .map(|p| p.cwd.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("默认受工作区目录沙箱保护");
+                    format!(
+                        r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:var(--text);">{}</span></div>"#,
+                        escape_html(fallback_p)
+                    )
+                },
+                |_| {
+                    let mut paths = String::new();
+                    for p in &store.allowed_paths {
+                        let p_esc = escape_html(p);
+                        paths.push_str(&format!(
+                            r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:var(--text);word-break:break-all;">{p_esc}</span><button type="button" class="text-link-mini" data-bop="agent:local:remove_path" data-bop-arg1="{p_esc}">移除 ×</button></div>"#
+                        ));
+                    }
+                    paths
+                },
+            ));
+            section.push_str(&format!(
+                r#"<div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增免审批目录绝对路径</div>{}</div></div>"#,
+                render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: "input-allowed-path",
+                    value: "",
+                    placeholder: "/Volumes/extension/code/...",
+                    submit_label: "授权目录",
+                    submit_attr: "data-ui-act",
+                    submit_val: "add-allowed-path",
+                    chip_submit: false,
+                })
+            ));
+            section
         },
-        |_| {
-            let mut paths = String::new();
-            for p in &store.allowed_paths {
-                let p_esc = escape_html(p);
-                paths.push_str(&format!(
-                    r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:var(--text);word-break:break-all;">{p_esc}</span><button type="button" class="text-link-mini" data-bop="agent:local:remove_path" data-bop-arg1="{p_esc}">移除 ×</button></div>"#
-                ));
-            }
-            paths
-        },
-    ));
-    out.push_str(&format!(
-        r#"<div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增免审批目录绝对路径</div>{}</div></div>"#,
-        render_inline_input_submit_row(&InlineSubmitRowSpec {
-            input_id: "input-allowed-path",
-            value: "",
-            placeholder: "/Volumes/extension/code/...",
-            submit_label: "授权目录",
-            submit_attr: "data-ui-act",
-            submit_val: "add-allowed-path",
-            chip_submit: false,
-        })
     ));
 
     out
