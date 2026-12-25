@@ -126,3 +126,25 @@ test('shipped V2 WASM freshness expands while DEBUG stays out of DOM until enabl
   const debug = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'set_debug_mode', on: true }, include_shell_html: true }).payload.shellHtml;
   assert.ok(debug.includes('ha-debug-strip'), 'DEBUG strip renders when enabled');
 });
+
+test('shipped V2 WASM danger modal renders only for a real alert and dismisses cleanly', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  const boot = callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
+  assert.ok(!boot.payload.shellHtml.includes('ha-danger-modal'), 'no blank danger modal on normal boot');
+
+  const raised = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'raise_system_danger', message: '磁盘空间不足' },
+    include_shell_html: true,
+  });
+  assert.ok(raised.payload.shellHtml.includes('ha-danger-modal'), 'danger alert renders when raised');
+  assert.ok(raised.payload.shellHtml.includes('系统告警') && raised.payload.shellHtml.includes('磁盘空间不足'), 'danger alert shows title and message');
+
+  const dismissed = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'dismiss_danger' },
+    include_shell_html: true,
+  });
+  assert.ok(!dismissed.payload.shellHtml.includes('ha-danger-modal'), 'danger alert clears after dismiss');
+});
