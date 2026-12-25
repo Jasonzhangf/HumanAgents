@@ -315,6 +315,18 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
         } });
     let live_prose = live_prose_acc;
     let live_thinking = live_thinking_acc;
+    let stream_snapshot = store
+        .task_live_reasoning_stream
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default();
+    let stream_trim = stream_snapshot.trim();
+    when(
+        !stream_trim.is_empty() && live_thinking.contains(stream_trim),
+        || {
+            store.task_live_reasoning_stream.remove(task_id);
+        },
+    );
     when(output_markdown.trim().is_empty() && !latest_model_text.trim().is_empty(), || { output_markdown = latest_model_text.clone(); });
     let tele_ref = store.task_live_telemetry.get(task_id);
     let semantic_stage = str_or(task_val, "semanticStage", "semantic_stage")

@@ -212,4 +212,43 @@
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].conclusion_outcome, None);
         assert_eq!(turns[1].conclusion_outcome.as_deref(), Some("stopped"));
+    
+    #[test]
+    fn reasoning_delta_sse_appends_stream_buffer_without_journal_refetch_and_final_reasoning_supersedes() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_1"), None);
+        store.pending_http_effects.clear();
+        ingest_sse_event(
+            &mut store,
+            "update",
+            Some(1),
+            r#"{"seq":1,"kind":"model.text","data":{"taskId":"task-stream","reasoningDelta":"第一步思考 "}}"#,
+        );
+        ingest_sse_event(
+            &mut store,
+            "update",
+            Some(2),
+            r#"{"seq":2,"kind":"model.text","data":{"taskId":"task-stream","reasoningDelta":"第二步思考"}}"#,
+        );
+        assert_eq!(
+            store.task_live_reasoning_stream.get("task-stream").map(String::as_str),
+            Some("第一步思考 第二步思考")
+        );
+        assert!(
+            store.pending_http_effects.is_empty(),
+            "reasoning delta must render from SSE without scheduling a journal refetch"
+        );
+        ingest_http_response(
+            &mut store,
+            "live_journal:task-stream",
+            200,
+            "application/json",
+            r#"{"task":{"taskId":"task-stream","title":"流式思考","status":"running"},"journal":[{"kind":"model.reasoning","ts":"2026-12-24T00:00:00Z","data":{"text":"第一步思考 第二步思考"}}]}"#,
+        );
+        assert!(store.task_live_reasoning_stream.get("task-stream").is_none());
+        assert_eq!(
+            store.task_details.get("task-stream").map(|d| d.live_thinking.as_str()),
+            Some("第一步思考 第二步思考")
+        );
     }
+}

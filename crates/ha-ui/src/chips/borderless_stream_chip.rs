@@ -91,6 +91,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub task_runtime_status: &'a std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
     pub task_live_telemetry: &'a std::collections::BTreeMap<String, TaskLiveTelemetry>,
     pub task_details: &'a std::collections::BTreeMap<String, TaskDetailView>,
+    pub task_live_reasoning_stream: &'a std::collections::BTreeMap<String, String>,
 }
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
@@ -425,6 +426,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         task_runtime_status: &store.task_runtime_status,
         task_live_telemetry: &store.task_live_telemetry,
         task_details: &store.task_details,
+        task_live_reasoning_stream: &store.task_live_reasoning_stream,
     })
 }
 
@@ -796,6 +798,141 @@ fn render_live_turn_block_html(
 }
 
 
+fn truncate_chars(s: &str, max: usize) -> String {
+    mux::mux2_lazy(
+        s.chars().count() > max,
+        s,
+        |s| format!("{}…", s.chars().take(max).collect::<String>()),
+        |s| s.to_string(),
+    )
+}
+
+fn merge_live_thinking(authoritative: &str, stream: &str) -> String {
+    let auth = authoritative.trim();
+    let live = stream.trim();
+    mux::mux2_lazy(
+        live.is_empty(),
+        (auth, live),
+        |(auth, _)| auth.to_string(),
+        |(auth, live)| {
+            mux::mux2_lazy(
+                auth.is_empty(),
+                live,
+                |live| live.to_string(),
+                |live| {
+                    mux::mux2_lazy(
+                        auth.contains(live),
+                        auth,
+                        |auth| auth.to_string(),
+                        |auth| format!("{auth}\n\n{live}"),
+                    )
+                },
+            )
+        },
+    )
+}
+
+fn live_thinking_feed_lines(
+    thinking: &str,
+    streaming: bool,
+    steps: &[crate::store::LiveJournalStep],
+) -> Vec<String> {
+    let thinking_lines = || {
+        thinking
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .rev()
+            .take(12)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|l| truncate_chars(l, 140))
+            .collect::<Vec<_>>()
+    };
+    let step_lines = || {
+        steps
+            .iter()
+            .rev()
+            .map(|s| s.title.trim())
+            .filter(|t| !t.is_empty())
+            .take(12)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|t| truncate_chars(t, 140))
+            .collect::<Vec<_>>()
+    };
+    mux::mux2_lazy(streaming, (), |_| thinking_lines(), |_| {
+        mux::mux2_lazy(steps.is_empty(), (), |_| thinking_lines(), |_| step_lines())
+    })
+}
+
+fn render_live_thinking_section(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
+    detail: &TaskDetailView,
+    thinking: &str,
+) -> String {
+    let tid = escape_html(&task.task_id);
+    let fold_key = format!("live_thinking:{}", task.task_id);
+    let is_open = vm.folds.is_open(&fold_key);
+    let streaming = vm
+        .task_live_reasoning_stream
+        .get(&task.task_id)
+        .is_some_and(|s| !s.trim().is_empty());
+    let chevron = mux::mux2(is_open, "▾", "›");
+    let now = detail.latest_headline.trim();
+    let headline_is_thinking_line = !now.is_empty()
+        && thinking
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .any(|l| l.starts_with(now) || (l.chars().count() >= 8 && now.starts_with(l)));
+    let show_now =
+        !now.is_empty() && now != "继续处理任务中" && !streaming && !headline_is_thinking_line;
+    let now_html = mux::mux2_lazy(
+        show_now,
+        (),
+        |_| format!(r#"<span class="v2-live-thinking-now">{}</span>"#, escape_html(now)),
+        |_| String::new(),
+    );
+    let collapsed_html = mux::mux2_lazy(
+        is_open,
+        (),
+        |_| String::new(),
+        |_| {
+            let lines = live_thinking_feed_lines(thinking, streaming, &detail.live_steps);
+            let mut feed = String::from(
+                r#"<div class="v2-live-thinking-feed" data-live-autoscroll="1" aria-live="polite">"#,
+            );
+            for line in lines {
+                feed.push_str(&format!(
+                    r#"<div class="v2-live-thinking-feed-line">{}</div>"#,
+                    escape_html(&line)
+                ));
+            }
+            feed.push_str("</div>");
+            feed
+        },
+    );
+    let expanded_html = mux::mux2_lazy(
+        is_open,
+        (),
+        |_| {
+            format!(
+                r#"<div class="v2-live-thinking-body md-prose" data-live-autoscroll="1">{}</div>"#,
+                render_safe_markdown_html(thinking)
+            )
+        },
+        |_| String::new(),
+    );
+    format!(
+        r#"<section class="v2-live-thinking" data-live-thinking-task="{tid}"><button type="button" class="v2-live-thinking-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-thinking-title">思考中</span>{now_html}<span class="v2-live-thinking-chevron" aria-hidden="true">{chevron}</span></button>{collapsed_html}{expanded_html}</section>"#,
+        escape_html(&fold_key),
+    )
+}
+
 fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -804,7 +941,13 @@ fn render_live_inline_turn_html(
         return String::new();
     };
     let prose = detail.live_prose.trim();
-    let thinking = detail.live_thinking.trim();
+    let live_stream = vm
+        .task_live_reasoning_stream
+        .get(&task.task_id)
+        .map(String::as_str)
+        .unwrap_or("");
+    let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream);
+    let thinking = thinking_merged.trim();
     let transient_err = detail
         .live_steps
         .iter()
@@ -832,39 +975,16 @@ fn render_live_inline_turn_html(
     );
     let thinking_html = mux::mux2_lazy(
         thinking.is_empty(),
-        thinking,
+        (),
         |_| String::new(),
-        |thinking| {
-            let fold_key = format!("live_thinking:{}", task.task_id);
-            let is_open = vm.folds.is_open_or(&fold_key, true);
-            let body = mux::mux2_lazy(
-                is_open,
-                thinking,
-                |thinking| {
-                    format!(
-                        r#"<div class="v2-live-thinking-body md-prose">{}</div>"#,
-                        render_safe_markdown_html(thinking)
-                    )
-                },
-                |_| String::new(),
-            );
-            let chevron = mux::mux2(is_open, "▾", "›");
-            format!(
-                r#"<section class="v2-live-thinking"><button type="button" class="v2-live-thinking-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-thinking-title">思考中</span><span class="v2-live-thinking-chevron" aria-hidden="true">{chevron}</span></button>{body}</section>"#,
-                escape_html(&fold_key),
-            )
-        },
+        |_| render_live_thinking_section(vm, task, detail, thinking),
     );
-    let prose_html = mux::mux2_lazy(
-        prose.is_empty(),
-        prose,
+    let fold_key = format!("live_thinking:{}", task.task_id);
+    let detail_html = mux::mux2_lazy(
+        vm.folds.is_open(&fold_key) || thinking.is_empty(),
+        detail,
+        |d| render_live_detail_body(d, true),
         |_| String::new(),
-        |prose| {
-            format!(
-                r#"<div class="md-body v2-live-inline-prose">{}</div>"#,
-                render_safe_markdown_html(prose)
-            )
-        },
     );
     let transient_err_html = mux::mux_opt_lazy(
         transient_err,
@@ -879,7 +999,7 @@ fn render_live_inline_turn_html(
         String::new,
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{transient_err_html}{thinking_html}{prose_html}</article>"#
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{transient_err_html}{thinking_html}{detail_html}</article>"#
     )
 }
 
@@ -2280,6 +2400,25 @@ fn session_task_is_working(
     is_task_currently_active(task) && is_task_runtime_actively_working(task, rt)
 }
 
+/// Overview panes only surface tasks that are currently running or waiting:
+/// stopped/succeeded/failed/archived tasks and tasks whose runtime is offline are excluded.
+fn session_task_is_overview_live(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
+) -> bool {
+    let rt = vm.task_runtime_status.get(&task.task_id).copied();
+    task.status.is_live()
+        && !task.archived
+        && !matches!(rt, Some(ha_types::AgentRuntimeStatus::Offline))
+}
+
+fn session_task_is_waiting(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
+) -> bool {
+    session_task_is_overview_live(vm, task) && !session_task_is_working(vm, task)
+}
+
 fn session_task_dot(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &'static str {
     let rt = vm.task_runtime_status.get(&task.task_id).copied();
     task_effective_dot_css_class(task, rt)
@@ -2299,7 +2438,7 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     let orchestrator_count = vm
         .session_worker_tasks
         .iter()
-        .filter(|t| t.parent_task_id.is_none())
+        .filter(|t| t.parent_task_id.is_none() && session_task_is_overview_live(vm, t))
         .count();
     let rows = [
         ("interactive", "交互 Agent", None::<usize>),
@@ -2365,15 +2504,17 @@ fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot)
 }
 
 fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
-    let tasks = &vm.session_worker_tasks;
+    let all_tasks = &vm.session_worker_tasks;
+    let tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| session_task_is_overview_live(vm, t))
+        .collect();
     let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks
+    let waiting_count = tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let done_count = all_tasks
         .iter()
-        .filter(|t| ui_task_needs_human_attention(t) && !session_task_is_working(vm, t))
-        .count();
-    let done_count = tasks
-        .iter()
-        .filter(|t| matches!(t.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped))
+        .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
     let focus_task = tasks
         .iter()
@@ -2399,7 +2540,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&format!(
         r#"<button type="button" class="{overview_cls}" data-session-subview="workers"><span class="dot live" aria-hidden="true"></span>概览</button>"#
     ));
-    for task in tasks {
+    for task in tasks.iter().copied() {
         let tid = escape_html(&task.task_id);
         let is_focus = focus_task.is_some_and(|f| f.task_id == task.task_id);
         let cls = mux::mux2(is_focus, "session-worker-tab is-active", "session-worker-tab");
@@ -2423,7 +2564,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
                 body.push_str(r#"<div class="session-empty-overview">当前没有派出的 Worker</div>"#);
             } else {
                 body.push_str(r#"<div class="session-overview-list">"#);
-                for task in tasks {
+                for task in tasks.iter().copied() {
                     body.push_str(&render_worker_overview_row(vm, task));
                 }
                 body.push_str("</div>");
@@ -2434,21 +2575,23 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
 }
 
 fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
-    let tasks = &vm.session_worker_tasks;
-    let roots: Vec<&TaskSnapshot> = tasks
+    let all_tasks = &vm.session_worker_tasks;
+    let live_tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| session_task_is_overview_live(vm, t))
+        .collect();
+    let roots: Vec<&TaskSnapshot> = live_tasks
         .iter()
         .copied()
         .filter(|t| t.parent_task_id.is_none())
         .collect();
-    let root_list = if roots.is_empty() { tasks.as_slice() } else { &roots };
-    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks
+    let root_list = if roots.is_empty() { live_tasks.as_slice() } else { &roots };
+    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let done_count = all_tasks
         .iter()
-        .filter(|t| ui_task_needs_human_attention(t) && !session_task_is_working(vm, t))
-        .count();
-    let done_count = tasks
-        .iter()
-        .filter(|t| matches!(t.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped))
+        .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
     let mut body = String::new();
     body.push_str(r#"<div class="session-subview-head"><div><div class="session-subview-title">编排总览</div></div>"#);
@@ -2841,5 +2984,101 @@ mod tests {
         assert!(html.contains("■ 任务已停止 · 已结束"));
         assert!(!html.contains("✓ 任务已完成 · 正式结案"));
         assert!(!html.contains("— ✓ 本轮任务已正式结案 —"));
+    }
+
+    fn test_live_task(tid: &str, title: &str, status: ha_types::TaskStatus) -> TaskSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "taskId": tid,
+            "title": title,
+            "directive": title,
+            "agentKey": "global:ceo",
+            "ownerEpoch": 1,
+            "status": status,
+            "createdAt": "2026-12-24T00:00:00Z",
+            "updatedAt": "2026-12-24T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn live_thinking_defaults_collapsed_and_streams_in_two_to_three_line_feed() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let task = test_live_task("task-thinking", "思考流式渲染", ha_types::TaskStatus::Running);
+        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_details.insert(
+            "task-thinking".into(),
+            TaskDetailView {
+                task_id: "task-thinking".into(),
+                title: "思考流式渲染".into(),
+                status_label: "running".into(),
+                live_thinking: "第一行思考内容\n第二行思考内容".into(),
+                latest_headline: "正在分析任务".into(),
+                ..Default::default()
+            },
+        );
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains(r#"data-live-thinking-task="task-thinking""#), "{html}");
+        assert!(html.contains(r#"data-live-autoscroll="1""#), "{html}");
+        assert!(html.contains(r#"aria-expanded="false""#), "{html}");
+        assert!(html.contains("v2-live-thinking-feed-line"), "{html}");
+        assert!(html.contains("第二行思考内容"), "{html}");
+        assert!(!html.contains("v2-live-thinking-body"), "{html}");
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_thinking:task-thinking".into(),
+            })
+            .unwrap();
+        let expanded = render_borderless_stream_chip(&store).unwrap();
+        assert!(expanded.contains(r#"aria-expanded="true""#), "{expanded}");
+        assert!(expanded.contains("v2-live-thinking-body"), "{expanded}");
+        assert!(expanded.contains("第二行思考内容"), "{expanded}");
+
+        store.task_details.get_mut("task-thinking").unwrap().live_thinking.clear();
+        store
+            .task_live_reasoning_stream
+            .insert("task-thinking".into(), "SSE 实时思考片段".into());
+        let streaming = render_borderless_stream_chip(&store).unwrap();
+        assert!(streaming.contains("SSE 实时思考片段"), "{streaming}");
+        assert!(streaming.contains("v2-live-thinking-body"), "{streaming}");
+    }
+
+    #[test]
+    fn overview_counts_only_running_or_waiting_tasks_and_skips_stopped_or_offline() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        store.session_subview = "orchestrator".into();
+        for (tid, title, status) in [
+            ("task-run", "运行中任务", ha_types::TaskStatus::Running),
+            ("task-wait", "等待中任务", ha_types::TaskStatus::Running),
+            ("task-stopped", "已停止任务", ha_types::TaskStatus::Stopped),
+            ("task-succeeded", "已完成任务", ha_types::TaskStatus::Succeeded),
+            ("task-offline", "离线任务", ha_types::TaskStatus::Running),
+        ] {
+            let _ = store
+                .sse_store
+                .upsert_task_snapshot(None, test_live_task(tid, title, status));
+        }
+        store
+            .task_runtime_status
+            .insert("task-run".into(), ha_types::AgentRuntimeStatus::Busy);
+        store
+            .task_runtime_status
+            .insert("task-wait".into(), ha_types::AgentRuntimeStatus::Idle);
+        store
+            .task_runtime_status
+            .insert("task-offline".into(), ha_types::AgentRuntimeStatus::Offline);
+
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("编排总览"), "{html}");
+        assert!(html.contains(r#"<span class="session-view-count">2</span>"#), "{html}");
+        assert!(html.contains(r#"data-focus-worker="task-run""#), "{html}");
+        assert!(html.contains(r#"data-focus-worker="task-wait""#), "{html}");
+        assert!(!html.contains(r#"data-focus-worker="task-stopped""#), "{html}");
+        assert!(!html.contains(r#"data-focus-worker="task-succeeded""#), "{html}");
+        assert!(!html.contains(r#"data-focus-worker="task-offline""#), "{html}");
     }
 }
