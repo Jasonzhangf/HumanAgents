@@ -436,7 +436,6 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
     }));
     let advanced_shell = advanced["payload"]["shellHtml"].as_str().unwrap_or("");
     for expected_attr in [
-        "data-ui-act=\"open-paths-modal\"",
         "data-open-drawer=\"mcp_picker\"",
         "data-ui-act=\"toggle-turbo\"",
         "set_busy_input_mode",
@@ -446,6 +445,10 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
             "expected composer advanced panel to expose `{expected_attr}`, got: {advanced_shell}"
         );
     }
+    assert!(
+        !advanced_shell.contains("data-ui-act=\"open-paths-modal\""),
+        "Turbo mode must keep the directory whitelist entry hidden: {advanced_shell}"
+    );
 
     // 4. Center-Stage View Switching (`open_panel("board")` renders Board full-width in main center stage).
     let board = dispatch(json!({
