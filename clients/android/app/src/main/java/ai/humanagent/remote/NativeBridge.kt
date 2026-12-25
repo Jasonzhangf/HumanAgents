@@ -15,6 +15,7 @@ class NativeBridge(
     private val onToggleGlobalFloatingWindow: (enabled: Boolean) -> Unit = {},
     private val onRestartLocalDaemon: () -> Unit = {},
     private val onRequestStoragePermission: () -> Unit = {},
+    private val onOpenPermissionSetup: () -> Unit = {},
     private val onGetLocalKernelStatus: () -> String = { "{}" },
     private val onGetStorageStatus: () -> String = { "{}" },
     private val onGetVScreenStatus: () -> String = { "{}" },
@@ -61,6 +62,8 @@ class NativeBridge(
                 put("protocolVersion", 1)
                 put("platform", "android")
                 put("mode", "local-host-and-ui")
+                put("deviceModel", DeviceNetworkInfo.deviceModel())
+                DeviceNetworkInfo.detectLocalIps().lanIp?.let { put("localLanIp", it) }
                 put("capabilities", capabilities)
                 put("activeEndpoint", activeEndpoint)
                 put("endpoints", endpointsArray)
@@ -100,6 +103,7 @@ class NativeBridge(
             "toggleGlobalFloatingWindow" -> onToggleGlobalFloatingWindow(obj.optBoolean("enabled", true))
             "restartLocalDaemon" -> onRestartLocalDaemon()
             "requestStoragePermission" -> onRequestStoragePermission()
+            "openPermissionSetup" -> onOpenPermissionSetup()
             "getLocalKernelStatus" -> onGetLocalKernelStatus()
             "getStorageStatus" -> onGetStorageStatus()
             "getVScreenStatus" -> onGetVScreenStatus()

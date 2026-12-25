@@ -197,6 +197,15 @@ class MainActivity : AppCompatActivity() {
             onRequestStoragePermission = {
                 runOnUiThread { requestAllFilesStorageAccess() }
             },
+            onOpenPermissionSetup = {
+                runOnUiThread {
+                    startActivity(
+                        Intent(this@MainActivity, PermissionSetupActivity::class.java).apply {
+                            putExtra(PermissionSetupActivity.EXTRA_FORCE_SHOW, true)
+                        },
+                    )
+                }
+            },
             onGetLocalKernelStatus = {
                 val status = currentLocalKernelStatus()
                 pushLocalKernelStatusToWebView(status)
@@ -367,6 +376,10 @@ class MainActivity : AppCompatActivity() {
         registerKernelStateReceiver()
         registerNetworkSwitchWatcher()
         startLocalKernelService()
+
+        if (PermissionSetupActivity.shouldLaunchOnStartup(this)) {
+            startActivity(Intent(this, PermissionSetupActivity::class.java))
+        }
 
         activeEndpoint = EndpointStore.loadActive(this)
         if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {

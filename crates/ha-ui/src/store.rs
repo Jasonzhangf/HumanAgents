@@ -1516,6 +1516,7 @@ impl UiV2AppStore {
                 tailscale_host: "100.88.14.22".to_string(),
                 lan_host: "192.168.31.18".to_string(),
                 online: true,
+                is_self: true,
             },
             DiscoveredHostNode {
                 host_id: "win-acer".to_string(),
@@ -1524,6 +1525,7 @@ impl UiV2AppStore {
                 tailscale_host: "100.88.14.39".to_string(),
                 lan_host: "192.168.31.46".to_string(),
                 online: true,
+                is_self: false,
             },
         ];
 
@@ -3197,7 +3199,17 @@ impl UiV2AppStore {
                 let Some(host) = self.hosts.iter().find(|h| h.host_id == host_id) else {
                     return Err(format!("未知主机节点 `{host_id}`"));
                 };
-                let target_ep = format!("{}:10086", host.tailscale_host);
+                let target_ep = if host.is_self && self.bootstrap.platform == crate::ops::ClientPlatform::Android {
+                    "http://127.0.0.1:10086".to_string()
+                } else if !crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&host.lan_host) {
+                    format!("http://{}:10086", host.lan_host.trim())
+                } else if !crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&host.tailscale_host) {
+                    format!("http://{}:10086", host.tailscale_host.trim())
+                } else if host.is_self {
+                    "http://127.0.0.1:10086".to_string()
+                } else {
+                    return Err(format!("节点 `{}` 暂无可用的局域网或 Tailscale IP", host.display_name));
+                };
                 let online = host.online;
                 self.conn.connected_host_id = host_id;
                 self.conn.set_endpoint(&target_ep)?;

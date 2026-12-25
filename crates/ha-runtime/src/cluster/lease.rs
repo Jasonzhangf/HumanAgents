@@ -19,11 +19,43 @@ fn node_config_table(data_root: &Path) -> ha_store::TypedStateTable<Value> {
     ha_store::TypedStateTable::new(data_root.join("node.json"))
 }
 
+fn env_non_localhost_node_id() -> Option<String> {
+    std::env::var("HA_NODE_ID")
+        .or_else(|_| std::env::var("HA_NODE_NAME"))
+        .ok()
+        .map(|s| {
+            s.trim()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>()
+        })
+        .map(|s| s.trim_matches('-').to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost"))
+}
+
 pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
     let now = now_epoch_ms();
     if let Ok(Some(mut parsed)) = cluster_state_table(data_root).read_optional() {
         if parsed.last_ceo_heartbeat_ms == 0 {
             parsed.last_ceo_heartbeat_ms = now;
+        }
+        let is_generic = parsed.local_node_id.trim().is_empty()
+            || parsed.local_node_id.eq_ignore_ascii_case("localhost")
+            || parsed.local_node_id == "local-node";
+        if is_generic {
+            if let Some(env_id) = env_non_localhost_node_id() {
+                let prev = parsed.local_node_id.clone();
+                parsed.local_node_id = env_id.clone();
+                if parsed.active_ceo_node_id.as_deref() == Some(prev.as_str()) {
+                    parsed.active_ceo_node_id = Some(env_id);
+                }
+            }
         }
         return parsed;
     }

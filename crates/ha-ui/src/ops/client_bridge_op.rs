@@ -93,6 +93,7 @@ pub enum BridgeCommand {
     InstallSandbox,
     ToggleSandbox { enabled: bool },
     UninstallSandbox,
+    OpenPermissionSetup,
 }
 
 impl BridgeCommand {
@@ -107,6 +108,7 @@ impl BridgeCommand {
             Self::InstallSandbox => "installSandbox",
             Self::ToggleSandbox { .. } => "toggleSandbox",
             Self::UninstallSandbox => "uninstallSandbox",
+            Self::OpenPermissionSetup => "openPermissionSetup",
         }
     }
 }
@@ -139,6 +141,7 @@ const BRIDGE_ACTION_CAPABILITY_TABLE: &[PlatformBridgeRule] = &[
     PlatformBridgeRule { action: "installSandbox", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
     PlatformBridgeRule { action: "toggleSandbox", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
     PlatformBridgeRule { action: "uninstallSandbox", cap_gate: BridgeCapGate::LocalDaemonHost, macos: false, ios: false, android: true, harmony: false },
+    PlatformBridgeRule { action: "openPermissionSetup", cap_gate: BridgeCapGate::EndpointSwitcher, macos: false, ios: false, android: true, harmony: false },
 ];
 
 /// Returns true when the bootstrap descriptor represents Android dual-mode local host + UI.

@@ -920,6 +920,26 @@ fn detect_zterm_identity() -> (Option<String>, Option<String>) {
     (dev, acct)
 }
 
+fn read_env_node_id_override() -> Option<String> {
+    std::env::var("HA_NODE_ID")
+        .or_else(|_| std::env::var("HA_NODE_NAME"))
+        .ok()
+        .map(|s| {
+            s.trim()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>()
+        })
+        .map(|s| s.trim_matches('-').to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost"))
+}
+
 pub fn ensure_node_identity(
     data_root: &Path,
     node_id_override: Option<&str>,
@@ -929,9 +949,11 @@ pub fn ensure_node_identity(
     std::fs::create_dir_all(data_root)
         .map_err(|e| format!("failed to create {}: {e}", data_root.display()))?;
     let existing = read_node_identity(data_root);
-    let has_valid_existing_id = existing
-        .as_ref()
-        .is_some_and(|e| !e.node_id.trim().is_empty());
+    let env_node_id = read_env_node_id_override();
+    let has_valid_existing_id = existing.as_ref().is_some_and(|e| {
+        let id = e.node_id.trim();
+        !id.is_empty() && !id.eq_ignore_ascii_case("localhost") && id != "local-node"
+    });
     let need_zterm_probe = !has_valid_existing_id
         || ((node_id_override.is_some() || role_override.is_some())
             && existing.as_ref().is_some_and(|e| e.account_id.is_none()));
@@ -948,10 +970,19 @@ pub fn ensure_node_identity(
             .unwrap_or(0)
     );
 
+    let existing_non_localhost = existing
+        .as_ref()
+        .map(|e| e.node_id.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost") && *s != "local-node")
+        .map(ToString::to_string);
+
     let node_id = node_id_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+        .or(existing_non_localhost)
+        .or(env_node_id)
+        .or(z_dev)
         .or_else(|| {
             existing
                 .as_ref()
@@ -959,7 +990,6 @@ pub fn ensure_node_identity(
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
         })
-        .or(z_dev)
         .unwrap_or_else(detect_hostname);
 
     let account_id = z_acct.or_else(|| existing.as_ref().and_then(|e| e.account_id.clone()));

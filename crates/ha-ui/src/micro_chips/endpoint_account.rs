@@ -80,6 +80,37 @@ pub struct DiscoveredHostNode {
     pub tailscale_host: String,
     pub lan_host: String,
     pub online: bool,
+    #[serde(default)]
+    pub is_self: bool,
+}
+
+pub fn is_loopback_or_empty_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    h.is_empty()
+        || h == "127.0.0.1"
+        || h.eq_ignore_ascii_case("localhost")
+        || h == "::1"
+}
+
+fn format_host_endpoint_summary(h: &DiscoveredHostNode) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(2);
+    if !is_loopback_or_empty_host(&h.lan_host) {
+        parts.push(format!("LAN {}", h.lan_host.trim()));
+    }
+    if !is_loopback_or_empty_host(&h.tailscale_host)
+        && h.tailscale_host.trim() != h.lan_host.trim()
+    {
+        parts.push(format!("Tailscale {}", h.tailscale_host.trim()));
+    }
+    if parts.is_empty() {
+        if h.is_self {
+            "本机内核（尚未获取局域网 IP）".to_string()
+        } else {
+            "经 ZTerm 账号中继可达".to_string()
+        }
+    } else {
+        parts.join(" · ")
+    }
 }
 
 pub fn render_endpoint_account_chip(
@@ -123,39 +154,51 @@ fn emit_endpoint_account_chip(
 
     let mut presets: Vec<(ConnProfileKind, String, String, &str)> = Vec::new();
     if android_local_host {
+        let local_name = hosts
+            .iter()
+            .find(|h| h.is_self)
+            .map(|h| h.display_name.as_str())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost"))
+            .unwrap_or("本机手机");
+        let has_local_lan = hosts
+            .iter()
+            .any(|h| h.is_self && !is_loopback_or_empty_host(&h.lan_host));
         presets.push((
             ConnProfileKind::Localhost,
-            "This Phone (Local)".to_string(),
+            format!("本机手机 · {local_name}"),
             "http://127.0.0.1:10086".to_string(),
-            "本机内核",
+            if has_local_lan { "本机直连" } else { "本机内核" },
         ));
     }
     active_host
         .into_iter()
-        .flat_map(|host| {
-            [
-                (
+        .for_each(|host| {
+            if !is_loopback_or_empty_host(&host.tailscale_host) {
+                presets.push((
                     ConnProfileKind::Tailscale,
-                    ConnProfileKind::Tailscale.label().to_string(),
-                    format!("{}:10086", host.tailscale_host),
-                    "未探活",
-                ),
-                (
+                    format!("{} · Tailscale", host.display_name),
+                    format!("{}:10086", host.tailscale_host.trim()),
+                    "Tailscale",
+                ));
+            }
+            if !is_loopback_or_empty_host(&host.lan_host) {
+                presets.push((
                     ConnProfileKind::Lan,
-                    ConnProfileKind::Lan.label().to_string(),
-                    format!("{}:10086", host.lan_host),
-                    "未探活",
-                ),
-            ]
-        })
-        .for_each(|preset| presets.push(preset));
+                    format!("{} · LAN", host.display_name),
+                    format!("{}:10086", host.lan_host.trim()),
+                    "局域网",
+                ));
+            }
+        });
     presets.extend(
-        (!conn.connected_host_id.trim().is_empty()).then(|| {
+        (!conn.connected_host_id.trim().is_empty()
+            && !conn.connected_host_id.eq_ignore_ascii_case("localhost"))
+        .then(|| {
             (
                 ConnProfileKind::Relay,
                 ConnProfileKind::Relay.label().to_string(),
                 format!("relay.zterm.internal/{}", conn.connected_host_id),
-                "未探活",
+                "中继",
             )
         }),
     );
@@ -164,7 +207,7 @@ fn emit_endpoint_account_chip(
             ConnProfileKind::Localhost,
             ConnProfileKind::Localhost.label().to_string(),
             "127.0.0.1:10086".to_string(),
-            "未探活",
+            "本机",
         ));
     }
 
@@ -216,7 +259,7 @@ fn emit_endpoint_account_chip(
     }
     if android_local_host {
         out.push_str(
-            r#"<div class="mono-field-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:11.5px;color:var(--text-2);">Android 本机内核（:kernel · 127.0.0.1:10086）</span><div style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-bop="android:local:get_kernel_status">内核状态</button><button type="button" class="mini-pill-action" data-bop="android:local:restart_daemon">重启内核</button></div></div>"#,
+            r#"<div class="mono-field-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:11.5px;color:var(--text-2);">Android 本机内核与系统权限</span><div style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-bop="android:local:open_permission_setup">权限向导</button><button type="button" class="mini-pill-action" data-bop="android:local:get_kernel_status">内核状态</button><button type="button" class="mini-pill-action" data-bop="android:local:restart_daemon">重启内核</button></div></div>"#,
         );
     }
 
@@ -268,35 +311,45 @@ fn emit_endpoint_account_chip(
             DotSemantic::Abnormal,
             mux::mux2(is_cur, DotSemantic::Normal, DotSemantic::None),
         );
+        let scope_tag = if h.is_self { "本机" } else { "远端" };
         account_rows.push(PlanarGroupRow::interactive(
             Some((IconId::SysHost, dot)),
-            format!("{}（{}）", h.display_name, h.lease_role_label),
-            Some(format!("Tailscale {} · LAN {}", h.tailscale_host, h.lan_host)),
-            mux::mux2(is_cur, "已连接", "切到此机"),
+            format!("[{scope_tag}] {}（{}）", h.display_name, h.lease_role_label),
+            Some(format_host_endpoint_summary(h)),
+            mux::mux2(is_cur, "当前连接", "切到此机"),
             "data-pick-host",
             h.host_id.clone(),
         ));
     }
     out.push_str(&render_planar_group_box(&account_rows));
 
-    let footer_rows = vec![
-        PlanarGroupRow::interactive(
+    let mut footer_rows = Vec::new();
+    if android_local_host {
+        footer_rows.push(PlanarGroupRow::interactive(
+            Some((IconId::SysGear, DotSemantic::None)),
+            "Android 权限向导（一次性授权通知/存储/悬浮窗/OTA/电池）",
             None,
-            "App 客户端版本检查",
-            None,
-            "v0.2.0-wasm · 检查更新 ›",
-            "data-ui-act",
-            "client-check-update",
-        ),
-        PlanarGroupRow::interactive(
-            Some((IconId::SysProvider, DotSemantic::Normal)),
-            "管理当前所连远端服务器（Provider / QQBot / OTA）",
-            None,
-            "进入远端设置 →",
-            "data-s-layer",
-            "server",
-        ),
-    ];
+            "打开向导 ›",
+            "data-bop",
+            "android:local:open_permission_setup",
+        ));
+    }
+    footer_rows.push(PlanarGroupRow::interactive(
+        None,
+        "App 客户端版本检查",
+        None,
+        "v0.3.1-wasm · 检查更新 ›",
+        "data-ui-act",
+        "client-check-update",
+    ));
+    footer_rows.push(PlanarGroupRow::interactive(
+        Some((IconId::SysProvider, DotSemantic::Normal)),
+        "管理当前所连远端服务器（Provider / QQBot / OTA）",
+        None,
+        "进入远端设置 →",
+        "data-s-layer",
+        "server",
+    ));
     out.push_str(&render_planar_group_box(&footer_rows));
     out
 }
@@ -323,6 +376,7 @@ mod tests {
                 tailscale_host: "100.88.14.22".into(),
                 lan_host: "192.168.31.18".into(),
                 online: true,
+                is_self: true,
             },
             DiscoveredHostNode {
                 host_id: "win-acer".into(),
@@ -331,6 +385,7 @@ mod tests {
                 tailscale_host: "100.88.14.39".into(),
                 lan_host: "192.168.31.46".into(),
                 online: true,
+                is_self: false,
             },
         ];
 
@@ -340,7 +395,7 @@ mod tests {
             Some(RemoteAuthIssueKind::Http401Unauthorized),
         );
         assert!(html.contains("远端访问令牌未授权 (401)"));
-        assert!(html.contains("Tailscale 组网 IP"));
+        assert!(html.contains("Tailscale"));
         assert!(html.contains("ha_liv••••••••c810"));
         assert!(html.contains("Mac Studio M3 Ultra"));
         assert!(html.contains("进入远端设置"));
@@ -373,13 +428,16 @@ mod tests {
             tailscale_host: "100.88.14.22".into(),
             lan_host: "192.168.31.18".into(),
             online: true,
+            is_self: false,
         }];
         let html = render_endpoint_account_chip_with_bootstrap(&conn, &hosts, None, Some(&boot));
-        let local_pos = html.find("This Phone (Local)").expect("missing local label");
-        let ts_pos = html.find("Tailscale 组网 IP").expect("missing remote preset");
+        let local_pos = html.find("本机手机").expect("missing local label");
+        let ts_pos = html.find("Tailscale").expect("missing remote preset");
         assert!(local_pos < ts_pos, "local phone entry should appear before remote presets");
         assert!(html.contains(r#"data-conn-raw="http://127.0.0.1:10086""#));
         assert!(html.contains("android:local:restart_daemon"));
+        assert!(html.contains("android:local:open_permission_setup"));
         assert!(html.contains("100.88.14.22:10086"));
+        assert!(html.contains("LAN 192.168.31.18"));
     }
 }

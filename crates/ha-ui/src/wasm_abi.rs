@@ -185,7 +185,8 @@ fn push_bridge_cmd_json(out: &mut String, cmd: &BridgeCommand) {
         | BridgeCommand::GetStorageStatus
         | BridgeCommand::GetSandboxStatus
         | BridgeCommand::InstallSandbox
-        | BridgeCommand::UninstallSandbox => {}
+        | BridgeCommand::UninstallSandbox
+        | BridgeCommand::OpenPermissionSetup => {}
     }
     out.push('}');
 }

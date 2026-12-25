@@ -44,6 +44,14 @@ const MAX_REASSEMBLY_CHUNKS: usize = 20_000;
 
 /// Ported from ZTerm's `net_probe.rs`: probe kernel routing table to find Tailscale IPv4.
 pub fn detect_local_tailscale_ip() -> Option<String> {
+    if let Ok(raw) = std::env::var("HA_LOCAL_TAILSCALE_IP") {
+        if let Ok(v4) = raw.trim().parse::<std::net::Ipv4Addr>() {
+            let o = v4.octets();
+            if o[0] == 100 && (64..=127).contains(&o[1]) {
+                return Some(v4.to_string());
+            }
+        }
+    }
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("100.100.100.100:80").ok()?;
     let local = sock.local_addr().ok()?;
@@ -58,6 +66,13 @@ pub fn detect_local_tailscale_ip() -> Option<String> {
 
 /// Ported from ZTerm's `net_probe.rs`: probe kernel routing table to find private LAN IPv4.
 pub fn detect_local_lan_ip() -> Option<String> {
+    if let Ok(raw) = std::env::var("HA_LOCAL_LAN_IP") {
+        if let Ok(v4) = raw.trim().parse::<std::net::Ipv4Addr>() {
+            if !v4.is_loopback() && !v4.is_unspecified() {
+                return Some(v4.to_string());
+            }
+        }
+    }
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("1.1.1.1:80").ok()?;
     let local = sock.local_addr().ok()?;

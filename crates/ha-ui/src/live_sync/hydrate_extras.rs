@@ -597,13 +597,64 @@ pub(crate) fn hydrate_zterm_machines(store: &mut UiV2AppStore, val: &Value) {
                 .to_string();
             parsed.push(ZTermMachineEntry {
                 device_id: device_id.to_string(),
-                device_name,
+                device_name: device_name.clone(),
                 platform,
                 shell_kind,
                 online,
                 is_local,
                 endpoint_url,
             });
+            // Merge online ZTerm peers with real non-loopback LAN/Tailscale IPs into `store.hosts`.
+            if online && !is_local {
+                let clean_ip = |raw: Option<&str>| -> String {
+                    let s = raw.unwrap_or("").trim();
+                    let h = s
+                        .split("://")
+                        .nth(1)
+                        .unwrap_or(s)
+                        .split('/')
+                        .next()
+                        .unwrap_or(s)
+                        .split(':')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(h) {
+                        String::new()
+                    } else {
+                        h.to_string()
+                    }
+                };
+                let lan_ip = clean_ip(
+                    str_or(dev, "lanUrl", "lanIp"),
+                );
+                let ts_ip = clean_ip(
+                    str_or(dev, "tailscaleUrl", "tailscaleIp"),
+                );
+                if !lan_ip.is_empty() || !ts_ip.is_empty() {
+                    if let Some(existing) = store.hosts.iter_mut().find(|h| h.host_id == device_id) {
+                        if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&existing.lan_host) && !lan_ip.is_empty() {
+                            existing.lan_host = lan_ip;
+                        }
+                        if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&existing.tailscale_host) && !ts_ip.is_empty() {
+                            existing.tailscale_host = ts_ip;
+                        }
+                        if existing.display_name == existing.host_id && !device_name.is_empty() {
+                            existing.display_name = device_name;
+                        }
+                    } else {
+                        store.hosts.push(crate::micro_chips::endpoint_account::DiscoveredHostNode {
+                            host_id: device_id.to_string(),
+                            display_name: device_name,
+                            lease_role_label: "remote".to_string(),
+                            tailscale_host: ts_ip,
+                            lan_host: lan_ip,
+                            online: true,
+                            is_self: false,
+                        });
+                    }
+                }
+            }
         }
         zt.machines = parsed;
         sync_zterm_selected_target(zt);

@@ -31,6 +31,13 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
 
     let mut nodes = Vec::with_capacity(cluster.peers.len() + 1);
     let self_nick = nicknames.get(&cluster.local_node_id).cloned();
+    let (self_lan_url, self_ts_url, _) = st.runtime.local_network_endpoints();
+    let self_ep = st
+        .runtime
+        .advertised_endpoint()
+        .filter(|u| !u.contains("127.0.0.1") && !u.contains("localhost"))
+        .or_else(|| self_lan_url.clone())
+        .or_else(|| self_ts_url.clone());
     nodes.push(json!({
         "nodeId": cluster.local_node_id,
         "nickname": self_nick,
@@ -39,7 +46,9 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         "hasHumanAgent": true,
         "role": role_str(cluster.role),
         "online": true,
-        "endpointUrl": st.runtime.advertised_endpoint(),
+        "endpointUrl": self_ep,
+        "lanUrl": self_lan_url,
+        "tailscaleUrl": self_ts_url,
         "daemonVersion": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -91,7 +100,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         }));
     }
 
-    // Merge ONLY online ZTerm peers that have actively registered the `humanagent` daemon app.
+    // Merge online ZTerm peers that actively registered `humanagent` OR expose a real LAN/Tailscale HumanAgent endpoint.
     if let Some(arr) = zt_machines.get("machines").and_then(|v| v.as_array()) {
         for m in arr {
             let dev_id = m
@@ -106,7 +115,20 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 .get("hasHumanAgent")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if is_local || !online || !has_ha {
+            let zt_lan_url = m
+                .get("lanUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains("127.0.0.1") && !s.contains("localhost"))
+                .map(ToString::to_string);
+            let zt_ts_url = m
+                .get("tailscaleUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains("127.0.0.1") && !s.contains("localhost"))
+                .map(ToString::to_string);
+            let has_direct_url = zt_lan_url.is_some() || zt_ts_url.is_some();
+            if is_local || !online || (!has_ha && !has_direct_url) {
                 continue;
             }
             if dev_id.is_empty() || !seen_ids.insert(dev_id.to_string()) {
@@ -124,20 +146,10 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 .get("endpointUrl")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let zt_lan_url = m
-                .get("lanUrl")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let zt_ts_url = m
-                .get("tailscaleUrl")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
+                .filter(|s| !s.is_empty() && !s.contains("127.0.0.1") && !s.contains("localhost"))
+                .map(ToString::to_string)
+                .or_else(|| zt_lan_url.clone())
+                .or_else(|| zt_ts_url.clone());
             let route_summary = st.runtime.route_summary_json(dev_id, Some(&zt_machines));
             nodes.push(json!({
                 "nodeId": dev_id,
@@ -146,13 +158,13 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 "isSelf": false,
                 "role": "local_president",
                 "online": true,
-                "hasHumanAgent": true,
+                "hasHumanAgent": has_ha,
                 "endpointUrl": zt_endpoint,
                 "lanUrl": zt_lan_url,
                 "tailscaleUrl": zt_ts_url,
                 "routeSummary": route_summary,
                 "daemonVersion": Value::Null,
-                "os": m.get("os").and_then(|v| v.as_str()).unwrap_or("unknown"),
+                "os": m.get("platform").or_else(|| m.get("os")).and_then(|v| v.as_str()).unwrap_or("unknown"),
                 "arch": m.get("arch").and_then(|v| v.as_str()).unwrap_or("unknown"),
                 "liveTasks": 0,
                 "waitingTasks": 0,
@@ -213,6 +225,7 @@ pub async fn get_nodes_metrics(State(st): State<AppState>) -> Json<Value> {
 
     let mut out = Vec::new();
     let self_nick = nicknames.get(&cluster.local_node_id).cloned();
+    let (self_lan_url, self_ts_url, _) = st.runtime.local_network_endpoints();
     out.push(json!({
         "nodeId": cluster.local_node_id,
         "nickname": self_nick,
@@ -222,6 +235,8 @@ pub async fn get_nodes_metrics(State(st): State<AppState>) -> Json<Value> {
         "online": true,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "lanUrl": self_lan_url,
+        "tailscaleUrl": self_ts_url,
         "uptimeSecs": local_report.get("uptimeSecs").cloned().unwrap_or(Value::Null),
         "normalMaxConcurrency": local_report.get("normalMaxConcurrency").cloned().unwrap_or(Value::Null),
         "metrics": local_report.get("metrics").cloned().unwrap_or(Value::Null),
