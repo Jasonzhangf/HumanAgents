@@ -436,6 +436,44 @@ fn render_layer_group(key: &str, layers: &[&DebugContextLayerRow]) -> String {
     out
 }
 
+fn render_layer_treemap(ctx: &DebugContextSnapshot) -> String {
+    let mut layers: Vec<&DebugContextLayerRow> = ctx
+        .task_layers
+        .iter()
+        .filter(|layer| layer.bytes > 0)
+        .collect();
+    layers.sort_by_key(|layer| layer.order);
+    if layers.is_empty() {
+        return r#"<div class="ctx-treemap-empty">暂无可展示的分层占用</div>"#.to_string();
+    }
+    let total_tokens: u64 = layers
+        .iter()
+        .map(|layer| (layer.bytes / 4).max(1))
+        .sum::<u64>()
+        .max(1);
+    let mut out = String::from(r#"<div class="ctx-treemap" data-ctx-treemap="1">"#);
+    for layer in layers {
+        let est_tokens = (layer.bytes / 4).max(1);
+        let pct = (est_tokens as f64 / total_tokens as f64) * 100.0;
+        let height = ((pct / 100.0 * 340.0).round() as u64).max(30);
+        let (group, badge) = layer_scope(&layer.role);
+        let title = escape_html(&layer.layer);
+        let size = format!("~{} tok", format_tokens_k(est_tokens));
+        let summary = escape_html(&layer.summary);
+        let summary_html = if height >= 54 && !layer.summary.trim().is_empty() {
+            format!(r#"<span class="ctx-treemap-summary">{summary}</span>"#)
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            r#"<button type="button" class="ctx-treemap-cell is-{group}" style="height:{height}px" data-ui-act="ctx-layer-detail" data-layer-order="{order}" title="{title} · {size} · {pct:.1}%"><span class="ctx-treemap-row"><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-treemap-name">{title}</span><span class="ctx-treemap-size">{size}</span><span class="ctx-treemap-pct">{pct:.1}%</span></span>{summary_html}</button>"#,
+            order = layer.order,
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
 fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> String {
     let b = ctx.budget.as_ref();
     let used = b
@@ -654,7 +692,7 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     ));
     out.push_str(r#"</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>"#);
     out.push_str(&render_context_budget(ctx, store));
-    out.push_str(r#"<div class="ctx-relation-flow" data-ctx-relation-flow="1"><span class="ctx-flow-label">装配关系（从上到下）</span><span class="ctx-flow-chip">LIFETIME 固定前缀</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">TASK 任务上下文</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">HISTORY 持久化历史</span><span class="ctx-flow-arrow">→</span><span class="ctx-flow-chip">TURN 当前轮动态</span></div>"#);
+    out.push_str(&render_layer_treemap(ctx));
 
     let group_order = ["lifetime", "task", "history", "turn", "other"];
     let mut rendered_any = false;
@@ -875,7 +913,13 @@ mod tests {
         let mut store = UiV2AppStore::new(1440);
         store.debug_context = parse_debug_context(&sample_debug_context());
         let html = render_context_inspection_drawer(&store);
-        assert!(html.contains("ctx-relation-flow"));
+        assert!(html.contains("data-ctx-treemap=\"1\""));
+        assert!(html.contains("ctx-treemap-cell"));
+        let cell1 = html.find("data-layer-order=\"1\"").unwrap();
+        let cell2 = html.find("data-layer-order=\"2\"").unwrap();
+        assert!(cell1 < cell2, "treemap cells follow top-to-bottom layer order");
+        assert!(html.contains("33.3%"));
+        assert!(html.contains("66.7%"));
         assert!(html.contains("data-ctx-group=\"lifetime\" open"));
         assert!(html.contains("data-ctx-layer=\"1\""));
         assert!(html.contains("ctx-layer-detail-btn"));

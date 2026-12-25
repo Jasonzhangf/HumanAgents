@@ -2228,3 +2228,20 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 .v2-live-inline-turn .v2-live-stream-head{margin-left:0;padding:4px 7px;border-radius:7px;min-height:28px}
 .v2-live-inline-turn .v2-live-stream-title{font-size:12.5px;font-weight:500}
 .v2-live-inline-turn .v2-live-stream-chevron{opacity:.7}
+
+/* Context layers as a top-to-bottom proportional treemap container */
+.ctx-treemap{display:flex;flex-direction:column;gap:3px;padding:5px;border:1px solid var(--edge-strong);border-radius:11px;background:var(--bg)}
+.ctx-treemap-cell{display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;min-width:0;padding:4px 9px;border:1px solid transparent;border-radius:7px;background:color-mix(in srgb,var(--text) 7%,var(--surface));color:var(--text);text-align:left;cursor:pointer;overflow:hidden;flex:0 0 auto;box-sizing:border-box;transition:background 120ms ease,border-color 120ms ease}
+.ctx-treemap-cell:hover{border-color:var(--edge-strong);background:color-mix(in srgb,var(--text) 12%,var(--surface))}
+.ctx-treemap-cell:focus-visible{outline:2px solid color-mix(in srgb,var(--text) 45%,transparent);outline-offset:1px}
+.ctx-treemap-cell.is-lifetime{background:color-mix(in srgb,var(--text) 10%,var(--surface))}
+.ctx-treemap-cell.is-task{background:color-mix(in srgb,var(--text) 7%,var(--surface))}
+.ctx-treemap-cell.is-history{background:color-mix(in srgb,var(--text) 5%,var(--surface))}
+.ctx-treemap-cell.is-turn{background:color-mix(in srgb,var(--text) 4%,var(--surface));border-style:dashed}
+.ctx-treemap-cell.is-other{background:color-mix(in srgb,var(--text) 6%,var(--surface))}
+.ctx-treemap-row{display:flex;align-items:center;gap:6px;min-width:0}
+.ctx-treemap-name{flex:1 1 auto;min-width:0;font-size:12px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx-treemap-size{flex:0 0 auto;font-family:var(--font-mono);font-size:10.5px;color:var(--text-2);white-space:nowrap}
+.ctx-treemap-pct{flex:0 0 auto;min-width:40px;text-align:right;font-family:var(--font-mono);font-size:10px;color:var(--text-muted);white-space:nowrap}
+.ctx-treemap-summary{font-size:10.5px;line-height:1.35;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:1px}
+.ctx-treemap-empty{padding:10px;border:1px dashed var(--edge);border-radius:9px;font-size:11px;color:var(--text-muted);text-align:center}
