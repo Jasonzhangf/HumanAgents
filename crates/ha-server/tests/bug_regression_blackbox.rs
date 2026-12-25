@@ -804,6 +804,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         logs_root: None,
         sandbox: &sandbox,
         is_runtime_data_root: false,
+        android_storage_policy: None,
     };
     let writable_path = workspace.join("neighbor.swift");
     let writable = ha_operators::tool_ops::run_tool_operator_with_cancel(

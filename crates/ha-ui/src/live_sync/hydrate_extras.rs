@@ -411,6 +411,49 @@ pub(crate) fn hydrate_safety_guard(store: &mut UiV2AppStore, val: &Value) {
             .and_then(Value::as_bool), |en| { store.remote_flags.sandbox_fence_on = en; }); });
 }
 
+pub(crate) fn hydrate_android_storage_policy(store: &mut UiV2AppStore, val: &Value) {
+    let cfg = val.get("policy").or_else(|| val.get("config")).unwrap_or(val);
+    store.android_storage_policy.loaded = true;
+    on_some(
+        cfg.get("readOnlyByDefault")
+            .or_else(|| cfg.get("externalReadOnly"))
+            .and_then(Value::as_bool),
+        |ro| { store.android_storage_policy.read_only_by_default = ro; },
+    );
+    on_some(cfg.get("rootEnabled").and_then(Value::as_bool), |root| {
+        store.android_storage_policy.root_enabled = root;
+    });
+    on_some(
+        cfg.get("permissionGranted")
+            .or_else(|| val.get("permissionGranted"))
+            .or_else(|| cfg.get("hasAllFilesAccess"))
+            .or_else(|| val.get("allFilesAccess"))
+            .and_then(Value::as_bool),
+        |granted| { store.android_storage_policy.permission_granted = granted; },
+    );
+    on_some(
+        cfg.get("downloadReadable")
+            .or_else(|| val.get("downloadReadable"))
+            .and_then(Value::as_bool),
+        |readable| { store.android_storage_policy.download_readable = readable; },
+    );
+    on_some(
+        cfg.get("writableAllowlist")
+            .or_else(|| cfg.get("writableDirs"))
+            .and_then(Value::as_array),
+        |arr| {
+            let dirs: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            store.android_storage_policy.writable_allowlist = dirs;
+        },
+    );
+}
+
 pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
     store.daemon_permissions_any_needs_restart = val
         .get("anyNeedsRestart")

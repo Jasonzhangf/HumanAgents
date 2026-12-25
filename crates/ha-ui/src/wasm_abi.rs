@@ -172,6 +172,10 @@ fn push_bridge_cmd_json(out: &mut String, cmd: &BridgeCommand) {
             out.push_str(",\"baseUrl\":");
             push_json_str(out, base_url);
         }
+        BridgeCommand::RestartLocalDaemon
+        | BridgeCommand::RequestStoragePermission
+        | BridgeCommand::GetLocalKernelStatus
+        | BridgeCommand::GetStorageStatus => {}
     }
     out.push('}');
 }

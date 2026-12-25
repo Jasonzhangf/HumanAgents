@@ -46,6 +46,7 @@ async fn run_exec(ws: &Path, sandbox: &SandboxConfig, command: &str) -> ha_types
         logs_root: None,
         sandbox,
         is_runtime_data_root: false,
+        android_storage_policy: None,
     };
     run_tool_operator_with_cancel(&ctx, &call, None, None).await
 }

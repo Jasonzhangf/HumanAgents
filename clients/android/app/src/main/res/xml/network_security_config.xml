@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Pure remote-UI client connects to LAN / Tailscale humanagent-rs daemons over HTTP or HTTPS -->
+    <!-- Dual-mode client connects to local :kernel daemon (127.0.0.1 / localhost) and LAN / Tailscale peers -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

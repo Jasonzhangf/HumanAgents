@@ -962,7 +962,7 @@
       "httpUiOps": 122,
       "modelTools": 118,
       "operations": 236,
-      "permissions": 179,
+      "permissions": 180,
       "toolDisplay": 120
     },
     "events": [
@@ -2158,6 +2158,10 @@
       {
         "guard": "human_only_law",
         "path": "/api/safety-guard"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/android/storage-policy"
       },
       {
         "guard": "auth_middleware_readonly",
@@ -13421,6 +13425,13 @@
         "effect": "allow",
         "guard": "human_only_law",
         "target": "/api/safety-guard"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/android/storage-policy"
       },
       {
         "actor": "http_client",

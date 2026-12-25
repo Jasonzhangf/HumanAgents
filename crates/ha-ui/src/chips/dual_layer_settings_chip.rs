@@ -14,13 +14,13 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_chip_btn, render_endpoint_account_chip, render_mcp_picker_chip, render_pill_tab_strip,
-    render_planar_group_box, render_sec_label, render_two_tier_switcher, ChipBtn, PlanarGroupRow,
-    TabOption,
+    render_chip_btn, render_endpoint_account_chip_with_bootstrap, render_mcp_picker_chip,
+    render_pill_tab_strip, render_planar_group_box, render_sec_label, render_two_tier_switcher,
+    ChipBtn, PlanarGroupRow, TabOption,
 };
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
-    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_storage_bridge_client, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
@@ -1297,7 +1297,7 @@ fn render_routing_tab(store: &UiV2AppStore) -> String {
 
 fn render_pool_tab(store: &UiV2AppStore) -> String {
     let mut out = String::from(
-        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">全部探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加</button></div></div>"#,
+        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">刷新 / 探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加 BYOM</button></div></div><div class="context-notice-pill" style="margin-bottom:8px;font-size:11.5px;color:var(--text-2);">双源模型：支持添加自定义 OpenAI 兼容 BYOM（离线本机直连），连接远端节点时自动复用 RCC 路由。</div>"#,
     );
 
     let mut pool_rows = String::new();
@@ -1417,27 +1417,33 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
                 |_| store.provider_pool.iter().find(|p| p.id == *edit_id),
                 |_| None,
             );
-            let (id_val, lbl_val, base_val, model_val, maxtok_val) = mux::mux_opt_lazy(
-                existing,
-                |p| {
-                    (
-                        escape_html(&p.id),
-                        escape_html(&p.label),
-                        escape_html(&p.base_url),
-                        escape_html(p.models.first().map(String::as_str).unwrap_or("")),
-                        p.max_tokens.max(1024),
-                    )
-                },
-                || {
-                    (
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        32768,
-                    )
-                },
-            );
+            let (id_val, lbl_val, kind_val, proto_val, base_val, model_val, maxtok_val) =
+                mux::mux_opt_lazy(
+                    existing,
+                    |p| {
+                        (
+                            escape_html(&p.id),
+                            escape_html(&p.label),
+                            p.kind.as_str(),
+                            p.protocol.as_str(),
+                            escape_html(&p.base_url),
+                            escape_html(p.models.first().map(String::as_str).unwrap_or("")),
+                            p.max_tokens.max(1024),
+                        )
+                    },
+                    || {
+                        (
+                            String::new(),
+                            String::new(),
+                            "http",
+                            "chat-completions",
+                            String::new(),
+                            String::new(),
+                            32768,
+                        )
+                    },
+                );
+            let sel = |cur: &str, v: &str| mux::mux2(cur == v, " selected", "");
             let adv_lbl = mux::mux2(
                 store.provider_ui_show_advanced,
                 "▾ 收起高级选项",
@@ -1446,19 +1452,26 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
             let adv_html = mux::mux2_owned(
                 store.provider_ui_show_advanced,
                 format!(
-                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID（如 gpt-4o-mini / qwen3）" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
                 ),
                 format!(
                     r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
                 ),
             );
             format!(
-                r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY</option><option value="pi">Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="Base URL" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（可选）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
+                r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID（如 byom-openai）" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="chat-completions"{}>chat-completions (OpenAI 兼容)</option><option value="responses"{}>responses</option><option value="anthropic-messages"{}>anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="OpenAI 兼容 Base URL（如 https://api.openai.com/v1）" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机加密存储）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
                 mux::mux2_owned(
                     existing.is_some(),
                     format!("编辑 {id_val}"),
-                    "添加 Provider".to_string()
-                )
+                    "添加 Provider / BYOM".to_string()
+                ),
+                sel(kind_val, "http"),
+                sel(kind_val, "codex-oauth"),
+                sel(kind_val, "agy"),
+                sel(kind_val, "pi"),
+                sel(proto_val, "chat-completions"),
+                sel(proto_val, "responses"),
+                sel(proto_val, "anthropic-messages"),
             )
         },
         String::new,
@@ -1765,8 +1778,89 @@ fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {
     )
 }
 
+fn render_android_storage_policy_section(store: &UiV2AppStore) -> String {
+    let pol = &store.android_storage_policy;
+    let perm_dot = mux::mux2(pol.permission_granted, DotSemantic::Normal, DotSemantic::Abnormal);
+    let perm_txt = mux::mux2(
+        pol.permission_granted,
+        "已授权所有文件访问",
+        "未授权 · 点击申请",
+    );
+    let ro_dot = mux::mux2(pol.read_only_by_default, DotSemantic::Normal, DotSemantic::Abnormal);
+    let ro_txt = mux::mux2(
+        pol.read_only_by_default,
+        "默认只读（开启）",
+        "已允许外部写入",
+    );
+    let rows = vec![
+        PlanarGroupRow {
+            leading_icon: Some((IconId::ToolGuard, perm_dot)),
+            title: "外部存储权限 (/storage/emulated/0)".into(),
+            subtitle: Some(
+                mux::mux2(
+                    pol.download_readable,
+                    "Download 目录可读 · Android/data 受 PDP 保护",
+                    "需授予 MANAGE_EXTERNAL_STORAGE 以桥接共享目录",
+                )
+                .into(),
+            ),
+            trailing_text: Some(perm_txt.into()),
+            trailing_dot: perm_dot,
+            action_attr: Some((
+                "data-bop".into(),
+                "android:local:request_storage_permission".into(),
+            )),
+            highlighted: !pol.permission_granted,
+        },
+        PlanarGroupRow {
+            leading_icon: Some((IconId::ToolGuard, ro_dot)),
+            title: "外部存储默认只读保护".into(),
+            subtitle: Some("仅白名单目录允许写入；路径穿越与 /Android/data 默认拒绝".into()),
+            trailing_text: Some(ro_txt.into()),
+            trailing_dot: ro_dot,
+            action_attr: Some(("data-bop".into(), "android:local:toggle_storage_ro".into())),
+            highlighted: false,
+        },
+    ];
+    let mut allowlist_html = String::new();
+    for dir in &pol.writable_allowlist {
+        let dir_esc = escape_html(dir);
+        allowlist_html.push_str(&format!(
+            r#"<button type="button" class="group-item" data-bop="android:local:remove_storage_allowlist" data-bop-arg1="{dir_esc}"><div style="min-width:0;"><div style="font-weight:550;font-family:var(--mono);font-size:12px;">{dir_esc}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">已授权可写目录</div></div><span style="font-size:12px;color:var(--text);flex-shrink:0;">移除 ×</span></button>"#
+        ));
+    }
+    let mut out = render_sec_label(
+        &format!(
+            "Android 存储读写策略（allowlist {} 项）",
+            pol.writable_allowlist.len()
+        ),
+        "PDP",
+    );
+    out.push_str(&render_planar_group_box(&rows));
+    out.push_str(&mux::mux2_owned(
+        allowlist_html.is_empty(),
+        String::new(),
+        format!(r#"<div class="group-box" style="margin-top:6px;">{allowlist_html}</div>"#),
+    ));
+    out.push_str(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>添加可写白名单目录（如 /storage/emulated/0/Download）</span><button type="button" class="text-link-mini" data-bop="android:local:refresh_storage_policy">刷新策略</button></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-android-allowlist-dir" class="mono-input" style="margin-top:0;flex:1;" placeholder="/storage/emulated/0/Documents" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="android-storage-allowlist-add" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">授权目录</button></div></div></div>"#,
+    );
+    out
+}
+
 fn render_settings_client(store: &UiV2AppStore) -> String {
-    let mut out = render_endpoint_account_chip(&store.conn, &store.hosts, store.auth_issue);
+    let mut out = render_endpoint_account_chip_with_bootstrap(
+        &store.conn,
+        &store.hosts,
+        store.auth_issue,
+        Some(&store.bootstrap),
+    );
+    out.push_str(&mux::mux2_lazy(
+        is_storage_bridge_client(&store.bootstrap),
+        (),
+        |_| render_android_storage_policy_section(store),
+        |_| String::new(),
+    ));
     out.push_str(
         r#"<div class="group-box" style="margin-top:12px;"><button type="button" class="group-item" id="ha-debug-toggle" data-ui-act="toggle-debug" aria-pressed="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>调试模式</span><span class="debug-only">ON</span></button></div>"#,
     );
@@ -1924,5 +2018,109 @@ mod tests {
             }
             assert!(!sub_html.contains("3b82f6"));
         }
+    }
+
+    #[test]
+    fn renders_android_storage_policy_only_when_storage_bridge_enabled_and_supports_byom_hints() {
+        use crate::ops::{ClientBootstrap, ClientCapabilities, ClientPlatform};
+
+        let mut store = UiV2AppStore::new(392);
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+        let desktop_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(!desktop_html.contains("Android 存储读写策略"));
+
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+        };
+        store.android_storage_policy.permission_granted = true;
+        store.android_storage_policy.writable_allowlist =
+            vec!["/storage/emulated/0/Download".to_string()];
+        let android_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(android_html.contains("This Phone (Local)"));
+        assert!(android_html.contains("Android 存储读写策略"));
+        assert!(android_html.contains("已授权所有文件访问"));
+        assert!(android_html.contains("/storage/emulated/0/Download"));
+        assert!(android_html.contains(
+            r#"data-bop="android:local:remove_storage_allowlist" data-bop-arg1="/storage/emulated/0/Download""#
+        ));
+        assert!(android_html.contains("data-bop-form=\"android-storage-allowlist-add\""));
+
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "android_storage_policy"
+                && e.request.url.contains("api/android/storage-policy")));
+        store.pending_http_effects.clear();
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "android_storage_policy",
+            200,
+            "application/json",
+            r#"{"readOnlyByDefault":true,"rootEnabled":false,"permissionGranted":false,"downloadReadable":true,"writableAllowlist":["/storage/emulated/0/Documents"]}"#,
+        );
+        assert!(store.android_storage_policy.loaded);
+        assert!(!store.android_storage_policy.permission_granted);
+        assert!(store.android_storage_policy.download_readable);
+        assert_eq!(
+            store.android_storage_policy.writable_allowlist,
+            vec!["/storage/emulated/0/Documents".to_string()]
+        );
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "android",
+            "local",
+            "add_storage_allowlist",
+            "/storage/emulated/0/Download",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "put:android_storage_policy"
+                && e.request.url.contains("api/android/storage-policy")));
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "android",
+            "local",
+            "restart_daemon",
+            "",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_bridge_commands
+            .contains(&crate::ops::BridgeCommand::RestartLocalDaemon));
+
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::RemoteServerAndProviders,
+            })
+            .unwrap();
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool", "set_tab", "", "", "");
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool_add", "open_cell", "", "", "");
+        let byom_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(byom_html.contains("BYOM"));
+        assert!(byom_html.contains("RCC"));
+        assert!(byom_html.contains("chat-completions"));
     }
 }

@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
@@ -26,6 +29,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -41,12 +45,18 @@ import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
-    private var activeEndpoint: String = ""
+    private var activeEndpoint: String = EndpointStore.LOCAL_ENDPOINT
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val failoverInFlight = AtomicBoolean(false)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingFocusCeo: Boolean = false
     private var floatingSnapshot: CeoFloatingSnapshot = CeoFloatingSnapshot()
+
+    @Volatile
+    private var localKernelStatus: JSONObject = JSONObject()
+    private var localUiLoaded: Boolean = false
+    private var showingLocalStatusPage: Boolean = false
+    private var kernelStateReceiver: BroadcastReceiver? = null
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -55,6 +65,18 @@ class MainActivity : AppCompatActivity() {
             startCeoFloatingService()
         } else {
             Toast.makeText(this, "请授予“显示在其他应用上层”权限以启用 CEO 全局悬浮球", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val status = StoragePermissionManager.buildStatusJson(this)
+        pushStorageStatusToWebView(status)
+        if (StoragePermissionManager.hasAllFilesAccess()) {
+            Toast.makeText(this, "已授予全部文件访问权限", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "尚未授予全部文件访问权限，外部存储仅可受限访问", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -80,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingFocusCeo = intent?.getBooleanExtra(CeoFloatingService.EXTRA_FOCUS_CEO, false) == true
+        localKernelStatus = LocalKernelService.readPersistedStatus(this)
         ensureNotificationChannel()
 
         // Standard edge-to-edge system bar protection: dark status/nav bars with light icons,
@@ -146,7 +169,8 @@ class MainActivity : AppCompatActivity() {
             },
             onCheckUpdate = {
                 runOnUiThread {
-                    AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = false, webView = webView)
+                    val target = updateCheckEndpoint()
+                    AppUpdater.checkForUpdate(this@MainActivity, target, silent = false, webView = webView)
                 }
             },
             onInstallDownloadedUpdate = {
@@ -155,7 +179,10 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onSyncCeoFloatingState = { obj ->
-                val updated = CeoFloatingState.fromBridgeJson(obj, floatingSnapshot.copy(endpoint = floatingSnapshot.endpoint.ifEmpty { activeEndpoint }))
+                val updated = CeoFloatingState.fromBridgeJson(
+                    obj,
+                    floatingSnapshot.copy(endpoint = floatingSnapshot.endpoint.ifEmpty { activeEndpoint }),
+                )
                 floatingSnapshot = updated
                 CeoFloatingService.updateSnapshot(updated)
             },
@@ -163,6 +190,22 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (enabled) enableOrRequestCeoFloating() else stopCeoFloatingService()
                 }
+            },
+            onRestartLocalDaemon = {
+                runOnUiThread { restartLocalKernel() }
+            },
+            onRequestStoragePermission = {
+                runOnUiThread { requestAllFilesStorageAccess() }
+            },
+            onGetLocalKernelStatus = {
+                val status = currentLocalKernelStatus()
+                pushLocalKernelStatusToWebView(status)
+                status.toString()
+            },
+            onGetStorageStatus = {
+                val status = StoragePermissionManager.buildStatusJson(this@MainActivity)
+                pushStorageStatusToWebView(status)
+                status.toString()
             },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
@@ -173,32 +216,44 @@ class MainActivity : AppCompatActivity() {
                 // Web-side endpoint failover may navigate to another LAN/Tailscale origin; keep
                 // the native activeEndpoint/bootstrap in sync so later bridge actions target it.
                 runCatching {
-                    val parsed = android.net.Uri.parse(url)
+                    val parsed = Uri.parse(url)
                     val explicit = parsed.getQueryParameter("daemon")?.trimEnd('/')
                     val base = when {
                         !explicit.isNullOrBlank() && explicit.startsWith("http") -> explicit
                         parsed.scheme == "http" || parsed.scheme == "https" -> "${parsed.scheme}://${parsed.authority}"
                         else -> ""
                     }
-                    if (base.isNotEmpty() && base != activeEndpoint) {
-                        activeEndpoint = base
-                        EndpointStore.saveActive(this@MainActivity, base)
+                    if (base.isNotEmpty()) {
+                        showingLocalStatusPage = false
+                        if (base == EndpointStore.LOCAL_ENDPOINT) {
+                            localUiLoaded = true
+                        }
+                        if (base != activeEndpoint) {
+                            activeEndpoint = base
+                            EndpointStore.saveActive(this@MainActivity, base)
+                        }
                     }
                 }
                 if (activeEndpoint.isNotEmpty()) {
-                    view?.evaluateJavascript(NativeBridge.bootstrapJs(activeEndpoint), null)
+                    view?.evaluateJavascript(bootstrapJsForCurrentState(), null)
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (activeEndpoint.isNotEmpty()) {
-                    view?.evaluateJavascript(NativeBridge.bootstrapJs(activeEndpoint), null)
-                    // Learn all host candidate endpoints (Tailscale + LAN) from /api/meta for future network switches
-                    refreshCandidateEndpointsAsync(activeEndpoint)
-                    // Re-sync any cached WiFi APK update pill & trigger silent WiFi-only latest check
-                    AppUpdater.notifyWebViewUpdateReady(view)
-                    AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = true, webView = view)
+                    view?.evaluateJavascript(bootstrapJsForCurrentState(), null)
+                    pushLocalKernelStatusToWebView(currentLocalKernelStatus())
+                    pushStorageStatusToWebView(StoragePermissionManager.buildStatusJson(this@MainActivity))
+                    if (activeEndpoint != EndpointStore.LOCAL_ENDPOINT) {
+                        // Learn all host candidate endpoints (Tailscale + LAN) from /api/meta for future network switches
+                        refreshCandidateEndpointsAsync(activeEndpoint)
+                        // Re-sync any cached WiFi APK update pill & trigger silent WiFi-only latest check
+                        AppUpdater.notifyWebViewUpdateReady(view)
+                        AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = true, webView = view)
+                    } else {
+                        AppUpdater.notifyWebViewUpdateReady(view)
+                    }
                     if (pendingFocusCeo) {
                         pendingFocusCeo = false
                         view?.evaluateJavascript("window.__HA_FOCUS_CEO__ && window.__HA_FOCUS_CEO__()", null)
@@ -213,8 +268,13 @@ class MainActivity : AppCompatActivity() {
             ) {
                 if (request?.isForMainFrame == true) {
                     val desc = error?.description?.toString() ?: "无法连接节点"
-                    // Automatically race alternate saved endpoints (e.g. LAN -> Tailscale) before showing error
-                    tryAutoFailover(failedUrl = activeEndpoint, errorDesc = desc)
+                    if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+                        localUiLoaded = false
+                        renderLocalKernelStatusPage(currentLocalKernelStatus(), desc)
+                    } else {
+                        // Automatically race alternate saved remote endpoints (e.g. LAN -> Tailscale) before showing error
+                        tryAutoFailover(failedUrl = activeEndpoint, errorDesc = desc)
+                    }
                 }
             }
         }
@@ -251,16 +311,21 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        registerKernelStateReceiver()
         registerNetworkSwitchWatcher()
+        startLocalKernelService()
 
-        val candidates = EndpointStore.loadCandidates(this)
-        if (candidates.size > 1) {
-            // Race all known LAN + Tailscale endpoints on launch so switching Wi-Fi/5G connects instantly
-            probeAndConnectBest(candidates, fallbackUrl = candidates.first())
-        } else if (candidates.size == 1) {
-            connectEndpoint(candidates.first())
+        activeEndpoint = EndpointStore.loadActive(this)
+        if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+            connectLocalEndpointOrShowStatus()
         } else {
-            showEndpointDialog()
+            val remoteCandidates = EndpointStore.loadCandidates(this)
+                .filter { it != EndpointStore.LOCAL_ENDPOINT }
+            if (remoteCandidates.size > 1) {
+                probeAndConnectBest(remoteCandidates, fallbackUrl = activeEndpoint)
+            } else {
+                connectEndpoint(activeEndpoint)
+            }
         }
     }
 
@@ -274,6 +339,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        kernelStateReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        kernelStateReceiver = null
         networkCallback?.let { cb ->
             runCatching {
                 val cm = getSystemService(ConnectivityManager::class.java)
@@ -284,19 +353,195 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun bootstrapJsForCurrentState(): String {
+        val entries = EndpointStore.loadBootstrapEndpoints(this)
+        return NativeBridge.bootstrapJs(activeEndpoint, entries)
+    }
+
+    private fun currentLocalKernelStatus(): JSONObject {
+        val persisted = LocalKernelService.readPersistedStatus(this)
+        val curUpdated = localKernelStatus.optLong("updatedAt", 0L)
+        val fileUpdated = persisted.optLong("updatedAt", 0L)
+        if (fileUpdated >= curUpdated && persisted.optString("state").isNotBlank()) {
+            localKernelStatus = persisted
+        }
+        return localKernelStatus
+    }
+
+    private fun registerKernelStateReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != LocalKernelService.ACTION_KERNEL_STATE) return
+                val state = intent.getStringExtra(LocalKernelService.EXTRA_STATE)
+                    ?: LocalKernelService.STATE_STOPPED
+                val status = LocalKernelService.buildStatusJson(
+                    state = state,
+                    detail = intent.getStringExtra(LocalKernelService.EXTRA_DETAIL).orEmpty(),
+                    endpoint = intent.getStringExtra(LocalKernelService.EXTRA_ENDPOINT)
+                        ?: EndpointStore.LOCAL_ENDPOINT,
+                    pid = intent.getIntExtra(LocalKernelService.EXTRA_PID, -1),
+                    binaryPath = intent.getStringExtra(LocalKernelService.EXTRA_BINARY_PATH).orEmpty(),
+                    updatedAt = intent.getLongExtra(
+                        LocalKernelService.EXTRA_UPDATED_AT,
+                        System.currentTimeMillis(),
+                    ),
+                )
+                localKernelStatus = status
+                pushLocalKernelStatusToWebView(status)
+
+                if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+                    if (state == LocalKernelService.STATE_RUNNING) {
+                        if (!localUiLoaded || showingLocalStatusPage) {
+                            showingLocalStatusPage = false
+                            webView.loadUrl(EndpointStore.LOCAL_ENDPOINT)
+                        }
+                    } else if (!localUiLoaded || showingLocalStatusPage) {
+                        renderLocalKernelStatusPage(status)
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter(LocalKernelService.ACTION_KERNEL_STATE)
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        kernelStateReceiver = receiver
+    }
+
+    private fun startLocalKernelService() {
+        val intent = LocalKernelService.startIntent(this)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }.onFailure { err ->
+            val fallback = LocalKernelService.buildStatusJson(
+                state = LocalKernelService.STATE_FAILED,
+                detail = "Unable to start local kernel service: ${err.message ?: err.javaClass.simpleName}",
+                binaryPath = LocalKernelService.kernelBinaryFile(this).absolutePath,
+            )
+            localKernelStatus = fallback
+            pushLocalKernelStatusToWebView(fallback)
+        }
+    }
+
+    private fun restartLocalKernel() {
+        localUiLoaded = false
+        val intent = LocalKernelService.restartIntent(this)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+        Toast.makeText(this, "正在重启本地内核…", Toast.LENGTH_SHORT).show()
+        if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+            val starting = LocalKernelService.buildStatusJson(
+                state = LocalKernelService.STATE_STARTING,
+                detail = "Restarting local kernel on ${EndpointStore.LOCAL_ENDPOINT}",
+                binaryPath = LocalKernelService.kernelBinaryFile(this).absolutePath,
+            )
+            localKernelStatus = starting
+            renderLocalKernelStatusPage(starting)
+        }
+    }
+
+    private fun requestAllFilesStorageAccess() {
+        if (StoragePermissionManager.hasAllFilesAccess()) {
+            pushStorageStatusToWebView(StoragePermissionManager.buildStatusJson(this))
+            Toast.makeText(this, "已拥有全部文件访问权限", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = StoragePermissionManager.buildManageAllFilesIntent(this)
+        runCatching { storagePermissionLauncher.launch(intent) }
+            .onFailure {
+                Toast.makeText(this, "无法打开系统存储权限设置：${it.message}", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun pushLocalKernelStatusToWebView(status: JSONObject) {
+        val payload = status.toString()
+        val js = """
+            window.__HA_LOCAL_KERNEL_STATUS__ = $payload;
+            window.dispatchEvent(new CustomEvent('ha:local-kernel-status', { detail: $payload }));
+        """.trimIndent()
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun pushStorageStatusToWebView(status: JSONObject) {
+        val payload = status.toString()
+        val js = """
+            window.__HA_STORAGE_STATUS__ = $payload;
+            window.dispatchEvent(new CustomEvent('ha:storage-status', { detail: $payload }));
+        """.trimIndent()
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun connectLocalEndpointOrShowStatus() {
+        activeEndpoint = EndpointStore.LOCAL_ENDPOINT
+        EndpointStore.saveActive(this, EndpointStore.LOCAL_ENDPOINT)
+        val status = currentLocalKernelStatus()
+        if (status.optString("state") == LocalKernelService.STATE_RUNNING) {
+            showingLocalStatusPage = false
+            webView.loadUrl(EndpointStore.LOCAL_ENDPOINT)
+        } else {
+            renderLocalKernelStatusPage(status)
+            thread(name = "ha-local-health-probe") {
+                if (probeLocalHealth(1000)) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+                            val running = LocalKernelService.buildStatusJson(
+                                state = LocalKernelService.STATE_RUNNING,
+                                detail = "Local kernel running on ${EndpointStore.LOCAL_ENDPOINT}",
+                                binaryPath = LocalKernelService.kernelBinaryFile(this@MainActivity).absolutePath,
+                            )
+                            localKernelStatus = running
+                            showingLocalStatusPage = false
+                            webView.loadUrl(EndpointStore.LOCAL_ENDPOINT)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeLocalHealth(timeoutMs: Int): Boolean {
+        return runCatching {
+            val conn = (URL(LocalKernelService.HEALTH_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                requestMethod = "GET"
+                useCaches = false
+            }
+            try {
+                conn.responseCode == 200
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun updateCheckEndpoint(): String {
+        if (activeEndpoint != EndpointStore.LOCAL_ENDPOINT) return activeEndpoint
+        return EndpointStore.loadCandidates(this).firstOrNull { it != EndpointStore.LOCAL_ENDPOINT }
+            ?: activeEndpoint
+    }
+
     private fun registerNetworkSwitchWatcher() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val cur = activeEndpoint
-                if (cur.isEmpty()) return
+                if (cur.isEmpty() || cur == EndpointStore.LOCAL_ENDPOINT) return
                 // Whenever WiFi becomes available, silently pre-download the latest APK if newer
                 if (AppUpdater.isOnWifi(this@MainActivity)) {
                     AppUpdater.checkForUpdate(this@MainActivity, cur, silent = true, webView = webView)
                 }
                 val candidates = EndpointStore.loadCandidates(this@MainActivity)
+                    .filter { it != EndpointStore.LOCAL_ENDPOINT }
                 if (candidates.size <= 1) return
-                // On network transition (Wi-Fi <-> 5G / VPN), verify current endpoint; failover if dead
+                // On network transition (Wi-Fi <-> 5G / VPN), verify current remote endpoint; failover if dead
                 thread(name = "ha-net-switch") {
                     if (probeEndpointMeta(cur, 1500) == null) {
                         val best = raceCandidates(candidates, excludeUrl = cur, timeoutMs = 2200)
@@ -330,7 +575,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tryAutoFailover(failedUrl: String, errorDesc: String) {
-        val candidates = EndpointStore.loadCandidates(this).filter { it != failedUrl }
+        val candidates = EndpointStore.loadCandidates(this)
+            .filter { it != failedUrl && it != EndpointStore.LOCAL_ENDPOINT }
         if (candidates.isEmpty() || !failoverInFlight.compareAndSet(false, true)) {
             renderOfflinePage(failedUrl, errorDesc)
             return
@@ -423,22 +669,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun escapeHtml(text: String): String = text
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    private fun renderLocalKernelStatusPage(status: JSONObject, extraError: String = "") {
+        showingLocalStatusPage = true
+        val state = status.optString("state", LocalKernelService.STATE_STARTING)
+        val detail = status.optString("detail", "")
+        val heading = when (state) {
+            LocalKernelService.STATE_RUNNING -> "本地内核已就绪"
+            LocalKernelService.STATE_MISSING_BINARY -> "尚未打包本地内核"
+            LocalKernelService.STATE_FAILED -> "本地内核启动失败"
+            LocalKernelService.STATE_STOPPED -> "本地内核已停止"
+            else -> "正在启动本地内核…"
+        }
+        val subtitle = when (state) {
+            LocalKernelService.STATE_MISSING_BINARY ->
+                "当前安装包未包含 libhumanagent_kernel.so，可先切换至远端节点使用。"
+            LocalKernelService.STATE_FAILED ->
+                escapeHtml(extraError.ifBlank { detail.ifBlank { "请重试启动或切换远端节点。" } })
+            else ->
+                escapeHtml(detail.ifBlank { "正在拉起本机 ${EndpointStore.LOCAL_ENDPOINT} 服务…" })
+        }
+        val storageNote = if (StoragePermissionManager.hasAllFilesAccess()) {
+            "外部存储权限：已授权"
+        } else {
+            "外部存储权限：未授权（仅私有工作区可读写）"
+        }
+        val html = """
+            <html><body style="background:#000000;color:#ffffff;font-family:sans-serif;padding:28px;">
+            <h3 style="margin:0 0 10px;">$heading</h3>
+            <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${EndpointStore.LOCAL_ENDPOINT_LABEL} (${EndpointStore.LOCAL_ENDPOINT})</p>
+            <p style="color:#d4d4d8;font-size:13px;word-break:break-all;">$subtitle</p>
+            <p style="color:#737373;font-size:12px;">$storageNote</p>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;">
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'restartLocalDaemon'}))" style="padding:9px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#ffffff;color:#000000;font-weight:600;font-size:13px;">重试启动</button>
+              <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:9px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">切换远端节点</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'requestStoragePermission'}))" style="padding:9px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#d4d4d8;font-size:13px;">存储权限</button>
+            </div>
+            </body></html>
+        """.trimIndent()
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+    }
+
     private fun renderOfflinePage(endpoint: String, desc: String) {
+        showingLocalStatusPage = false
         val candidates = EndpointStore.loadCandidates(this)
-        val targetJs = "\"" + endpoint.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+            .filter { it != EndpointStore.LOCAL_ENDPOINT }
+        val targetJs = JSONObject.quote(endpoint)
         val candHtml = if (candidates.size > 1) {
-            "<p style=\"color:#a3a3a3;font-size:12px;\">已自动探测候选地址（${candidates.joinToString("、")}）均暂不可达。</p>"
+            "<p style=\"color:#a3a3a3;font-size:12px;\">已自动探测远端候选地址（${escapeHtml(candidates.joinToString("、"))}）均暂不可达。</p>"
         } else {
             ""
         }
         val html = """
             <html><body style="background:#000000;color:#ffffff;font-family:sans-serif;padding:28px;">
             <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
-            <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${endpoint}<br/>$desc</p>
+            <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${escapeHtml(endpoint)}<br/>${escapeHtml(desc)}</p>
             $candHtml
-            <p style="color:#a3a3a3;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达；连接恢复后会自动回到新版界面。</p>
-            <div style="display:flex;gap:10px;margin-top:16px;">
+            <p style="color:#a3a3a3;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达，或切换回本机节点。</p>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;">
               <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#ffffff;color:#000000;font-weight:600;font-size:13px;">切换节点</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">切回本机</button>
               <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">重新连接</button>
             </div>
             <script>
@@ -463,18 +758,50 @@ class MainActivity : AppCompatActivity() {
     private fun connectEndpoint(normalizedUrl: String) {
         activeEndpoint = normalizedUrl
         EndpointStore.saveActive(this, normalizedUrl)
+        if (normalizedUrl == EndpointStore.LOCAL_ENDPOINT) {
+            localUiLoaded = false
+            connectLocalEndpointOrShowStatus()
+            return
+        }
+        showingLocalStatusPage = false
         webView.loadUrl(normalizedUrl)
         AppUpdater.checkForUpdate(this, normalizedUrl, silent = true)
     }
 
     private fun showEndpointDialog() {
-        val savedList = EndpointStore.loadCandidates(this)
+        val entries = EndpointStore.loadBootstrapEndpoints(this)
+        val labels = entries.map { entry ->
+            val activeMark = if (entry.baseUrl == activeEndpoint) " ✓" else ""
+            if (entry.baseUrl == EndpointStore.LOCAL_ENDPOINT) {
+                "${entry.label} (${entry.baseUrl})$activeMark"
+            } else {
+                "${entry.baseUrl}$activeMark"
+            }
+        }.toTypedArray()
+
+        val floatLabel = if (CeoFloatingService.isRunning) "关闭全局悬浮球" else "开启全局悬浮球"
+        AlertDialog.Builder(this)
+            .setTitle("选择 HumanAgent 节点")
+            .setItems(labels) { _, which ->
+                connectEndpoint(entries[which].baseUrl)
+            }
+            .setPositiveButton("输入远端地址") { _, _ ->
+                showManualEndpointInputDialog()
+            }
+            .setNeutralButton(floatLabel) { _, _ ->
+                if (CeoFloatingService.isRunning) stopCeoFloatingService() else enableOrRequestCeoFloating()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showManualEndpointInputDialog() {
         val input = EditText(this).apply {
             hint = "如 100.66.1.82 或 192.168.1.8:10086"
-            setText(activeEndpoint)
+            setText(if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) "" else activeEndpoint)
             setSingleLine(true)
         }
-        val builder = AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle("连接远端 HumanAgent 节点")
             .setView(input)
             .setPositiveButton("连接") { _, _ ->
@@ -482,18 +809,7 @@ class MainActivity : AppCompatActivity() {
                 if (norm != null) connectEndpoint(norm)
             }
             .setNegativeButton("取消", null)
-        if (savedList.size > 1) {
-            builder.setNeutralButton("自动选路") { _, _ ->
-                Toast.makeText(this, "正在并发探测最佳可用地址...", Toast.LENGTH_SHORT).show()
-                probeAndConnectBest(savedList, fallbackUrl = activeEndpoint.ifEmpty { savedList.first() })
-            }
-        } else {
-            val floatLabel = if (CeoFloatingService.isRunning) "关闭全局悬浮球" else "开启全局悬浮球"
-            builder.setNeutralButton(floatLabel) { _, _ ->
-                if (CeoFloatingService.isRunning) stopCeoFloatingService() else enableOrRequestCeoFloating()
-            }
-        }
-        builder.show()
+            .show()
     }
 
     private fun enableOrRequestCeoFloating() {

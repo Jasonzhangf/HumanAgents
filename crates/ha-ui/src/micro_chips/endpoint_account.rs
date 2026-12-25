@@ -7,9 +7,10 @@ use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroup
 use crate::micro_chips::section_fold::{render_sec_label, render_sec_label_raw};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
-    escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard,
-    ClientConnectionState, ConnProfileKind, RemoteAuthIssueKind, UiL0DomProjection, UiL0ViewGuard,
-    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_android_local_host_mode, lookup_remote_auth_issue_meta, ui_l0_dom_projection,
+    ui_l0_view_guard, ClientBootstrap, ClientConnectionState, ConnProfileKind,
+    RemoteAuthIssueKind, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -21,6 +22,7 @@ pub struct EndpointAccountReq<'a> {
     pub conn: &'a ClientConnectionState,
     pub hosts: &'a [DiscoveredHostNode],
     pub active_auth_issue: Option<RemoteAuthIssueKind>,
+    pub bootstrap: Option<&'a ClientBootstrap>,
 }
 #[derive(Clone, Copy)]
 pub struct ValidatedEndpointAccountReq<'a>(EndpointAccountReq<'a>);
@@ -39,6 +41,7 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedEndpointAccountReq<
             req.0.conn,
             req.0.hosts,
             req.0.active_auth_issue,
+            req.0.bootstrap,
         ))
     }
 }
@@ -84,6 +87,15 @@ pub fn render_endpoint_account_chip(
     hosts: &[DiscoveredHostNode],
     active_auth_issue: Option<RemoteAuthIssueKind>,
 ) -> String {
+    render_endpoint_account_chip_with_bootstrap(conn, hosts, active_auth_issue, None)
+}
+
+pub fn render_endpoint_account_chip_with_bootstrap(
+    conn: &ClientConnectionState,
+    hosts: &[DiscoveredHostNode],
+    active_auth_issue: Option<RemoteAuthIssueKind>,
+    bootstrap: Option<&ClientBootstrap>,
+) -> String {
     ui_v2_endpoint_account_chip()
         .run(
             &UI_V2_CHIP_POLICY_TABLE,
@@ -91,6 +103,7 @@ pub fn render_endpoint_account_chip(
                 conn,
                 hosts,
                 active_auth_issue,
+                bootstrap,
             },
         )
         .unwrap_or_default()
@@ -100,24 +113,36 @@ fn emit_endpoint_account_chip(
     conn: &ClientConnectionState,
     hosts: &[DiscoveredHostNode],
     active_auth_issue: Option<RemoteAuthIssueKind>,
+    bootstrap: Option<&ClientBootstrap>,
 ) -> String {
+    let android_local_host = bootstrap.is_some_and(is_android_local_host_mode);
     let active_host = hosts
         .iter()
         .find(|h| h.host_id == conn.connected_host_id)
         .or_else(|| hosts.first());
 
-    let mut presets: Vec<(ConnProfileKind, String, &str)> = Vec::new();
+    let mut presets: Vec<(ConnProfileKind, String, String, &str)> = Vec::new();
+    if android_local_host {
+        presets.push((
+            ConnProfileKind::Localhost,
+            "This Phone (Local)".to_string(),
+            "http://127.0.0.1:10086".to_string(),
+            "本机内核",
+        ));
+    }
     active_host
         .into_iter()
         .flat_map(|host| {
             [
                 (
                     ConnProfileKind::Tailscale,
+                    ConnProfileKind::Tailscale.label().to_string(),
                     format!("{}:10086", host.tailscale_host),
                     "未探活",
                 ),
                 (
                     ConnProfileKind::Lan,
+                    ConnProfileKind::Lan.label().to_string(),
                     format!("{}:10086", host.lan_host),
                     "未探活",
                 ),
@@ -128,12 +153,20 @@ fn emit_endpoint_account_chip(
         (!conn.connected_host_id.trim().is_empty()).then(|| {
             (
                 ConnProfileKind::Relay,
+                ConnProfileKind::Relay.label().to_string(),
                 format!("relay.zterm.internal/{}", conn.connected_host_id),
                 "未探活",
             )
         }),
     );
-    presets.push((ConnProfileKind::Localhost, "127.0.0.1:10086".to_string(), "未探活"));
+    if !android_local_host {
+        presets.push((
+            ConnProfileKind::Localhost,
+            ConnProfileKind::Localhost.label().to_string(),
+            "127.0.0.1:10086".to_string(),
+            "未探活",
+        ));
+    }
 
     let latency_text = conn
         .last_probe_latency_ms
@@ -156,7 +189,7 @@ fn emit_endpoint_account_chip(
     ));
 
     out.push_str(r#"<div class="group-box">"#);
-    for (kind, host_spec, est_lat) in presets {
+    for (kind, preset_title, host_spec, est_lat) in presets {
         let is_active = conn.profile == kind;
         let dot = mux::mux2(
             is_active,
@@ -175,11 +208,16 @@ fn emit_endpoint_account_chip(
             render_icon_svg(kind.icon(), 18, dot),
             mux::mux2(is_active, "650", "500"),
             mux::mux2(is_active, "var(--text)", "var(--text)"),
-            escape_html(kind.label()),
+            escape_html(&preset_title),
             escape_html(&host_spec),
             mux::mux2(is_active, "var(--text);font-weight:600", "var(--text-3)"),
             escape_html(right_txt)
         ));
+    }
+    if android_local_host {
+        out.push_str(
+            r#"<div class="mono-field-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:11.5px;color:var(--text-2);">Android 本机内核（:kernel · 127.0.0.1:10086）</span><div style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-bop="android:local:get_kernel_status">内核状态</button><button type="button" class="mini-pill-action" data-bop="android:local:restart_daemon">重启内核</button></div></div>"#,
+        );
     }
 
     let health_label = mux::priority_mux_owned(
@@ -306,5 +344,42 @@ mod tests {
         assert!(html.contains("ha_liv••••••••c810"));
         assert!(html.contains("Mac Studio M3 Ultra"));
         assert!(html.contains("进入远端设置"));
+    }
+
+    #[test]
+    fn surfaces_this_phone_local_first_on_android_local_host_mode() {
+        use crate::ops::{ClientCapabilities, ClientPlatform};
+
+        let mut conn = ClientConnectionState::default();
+        conn.set_endpoint("http://127.0.0.1:10086").unwrap();
+        let boot = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+        };
+        let hosts = vec![DiscoveredHostNode {
+            host_id: "mac-studio".into(),
+            display_name: "Mac Studio".into(),
+            lease_role_label: "主控".into(),
+            tailscale_host: "100.88.14.22".into(),
+            lan_host: "192.168.31.18".into(),
+            online: true,
+        }];
+        let html = render_endpoint_account_chip_with_bootstrap(&conn, &hosts, None, Some(&boot));
+        let local_pos = html.find("This Phone (Local)").expect("missing local label");
+        let ts_pos = html.find("Tailscale 组网 IP").expect("missing remote preset");
+        assert!(local_pos < ts_pos, "local phone entry should appear before remote presets");
+        assert!(html.contains(r#"data-conn-raw="http://127.0.0.1:10086""#));
+        assert!(html.contains("android:local:restart_daemon"));
+        assert!(html.contains("100.88.14.22:10086"));
     }
 }

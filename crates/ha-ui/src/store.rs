@@ -419,6 +419,29 @@ pub struct DaemonPermissionRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidStoragePolicyState {
+    pub loaded: bool,
+    pub permission_granted: bool,
+    pub download_readable: bool,
+    pub root_enabled: bool,
+    pub read_only_by_default: bool,
+    pub writable_allowlist: Vec<String>,
+}
+
+impl Default for AndroidStoragePolicyState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            permission_granted: false,
+            download_readable: false,
+            root_enabled: false,
+            read_only_by_default: true,
+            writable_allowlist: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserLiveState {
     pub device: String,
     pub session_id: String,
@@ -1126,6 +1149,7 @@ pub struct UiV2AppStore {
     pub daemon_permissions: Vec<DaemonPermissionRow>,
     pub daemon_permissions_any_needs_restart: bool,
     pub safety_guard_raw_config: Option<serde_json::Value>,
+    pub android_storage_policy: AndroidStoragePolicyState,
     pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
     pub live_sync_enabled: bool,
@@ -1261,6 +1285,7 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            android_storage_policy: AndroidStoragePolicyState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1692,6 +1717,7 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            android_storage_policy: AndroidStoragePolicyState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,

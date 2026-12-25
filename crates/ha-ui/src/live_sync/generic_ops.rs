@@ -114,6 +114,43 @@ fn serialize_mcp_server_config(srv: &McpServerRow) -> String {
     body
 }
 
+fn serialize_android_storage_policy(store: &UiV2AppStore) -> String {
+    let p = &store.android_storage_policy;
+    let dirs_json = p
+        .writable_allowlist
+        .iter()
+        .map(|d| q(d))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"readOnlyByDefault\":{},\"rootEnabled\":{},\"writableAllowlist\":[{dirs_json}]}}",
+        mux2_lazy(p.read_only_by_default, || "true", || "false"),
+        mux2_lazy(p.root_enabled, || "true", || "false"),
+    )
+}
+
+fn push_android_bridge_cmd(store: &mut UiV2AppStore, cmd: BridgeCommand, notice: &str) {
+    let supported = is_bridge_command_supported(&store.bootstrap, &cmd);
+    when(supported, || {
+        store.pending_bridge_commands.push(cmd);
+    });
+    store.remote_flags.status_notice = Some(notice.to_string());
+}
+
+fn push_android_storage_policy_put(store: &mut UiV2AppStore, notice: &str) {
+    store.remote_flags.status_notice = Some(notice.to_string());
+    when(store.live_sync_enabled, || {
+        let body = serialize_android_storage_policy(store);
+        push_put_raw(
+            store,
+            "put:android_storage_policy",
+            "api/android/storage-policy",
+            "android.storage_policy.put",
+            body,
+        );
+    });
+}
+
 /// Unified table-aligned dispatcher for V1 parity domain operations across all panels and settings.
 pub fn on_generic_backend_op(
     store: &mut UiV2AppStore,
@@ -129,6 +166,97 @@ pub fn on_generic_backend_op(
         when(!msg.is_empty(), || {
             store.remote_flags.status_notice = Some(msg.to_string());
         });
+    });
+    when(resource == "android" && op == "restart_daemon", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::RestartLocalDaemon,
+            "正在重启本机 Android 内核服务...",
+        );
+    });
+    when(resource == "android" && op == "get_kernel_status", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::GetLocalKernelStatus,
+            "正在查询本机 Android 内核状态...",
+        );
+    });
+    when(resource == "android" && op == "request_storage_permission", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::RequestStoragePermission,
+            "正在请求外部存储所有文件访问权限...",
+        );
+    });
+    when(resource == "android" && op == "get_storage_status", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::GetStorageStatus,
+            "正在刷新 Android 存储权限状态...",
+        );
+    });
+    when(resource == "android" && op == "refresh_storage_policy", || {
+        when(store.live_sync_enabled, || {
+            push_get_effect(store, "android_storage_policy", "api/android/storage-policy");
+        });
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::GetStorageStatus,
+            "正在同步存储读写策略...",
+        );
+    });
+    when(resource == "android" && op == "toggle_storage_ro", || {
+        let next = !store.android_storage_policy.read_only_by_default;
+        store.android_storage_policy.read_only_by_default = next;
+        let msg = mux2_lazy(
+            next,
+            || "已开启外部存储默认只读保护",
+            || "已关闭外部存储默认只读（仍受 allowlist 与系统目录硬拒约束）",
+        );
+        push_android_storage_policy_put(store, msg);
+    });
+    when(resource == "android" && op == "add_storage_allowlist", || {
+        let dir = arg1.trim();
+        when(!dir.is_empty(), || {
+            let exists = store
+                .android_storage_policy
+                .writable_allowlist
+                .iter()
+                .any(|d| d == dir);
+            when(!exists, || {
+                store
+                    .android_storage_policy
+                    .writable_allowlist
+                    .push(dir.to_string());
+            });
+            push_android_storage_policy_put(
+                store,
+                &format!("已授权可写目录：{dir}"),
+            );
+        });
+    });
+    when(resource == "android" && op == "remove_storage_allowlist", || {
+        let dir = mux2_lazy(arg1.trim().is_empty(), || target_id.trim(), || arg1.trim());
+        when(!dir.is_empty(), || {
+            store
+                .android_storage_policy
+                .writable_allowlist
+                .retain(|d| d != dir);
+            push_android_storage_policy_put(
+                store,
+                &format!("已移除可写目录授权：{dir}"),
+            );
+        });
+    });
+    when(resource == "android" && op == "save_storage_allowlist", || {
+        let dirs: Vec<String> = arg1
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        store.android_storage_policy.writable_allowlist = dirs;
+        push_android_storage_policy_put(store, "已保存可写目录白名单");
     });
     when(resource == "task" && op == "approve", || {
         let tid = target_id.trim();

@@ -156,6 +156,7 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     rp("http_client", "http_gateway", "/api/system/ui-schema", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/api/projects/{project_id}/swarm-board", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/api/safety-guard", "allow", "human_only_law"),
+    rp("http_client", "http_gateway", "/api/android/storage-policy", "allow", "human_only_law"),
     rp("http_client", "http_gateway", "/api/mcp/servers", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/api/skills", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/api/mcp/servers/{name}", "allow", "human_only_law"),

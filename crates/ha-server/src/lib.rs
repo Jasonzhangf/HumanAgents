@@ -99,6 +99,7 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[(&'static str, HttpRouteMount)] = &[
     http_route("/api/system/ui-schema", || get(routes::api::get_system_ui_schema)),
     http_route("/api/projects/{project_id}/swarm-board", || get(routes::api::get_project_swarm_board)),
     http_route("/api/safety-guard", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
+    http_route("/api/android/storage-policy", || get(routes::api::get_android_storage_policy).put(routes::api::put_android_storage_policy)),
     http_route("/api/mcp/servers", || get(routes::api::get_mcp_servers)),
     http_route("/api/skills", || get(routes::api::get_skills)),
     http_route("/api/mcp/servers/{name}", || axum::routing::put(routes::api::put_mcp_server).delete(routes::api::delete_mcp_server)),

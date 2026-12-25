@@ -190,6 +190,15 @@ fn exec_read_batch(
             Ok(p) => p,
             Err(res) => return res,
         };
+        if let Err(denied) = super::check_android_storage_access(
+            ctx,
+            call,
+            std::path::Path::new(raw),
+            &resolved,
+            crate::android_storage_policy_op::StorageAccessKind::Read,
+        ) {
+            return denied;
+        }
         let content = match fs::read_to_string(&resolved) {
             Ok(t) => t,
             Err(e) => return batch_io_failure(call, &format!("read {}", resolved.display()), e),
@@ -276,6 +285,15 @@ fn exec_multi_edit(
             Ok(p) => p,
             Err(res) => return res,
         };
+        if let Err(denied) = super::check_android_storage_access(
+            ctx,
+            call,
+            std::path::Path::new(raw_path),
+            &resolved,
+            crate::android_storage_policy_op::StorageAccessKind::Write,
+        ) {
+            return denied;
+        }
         let slot = if let Some(&existing) = slot_by_resolved.get(&resolved) {
             existing
         } else {
@@ -403,6 +421,15 @@ fn exec_regex_replace(
             Ok(p) => p,
             Err(res) => return res,
         };
+        if let Err(denied) = super::check_android_storage_access(
+            ctx,
+            call,
+            std::path::Path::new(raw),
+            &resolved,
+            crate::android_storage_policy_op::StorageAccessKind::Write,
+        ) {
+            return denied;
+        }
         if !seen_resolved.insert(resolved.clone()) {
             continue;
         }

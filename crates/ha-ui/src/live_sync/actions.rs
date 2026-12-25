@@ -660,6 +660,10 @@ pub fn ingest_http_response(
         hydrate_safety_guard(store, &val);
         push_get_effect(store, "safety_guard", "api/safety-guard");
     });
+    when(
+        tag == "android_storage_policy" || tag == "put:android_storage_policy",
+        || hydrate_android_storage_policy(store, &val),
+    );
     when(tag == "daemon_permissions", || {
         hydrate_daemon_permissions(store, &val)
     });

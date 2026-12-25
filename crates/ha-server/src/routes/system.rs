@@ -328,6 +328,88 @@ pub async fn put_safety_guard(
     }
 }
 
+fn android_storage_policy_path(data_root: &std::path::Path) -> std::path::PathBuf {
+    data_root.join(ha_operators::android_storage_policy_op::ANDROID_STORAGE_POLICY_FILENAME)
+}
+
+fn serialize_android_storage_policy_view(
+    cfg: &ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig,
+) -> Value {
+    json!({
+        "externalReadOnlyByDefault": cfg.external_read_only_by_default,
+        "readOnlyByDefault": cfg.external_read_only_by_default,
+        "rootEnabled": cfg.root_enabled,
+        "writableAllowlist": cfg.writable_allowlist,
+    })
+}
+
+pub async fn get_android_storage_policy(State(st): State<AppState>) -> Response {
+    let path = android_storage_policy_path(st.runtime.data_root());
+    let config = match std::fs::read_to_string(&path) {
+        Ok(raw) => match serde_json::from_str::<
+            ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig,
+        >(&raw)
+        {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to parse {}: {err}", path.display()),
+                );
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default()
+        }
+        Err(err) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read {}: {err}", path.display()),
+            );
+        }
+    };
+    let defaults = ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default();
+    Json(json!({
+        "ok": true,
+        "policyPath": path.display().to_string(),
+        "config": serialize_android_storage_policy_view(&config),
+        "defaults": serialize_android_storage_policy_view(&defaults),
+    }))
+    .into_response()
+}
+
+pub async fn put_android_storage_policy(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig>,
+) -> Response {
+    let validated = match ha_operators::android_storage_policy_op::validate_android_storage_policy_config(&cfg) {
+        Ok(v) => v,
+        Err(err) => return api_error(StatusCode::BAD_REQUEST, err),
+    };
+    let path = android_storage_policy_path(st.runtime.data_root());
+    let body = match serde_json::to_string_pretty(&validated) {
+        Ok(b) => b,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    if let Err(err) = ha_types::atomic_write_str(&path, &body) {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to write {}: {err}", path.display()),
+        );
+    }
+    let config_view = serialize_android_storage_policy_view(&validated);
+    st.runtime.broadcast_update(
+        "android.storage_policy.updated",
+        json!({ "config": config_view }),
+    );
+    Json(json!({
+        "ok": true,
+        "policyPath": path.display().to_string(),
+        "config": config_view,
+    }))
+    .into_response()
+}
+
 pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_system_metrics_report().await)
 }

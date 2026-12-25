@@ -513,6 +513,18 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         let is_runtime_data_root = std::fs::canonicalize(&ws_root)
             .unwrap_or_else(|_| ws_root.clone())
             == data_canon;
+        let android_storage_policy_owned =
+            match ha_operators::tool_ops::load_android_storage_policy_if_active(
+                &self.config.data_root,
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!(
+                        "[pi-backend][checkpoint_rpc] android storage policy load failed; enforcing Fail-Closed default: {err}"
+                    );
+                    Some(ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default())
+                }
+            };
         let tctx = ha_operators::tool_ops::ToolContext {
             task_id,
             agent_key: snap.agent_key.as_deref(),
@@ -520,6 +532,9 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             logs_root: None,
             sandbox,
             is_runtime_data_root,
+            android_storage_policy: android_storage_policy_owned
+                .as_ref()
+                .map(|p| (self.config.data_root.as_path(), p)),
         };
         Some(ha_operators::tool_ops::run_tool_operator_with_cancel(&tctx, call, None, None).await)
     }

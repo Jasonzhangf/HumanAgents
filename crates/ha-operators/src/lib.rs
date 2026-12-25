@@ -8,6 +8,7 @@ pub mod context_op_workspace_instruction_policy;
 pub mod context_op_workspace_instructions;
 pub mod context_op_browser_probe;
 pub mod acp_op;
+pub mod android_storage_policy_op;
 pub mod browser_bridge_op;
 pub mod bug_op;
 pub mod checkpoint_op;

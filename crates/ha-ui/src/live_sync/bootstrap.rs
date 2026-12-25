@@ -62,6 +62,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.daemon_permissions.clear();
     store.daemon_permissions_any_needs_restart = false;
     store.safety_guard_raw_config = None;
+    store.android_storage_policy = AndroidStoragePolicyState::default();
     store.browser_state = BrowserLiveState::default();
     store.startup_gate_reason = None;
 
@@ -118,7 +119,8 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
         capabilities.supports_endpoint_switcher = b("supportsEndpointSwitcher", true);
         capabilities.supports_external_links = b("supportsExternalLinks", false);
         capabilities.supports_global_floating_window = b("supportsGlobalFloatingWindow", false);
-        capabilities.supports_inbound_share = b("supportsInboundShare", false); });
+        capabilities.supports_inbound_share = b("supportsInboundShare", false);
+        capabilities.supports_storage_bridge = b("supportsStorageBridge", false); });
     let mut endpoints = Vec::new();
     on_some(v.get("endpoints").and_then(Value::as_array), |arr| {
         for ep in arr {
@@ -587,6 +589,9 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
     push_get_effect(store, "ota_status", "api/daemon/update/status");
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "qqbot_status", "qqbot/status");
+    when(is_storage_bridge_client(&store.bootstrap), || {
+        push_get_effect(store, "android_storage_policy", "api/android/storage-policy");
+    });
     queue_mcp_hydration(store);
 }
 

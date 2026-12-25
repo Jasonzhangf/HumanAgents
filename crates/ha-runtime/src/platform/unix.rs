@@ -73,7 +73,14 @@ impl PlatformAdapter for UnixAdapter {
     }
 
     fn default_shell(&self) -> (&'static str, PathBuf) {
-        ("sh", PathBuf::from("/bin/sh"))
+        #[cfg(target_os = "android")]
+        {
+            return resolve_android_shell(std::env::var_os("HA_PROOT_SHELL").as_deref());
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            ("sh", PathBuf::from("/bin/sh"))
+        }
     }
 
     fn total_memory_mb(&self) -> u64 {
@@ -104,22 +111,85 @@ impl PlatformAdapter for UnixAdapter {
                 return mem_bytes / (1024 * 1024);
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
-                for line in raw.lines() {
-                    if let Some(rest) = line.strip_prefix("MemTotal:") {
-                        if let Some(kb) = rest
-                            .split_whitespace()
-                            .next()
-                            .and_then(|s| s.parse::<u64>().ok())
-                        {
-                            return kb / 1024;
-                        }
-                    }
+                if let Some(mb) = parse_proc_meminfo_mb(&raw) {
+                    return mb;
                 }
             }
         }
         8_192
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn resolve_android_shell(proot_shell_env: Option<&std::ffi::OsStr>) -> (&'static str, PathBuf) {
+    if let Some(raw) = proot_shell_env {
+        if !raw.is_empty() {
+            let p = PathBuf::from(raw);
+            if p.exists() {
+                return ("proot-sh", p);
+            }
+        }
+    }
+    ("sh", PathBuf::from("/system/bin/sh"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn parse_proc_meminfo_mb(raw: &str) -> Option<u64> {
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            if let Some(kb) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                return Some(kb / 1024);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_shell_defaults_to_system_sh_and_respects_existing_proot_override() {
+        assert_eq!(
+            resolve_android_shell(None),
+            ("sh", PathBuf::from("/system/bin/sh"))
+        );
+        assert_eq!(
+            resolve_android_shell(Some(std::ffi::OsStr::new(""))),
+            ("sh", PathBuf::from("/system/bin/sh"))
+        );
+        assert_eq!(
+            resolve_android_shell(Some(std::ffi::OsStr::new("/nonexistent/humanagent-proot-sh"))),
+            ("sh", PathBuf::from("/system/bin/sh"))
+        );
+        let existing = std::env::current_exe().expect("current_exe exists");
+        assert_eq!(
+            resolve_android_shell(Some(existing.as_os_str())),
+            ("proot-sh", existing)
+        );
+    }
+
+    #[test]
+    fn parse_proc_meminfo_extracts_mib() {
+        let sample = "MemTotal:       16384000 kB\nMemFree:         4096000 kB\n";
+        assert_eq!(parse_proc_meminfo_mb(sample), Some(16_000));
+        assert_eq!(parse_proc_meminfo_mb("MemFree: 1024 kB\n"), None);
+    }
+
+    #[test]
+    fn unix_adapter_reports_shell_and_positive_memory() {
+        let adapter = UnixAdapter;
+        let (name, path) = adapter.default_shell();
+        assert!(!name.is_empty());
+        assert!(path.is_absolute());
+        assert!(adapter.total_memory_mb() > 0);
     }
 }

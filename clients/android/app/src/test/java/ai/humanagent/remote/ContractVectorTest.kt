@@ -33,6 +33,6 @@ class ContractVectorTest {
         for (i in 0 until caps.length()) {
             assertTrue(js.contains(caps.getString(i)))
         }
-        assertTrue(js.contains("platform: \"android\""))
+        assertTrue(js.contains("\"platform\": \"android\""))
     }
 }

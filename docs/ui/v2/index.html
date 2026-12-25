@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="94e9ec1ca6dd15ef" />
+  <meta name="ha-ui-build-id" content="9d11ee0ff6d27862" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1683,6 +1683,13 @@
           const u = valOf('input-browser-url');
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'browser', target_id: 'local', op: 'open', arg1: u, arg2: '', arg3: '' });
+        }
+        if (f === 'android-storage-allowlist-add') {
+          const dir = valOf('input-android-allowlist-dir');
+          if (!dir) return;
+          clearEl('input-android-allowlist-dir');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'android', target_id: 'local', op: 'add_storage_allowlist', arg1: dir, arg2: '', arg3: '' });
         }
         if (f === 'mcp-upsert') {
           const name = valOf('input-mcp-name');
