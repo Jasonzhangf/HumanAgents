@@ -30,7 +30,9 @@ fn batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners() {
     assert!(CLI_BACKEND_OP.contains("pub fn should_use_agent_cli_session_scope("));
 
     assert!(!AGY_CLI_ARGS.contains("should_use_agent_agy_session_scope"));
-    assert!(AGY_CLI_ARGS.contains("should_use_agent_cli_session_scope("));
+    assert!(AGY_CLI_ARGS.contains("pub fn resolve_agy_session_scope"));
+    assert!(AGY_CLI_ARGS.contains("resolve_ext_cli_session_scope("));
     assert!(!PI_CLI_ARGS.contains("should_use_agent_pi_session_scope"));
-    assert!(PI_CLI_ARGS.contains("should_use_agent_cli_session_scope("));
+    assert!(PI_CLI_ARGS.contains("pub fn resolve_pi_session_scope"));
+    assert!(PI_CLI_ARGS.contains("resolve_ext_cli_session_scope("));
 }
