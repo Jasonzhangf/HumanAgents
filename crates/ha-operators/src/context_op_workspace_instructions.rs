@@ -87,7 +87,7 @@ pub fn scan_workspace_instructions_from_disk_with_options(
         record_stamp(h.join(".nn-node").join("nn-browser-ego.json"));
     }
     for row in LOCAL_BROWSER_PROBE_CANDIDATE_TABLE {
-        match row.location {
+        match row.1 {
             LocalBrowserProbeLocation::HomeRelative(rel) => {
                 if let Some(ref h) = home {
                     record_stamp(h.join(rel));

@@ -201,8 +201,8 @@ pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
         ("task.closed", |_| true, Effect::Finish),
         ("checkpoint.branched", |_| true, Effect::ReplaceBranchedTarget),
         ("checkpoint", |outcome| outcome == "continued", Effect::ReplaceCheckpoint),
-        ("checkpoint", |outcome| appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == outcome).expect("unique table rule")
-            .is_some_and(|r| !r.is_rejected), Effect::Finish),
+        ("checkpoint", |outcome| appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.0 == outcome).expect("unique table rule")
+            .is_some_and(|r| !r.1), Effect::Finish),
     ];
     for entry in entries.iter().rev() {
         let outcome = entry.data.get("outcome").and_then(|v| v.as_str()).unwrap_or_default();
@@ -317,18 +317,18 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
 
 pub(crate) fn boundary_from_session(
     entry: &ha_types::JournalEntry,
-    outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
+    outcomes: &[(&'static str, bool)],
     shared_main: bool,
 ) -> Result<Option<bool>, ha_types::KernelError> {
     let outcome_row = if matches!(entry.kind.as_str(), "checkpoint" | "task.closed") {
         let outcome = entry.data.get("outcome").and_then(|value| value.as_str());
-        appsdk_table_engine::find_rule(outcomes, |row| Some(row.outcome) == outcome)
+        appsdk_table_engine::find_rule(outcomes, |row| Some(row.0) == outcome)
             .map_err(|code| ha_types::KernelError::Invalid(code.into()))?
     } else {
         None
     };
     let outcome_matched = outcome_row.is_some();
-    let is_rejected = outcome_row.is_some_and(|r| r.is_rejected);
+    let is_rejected = outcome_row.is_some_and(|r| r.1);
     appsdk_table_engine::find_rule(SESSION_COMPLETION_OUTCOME_TABLE, |r| {
         r.entry_kind == entry.kind
             && r.shared_main.is_none_or(|v| v == shared_main)

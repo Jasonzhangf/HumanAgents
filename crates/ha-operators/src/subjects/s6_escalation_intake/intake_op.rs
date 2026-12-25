@@ -1,6 +1,7 @@
 use crate::fsm::{self, ApprovalRouteTarget, ApprovalTrigger, TaskOp, TaskOpContext};
 use ha_types::{CanonicalAgentKey, ChatSlashCommandKind, KernelError, TaskSnapshot};
 use serde::{Deserialize, Serialize};
+use pipeline_runtime::operators::lut;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteTaskActionMode {
@@ -8,32 +9,19 @@ pub enum RouteTaskActionMode {
     Steer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RouteTaskActionRule {
-    pub action: &'static str,
-    pub mode: RouteTaskActionMode,
-}
-
 // @table:decisions object=IntakeRouteTaskAction module=intake_op
-pub const ROUTE_TASK_ACTION_TABLE: &[RouteTaskActionRule] = &[
-    RouteTaskActionRule {
-        action: "amend",
-        mode: RouteTaskActionMode::Amend,
-    },
-    RouteTaskActionRule {
-        action: "steer",
-        mode: RouteTaskActionMode::Steer,
-    },
+pub const ROUTE_TASK_ACTION_TABLE: &[(&'static str, RouteTaskActionMode)] = &[
+    ("amend", RouteTaskActionMode::Amend),
+    ("steer", RouteTaskActionMode::Steer),
 ];
 
 pub fn parse_route_task_action(raw: &str) -> Option<RouteTaskActionMode> {
     let trimmed = raw.trim();
-    appsdk_table_engine::find_rule(ROUTE_TASK_ACTION_TABLE, |r| {
-        r.action.eq_ignore_ascii_case(trimmed)
+    lut::lookup_unique(ROUTE_TASK_ACTION_TABLE, |(action, _)| {
+        action.eq_ignore_ascii_case(trimmed)
     })
     .ok()
-    .flatten()
-    .map(|r| r.mode)
+    .map(|(_, mode)| *mode)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,38 +32,14 @@ pub enum ChatInputModeKind {
     UnknownRaw,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChatInputModeTokenRule {
-    pub token: &'static str,
-    pub kind: ChatInputModeKind,
-}
-
 // @table:decisions object=ChatInputModeToken module=intake_op
-pub const CHAT_INPUT_MODE_TOKEN_TABLE: &[ChatInputModeTokenRule] = &[
-    ChatInputModeTokenRule {
-        token: "",
-        kind: ChatInputModeKind::DefaultBusy,
-    },
-    ChatInputModeTokenRule {
-        token: "auto",
-        kind: ChatInputModeKind::DefaultBusy,
-    },
-    ChatInputModeTokenRule {
-        token: "classify",
-        kind: ChatInputModeKind::DefaultBusy,
-    },
-    ChatInputModeTokenRule {
-        token: "flush",
-        kind: ChatInputModeKind::DefaultBusy,
-    },
-    ChatInputModeTokenRule {
-        token: "steer",
-        kind: ChatInputModeKind::ExplicitSteer,
-    },
-    ChatInputModeTokenRule {
-        token: "queue",
-        kind: ChatInputModeKind::ExplicitQueue,
-    },
+pub const CHAT_INPUT_MODE_TOKEN_TABLE: &[(&'static str, ChatInputModeKind)] = &[
+    ("", ChatInputModeKind::DefaultBusy),
+    ("auto", ChatInputModeKind::DefaultBusy),
+    ("classify", ChatInputModeKind::DefaultBusy),
+    ("flush", ChatInputModeKind::DefaultBusy),
+    ("steer", ChatInputModeKind::ExplicitSteer),
+    ("queue", ChatInputModeKind::ExplicitQueue),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,12 +118,11 @@ pub fn resolve_effective_chat_mode(
     default_busy_mode: ha_types::BusyInputMode,
 ) -> Option<String> {
     let trimmed = raw_mode.map(str::trim).unwrap_or("");
-    let input_kind = appsdk_table_engine::find_rule(CHAT_INPUT_MODE_TOKEN_TABLE, |r| {
-        r.token.eq_ignore_ascii_case(trimmed)
+    let input_kind = lut::lookup_unique(CHAT_INPUT_MODE_TOKEN_TABLE, |(token, _)| {
+        token.eq_ignore_ascii_case(trimmed)
     })
     .ok()
-    .flatten()
-    .map(|r| r.kind)
+    .map(|(_, kind)| *kind)
     .unwrap_or(ChatInputModeKind::UnknownRaw);
     let action = appsdk_table_engine::find_rule(EFFECTIVE_CHAT_MODE_TABLE, |r| {
         r.is_replay_cutoff.is_none_or(|v| v == is_replay_cutoff)
@@ -221,32 +184,20 @@ pub enum IntakeFailure {
     InvalidMode,
 }
 
-struct IntakeFailureMessageRule {
-    reason: IntakeFailure,
-    message: &'static str,
-}
-
 // @table:decisions object=IntakeFailureMessageRule module=intake_op
-const INTAKE_FAILURE_MESSAGE_TABLE: &[IntakeFailureMessageRule] = &[
-    IntakeFailureMessageRule { reason: IntakeFailure::Endpoint, message: "无法连接模型，请检查模型配置。" },
-    IntakeFailureMessageRule { reason: IntakeFailure::Upstream, message: "模型请求失败，请稍后重试。" },
-    IntakeFailureMessageRule {
-        reason: IntakeFailure::InvalidDecision,
-        message: "模型未返回有效的处理决定，请重试。",
-    },
-    IntakeFailureMessageRule { reason: IntakeFailure::Forbidden, message: "当前对话无法处理该目标或操作。" },
-    IntakeFailureMessageRule {
-        reason: IntakeFailure::InvalidAgent,
-        message: "角色入口红线：请向全局协调员或项目显式助手发送消息。",
-    },
-    IntakeFailureMessageRule { reason: IntakeFailure::InvalidMode, message: "不支持该消息发送方式。" },
+const INTAKE_FAILURE_MESSAGE_TABLE: &[(IntakeFailure, &'static str)] = &[
+    (IntakeFailure::Endpoint, "无法连接模型，请检查模型配置。"),
+    (IntakeFailure::Upstream, "模型请求失败，请稍后重试。"),
+    (IntakeFailure::InvalidDecision, "模型未返回有效的处理决定，请重试。"),
+    (IntakeFailure::Forbidden, "当前对话无法处理该目标或操作。"),
+    (IntakeFailure::InvalidAgent, "角色入口红线：请向全局协调员或项目显式助手发送消息。"),
+    (IntakeFailure::InvalidMode, "不支持该消息发送方式。"),
 ];
 
 pub fn intake_failure_message(reason: IntakeFailure) -> &'static str {
-    appsdk_table_engine::find_rule(INTAKE_FAILURE_MESSAGE_TABLE, |rule| rule.reason == reason)
+    lut::lookup_value(INTAKE_FAILURE_MESSAGE_TABLE, &reason)
         .expect("INTAKE_FAILURE_MESSAGE_TABLE reasons must be unique")
         .expect("INTAKE_FAILURE_MESSAGE_TABLE covers every intake failure")
-        .message
 }
 
 impl From<IntakeFailure> for KernelError {

@@ -9,7 +9,7 @@ fn inbox_fsm_declares_reconcile_consumable_and_finalize_tables() {
 
     for needle in [
         "@table:decisions object=InboxItemReconcile module=inbox_fsm_op",
-        "@table:decisions object=InboxConsumableRole module=inbox_fsm_op",
+        "pub const INBOX_CONSUMABLE_ROLE_TABLE: &[&str]",
         "@table:decisions object=InboxFinalizeSettle module=inbox_fsm_op",
         "pub fn evaluate_inbox_reconcile(",
         "pub fn is_inbox_target_slot_consumable(",
@@ -35,11 +35,8 @@ fn inbox_reconcile_consumable_finalize_and_dedupe_tables_exhaustive() {
 
     assert_eq!(INBOX_CONSUMABLE_ROLE_TABLE.len(), 6);
     for row in INBOX_CONSUMABLE_ROLE_TABLE {
-        assert!(is_inbox_target_slot_consumable(row.role_suffix));
-        assert!(is_inbox_target_slot_consumable(&format!(
-            "proj-1:{}",
-            row.role_suffix
-        )));
+        assert!(is_inbox_target_slot_consumable(row));
+        assert!(is_inbox_target_slot_consumable(&format!("proj-1:{row}")));
     }
     assert!(!is_inbox_target_slot_consumable("proj-93fbbb9c:reviewer"));
     assert!(!is_inbox_target_slot_consumable("proj-1:worker"));

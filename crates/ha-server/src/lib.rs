@@ -37,33 +37,22 @@ pub enum HttpRouteMount {
     Narrow(fn(&'static str, &AppState) -> Router),
 }
 
-pub struct HttpRouteRow {
-    pub path: &'static str,
-    pub mount: HttpRouteMount,
-}
-
 const fn http_route(
     path: &'static str,
     router: fn() -> axum::routing::MethodRouter<AppState>,
-) -> HttpRouteRow {
-    HttpRouteRow {
-        path,
-        mount: HttpRouteMount::App(router),
-    }
+) -> (&'static str, HttpRouteMount) {
+    (path, HttpRouteMount::App(router))
 }
 
 const fn http_narrow_route(
     path: &'static str,
     mount: fn(&'static str, &AppState) -> Router,
-) -> HttpRouteRow {
-    HttpRouteRow {
-        path,
-        mount: HttpRouteMount::Narrow(mount),
-    }
+) -> (&'static str, HttpRouteMount) {
+    (path, HttpRouteMount::Narrow(mount))
 }
 
-// @table:routes protocol=http_gateway module=ha_server
-pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
+// @table:protocols protocol=http_gateway module=ha_server
+pub static HTTP_PROTOCOL_ROUTE_TABLE: &[(&'static str, HttpRouteMount)] = &[
     // Unified declarative Command & Query tables
     http_route("/api/op/{resource}/{id}", || post(routes::api::post_resource_op)),
     http_route("/api/query/{resource}/{view}", || get(routes::api::get_resource_query)),
@@ -155,10 +144,10 @@ pub fn build_router_with_options(
     let mut app_router = Router::new();
     let mut narrow_router = Router::new();
     for row in HTTP_PROTOCOL_ROUTE_TABLE {
-        match row.mount {
-            HttpRouteMount::App(build) => app_router = app_router.route(row.path, build()),
+        match row.1 {
+            HttpRouteMount::App(build) => app_router = app_router.route(row.0, build()),
             HttpRouteMount::Narrow(mount) => {
-                narrow_router = narrow_router.merge(mount(row.path, &state));
+                narrow_router = narrow_router.merge(mount(row.0, &state));
             }
         }
     }
@@ -228,19 +217,19 @@ mod tests {
         };
         for row in HTTP_PROTOCOL_ROUTE_TABLE {
             assert!(
-                covered(row.path),
+                covered(row.0),
                 "HTTP gateway route `{}` has no RoutePermissionMatrix coverage",
-                row.path
+                row.0
             );
-            let guard = ha_config::http_gateway_route_guard(row.path);
+            let guard = ha_config::http_gateway_route_guard(row.0);
             assert!(
                 ha_config::ROUTE_PERMISSION_MATRIX_TABLE.iter().any(|perm| {
                     perm.channel == "http_gateway"
-                        && perm.target == row.path
+                        && perm.target == row.0
                         && perm.guard == guard
                 }),
                 "HTTP gateway route `{}` permission guard `{}` drifted from ROUTE_PERMISSION_MATRIX_TABLE",
-                row.path,
+                row.0,
                 guard
             );
         }
@@ -265,7 +254,7 @@ mod tests {
 
     #[test]
     fn acp_method_table_matches_acp_op_contract_methods() {
-        let registered: BTreeSet<&str> = acp::ACP_METHOD_TABLE.iter().map(|r| r.method).collect();
+        let registered: BTreeSet<&str> = acp::ACP_METHOD_TABLE.iter().map(|r| r.0).collect();
         let contracted: BTreeSet<&str> = ha_config::ACP_OP_CONTRACT_TABLE
             .iter()
             .map(|r| r.method)
@@ -281,14 +270,14 @@ mod tests {
         let mut seen = BTreeSet::new();
         for row in HTTP_PROTOCOL_ROUTE_TABLE {
             assert!(
-                seen.insert(row.path),
+                seen.insert(row.0),
                 "duplicate route path `{}` in HTTP_PROTOCOL_ROUTE_TABLE",
-                row.path
+                row.0
             );
             assert!(
-                !ha_config::http_gateway_route_guard(row.path).is_empty(),
+                !ha_config::http_gateway_route_guard(row.0).is_empty(),
                 "empty guard on HTTP route `{}` in HTTP_PROTOCOL_ROUTE_TABLE",
-                row.path
+                row.0
             );
         }
         for ablated in [
@@ -1380,18 +1369,18 @@ mod tests {
         );
 
         let registered_paths: BTreeSet<&str> =
-            HTTP_PROTOCOL_ROUTE_TABLE.iter().map(|r| r.path).collect();
+            HTTP_PROTOCOL_ROUTE_TABLE.iter().map(|r| r.0).collect();
         for row in HTTP_PROTOCOL_ROUTE_TABLE {
             assert!(
-                row.path.starts_with('/'),
+                row.0.starts_with('/'),
                 "HTTP_PROTOCOL_ROUTE_TABLE path `{}` must start with `/`",
-                row.path
+                row.0
             );
             assert!(
-                ha_config::authorize_route_permission("http_client", "http_gateway", row.path)
+                ha_config::authorize_route_permission("http_client", "http_gateway", row.0)
                     .is_ok(),
                 "HTTP_PROTOCOL_ROUTE_TABLE path `{}` is not authorized in ROUTE_PERMISSION_MATRIX_TABLE",
-                row.path
+                row.0
             );
         }
         for perm in ha_config::ROUTE_PERMISSION_MATRIX_TABLE
@@ -1407,7 +1396,7 @@ mod tests {
 
         assert_eq!(
             acp::acp_supported_methods().into_iter().collect::<BTreeSet<_>>(),
-            acp::ACP_METHOD_TABLE.iter().map(|r| r.method).collect::<BTreeSet<_>>(),
+            acp::ACP_METHOD_TABLE.iter().map(|r| r.0).collect::<BTreeSet<_>>(),
             "acp_supported_methods() drifted from ACP_METHOD_TABLE"
         );
         assert!(

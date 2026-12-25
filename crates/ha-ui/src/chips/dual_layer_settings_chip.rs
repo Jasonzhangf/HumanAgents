@@ -65,20 +65,14 @@ pub const V2_PROVIDER_ROLE_TABLE: &[V2ProviderRoleRule] = &[
     V2ProviderRoleRule { key: "image_gen", label: "生图", is_primary: false, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
 ];
 
-#[derive(Debug, Clone, Copy)]
-pub struct V2ProviderEffortRule {
-    pub value: &'static str,
-    pub label: &'static str,
-}
-
 // @table:decisions object=UiV2ProviderEffort kind=provider_effort_option module=dual_layer_settings_chip
-pub const V2_PROVIDER_EFFORT_TABLE: &[V2ProviderEffortRule] = &[
-    V2ProviderEffortRule { value: "", label: "默认" },
-    V2ProviderEffortRule { value: "low", label: "low" },
-    V2ProviderEffortRule { value: "medium", label: "medium" },
-    V2ProviderEffortRule { value: "high", label: "high" },
-    V2ProviderEffortRule { value: "xhigh", label: "xhigh" },
-    V2ProviderEffortRule { value: "off", label: "off" },
+pub const V2_PROVIDER_EFFORT_TABLE: &[(&'static str, &'static str)] = &[
+    ("", "默认"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("off", "off"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -786,11 +780,11 @@ fn render_effort_picker_html(
 ) -> String {
     let mut pills = String::new();
     for er in V2_PROVIDER_EFFORT_TABLE {
-        let act = mux::mux2(cur_effort == er.value, " is-active", "");
+        let act = mux::mux2(cur_effort == er.0, " is-active", "");
         pills.push_str(&format!(
             r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="effort" data-bop-arg3="{}">{}</button>"#,
-            escape_html(er.value),
-            escape_html(er.label),
+            escape_html(er.0),
+            escape_html(er.1),
         ));
     }
     format!(

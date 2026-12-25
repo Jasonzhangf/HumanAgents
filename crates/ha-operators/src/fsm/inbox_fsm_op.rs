@@ -90,20 +90,14 @@ pub fn should_reclaim_stale_claimed(status: InboxItemStatus, claiming_task_is_li
 
 pub const INBOX_ZOMBIE_TTL_SECS: i64 = 7 * 24 * 3600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InboxConsumableRoleRule {
-    pub role_suffix: &'static str,
-    pub consumable: bool,
-}
-
-// @table:decisions object=InboxConsumableRole module=inbox_fsm_op
-pub const INBOX_CONSUMABLE_ROLE_TABLE: &[InboxConsumableRoleRule] = &[
-    InboxConsumableRoleRule { role_suffix: "ceo",         consumable: true },
-    InboxConsumableRoleRule { role_suffix: "explicit",    consumable: true },
-    InboxConsumableRoleRule { role_suffix: "implicit",    consumable: true },
-    InboxConsumableRoleRule { role_suffix: "tech_master", consumable: true },
-    InboxConsumableRoleRule { role_suffix: "patrol",      consumable: true },
-    InboxConsumableRoleRule { role_suffix: "memory",      consumable: true },
+// Non-table constant whitelist of inbox target roles that consume slots.
+pub const INBOX_CONSUMABLE_ROLE_TABLE: &[&str] = &[
+    "ceo",
+    "explicit",
+    "implicit",
+    "tech_master",
+    "patrol",
+    "memory",
 ];
 
 pub fn is_inbox_target_slot_consumable(agent_key: &str) -> bool {
@@ -112,10 +106,7 @@ pub fn is_inbox_target_slot_consumable(agent_key: &str) -> bool {
         .rsplit_once(':')
         .map_or(trimmed, |(_, role)| role.trim())
         .to_ascii_lowercase();
-    appsdk_table_engine::find_rule(INBOX_CONSUMABLE_ROLE_TABLE, |r| r.role_suffix == suffix)
-        .ok()
-        .flatten()
-        .is_some_and(|r| r.consumable)
+    INBOX_CONSUMABLE_ROLE_TABLE.contains(&suffix.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

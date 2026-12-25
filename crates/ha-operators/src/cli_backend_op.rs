@@ -82,40 +82,19 @@ pub fn parse_cli_endpoint_marker(scheme: &str, url: &str) -> Option<(String, Opt
     Some((prompt_mode, effort))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CliErrorMarkerRow {
-    pub pattern: &'static str,
-    pub case_insensitive_ascii: bool,
-}
-
-// @table:decisions object=CliErrorMarker module=cli_backend_op
-pub const SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[CliErrorMarkerRow] = &[
-    CliErrorMarkerRow {
-        pattern: "invalid_api_key",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "unauthorized",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "authentication failed",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "status 401",
-        case_insensitive_ascii: true,
-    },
-    CliErrorMarkerRow {
-        pattern: "status 403",
-        case_insensitive_ascii: true,
-    },
+// Non-table constant whitelist of CLI error markers that are never retryable.
+pub const SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE: &[&str] = &[
+    "invalid_api_key",
+    "unauthorized",
+    "authentication failed",
+    "status 401",
+    "status 403",
 ];
 
 pub fn classify_cli_error_message(
     msg: &str,
     aborted: bool,
-    backend_markers: &[CliErrorMarkerRow],
+    backend_markers: &[(&'static str, bool)],
     non_retryable_code: &str,
     transient_code: &str,
 ) -> RetryError {
@@ -126,10 +105,10 @@ pub fn classify_cli_error_message(
         (false, false, false, true),
     ];
     let lower = msg.to_ascii_lowercase();
-    let matches_row = |row: &CliErrorMarkerRow| {
-        row.case_insensitive_ascii
-            .then(|| lower.contains(row.pattern))
-            .unwrap_or_else(|| msg.contains(row.pattern))
+    let matches_row = |row: &&(&'static str, bool)| {
+        row.1
+            .then(|| lower.contains(row.0))
+            .unwrap_or_else(|| msg.contains(row.0))
     };
     let has_marker = appsdk_table_engine::decide(
         &(backend_markers).iter().collect::<Vec<_>>(),
@@ -141,12 +120,12 @@ pub fn classify_cli_error_message(
     .and_then(|__v| __v.into_iter().next())
     .is_some()
         || appsdk_table_engine::decide(
-            &(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE)
+            &SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE
                 .iter()
                 .collect::<Vec<_>>(),
             appsdk_table_engine::Mode::Ordered,
-            |__r| (matches_row)(__r),
-            |__r| Ok(*__r),
+            |marker| lower.contains(**marker),
+            |marker| Ok(*marker),
         )
         .ok()
         .and_then(|__v| __v.into_iter().next())

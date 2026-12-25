@@ -748,60 +748,21 @@ pub enum ApprovalOwningProjectSource {
     GlobalProjectFallback,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApprovalOwningProjectRule {
-    pub source: ApprovalOwningProjectSource,
-    pub rationale: &'static str,
-}
-
 // @table:decisions object=ApprovalOwningProject module=escalation
 // Non-global project ownership ALWAYS wins over a `global` root ticket so CEO-dispatched
 // tasks inside concrete local projects never lose their owning project in the inbox.
-pub const APPROVAL_OWNING_PROJECT_SOURCE_TABLE: &[ApprovalOwningProjectRule] = &[
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredTaskProjectId,
-        rationale: "优先使用任务自身已注册的非全局 projectId",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredTaskAgentKeyPrefix,
-        rationale: "其次使用任务 agentKey 前缀对应的已注册非全局项目",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredTaskCurrentOwnerPrefix,
-        rationale: "其次使用任务 currentOwner 前缀对应的已注册非全局项目",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredRequestedByPrefix,
-        rationale: "其次使用发起方 requestedBy 前缀对应的已注册非全局项目",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredTicketProjectId,
-        rationale: "其次使用工单自身的已注册非全局 projectId",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredCreatorTaskProjectId,
-        rationale: "其次使用创建者父任务已注册的非全局 projectId（覆盖历史 global 标记的 Dry-Run 子任务）",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredCreatorTaskAgentKeyPrefix,
-        rationale: "其次使用创建者父任务 agentKey 前缀对应的已注册非全局项目",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::RegisteredWorkspaceCwdProjectId,
-        rationale: "其次使用任务 workspaceCwd 匹配的已注册非全局项目",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::UnregisteredTaskProjectId,
-        rationale: "回退使用非空非全局的任务 projectId",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::UnregisteredTaskAgentKeyPrefix,
-        rationale: "回退使用非空非全局的任务 agentKey 项目前缀",
-    },
-    ApprovalOwningProjectRule {
-        source: ApprovalOwningProjectSource::GlobalProjectFallback,
-        rationale: "最终归入全局项目 global",
-    },
+pub const APPROVAL_OWNING_PROJECT_SOURCE_TABLE: &[(ApprovalOwningProjectSource, &'static str)] = &[
+    (ApprovalOwningProjectSource::RegisteredTaskProjectId, "优先使用任务自身已注册的非全局 projectId"),
+    (ApprovalOwningProjectSource::RegisteredTaskAgentKeyPrefix, "其次使用任务 agentKey 前缀对应的已注册非全局项目"),
+    (ApprovalOwningProjectSource::RegisteredTaskCurrentOwnerPrefix, "其次使用任务 currentOwner 前缀对应的已注册非全局项目"),
+    (ApprovalOwningProjectSource::RegisteredRequestedByPrefix, "其次使用发起方 requestedBy 前缀对应的已注册非全局项目"),
+    (ApprovalOwningProjectSource::RegisteredTicketProjectId, "其次使用工单自身的已注册非全局 projectId"),
+    (ApprovalOwningProjectSource::RegisteredCreatorTaskProjectId, "其次使用创建者父任务已注册的非全局 projectId（覆盖历史 global 标记的 Dry-Run 子任务）"),
+    (ApprovalOwningProjectSource::RegisteredCreatorTaskAgentKeyPrefix, "其次使用创建者父任务 agentKey 前缀对应的已注册非全局项目"),
+    (ApprovalOwningProjectSource::RegisteredWorkspaceCwdProjectId, "其次使用任务 workspaceCwd 匹配的已注册非全局项目"),
+    (ApprovalOwningProjectSource::UnregisteredTaskProjectId, "回退使用非空非全局的任务 projectId"),
+    (ApprovalOwningProjectSource::UnregisteredTaskAgentKeyPrefix, "回退使用非空非全局的任务 agentKey 项目前缀"),
+    (ApprovalOwningProjectSource::GlobalProjectFallback, "最终归入全局项目 global"),
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -873,13 +834,13 @@ pub fn resolve_approval_owning_project(facts: ApprovalOwningProjectFacts<'_>) ->
     match appsdk_table_engine::decide(
         &APPROVAL_OWNING_PROJECT_SOURCE_TABLE.iter().collect::<Vec<_>>(),
         appsdk_table_engine::Mode::Ordered,
-        |__r| candidate((*__r).source).is_some(),
+        |__r| candidate((*__r).0).is_some(),
         |__r| Ok(*__r),
     ) {
         Ok(rows) => rows
             .into_iter()
             .next()
-            .and_then(|row| candidate(row.source))
+            .and_then(|row| candidate(row.0))
             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
             .to_string(),
         Err(_) => ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string(),

@@ -196,58 +196,39 @@ pub fn evaluate_stall_watchdog_step(
         ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StallProgressEventRule {
-    pub fact: &'static str,
-    pub requires_success: bool,
-}
-
 // @table:decisions object=StallProgressEvent module=stall-watchdog
-pub const STALL_PROGRESS_EVENT_TABLE: &[StallProgressEventRule] = &[
-    StallProgressEventRule { fact: "model.text", requires_success: false },
-    StallProgressEventRule { fact: "model.reasoning", requires_success: false },
-    StallProgressEventRule { fact: "checkpoint", requires_success: false },
-    StallProgressEventRule { fact: "task.input", requires_success: false },
-    StallProgressEventRule { fact: "tool.result", requires_success: true },
+pub const STALL_PROGRESS_EVENT_TABLE: &[(&'static str, bool)] = &[
+    ("model.text", false),
+    ("model.reasoning", false),
+    ("checkpoint", false),
+    ("task.input", false),
+    ("tool.result", true),
 ];
 
 pub fn is_stall_progress_event(event_kind: &str, succeeded: Option<bool>) -> bool {
     appsdk_table_engine::find_rule(STALL_PROGRESS_EVENT_TABLE, |rule| {
-        rule.fact == event_kind && (!rule.requires_success || succeeded == Some(true))
+        rule.0 == event_kind && (!rule.1 || succeeded == Some(true))
     })
     .expect("STALL_PROGRESS_EVENT_TABLE rules must be disjoint")
     .is_some()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskExecutionActivityEventRule {
-    pub fact: &'static str,
-}
-
-// @table:decisions object=TaskExecutionActivityEvent module=stall-watchdog
-pub const TASK_EXECUTION_ACTIVITY_EVENT_TABLE: &[TaskExecutionActivityEventRule] = &[
-    TaskExecutionActivityEventRule { fact: "model.request" },
-    TaskExecutionActivityEventRule { fact: "model.text" },
-    TaskExecutionActivityEventRule { fact: "model.reasoning" },
-    TaskExecutionActivityEventRule { fact: "tool.call" },
-    TaskExecutionActivityEventRule { fact: "tool.result" },
-    TaskExecutionActivityEventRule { fact: "task.retry" },
-    TaskExecutionActivityEventRule { fact: "task.empty_response_retry" },
-    TaskExecutionActivityEventRule { fact: "provider.failover" },
-    TaskExecutionActivityEventRule { fact: "checkpoint" },
-    TaskExecutionActivityEventRule { fact: "task.input" },
-    TaskExecutionActivityEventRule { fact: "task.started" },
+pub const TASK_EXECUTION_ACTIVITY_EVENTS: &[&str] = &[
+    "model.request",
+    "model.text",
+    "model.reasoning",
+    "tool.call",
+    "tool.result",
+    "task.retry",
+    "task.empty_response_retry",
+    "provider.failover",
+    "checkpoint",
+    "task.input",
+    "task.started",
 ];
 
 pub fn is_execution_activity_event(event_kind: &str) -> bool {
-    appsdk_table_engine::find_rule(TASK_EXECUTION_ACTIVITY_EVENT_TABLE, |rule| {
-        rule.fact == event_kind
-    })
-    .ok()
-    .flatten()
-    .is_some()
+    TASK_EXECUTION_ACTIVITY_EVENTS.contains(&event_kind)
 }
 
 // ---------------------------------------------------------------------------

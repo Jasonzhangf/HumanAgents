@@ -20,45 +20,39 @@ pub enum LocalAssetKind {
     Other,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct AssetExtRule {
-    pub ext: &'static str,
-    pub kind: LocalAssetKind,
-}
-
 // @table:decisions object=UiV2AssetExt kind=asset_extension_classify module=markdown_diff_op
-pub const ASSET_EXT_RULE_TABLE: &[AssetExtRule] = &[
-    AssetExtRule { ext: "png", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "jpg", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "jpeg", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "gif", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "webp", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "svg", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "avif", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "bmp", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "ico", kind: LocalAssetKind::Image },
-    AssetExtRule { ext: "md", kind: LocalAssetKind::MarkdownDoc },
-    AssetExtRule { ext: "markdown", kind: LocalAssetKind::MarkdownDoc },
-    AssetExtRule { ext: "mdx", kind: LocalAssetKind::MarkdownDoc },
-    AssetExtRule { ext: "html", kind: LocalAssetKind::HtmlDoc },
-    AssetExtRule { ext: "htm", kind: LocalAssetKind::HtmlDoc },
-    AssetExtRule { ext: "pdf", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "txt", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "toml", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "json", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "yaml", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "yml", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "csv", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "log", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "rs", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "js", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "mjs", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "ts", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "tsx", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "py", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "sh", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "sql", kind: LocalAssetKind::ReadableDoc },
-    AssetExtRule { ext: "css", kind: LocalAssetKind::ReadableDoc },
+pub const ASSET_EXT_RULE_TABLE: &[(&'static str, LocalAssetKind)] = &[
+    ("png", LocalAssetKind::Image),
+    ("jpg", LocalAssetKind::Image),
+    ("jpeg", LocalAssetKind::Image),
+    ("gif", LocalAssetKind::Image),
+    ("webp", LocalAssetKind::Image),
+    ("svg", LocalAssetKind::Image),
+    ("avif", LocalAssetKind::Image),
+    ("bmp", LocalAssetKind::Image),
+    ("ico", LocalAssetKind::Image),
+    ("md", LocalAssetKind::MarkdownDoc),
+    ("markdown", LocalAssetKind::MarkdownDoc),
+    ("mdx", LocalAssetKind::MarkdownDoc),
+    ("html", LocalAssetKind::HtmlDoc),
+    ("htm", LocalAssetKind::HtmlDoc),
+    ("pdf", LocalAssetKind::ReadableDoc),
+    ("txt", LocalAssetKind::ReadableDoc),
+    ("toml", LocalAssetKind::ReadableDoc),
+    ("json", LocalAssetKind::ReadableDoc),
+    ("yaml", LocalAssetKind::ReadableDoc),
+    ("yml", LocalAssetKind::ReadableDoc),
+    ("csv", LocalAssetKind::ReadableDoc),
+    ("log", LocalAssetKind::ReadableDoc),
+    ("rs", LocalAssetKind::ReadableDoc),
+    ("js", LocalAssetKind::ReadableDoc),
+    ("mjs", LocalAssetKind::ReadableDoc),
+    ("ts", LocalAssetKind::ReadableDoc),
+    ("tsx", LocalAssetKind::ReadableDoc),
+    ("py", LocalAssetKind::ReadableDoc),
+    ("sh", LocalAssetKind::ReadableDoc),
+    ("sql", LocalAssetKind::ReadableDoc),
+    ("css", LocalAssetKind::ReadableDoc),
 ];
 
 pub fn classify_path_asset_kind(raw_path: &str) -> LocalAssetKind {
@@ -73,10 +67,10 @@ pub fn classify_path_asset_kind(raw_path: &str) -> LocalAssetKind {
         return LocalAssetKind::Other;
     };
     let ext = ext_raw.to_ascii_lowercase();
-    appsdk_table_engine::find_rule(ASSET_EXT_RULE_TABLE, |r| r.ext == ext)
+    appsdk_table_engine::find_rule(ASSET_EXT_RULE_TABLE, |r| r.0 == ext)
         .ok()
         .flatten()
-        .map(|r| r.kind)
+        .map(|r| r.1)
         .unwrap_or(LocalAssetKind::Other)
 }
 

@@ -15,120 +15,42 @@ pub enum LocalBrowserProbeLocation {
     PathBinary(&'static str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocalBrowserProbeCandidate {
-    pub kind: LocalBrowserProbeKind,
-    pub location: LocalBrowserProbeLocation,
-}
-
 // @table:config object=LocalBrowserProbeCandidate module=context_op
-pub const LOCAL_BROWSER_PROBE_CANDIDATE_TABLE: &[LocalBrowserProbeCandidate] = &[
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::NnBrowser,
-        location: LocalBrowserProbeLocation::HomeRelative(".local/bin/nn-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::NnBrowser,
-        location: LocalBrowserProbeLocation::HomeRelative(".nn-node/bin/nn-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::NnBrowser,
-        location: LocalBrowserProbeLocation::Absolute("/opt/homebrew/bin/nn-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::NnBrowser,
-        location: LocalBrowserProbeLocation::Absolute("/usr/local/bin/nn-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::NnBrowser,
-        location: LocalBrowserProbeLocation::PathBinary("nn-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::EgoBrowser,
-        location: LocalBrowserProbeLocation::HomeRelative(".local/bin/ego-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::EgoBrowser,
-        location: LocalBrowserProbeLocation::HomeRelative(
+pub const LOCAL_BROWSER_PROBE_CANDIDATE_TABLE: &[(LocalBrowserProbeKind, LocalBrowserProbeLocation)] = &[
+    (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::HomeRelative(".local/bin/nn-browser")),
+    (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::HomeRelative(".nn-node/bin/nn-browser")),
+    (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::Absolute("/opt/homebrew/bin/nn-browser")),
+    (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::Absolute("/usr/local/bin/nn-browser")),
+    (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::PathBinary("nn-browser")),
+    (LocalBrowserProbeKind::EgoBrowser, LocalBrowserProbeLocation::HomeRelative(".local/bin/ego-browser")),
+    (LocalBrowserProbeKind::EgoBrowser, LocalBrowserProbeLocation::HomeRelative(
             ".local/share/ego/active_version_dir/Helpers/ego-browser",
-        ),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::EgoBrowser,
-        location: LocalBrowserProbeLocation::Absolute("/opt/homebrew/bin/ego-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::EgoBrowser,
-        location: LocalBrowserProbeLocation::Absolute("/usr/local/bin/ego-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::EgoBrowser,
-        location: LocalBrowserProbeLocation::PathBinary("ego-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute(
+        )),
+    (LocalBrowserProbeKind::EgoBrowser, LocalBrowserProbeLocation::Absolute("/opt/homebrew/bin/ego-browser")),
+    (LocalBrowserProbeKind::EgoBrowser, LocalBrowserProbeLocation::Absolute("/usr/local/bin/ego-browser")),
+    (LocalBrowserProbeKind::EgoBrowser, LocalBrowserProbeLocation::PathBinary("ego-browser")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute(
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        ),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute(
+        )),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute(
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute(
+        )),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute(
             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute(
+        )),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute(
             "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute("/usr/bin/google-chrome"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute("/usr/bin/chromium"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute("/usr/bin/chromium-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute("/usr/bin/microsoft-edge"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::Absolute("/usr/bin/brave-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::PathBinary("google-chrome"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::PathBinary("chromium"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::PathBinary("chromium-browser"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::PathBinary("microsoft-edge"),
-    },
-    LocalBrowserProbeCandidate {
-        kind: LocalBrowserProbeKind::SystemChrome,
-        location: LocalBrowserProbeLocation::PathBinary("brave-browser"),
-    },
+        )),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute("/usr/bin/google-chrome")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute("/usr/bin/chromium")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute("/usr/bin/chromium-browser")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute("/usr/bin/microsoft-edge")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::Absolute("/usr/bin/brave-browser")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::PathBinary("google-chrome")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::PathBinary("chromium")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::PathBinary("chromium-browser")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::PathBinary("microsoft-edge")),
+    (LocalBrowserProbeKind::SystemChrome, LocalBrowserProbeLocation::PathBinary("brave-browser")),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

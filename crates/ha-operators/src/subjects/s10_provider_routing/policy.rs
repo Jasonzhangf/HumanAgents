@@ -33,65 +33,32 @@ pub(crate) const PROVIDER_SELECT_PRIORITY_TABLE: &[ProviderSelectPriorityRule] =
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IntakeAgentRoleRoutingRule {
-    pub(crate) agent_role: ConsoleAgentRole,
-    pub(crate) role_key: &'static str,
-}
-
 // @table:decisions object=IntakeAgentRoleRouting module=s10_provider_routing
-pub(crate) const INTAKE_AGENT_ROLE_ROUTING_TABLE: &[IntakeAgentRoleRoutingRule] = &[
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::Ceo,
-        role_key: "ceo",
-    },
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::Explicit,
-        role_key: "explicit",
-    },
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::Implicit,
-        role_key: "implicit",
-    },
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::TechMaster,
-        role_key: "tech_master",
-    },
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::Auditor,
-        role_key: "auditor",
-    },
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::Memory,
-        role_key: "memory",
-    },
-    IntakeAgentRoleRoutingRule {
-        agent_role: ConsoleAgentRole::Patrol,
-        role_key: "patrol",
-    },
+pub(crate) const INTAKE_AGENT_ROLE_ROUTING_TABLE: &[(ConsoleAgentRole, &'static str)] = &[
+    (ConsoleAgentRole::Ceo, "ceo"),
+    (ConsoleAgentRole::Explicit, "explicit"),
+    (ConsoleAgentRole::Implicit, "implicit"),
+    (ConsoleAgentRole::TechMaster, "tech_master"),
+    (ConsoleAgentRole::Auditor, "auditor"),
+    (ConsoleAgentRole::Memory, "memory"),
+    (ConsoleAgentRole::Patrol, "patrol"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IntakeFailoverRoleRoutingRule {
-    pub agent_role: ConsoleAgentRole,
-    pub role_key: &'static str,
-}
-
 // @table:decisions object=IntakeFailoverRoleRouting module=s10_provider_routing
-pub(crate) const INTAKE_FAILOVER_ROLE_ROUTING_TABLE: &[IntakeFailoverRoleRoutingRule] = &[
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Ceo, role_key: "ceo" },
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Explicit, role_key: "explicit" },
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Implicit, role_key: "explicit" },
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::TechMaster, role_key: "explicit" },
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Auditor, role_key: "explicit" },
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Memory, role_key: "explicit" },
-    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Patrol, role_key: "explicit" },
+pub(crate) const INTAKE_FAILOVER_ROLE_ROUTING_TABLE: &[(ConsoleAgentRole, &'static str)] = &[
+    (ConsoleAgentRole::Ceo, "ceo"),
+    (ConsoleAgentRole::Explicit, "explicit"),
+    (ConsoleAgentRole::Implicit, "explicit"),
+    (ConsoleAgentRole::TechMaster, "explicit"),
+    (ConsoleAgentRole::Auditor, "explicit"),
+    (ConsoleAgentRole::Memory, "explicit"),
+    (ConsoleAgentRole::Patrol, "explicit"),
 ];
 
 pub fn resolve_intake_failover_role_key(role: ConsoleAgentRole) -> Result<&'static str, String> {
-    appsdk_table_engine::find_rule(INTAKE_FAILOVER_ROLE_ROUTING_TABLE, |r| r.agent_role == role)
+    appsdk_table_engine::find_rule(INTAKE_FAILOVER_ROLE_ROUTING_TABLE, |r| r.0 == role)
         .map_err(str::to_string)?
-        .map(|r| r.role_key)
+        .map(|r| r.1)
         .ok_or_else(|| "INTAKE_FAILOVER_ROLE_ROUTING_TABLE missing agent role".to_string())
 }
 

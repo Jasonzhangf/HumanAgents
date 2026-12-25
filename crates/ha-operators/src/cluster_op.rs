@@ -324,26 +324,20 @@ pub fn evaluate_lease_timeout(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ClusterEnvelopeKindPolicyRow {
-    kind: ClusterEnvelopeKind,
-    is_leadership: bool,
-}
-
 // @table:decisions object=ClusterEnvelopeKindPolicy module=cluster_op
-const CLUSTER_ENVELOPE_KIND_POLICY_TABLE: &[ClusterEnvelopeKindPolicyRow] = &[
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::NodeOnline, is_leadership: false },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoHeartbeat, is_leadership: true },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoElect, is_leadership: true },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoHandover, is_leadership: true },
-    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::InfraSyncSnapshot, is_leadership: false },
+const CLUSTER_ENVELOPE_KIND_POLICY_TABLE: &[(ClusterEnvelopeKind, bool)] = &[
+    (ClusterEnvelopeKind::NodeOnline, false),
+    (ClusterEnvelopeKind::CeoHeartbeat, true),
+    (ClusterEnvelopeKind::CeoElect, true),
+    (ClusterEnvelopeKind::CeoHandover, true),
+    (ClusterEnvelopeKind::InfraSyncSnapshot, false),
 ];
 
 fn is_leadership_envelope_kind(kind: ClusterEnvelopeKind) -> bool {
-    appsdk_table_engine::find_rule(CLUSTER_ENVELOPE_KIND_POLICY_TABLE, |r| r.kind == kind)
+    appsdk_table_engine::find_rule(CLUSTER_ENVELOPE_KIND_POLICY_TABLE, |r| r.0 == kind)
         .expect("CLUSTER_ENVELOPE_KIND_POLICY_TABLE must be conflict-free")
         .expect("CLUSTER_ENVELOPE_KIND_POLICY_TABLE covers every ClusterEnvelopeKind")
-        .is_leadership
+        .1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -819,23 +813,11 @@ pub fn enqueue_outbox_item(state: &mut ClusterState, item: PendingClusterOutboxI
 }
 
 
-#[derive(Clone, Copy)]
-struct ClusterWorkspaceAliasRule {
-    alias: &'static str,
-}
-
-// @table:decisions object=ClusterWorkspaceAlias module=cluster_op
-const CLUSTER_WORKSPACE_ALIAS_TABLE: &[ClusterWorkspaceAliasRule] = &[
-    ClusterWorkspaceAliasRule { alias: "ceo" },
-    ClusterWorkspaceAliasRule { alias: "全局" },
-    ClusterWorkspaceAliasRule { alias: "总控" },
-];
+const CLUSTER_WORKSPACE_CEO_ALIASES: &[&str] = &["ceo", "全局", "总控"];
 
 pub fn is_cluster_ceo_workspace_alias(alias: &str) -> bool {
     let lower = alias.to_ascii_lowercase();
-    appsdk_table_engine::find_rule(CLUSTER_WORKSPACE_ALIAS_TABLE, |r| r.alias == lower.as_str())
-        .expect("CLUSTER_WORKSPACE_ALIAS_TABLE unique")
-        .is_some()
+    CLUSTER_WORKSPACE_CEO_ALIASES.contains(&lower.as_str())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

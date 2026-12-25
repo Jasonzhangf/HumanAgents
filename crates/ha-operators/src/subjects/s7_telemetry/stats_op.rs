@@ -324,30 +324,12 @@ pub fn is_user_facing_role(role: ConsoleAgentRole) -> bool {
     ha_types::lookup_agent_role_identity(role).is_user_facing
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SubagentWorkRoleRow {
-    pub subagent_role: SubagentRole,
-    pub work_role: &'static str,
-}
-
 // @table:protocols object=SubagentWorkRole module=stats
-pub const SUBAGENT_WORK_ROLE_TABLE: &[SubagentWorkRoleRow] = &[
-    SubagentWorkRoleRow {
-        subagent_role: SubagentRole::Worker,
-        work_role: "worker",
-    },
-    SubagentWorkRoleRow {
-        subagent_role: SubagentRole::Reviewer,
-        work_role: "reviewer",
-    },
-    SubagentWorkRoleRow {
-        subagent_role: SubagentRole::Auditor,
-        work_role: "auditor",
-    },
-    SubagentWorkRoleRow {
-        subagent_role: SubagentRole::TechMaster,
-        work_role: "tech_master",
-    },
+pub const SUBAGENT_WORK_ROLE_TABLE: &[(SubagentRole, &'static str)] = &[
+    (SubagentRole::Worker, "worker"),
+    (SubagentRole::Reviewer, "reviewer"),
+    (SubagentRole::Auditor, "auditor"),
+    (SubagentRole::TechMaster, "tech_master"),
 ];
 
 /// Single authoritative table-driven classifier for usage ledger `(agent_category, work_role)`.
@@ -368,10 +350,10 @@ pub fn classify_usage_role(
     let work_role = subagent_role
         .and_then(|sr| {
             appsdk_table_engine::find_rule(SUBAGENT_WORK_ROLE_TABLE, |row| {
-                row.subagent_role == sr
+                row.0 == sr
             })
             .expect("SUBAGENT_WORK_ROLE_TABLE must have unique subagent roles")
-            .map(|row| row.work_role)
+            .map(|row| row.1)
         })
         .unwrap_or(profile.default_work_role);
     (agent_category, work_role)

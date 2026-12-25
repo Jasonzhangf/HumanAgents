@@ -126,7 +126,7 @@ const fn kt_op(
     Operation::new(tool, &[], object, via, guard, chip)
 }
 
-// @table:routes protocol=kernel_tool module=dispatch
+// @table:protocols protocol=kernel_tool module=dispatch
 pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutcome>] = checked(&[
     // Layer-1 / Layer-2 Meta-Tool Bridge (2)
     kt_op("tool.help", "RuntimeGovernanceState", None, "readonly_query", sync_tool!(context_memory::op_tool_help)),

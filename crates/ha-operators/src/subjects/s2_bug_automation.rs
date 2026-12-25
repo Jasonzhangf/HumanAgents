@@ -722,11 +722,6 @@ pub struct AdmittedAuditTaskPlan {
     pub bug_ids_to_reopen: Vec<String>,
 }
 
-struct AuditPlanValidateHandlerRow {
-    kind: AuditPlanKind,
-    check: fn(&AuditTaskPlanContext<'_>) -> Result<(), String>,
-}
-
 fn check_bug_review_target(ctx: &AuditTaskPlanContext<'_>) -> Result<(), String> {
     mux::require(cmp::is_some(&ctx.bug), "MISSING_BUG")
         .map_err(|_| "未找到目标 Bug 记录".to_string())
@@ -756,36 +751,21 @@ fn check_audit_rework_target(ctx: &AuditTaskPlanContext<'_>) -> Result<(), Strin
 }
 
 // @table:decisions module=s2_bug_automation object=AuditPlanTargetValidation
-static AUDIT_PLAN_VALIDATE_TABLE: &[AuditPlanValidateHandlerRow] = &[
-    AuditPlanValidateHandlerRow {
-        kind: AuditPlanKind::BugReview,
-        check: check_bug_review_target,
-    },
-    AuditPlanValidateHandlerRow {
-        kind: AuditPlanKind::ProjectCodeReview,
-        check: check_project_code_review_target,
-    },
-    AuditPlanValidateHandlerRow {
-        kind: AuditPlanKind::StandaloneTaskAudit,
-        check: check_standalone_task_audit_target,
-    },
-    AuditPlanValidateHandlerRow {
-        kind: AuditPlanKind::TicketAudit,
-        check: check_ticket_audit_target,
-    },
-    AuditPlanValidateHandlerRow {
-        kind: AuditPlanKind::AuditRework,
-        check: check_audit_rework_target,
-    },
+static AUDIT_PLAN_VALIDATE_TABLE: &[(AuditPlanKind, fn(&AuditTaskPlanContext<'_>) -> Result<(), String>)] = &[
+    (AuditPlanKind::BugReview, check_bug_review_target),
+    (AuditPlanKind::ProjectCodeReview, check_project_code_review_target),
+    (AuditPlanKind::StandaloneTaskAudit, check_standalone_task_audit_target),
+    (AuditPlanKind::TicketAudit, check_ticket_audit_target),
+    (AuditPlanKind::AuditRework, check_audit_rework_target),
 ];
 
 fn validate_audit_plan_target(
     ctx: &AuditTaskPlanContext<'_>,
     req: AuditTaskPlanRequest,
 ) -> Result<ValidatedAuditPlanTarget, String> {
-    let row = lut::lookup_unique(AUDIT_PLAN_VALIDATE_TABLE, |r| cmp::eq(r.kind, req.kind))
+    let row = lut::lookup_unique(AUDIT_PLAN_VALIDATE_TABLE, |r| cmp::eq(r.0, req.kind))
         .expect("AUDIT_PLAN_VALIDATE_TABLE covers every AuditPlanKind");
-    (row.check)(ctx)?;
+    (row.1)(ctx)?;
     Ok(ValidatedAuditPlanTarget { kind: req.kind })
 }
 
@@ -1073,33 +1053,13 @@ fn synthesize_audit_rework_plan(ctx: &AuditTaskPlanContext<'_>) -> Result<Admitt
     })
 }
 
-struct AuditPlanSynthesizeHandlerRow {
-    kind: AuditPlanKind,
-    build: fn(&AuditTaskPlanContext<'_>) -> Result<AdmittedAuditTaskPlan, String>,
-}
-
 // @table:decisions module=s2_bug_automation object=AuditPlanTaskSynthesis
-static AUDIT_PLAN_SYNTHESIZE_TABLE: &[AuditPlanSynthesizeHandlerRow] = &[
-    AuditPlanSynthesizeHandlerRow {
-        kind: AuditPlanKind::BugReview,
-        build: synthesize_bug_review_plan,
-    },
-    AuditPlanSynthesizeHandlerRow {
-        kind: AuditPlanKind::ProjectCodeReview,
-        build: synthesize_project_code_review_plan,
-    },
-    AuditPlanSynthesizeHandlerRow {
-        kind: AuditPlanKind::StandaloneTaskAudit,
-        build: synthesize_standalone_task_audit_plan,
-    },
-    AuditPlanSynthesizeHandlerRow {
-        kind: AuditPlanKind::TicketAudit,
-        build: synthesize_ticket_audit_plan,
-    },
-    AuditPlanSynthesizeHandlerRow {
-        kind: AuditPlanKind::AuditRework,
-        build: synthesize_audit_rework_plan,
-    },
+static AUDIT_PLAN_SYNTHESIZE_TABLE: &[(AuditPlanKind, fn(&AuditTaskPlanContext<'_>) -> Result<AdmittedAuditTaskPlan, String>)] = &[
+    (AuditPlanKind::BugReview, synthesize_bug_review_plan),
+    (AuditPlanKind::ProjectCodeReview, synthesize_project_code_review_plan),
+    (AuditPlanKind::StandaloneTaskAudit, synthesize_standalone_task_audit_plan),
+    (AuditPlanKind::TicketAudit, synthesize_ticket_audit_plan),
+    (AuditPlanKind::AuditRework, synthesize_audit_rework_plan),
 ];
 
 fn synthesize_audit_task_create_input(
@@ -1107,10 +1067,10 @@ fn synthesize_audit_task_create_input(
     target: ValidatedAuditPlanTarget,
 ) -> Result<AdmittedAuditTaskPlan, String> {
     let row = lut::lookup_unique(AUDIT_PLAN_SYNTHESIZE_TABLE, |r| {
-        cmp::eq(r.kind, target.kind)
+        cmp::eq(r.0, target.kind)
     })
     .expect("AUDIT_PLAN_SYNTHESIZE_TABLE covers every AuditPlanKind");
-    (row.build)(ctx)
+    (row.1)(ctx)
 }
 
 /// Compile-time wired 2-stage S2 Deep Audit & Rework Task planner (`S2AuditTaskPlan`).

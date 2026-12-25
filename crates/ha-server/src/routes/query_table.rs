@@ -623,7 +623,7 @@ fn q_hot_override_telemetry((st, q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
-// @table:routes protocol=http_resource_query module=http_api
+// @table:protocols protocol=http_resource_query module=http_api
 pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("daemon.permissions", "RuntimeGovernanceState", None, "readonly_query", &[], q_daemon_permissions),
     q_row("cluster.status", "ClusterNodeState", None, "readonly_query", &[], q_cluster_status),

@@ -76,30 +76,12 @@ fn finalize_unexpected_fold_plan(_input: FinalPlanFinalizeInput) -> LiveFoldedEv
     }
 }
 
-#[derive(Clone, Copy)]
-struct StepBudgetPlanActionRule {
-    action: PlanAction,
-    finalize: FinalPlanActionFn,
-}
-
 // @table:decisions object=StepBudgetPlanAction module=s5_turn_context_plan
-const STEP_BUDGET_PLAN_ACTION_TABLE: &[StepBudgetPlanActionRule] = &[
-    StepBudgetPlanActionRule {
-        action: PlanAction::Send,
-        finalize: finalize_send_plan,
-    },
-    StepBudgetPlanActionRule {
-        action: PlanAction::RotateCheckpoint,
-        finalize: finalize_rotate_checkpoint_plan,
-    },
-    StepBudgetPlanActionRule {
-        action: PlanAction::Reject,
-        finalize: finalize_reject_plan,
-    },
-    StepBudgetPlanActionRule {
-        action: PlanAction::FoldHistory,
-        finalize: finalize_unexpected_fold_plan,
-    },
+const STEP_BUDGET_PLAN_ACTION_TABLE: &[(PlanAction, FinalPlanActionFn)] = &[
+    (PlanAction::Send, finalize_send_plan),
+    (PlanAction::RotateCheckpoint, finalize_rotate_checkpoint_plan),
+    (PlanAction::Reject, finalize_reject_plan),
+    (PlanAction::FoldHistory, finalize_unexpected_fold_plan),
 ];
 
 // ---------------------------------------------------------------------------
@@ -283,7 +265,7 @@ fn evaluate_live_and_folded_inner(
     )?;
 
     let rule = lut::lookup_unique(STEP_BUDGET_PLAN_ACTION_TABLE, |r| {
-        cmp::eq(r.action, final_plan.action)
+        cmp::eq(r.0, final_plan.action)
     })
     .map_err(|code| ("context.budget", code.to_string()))?;
 
@@ -299,7 +281,7 @@ fn evaluate_live_and_folded_inner(
         (),
         |_| {
             lut::lookup_unique(STEP_BUDGET_PLAN_ACTION_TABLE, |r| {
-                cmp::eq(r.action, PlanAction::RotateCheckpoint)
+                cmp::eq(r.0, PlanAction::RotateCheckpoint)
             })
             .map_err(|code| ("context.budget", code.to_string()))
         },
@@ -322,7 +304,7 @@ fn evaluate_live_and_folded_inner(
         |fp| fp,
     );
 
-    Ok((effective_rule.finalize)(FinalPlanFinalizeInput {
+    Ok((effective_rule.1)(FinalPlanFinalizeInput {
         keep_recent_steps: req.keep_recent_steps,
         base_len,
         before_tokens: before,

@@ -374,7 +374,7 @@ pub struct HotOverrideFallbackRule {
     pub reason: &'static str,
 }
 
-// @table:decisions object=HotOverrideAsset module=hot_override_fsm_op
+// @table:decisions id=hot_override_fsm_op.hot_override_fallback_table object=HotOverrideAsset module=hot_override_fsm_op
 pub const HOT_OVERRIDE_FALLBACK_TABLE: &[HotOverrideFallbackRule] = &[
     HotOverrideFallbackRule {
         exists: Some(false),
@@ -515,7 +515,7 @@ pub struct HotOverrideRecommendationRule {
     pub reason: &'static str,
 }
 
-// @table:decisions object=HotOverrideAsset module=hot_override_fsm_op
+// @table:decisions id=hot_override_fsm_op.hot_override_recommendation_table object=HotOverrideAsset module=hot_override_fsm_op
 pub const HOT_OVERRIDE_RECOMMENDATION_TABLE: &[HotOverrideRecommendationRule] = &[
     HotOverrideRecommendationRule {
         circuit_broken: Some(true),

@@ -3274,8 +3274,9 @@ impl UiV2AppStore {
                         }
                     }
                 }
-                let rule = resolve_v2_message_transition(cur_state, ev, same_turn);
-                match rule.next_state {
+                let (next_state, open_more, toggle_more) =
+                    resolve_v2_message_transition(cur_state, ev, same_turn);
+                match next_state {
                     V2MessageInteractionState::Idle => {
                         self.selected_turn_id = None;
                         self.editing_turn_id = None;
@@ -3295,13 +3296,13 @@ impl UiV2AppStore {
                         self.more_menu_turn_id = None;
                     }
                     V2MessageInteractionState::Selected => {
-                        let next_more = if rule.toggle_more {
+                        let next_more = if toggle_more {
                             if self.more_menu_turn_id.as_deref() == Some(turn_id.as_str()) {
                                 None
                             } else {
                                 Some(turn_id.clone())
                             }
-                        } else if rule.open_more {
+                        } else if open_more {
                             Some(turn_id.clone())
                         } else {
                             None

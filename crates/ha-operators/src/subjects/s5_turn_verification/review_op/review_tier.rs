@@ -17,39 +17,33 @@ pub enum ReviewSurfacePathMatchKind {
     AllowedDocsExtension,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReviewSurfacePathPatternRule {
-    pub pattern: &'static str,
-    pub match_kind: ReviewSurfacePathMatchKind,
-}
-
 // @table:decisions object=ReviewSurfacePathPattern module=review_op
-pub const REVIEW_SURFACE_PATH_PATTERN_TABLE: &[ReviewSurfacePathPatternRule] = &[
-    ReviewSurfacePathPatternRule { pattern: "crates/ha-operators/src/subjects/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "crates/ha-store/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: ".appsdk/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "scripts/chip-freeze-gate", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "node_proxy", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "cluster/", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "ota", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "security", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "auth", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "permission", match_kind: ReviewSurfacePathMatchKind::PathSubstring },
-    ReviewSurfacePathPatternRule { pattern: "build.rs", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
-    ReviewSurfacePathPatternRule { pattern: "_table.rs", match_kind: ReviewSurfacePathMatchKind::FileNameSuffix },
-    ReviewSurfacePathPatternRule { pattern: "cargo.toml", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
-    ReviewSurfacePathPatternRule { pattern: "cargo.lock", match_kind: ReviewSurfacePathMatchKind::ExactFileName },
-    ReviewSurfacePathPatternRule { pattern: "cargo.toml", match_kind: ReviewSurfacePathMatchKind::ExcludedDocsFileName },
-    ReviewSurfacePathPatternRule { pattern: "package.json", match_kind: ReviewSurfacePathMatchKind::ExcludedDocsFileName },
-    ReviewSurfacePathPatternRule { pattern: "package-lock.json", match_kind: ReviewSurfacePathMatchKind::ExcludedDocsFileName },
-    ReviewSurfacePathPatternRule { pattern: "md", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "txt", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "rst", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "yaml", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "yml", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "css", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "toml", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
-    ReviewSurfacePathPatternRule { pattern: "json", match_kind: ReviewSurfacePathMatchKind::AllowedDocsExtension },
+pub const REVIEW_SURFACE_PATH_PATTERN_TABLE: &[(&'static str, ReviewSurfacePathMatchKind)] = &[
+    ("crates/ha-operators/src/subjects/", ReviewSurfacePathMatchKind::PathSubstring),
+    ("crates/ha-store/", ReviewSurfacePathMatchKind::PathSubstring),
+    (".appsdk/", ReviewSurfacePathMatchKind::PathSubstring),
+    ("scripts/chip-freeze-gate", ReviewSurfacePathMatchKind::PathSubstring),
+    ("node_proxy", ReviewSurfacePathMatchKind::PathSubstring),
+    ("cluster/", ReviewSurfacePathMatchKind::PathSubstring),
+    ("ota", ReviewSurfacePathMatchKind::PathSubstring),
+    ("security", ReviewSurfacePathMatchKind::PathSubstring),
+    ("auth", ReviewSurfacePathMatchKind::PathSubstring),
+    ("permission", ReviewSurfacePathMatchKind::PathSubstring),
+    ("build.rs", ReviewSurfacePathMatchKind::ExactFileName),
+    ("_table.rs", ReviewSurfacePathMatchKind::FileNameSuffix),
+    ("cargo.toml", ReviewSurfacePathMatchKind::ExactFileName),
+    ("cargo.lock", ReviewSurfacePathMatchKind::ExactFileName),
+    ("cargo.toml", ReviewSurfacePathMatchKind::ExcludedDocsFileName),
+    ("package.json", ReviewSurfacePathMatchKind::ExcludedDocsFileName),
+    ("package-lock.json", ReviewSurfacePathMatchKind::ExcludedDocsFileName),
+    ("md", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("txt", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("rst", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("yaml", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("yml", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("css", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("toml", ReviewSurfacePathMatchKind::AllowedDocsExtension),
+    ("json", ReviewSurfacePathMatchKind::AllowedDocsExtension),
 ];
 
 /// Returns `true` when `path` touches chips, declarative rule tables, persistence store,
@@ -60,17 +54,17 @@ pub fn path_is_high_risk_review_surface(path: &str) -> bool {
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
     find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
         (matches!(
-            rule.match_kind,
+            rule.1,
             ReviewSurfacePathMatchKind::PathSubstring
-        ) && norm.contains(rule.pattern))
+        ) && norm.contains(rule.0))
             || (matches!(
-                rule.match_kind,
+                rule.1,
                 ReviewSurfacePathMatchKind::ExactFileName
-            ) && file_name == rule.pattern)
+            ) && file_name == rule.0)
             || (matches!(
-                rule.match_kind,
+                rule.1,
                 ReviewSurfacePathMatchKind::FileNameSuffix
-            ) && file_name.ends_with(rule.pattern))
+            ) && file_name.ends_with(rule.0))
     })
     .ok()
     .flatten()
@@ -84,8 +78,8 @@ pub fn path_is_docs_or_minor_config(path: &str) -> bool {
     let Some(()) = (!(norm.is_empty())).then_some(()) else { return false; };
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
     let Some(()) = (!(find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
-        rule.match_kind == ReviewSurfacePathMatchKind::ExcludedDocsFileName
-            && file_name == rule.pattern
+        rule.1 == ReviewSurfacePathMatchKind::ExcludedDocsFileName
+            && file_name == rule.0
     })
     .expect("REVIEW_SURFACE_PATH_PATTERN_TABLE must be conflict free")
     .is_some())).then_some(()) else { return false; };
@@ -93,8 +87,8 @@ pub fn path_is_docs_or_minor_config(path: &str) -> bool {
         return false;
     };
     find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
-        rule.match_kind == ReviewSurfacePathMatchKind::AllowedDocsExtension
-            && ext == rule.pattern
+        rule.1 == ReviewSurfacePathMatchKind::AllowedDocsExtension
+            && ext == rule.0
     })
     .expect("REVIEW_SURFACE_PATH_PATTERN_TABLE must be conflict free")
     .is_some()

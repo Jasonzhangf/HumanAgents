@@ -6,6 +6,7 @@
 //! task-wake routing (`MANAGED_EXEC_DELIVERY_TABLE`), and deterministic `deliveryEventId` formatting.
 
 use ha_types::{ManagedExecJobRecord, ManagedExecStatus, ManagedExecWakePolicy};
+use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::parse_gate;
 
 pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 5_000;
@@ -129,34 +130,13 @@ pub fn evaluate_exec_status_poll(
     .ok_or_else(|| format!("EXEC_STATUS_POLL_TABLE missing rule for {facts:?}"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ManagedExecTransitionRule {
-    from: ManagedExecStatus,
-    to: ManagedExecStatus,
-}
-
-// @table:decisions object=ManagedExecJob module=managed-exec-lifecycle
-const MANAGED_EXEC_TRANSITION_TABLE: &[ManagedExecTransitionRule] = &[
-    ManagedExecTransitionRule {
-        from: ManagedExecStatus::Running,
-        to: ManagedExecStatus::Succeeded,
-    },
-    ManagedExecTransitionRule {
-        from: ManagedExecStatus::Running,
-        to: ManagedExecStatus::Failed,
-    },
-    ManagedExecTransitionRule {
-        from: ManagedExecStatus::Running,
-        to: ManagedExecStatus::TimedOut,
-    },
-    ManagedExecTransitionRule {
-        from: ManagedExecStatus::Running,
-        to: ManagedExecStatus::Cancelled,
-    },
-    ManagedExecTransitionRule {
-        from: ManagedExecStatus::Running,
-        to: ManagedExecStatus::InterruptedByRestart,
-    },
+// @table:transitions id=managed-exec.fsm initial=Running terminal=Succeeded,Failed,TimedOut,Cancelled,InterruptedByRestart
+const MANAGED_EXEC_TRANSITION_TABLE: &[TransitionRow<ManagedExecStatus, ManagedExecStatus, ()>] = &[
+    TransitionRow { from: ManagedExecStatus::Running, on: ManagedExecStatus::Succeeded, to: ManagedExecStatus::Succeeded, action: () },
+    TransitionRow { from: ManagedExecStatus::Running, on: ManagedExecStatus::Failed, to: ManagedExecStatus::Failed, action: () },
+    TransitionRow { from: ManagedExecStatus::Running, on: ManagedExecStatus::TimedOut, to: ManagedExecStatus::TimedOut, action: () },
+    TransitionRow { from: ManagedExecStatus::Running, on: ManagedExecStatus::Cancelled, to: ManagedExecStatus::Cancelled, action: () },
+    TransitionRow { from: ManagedExecStatus::Running, on: ManagedExecStatus::InterruptedByRestart, to: ManagedExecStatus::InterruptedByRestart, action: () },
 ];
 
 /// Validates `from -> to` via `MANAGED_EXEC_TRANSITION_TABLE`. Terminal states never re-transition.
@@ -165,7 +145,7 @@ pub fn evaluate_managed_exec_transition(
     to: ManagedExecStatus,
 ) -> Result<ManagedExecStatus, String> {
     appsdk_table_engine::find_rule(MANAGED_EXEC_TRANSITION_TABLE, |r| {
-        r.from == from && r.to == to
+        r.from == from && r.on == to
     })
     .map_err(|e| e.to_string())?
     .map(|r| r.to)
@@ -183,71 +163,47 @@ pub struct ManagedExecStatusPolicy {
     pub requires_delivery_wakeup: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ManagedExecStatusPolicyRule {
-    pub status: ManagedExecStatus,
-    pub policy: ManagedExecStatusPolicy,
-}
-
 // @table:decisions object=ManagedExecJob module=managed-exec-status-policy
-pub const MANAGED_EXEC_STATUS_POLICY_TABLE: &[ManagedExecStatusPolicyRule] = &[
-    ManagedExecStatusPolicyRule {
-        status: ManagedExecStatus::Running,
-        policy: ManagedExecStatusPolicy {
+pub const MANAGED_EXEC_STATUS_POLICY_TABLE: &[(ManagedExecStatus, ManagedExecStatusPolicy)] = &[
+    (ManagedExecStatus::Running, ManagedExecStatusPolicy {
             is_running: true,
             initial_delivered_on_enter: false,
             requires_delivery_wakeup: false,
-        },
-    },
-    ManagedExecStatusPolicyRule {
-        status: ManagedExecStatus::Succeeded,
-        policy: ManagedExecStatusPolicy {
+        }),
+    (ManagedExecStatus::Succeeded, ManagedExecStatusPolicy {
             is_running: false,
             initial_delivered_on_enter: false,
             requires_delivery_wakeup: true,
-        },
-    },
-    ManagedExecStatusPolicyRule {
-        status: ManagedExecStatus::Failed,
-        policy: ManagedExecStatusPolicy {
+        }),
+    (ManagedExecStatus::Failed, ManagedExecStatusPolicy {
             is_running: false,
             initial_delivered_on_enter: false,
             requires_delivery_wakeup: true,
-        },
-    },
-    ManagedExecStatusPolicyRule {
-        status: ManagedExecStatus::TimedOut,
-        policy: ManagedExecStatusPolicy {
+        }),
+    (ManagedExecStatus::TimedOut, ManagedExecStatusPolicy {
             is_running: false,
             initial_delivered_on_enter: false,
             requires_delivery_wakeup: true,
-        },
-    },
-    ManagedExecStatusPolicyRule {
-        status: ManagedExecStatus::Cancelled,
-        policy: ManagedExecStatusPolicy {
+        }),
+    (ManagedExecStatus::Cancelled, ManagedExecStatusPolicy {
             is_running: false,
             initial_delivered_on_enter: true,
             requires_delivery_wakeup: false,
-        },
-    },
-    ManagedExecStatusPolicyRule {
-        status: ManagedExecStatus::InterruptedByRestart,
-        policy: ManagedExecStatusPolicy {
+        }),
+    (ManagedExecStatus::InterruptedByRestart, ManagedExecStatusPolicy {
             is_running: false,
             initial_delivered_on_enter: false,
             requires_delivery_wakeup: true,
-        },
-    },
+        }),
 ];
 
 /// Evaluates lifecycle policy flags for a `ManagedExecStatus` via `MANAGED_EXEC_STATUS_POLICY_TABLE`.
 pub fn evaluate_managed_exec_status_policy(
     status: ManagedExecStatus,
 ) -> Result<ManagedExecStatusPolicy, String> {
-    appsdk_table_engine::find_rule(MANAGED_EXEC_STATUS_POLICY_TABLE, |r| r.status == status)
+    appsdk_table_engine::find_rule(MANAGED_EXEC_STATUS_POLICY_TABLE, |r| r.0 == status)
         .map_err(|e| e.to_string())?
-        .map(|r| r.policy)
+        .map(|r| r.1)
         .ok_or_else(|| format!("MANAGED_EXEC_STATUS_POLICY_TABLE missing rule for {status:?}"))
 }
 

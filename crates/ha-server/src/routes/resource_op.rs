@@ -1797,7 +1797,7 @@ fn op_system_set_power_mode((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
     })())
 }
 
-// @table:routes protocol=http_resource_op module=http_api
+// @table:protocols protocol=http_resource_op module=http_api
 pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcome>] = checked(&[
     op_row("task.stop", "Task", None, "live_task_only", op_task_stop),
     op_row("task.resume", "Task", None, "paused_or_resumable_only", op_task_resume),

@@ -8,7 +8,7 @@ pub struct ToolDisplayRow {
     pub summary_kind: &'static str,
 }
 
-// @table:ui object=ToolDisplay kind=tool_display_table module=operation_registry
+// @table:protocols object=ToolDisplay kind=tool_display_table module=operation_registry
 pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "file.read", label: "读取文件", file_io_kind: "read", summary_kind: "" },
     ToolDisplayRow { name: "read_file", label: "读取文件", file_io_kind: "read", summary_kind: "" },

@@ -498,30 +498,12 @@ pub enum NetworkTransportKind {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OtaAutoDownloadGateRow {
-    pub transport: NetworkTransportKind,
-    pub allow_auto_download: bool,
-}
-
 // @table:decisions object=OtaAutoDownloadGate module=ota_op
-pub const OTA_AUTO_DOWNLOAD_GATE_TABLE: &[OtaAutoDownloadGateRow] = &[
-    OtaAutoDownloadGateRow {
-        transport: NetworkTransportKind::WifiOrWired,
-        allow_auto_download: true,
-    },
-    OtaAutoDownloadGateRow {
-        transport: NetworkTransportKind::CellularOrMetered,
-        allow_auto_download: false,
-    },
-    OtaAutoDownloadGateRow {
-        transport: NetworkTransportKind::Offline,
-        allow_auto_download: false,
-    },
-    OtaAutoDownloadGateRow {
-        transport: NetworkTransportKind::Unknown,
-        allow_auto_download: false,
-    },
+pub const OTA_AUTO_DOWNLOAD_GATE_TABLE: &[(NetworkTransportKind, bool)] = &[
+    (NetworkTransportKind::WifiOrWired, true),
+    (NetworkTransportKind::CellularOrMetered, false),
+    (NetworkTransportKind::Offline, false),
+    (NetworkTransportKind::Unknown, false),
 ];
 
 /// Staged OTA release waiting on disk for the user to choose when to click "Restart to Update".
@@ -569,10 +551,10 @@ pub fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
 pub fn should_auto_download_ota(network: NetworkTransportKind, has_newer_candidate: bool) -> bool {
     has_newer_candidate
         && appsdk_table_engine::find_rule(OTA_AUTO_DOWNLOAD_GATE_TABLE, |r| {
-            r.transport == network
+            r.0 == network
         })
         .expect("OTA_AUTO_DOWNLOAD_GATE_TABLE must have unique transports")
-        .is_some_and(|r| r.allow_auto_download)
+        .is_some_and(|r| r.1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

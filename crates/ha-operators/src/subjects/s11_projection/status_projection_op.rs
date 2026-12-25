@@ -316,26 +316,11 @@ pub fn classify_ticket_status(status: TicketStatus) -> &'static TicketStatusClas
         .expect("TICKET_STATUS_CLASSIFICATION_TABLE must cover every TicketStatus")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TaskOutcomeClassificationRow {
-    pub outcome: &'static str,
-    pub is_rejected: bool,
-}
-
 // @table:protocols object=TaskOutcome module=status-projection
-pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[TaskOutcomeClassificationRow] = &[
-    TaskOutcomeClassificationRow {
-        outcome: "succeeded",
-        is_rejected: false,
-    },
-    TaskOutcomeClassificationRow {
-        outcome: "failed",
-        is_rejected: true,
-    },
-    TaskOutcomeClassificationRow {
-        outcome: "stopped",
-        is_rejected: true,
-    },
+pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[(&'static str, bool)] = &[
+    ("succeeded", false),
+    ("failed", true),
+    ("stopped", true),
 ];
 
 pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {
@@ -842,7 +827,7 @@ pub struct TaskUiStatusMetaRow {
     pub cli_active: bool,
 }
 
-// @table:ui object=Task kind=task_ui_status_meta module=status-projection
+// @table:protocols object=Task kind=task_ui_status_meta module=status-projection
 pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
     TaskUiStatusMetaRow {
         key: "running",
@@ -1097,7 +1082,7 @@ pub struct BugUiStatusMetaRow {
     pub label: &'static str,
 }
 
-// @table:ui object=Bug kind=bug_ui_status_meta module=status-projection
+// @table:protocols object=Bug kind=bug_ui_status_meta module=status-projection
 pub const BUG_UI_STATUS_META_TABLE: &[BugUiStatusMetaRow] = &[
     BugUiStatusMetaRow { key: "open", pending: true, closed: false, label: "待处理" },
     BugUiStatusMetaRow { key: "reopened", pending: true, closed: false, label: "已重开" },
@@ -1116,7 +1101,7 @@ pub struct TicketUiStatusMetaRow {
     pub badge_cls: &'static str,
 }
 
-// @table:ui object=Ticket kind=ticket_ui_status_meta module=status-projection
+// @table:protocols object=Ticket kind=ticket_ui_status_meta module=status-projection
 pub const TICKET_UI_STATUS_META_TABLE: &[TicketUiStatusMetaRow] = &[
     TicketUiStatusMetaRow { key: "open", done: false, failed: false, card_cls: "live", label: "待处理", badge_cls: "track-waiting" },
     TicketUiStatusMetaRow { key: "triaged", done: false, failed: false, card_cls: "idle", label: "已分诊", badge_cls: "track-muted" },
@@ -1141,7 +1126,7 @@ pub struct DesignUiStatusMetaRow {
     pub btn_text: &'static str,
 }
 
-// @table:ui object=DesignStatus kind=design_ui_status_meta module=status-projection
+// @table:protocols object=DesignStatus kind=design_ui_status_meta module=status-projection
 pub const DESIGN_UI_STATUS_META_TABLE: &[DesignUiStatusMetaRow] = &[
     DesignUiStatusMetaRow { key: "running", running: true, waiting_human: false, active: true, cls: "is-running", dot: "<span class=\"pulse-dot\"></span>", label: "Design 运行中", btn_text: "查看进度 →" },
     DesignUiStatusMetaRow { key: "paused_for_human", running: false, waiting_human: true, active: true, cls: "is-waiting", dot: "<span class=\"step-dot\"></span>", label: "等待人类介入", btn_text: "介入讨论 →" },
@@ -1165,7 +1150,7 @@ pub struct MemoryUiStatusMetaRow {
     pub badge_cls: &'static str,
 }
 
-// @table:ui object=Memory kind=memory_ui_status_meta module=status-projection
+// @table:protocols object=Memory kind=memory_ui_status_meta module=status-projection
 pub const MEMORY_UI_STATUS_META_TABLE: &[MemoryUiStatusMetaRow] = &[
     MemoryUiStatusMetaRow { key: "pending", pending: true, approved: false, rejected: false, label: "待审批", badge_cls: "is-waiting" },
     MemoryUiStatusMetaRow { key: "revising", pending: true, approved: false, rejected: false, label: "修订中", badge_cls: "is-waiting" },
@@ -1225,7 +1210,7 @@ pub struct ClusterRoleUiMetaRow {
     pub short_label: &'static str,
 }
 
-// @table:ui object=ClusterRole kind=cluster_role_meta module=status-projection
+// @table:protocols object=ClusterRole kind=cluster_role_meta module=status-projection
 pub const CLUSTER_ROLE_UI_META_TABLE: &[ClusterRoleUiMetaRow] = &[
     ClusterRoleUiMetaRow { key: "active_ceo", is_active_ceo: true, label: "全局主节点", short_label: "主节点" },
     ClusterRoleUiMetaRow { key: "local_president", is_active_ceo: false, label: "本地节点", short_label: "本地节点" },

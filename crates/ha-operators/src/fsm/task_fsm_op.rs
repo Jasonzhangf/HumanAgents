@@ -1238,40 +1238,23 @@ pub fn evaluate_manager_handoff_decision(
     evaluate_manager_handoff_decision_with_rules(facts, MANAGER_HANDOFF_DECISION_TABLE)
 }
 
-struct ManagerHandoffDenyMessageRule {
-    reason: ManagerHandoffDenyReason,
-    template: &'static str,
-}
-
 // @table:decisions object=ManagerHandoffDenyMessageRule module=task_fsm_op
-const MANAGER_HANDOFF_DENY_MESSAGE_TABLE: &[ManagerHandoffDenyMessageRule] = &[
-    ManagerHandoffDenyMessageRule {
-        reason: ManagerHandoffDenyReason::NotPersistedManager,
-        template: "only the persisted task manager may decide task {task_id}",
-    },
-    ManagerHandoffDenyMessageRule {
-        reason: ManagerHandoffDenyReason::OppositeDecisionRecorded,
-        template: "the submitted delivery already has the opposite Manager decision",
-    },
-    ManagerHandoffDenyMessageRule {
-        reason: ManagerHandoffDenyReason::StaleOrNotReadyForReview,
-        template: "deliveryEventId or deliveryVersion is stale, or the task has no submitted delivery",
-    },
-    ManagerHandoffDenyMessageRule {
-        reason: ManagerHandoffDenyReason::MissingRejectionReason,
-        template: "reason is required for task.reject",
-    },
+const MANAGER_HANDOFF_DENY_MESSAGE_TABLE: &[(ManagerHandoffDenyReason, &'static str)] = &[
+    (ManagerHandoffDenyReason::NotPersistedManager, "only the persisted task manager may decide task {task_id}"),
+    (ManagerHandoffDenyReason::OppositeDecisionRecorded, "the submitted delivery already has the opposite Manager decision"),
+    (ManagerHandoffDenyReason::StaleOrNotReadyForReview, "deliveryEventId or deliveryVersion is stale, or the task has no submitted delivery"),
+    (ManagerHandoffDenyReason::MissingRejectionReason, "reason is required for task.reject"),
 ];
 
 pub fn manager_handoff_deny_message_template(
     reason: ManagerHandoffDenyReason,
 ) -> &'static str {
     appsdk_table_engine::find_rule(MANAGER_HANDOFF_DENY_MESSAGE_TABLE, |rule| {
-        rule.reason == reason
+        rule.0 == reason
     })
     .expect("MANAGER_HANDOFF_DENY_MESSAGE_TABLE reasons must be unique")
     .expect("MANAGER_HANDOFF_DENY_MESSAGE_TABLE covers every deny reason")
-    .template
+    .1
 }
 
 pub fn format_manager_handoff_deny_message(

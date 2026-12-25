@@ -464,55 +464,23 @@ pub fn build_ego_handlers_js() -> String {
         .join("\n")
 }
 
-struct BrowserHumanInputScriptRow {
-    kind: &'static str,
-    body: &'static str,
-}
-
 // @table:decisions object=BrowserHumanInputScript module=browser_bridge
-const BROWSER_HUMAN_INPUT_SCRIPT_TABLE: &[BrowserHumanInputScriptRow] = &[
-    BrowserHumanInputScriptRow {
-        kind: "click",
-        body: r#"await page.mouse.click(ev.x, ev.y, { button: ev.button || "left", clickCount: ev.clickCount || 1 });"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "move",
-        body: r#"await page.mouse.move(ev.x, ev.y);"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "wheel",
-        body: r#"await page.mouse.move(ev.x, ev.y); await page.mouse.wheel(ev.deltaX || 0, ev.deltaY || 0);"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "insert_text",
-        body: r#"await page.keyboard.insertText(ev.text || "");"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "key",
-        body: r#"await page.keyboard.press(ev.key || "Enter");"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "navigate",
-        body: r#"await page.goto(ev.url, { timeout: 20000 });"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "back",
-        body: r#"await page.evaluate(() => history.back());"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "forward",
-        body: r#"await page.evaluate(() => history.forward());"#,
-    },
-    BrowserHumanInputScriptRow {
-        kind: "reload",
-        body: r#"await page.reload({ timeout: 20000 });"#,
-    },
+const BROWSER_HUMAN_INPUT_SCRIPT_TABLE: &[(&'static str, &'static str)] = &[
+    ("click", r#"await page.mouse.click(ev.x, ev.y, { button: ev.button || "left", clickCount: ev.clickCount || 1 });"#),
+    ("move", r#"await page.mouse.move(ev.x, ev.y);"#),
+    ("wheel", r#"await page.mouse.move(ev.x, ev.y); await page.mouse.wheel(ev.deltaX || 0, ev.deltaY || 0);"#),
+    ("insert_text", r#"await page.keyboard.insertText(ev.text || "");"#),
+    ("key", r#"await page.keyboard.press(ev.key || "Enter");"#),
+    ("navigate", r#"await page.goto(ev.url, { timeout: 20000 });"#),
+    ("back", r#"await page.evaluate(() => history.back());"#),
+    ("forward", r#"await page.evaluate(() => history.forward());"#),
+    ("reload", r#"await page.reload({ timeout: 20000 });"#),
 ];
 
 pub fn build_human_input_handlers_js() -> String {
     BROWSER_HUMAN_INPUT_SCRIPT_TABLE
         .iter()
-        .map(|row| format!("  {:?}: async (page, ev) => {{ {} }},", row.kind, row.body))
+        .map(|(kind, body)| format!("  {:?}: async (page, ev) => {{ {} }},", kind, body))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -793,34 +761,22 @@ pub fn cluster_node_role_from_fsm(fsm_role: ClusterRoleState) -> ClusterNodeRole
         .role
 }
 
-struct ClusterTicketReportStatusRule {
-    alias: &'static str,
-    op: CrossMachineTicketOp,
-}
-
 // @table:decisions object=ClusterTicketReportStatus module=runtime_policy_tables
-const CLUSTER_TICKET_REPORT_STATUS_TABLE: &[ClusterTicketReportStatusRule] = &[
-    ClusterTicketReportStatusRule {
-        alias: "completed",
-        op: CrossMachineTicketOp::Complete,
-    },
-    ClusterTicketReportStatusRule {
-        alias: "blocked",
-        op: CrossMachineTicketOp::Block,
-    },
-    ClusterTicketReportStatusRule {
-        alias: "pending",
-        op: CrossMachineTicketOp::Block,
-    },
+const CLUSTER_TICKET_REPORT_STATUS_TABLE: &[(&'static str, CrossMachineTicketOp)] = &[
+    ("completed", CrossMachineTicketOp::Complete),
+    ("blocked", CrossMachineTicketOp::Block),
+    ("pending", CrossMachineTicketOp::Block),
 ];
 
 pub fn parse_cluster_ticket_report_op(raw: &str) -> Option<CrossMachineTicketOp> {
     let normalized = raw.trim().to_ascii_lowercase();
-    find_rule(CLUSTER_TICKET_REPORT_STATUS_TABLE, |rule| {
-        rule.alias == normalized
-    })
-    .expect("CLUSTER_TICKET_REPORT_STATUS_TABLE aliases must be unique")
-    .map(|rule| rule.op)
+    match pipeline_runtime::lut::lookup_unique(CLUSTER_TICKET_REPORT_STATUS_TABLE, |(alias, _)| {
+        *alias == normalized
+    }) {
+        Ok((_, op)) => Some(*op),
+        Err("TABLE_NO_MATCH") => None,
+        Err(error) => panic!("CLUSTER_TICKET_REPORT_STATUS_TABLE aliases must be unique: {error}"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,22 +824,21 @@ pub fn message_role_agy_tag(role: MessageRole) -> Option<&'static str> {
     message_role_prompt_tag_rule(role).agy_tag
 }
 
-struct ReviewVerdictTokenRule {
-    token: &'static str,
-    verdict: &'static str,
-}
-
 // @table:decisions object=ReviewVerdictTokenRule module=runtime_policy_tables
-const REVIEW_VERDICT_TOKEN_TABLE: &[ReviewVerdictTokenRule] = &[
-    ReviewVerdictTokenRule { token: "ok", verdict: "ok" },
-    ReviewVerdictTokenRule { token: "rejected", verdict: "rejected" },
+const REVIEW_VERDICT_TOKEN_TABLE: &[(&'static str, &'static str)] = &[
+    ("ok", "ok"),
+    ("rejected", "rejected"),
 ];
 
 pub fn parse_delegated_review_verdict_token(raw: &str) -> Option<&'static str> {
     let normalized = raw.trim().to_ascii_lowercase();
-    find_rule(REVIEW_VERDICT_TOKEN_TABLE, |rule| rule.token == normalized)
-        .expect("REVIEW_VERDICT_TOKEN_TABLE tokens must be unique")
-        .map(|rule| rule.verdict)
+    match pipeline_runtime::lut::lookup_unique(REVIEW_VERDICT_TOKEN_TABLE, |(token, _)| {
+        *token == normalized
+    }) {
+        Ok((_, verdict)) => Some(*verdict),
+        Err("TABLE_NO_MATCH") => None,
+        Err(error) => panic!("REVIEW_VERDICT_TOKEN_TABLE tokens must be unique: {error}"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -986,21 +941,20 @@ pub fn hot_override_kind_builtin_diff_source(kind: HotOverrideKind) -> HotOverri
     hot_override_kind_rule(kind).builtin_diff_source
 }
 
-struct PromptOverrideModeRule {
-    alias: &'static str,
-    mode: PromptOverrideMode,
-}
-
 // @table:protocols object=PromptOverrideModeRule module=runtime_policy_tables
-const PROMPT_OVERRIDE_MODE_TABLE: &[PromptOverrideModeRule] = &[
-    PromptOverrideModeRule { alias: "overlay", mode: PromptOverrideMode::Overlay },
-    PromptOverrideModeRule { alias: "replace", mode: PromptOverrideMode::Replace },
+const PROMPT_OVERRIDE_MODE_TABLE: &[(&'static str, PromptOverrideMode)] = &[
+    ("overlay", PromptOverrideMode::Overlay),
+    ("replace", PromptOverrideMode::Replace),
 ];
 
 pub fn parse_prompt_override_mode(raw: &str) -> Option<PromptOverrideMode> {
-    find_rule(PROMPT_OVERRIDE_MODE_TABLE, |rule| rule.alias == raw)
-        .expect("PROMPT_OVERRIDE_MODE_TABLE aliases must be unique")
-            .map(|rule| rule.mode)
+    match pipeline_runtime::lut::lookup_unique(PROMPT_OVERRIDE_MODE_TABLE, |(alias, _)| {
+        *alias == raw
+    }) {
+        Ok((_, mode)) => Some(*mode),
+        Err("TABLE_NO_MATCH") => None,
+        Err(error) => panic!("PROMPT_OVERRIDE_MODE_TABLE aliases must be unique: {error}"),
+    }
 }
 
 struct PromptOverrideRenderRule {
@@ -1076,157 +1030,89 @@ pub fn parse_hot_override_kind(raw: &str) -> Option<HotOverrideKind> {
     .map(|rule| rule.kind)
 }
 
-struct RemoteWindowInputGateModeRule {
-    action: GateAction,
-    mode: Option<RemoteWindowInputGateMode>,
-}
-
 // @table:decisions object=RemoteWindowInputGateModeRule module=runtime_policy_tables
-const REMOTE_WINDOW_INPUT_GATE_MODE_TABLE: &[RemoteWindowInputGateModeRule] = &[
-    RemoteWindowInputGateModeRule { action: GateAction::None, mode: None },
-    RemoteWindowInputGateModeRule {
-        action: GateAction::LockObserveOnly,
-        mode: Some(RemoteWindowInputGateMode::ObserveOnly),
-    },
-    RemoteWindowInputGateModeRule {
-        action: GateAction::UnlockOpen,
-        mode: Some(RemoteWindowInputGateMode::Open),
-    },
+const REMOTE_WINDOW_INPUT_GATE_MODE_TABLE: &[(GateAction, Option<RemoteWindowInputGateMode>)] = &[
+    (GateAction::None, None),
+    (GateAction::LockObserveOnly, Some(RemoteWindowInputGateMode::ObserveOnly)),
+    (GateAction::UnlockOpen, Some(RemoteWindowInputGateMode::Open)),
 ];
 
 pub fn remote_window_input_gate_mode_for_action(
     action: GateAction,
 ) -> Option<RemoteWindowInputGateMode> {
-    find_rule(REMOTE_WINDOW_INPUT_GATE_MODE_TABLE, |rule| rule.action == action)
+    pipeline_runtime::lut::lookup_value(REMOTE_WINDOW_INPUT_GATE_MODE_TABLE, &action)
         .expect("REMOTE_WINDOW_INPUT_GATE_MODE_TABLE actions must be unique")
         .expect("REMOTE_WINDOW_INPUT_GATE_MODE_TABLE covers every gate action")
-        .mode
-}
-
-struct BrowserTakeoverPlanActionRule {
-    intent: BrowserTakeoverIntentAction,
-    plan_action: BrowserTakeoverPlanAction,
 }
 
 // @table:decisions object=BrowserTakeoverPlanActionRule module=runtime_policy_tables
-const BROWSER_TAKEOVER_PLAN_ACTION_TABLE: &[BrowserTakeoverPlanActionRule] = &[
-    BrowserTakeoverPlanActionRule {
-        intent: BrowserTakeoverIntentAction::RequestTakeover,
-        plan_action: BrowserTakeoverPlanAction::RequestTakeover,
-    },
-    BrowserTakeoverPlanActionRule {
-        intent: BrowserTakeoverIntentAction::ReleaseToAgent,
-        plan_action: BrowserTakeoverPlanAction::ReleaseToAgent,
-    },
-    BrowserTakeoverPlanActionRule {
-        intent: BrowserTakeoverIntentAction::Cancel,
-        plan_action: BrowserTakeoverPlanAction::Cancel,
-    },
+const BROWSER_TAKEOVER_PLAN_ACTION_TABLE: &[(BrowserTakeoverIntentAction, BrowserTakeoverPlanAction)] = &[
+    (BrowserTakeoverIntentAction::RequestTakeover, BrowserTakeoverPlanAction::RequestTakeover),
+    (BrowserTakeoverIntentAction::ReleaseToAgent, BrowserTakeoverPlanAction::ReleaseToAgent),
+    (BrowserTakeoverIntentAction::Cancel, BrowserTakeoverPlanAction::Cancel),
 ];
 
 pub fn browser_takeover_plan_action_for_intent(
     intent: BrowserTakeoverIntentAction,
 ) -> BrowserTakeoverPlanAction {
-    find_rule(BROWSER_TAKEOVER_PLAN_ACTION_TABLE, |rule| rule.intent == intent)
+    pipeline_runtime::lut::lookup_value(BROWSER_TAKEOVER_PLAN_ACTION_TABLE, &intent)
         .expect("BROWSER_TAKEOVER_PLAN_ACTION_TABLE intents must be unique")
         .expect("BROWSER_TAKEOVER_PLAN_ACTION_TABLE covers every takeover intent")
-        .plan_action
-}
-
-struct BrowserControlPlanModeRule {
-    mode: BrowserControlMode,
-    plan_mode: BrowserControlPlanMode,
 }
 
 // @table:decisions object=BrowserControlPlanModeRule module=runtime_policy_tables
-const BROWSER_CONTROL_PLAN_MODE_TABLE: &[BrowserControlPlanModeRule] = &[
-    BrowserControlPlanModeRule {
-        mode: BrowserControlMode::AgentActive,
-        plan_mode: BrowserControlPlanMode::AgentActive,
-    },
-    BrowserControlPlanModeRule {
-        mode: BrowserControlMode::HumanControl,
-        plan_mode: BrowserControlPlanMode::HumanControl,
-    },
-    BrowserControlPlanModeRule {
-        mode: BrowserControlMode::TakeoverPending,
-        plan_mode: BrowserControlPlanMode::TakeoverPending,
-    },
+const BROWSER_CONTROL_PLAN_MODE_TABLE: &[(BrowserControlMode, BrowserControlPlanMode)] = &[
+    (BrowserControlMode::AgentActive, BrowserControlPlanMode::AgentActive),
+    (BrowserControlMode::HumanControl, BrowserControlPlanMode::HumanControl),
+    (BrowserControlMode::TakeoverPending, BrowserControlPlanMode::TakeoverPending),
 ];
 
 pub fn browser_control_plan_mode_for_mode(mode: BrowserControlMode) -> BrowserControlPlanMode {
-    find_rule(BROWSER_CONTROL_PLAN_MODE_TABLE, |rule| rule.mode == mode)
+    pipeline_runtime::lut::lookup_value(BROWSER_CONTROL_PLAN_MODE_TABLE, &mode)
         .expect("BROWSER_CONTROL_PLAN_MODE_TABLE modes must be unique")
         .expect("BROWSER_CONTROL_PLAN_MODE_TABLE covers every browser control mode")
-        .plan_mode
-}
-
-struct ManagedExecStatusLabelRule {
-    status: ManagedExecStatus,
-    label: &'static str,
 }
 
 // @table:decisions object=ManagedExecStatusLabelRule module=managed_exec_fsm_op
-const MANAGED_EXEC_STATUS_LABEL_TABLE: &[ManagedExecStatusLabelRule] = &[
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Running, label: "运行中" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Succeeded, label: "成功" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Failed, label: "失败" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::TimedOut, label: "超时" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Cancelled, label: "已取消" },
-    ManagedExecStatusLabelRule {
-        status: ManagedExecStatus::InterruptedByRestart,
-        label: "因服务重启中断",
-    },
+const MANAGED_EXEC_STATUS_LABEL_TABLE: &[(ManagedExecStatus, &'static str)] = &[
+    (ManagedExecStatus::Running, "运行中"),
+    (ManagedExecStatus::Succeeded, "成功"),
+    (ManagedExecStatus::Failed, "失败"),
+    (ManagedExecStatus::TimedOut, "超时"),
+    (ManagedExecStatus::Cancelled, "已取消"),
+    (ManagedExecStatus::InterruptedByRestart, "因服务重启中断"),
 ];
 
 pub fn managed_exec_status_zh(status: ManagedExecStatus) -> &'static str {
-    appsdk_table_engine::find_rule(MANAGED_EXEC_STATUS_LABEL_TABLE, |rule| rule.status == status)
+    pipeline_runtime::lut::lookup_value(MANAGED_EXEC_STATUS_LABEL_TABLE, &status)
         .expect("MANAGED_EXEC_STATUS_LABEL_TABLE statuses must be unique")
         .expect("MANAGED_EXEC_STATUS_LABEL_TABLE covers every managed exec status")
-        .label
-}
-
-struct ManagedExecKindLabelRule {
-    kind: ManagedExecKind,
-    template: &'static str,
 }
 
 // @table:decisions object=ManagedExecKindLabelRule module=managed_exec_fsm_op
-const MANAGED_EXEC_KIND_LABEL_TABLE: &[ManagedExecKindLabelRule] = &[
-    ManagedExecKindLabelRule { kind: ManagedExecKind::LocalShell, template: "local_shell" },
-    ManagedExecKindLabelRule {
-        kind: ManagedExecKind::RemoteExec,
-        template: "remote_exec({device})",
-    },
+const MANAGED_EXEC_KIND_LABEL_TABLE: &[(ManagedExecKind, &'static str)] = &[
+    (ManagedExecKind::LocalShell, "local_shell"),
+    (ManagedExecKind::RemoteExec, "remote_exec({device})"),
 ];
 
 pub fn managed_exec_kind_label(kind: ManagedExecKind, device: Option<&str>) -> String {
-    let template = appsdk_table_engine::find_rule(MANAGED_EXEC_KIND_LABEL_TABLE, |rule| {
-        rule.kind == kind
-    })
-    .expect("MANAGED_EXEC_KIND_LABEL_TABLE kinds must be unique")
-    .expect("MANAGED_EXEC_KIND_LABEL_TABLE covers every managed exec kind")
-    .template;
+    let template = pipeline_runtime::lut::lookup_value(MANAGED_EXEC_KIND_LABEL_TABLE, &kind)
+        .expect("MANAGED_EXEC_KIND_LABEL_TABLE kinds must be unique")
+        .expect("MANAGED_EXEC_KIND_LABEL_TABLE covers every managed exec kind");
     parse_gate::render_template(template, &[("device", device.unwrap_or("unknown"))])
         .expect("static managed exec label placeholder keys are unique")
 }
 
-struct EvolutionStatusLabelRule {
-    status: EvolutionStatus,
-    label: &'static str,
-}
-
 // @table:decisions object=EvolutionStatusLabelRule module=tech_master_evolution_fsm_op
-const EVOLUTION_STATUS_LABEL_TABLE: &[EvolutionStatusLabelRule] = &[
-    EvolutionStatusLabelRule { status: EvolutionStatus::Base, label: "base" },
-    EvolutionStatusLabelRule { status: EvolutionStatus::Confirmed, label: "confirmed" },
-    EvolutionStatusLabelRule { status: EvolutionStatus::Verifying, label: "verifying" },
-    EvolutionStatusLabelRule { status: EvolutionStatus::RolledBack, label: "rolled_back" },
+const EVOLUTION_STATUS_LABEL_TABLE: &[(EvolutionStatus, &'static str)] = &[
+    (EvolutionStatus::Base, "base"),
+    (EvolutionStatus::Confirmed, "confirmed"),
+    (EvolutionStatus::Verifying, "verifying"),
+    (EvolutionStatus::RolledBack, "rolled_back"),
 ];
 
 pub fn evolution_status_label(status: EvolutionStatus) -> &'static str {
-    appsdk_table_engine::find_rule(EVOLUTION_STATUS_LABEL_TABLE, |rule| rule.status == status)
+    pipeline_runtime::lut::lookup_value(EVOLUTION_STATUS_LABEL_TABLE, &status)
         .expect("EVOLUTION_STATUS_LABEL_TABLE statuses must be unique")
         .expect("EVOLUTION_STATUS_LABEL_TABLE covers every evolution status")
-        .label
 }

@@ -19,51 +19,27 @@ pub enum ToolSurfaceKind {
     CodeIntel(CodeIntelToolKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToolSurfaceRouteRule {
-    pub wire_name: &'static str,
-    pub surface: ToolSurfaceKind,
-}
-
 // @table:decisions object=ToolSurfaceRoute module=s5_tool_sandbox
-pub const TOOL_SURFACE_ROUTE_TABLE: &[ToolSurfaceRouteRule] = &[
-    ToolSurfaceRouteRule { wire_name: "read_file", surface: ToolSurfaceKind::ReadFile },
-    ToolSurfaceRouteRule { wire_name: "read_image", surface: ToolSurfaceKind::ReadFile },
-    ToolSurfaceRouteRule { wire_name: "file.read", surface: ToolSurfaceKind::ReadFile },
-    ToolSurfaceRouteRule { wire_name: "write_file", surface: ToolSurfaceKind::WriteFile },
-    ToolSurfaceRouteRule { wire_name: "file.write", surface: ToolSurfaceKind::WriteFile },
-    ToolSurfaceRouteRule { wire_name: "edit_file", surface: ToolSurfaceKind::EditFile },
-    ToolSurfaceRouteRule { wire_name: "file.edit", surface: ToolSurfaceKind::EditFile },
-    ToolSurfaceRouteRule { wire_name: "exec_command", surface: ToolSurfaceKind::ExecShell },
-    ToolSurfaceRouteRule { wire_name: "shell", surface: ToolSurfaceKind::ExecShell },
-    ToolSurfaceRouteRule {
-        wire_name: "code.search",
-        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Search),
-    },
-    ToolSurfaceRouteRule {
-        wire_name: "code.symbols",
-        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Symbols),
-    },
-    ToolSurfaceRouteRule {
-        wire_name: "code.calls",
-        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Calls),
-    },
-    ToolSurfaceRouteRule {
-        wire_name: "code.value_flow",
-        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::ValueFlow),
-    },
-    ToolSurfaceRouteRule {
-        wire_name: "code.query",
-        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query),
-    },
-    ToolSurfaceRouteRule { wire_name: "fs.op", surface: ToolSurfaceKind::ReadFile },
-    ToolSurfaceRouteRule {
-        wire_name: "code.op",
-        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query),
-    },
-    ToolSurfaceRouteRule { wire_name: "fs.read_batch", surface: ToolSurfaceKind::ReadFile },
-    ToolSurfaceRouteRule { wire_name: "fs.multi_edit", surface: ToolSurfaceKind::EditFile },
-    ToolSurfaceRouteRule { wire_name: "fs.regex_replace", surface: ToolSurfaceKind::EditFile },
+pub const TOOL_SURFACE_ROUTE_TABLE: &[(&'static str, ToolSurfaceKind)] = &[
+    ("read_file", ToolSurfaceKind::ReadFile),
+    ("read_image", ToolSurfaceKind::ReadFile),
+    ("file.read", ToolSurfaceKind::ReadFile),
+    ("write_file", ToolSurfaceKind::WriteFile),
+    ("file.write", ToolSurfaceKind::WriteFile),
+    ("edit_file", ToolSurfaceKind::EditFile),
+    ("file.edit", ToolSurfaceKind::EditFile),
+    ("exec_command", ToolSurfaceKind::ExecShell),
+    ("shell", ToolSurfaceKind::ExecShell),
+    ("code.search", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Search)),
+    ("code.symbols", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Symbols)),
+    ("code.calls", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Calls)),
+    ("code.value_flow", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::ValueFlow)),
+    ("code.query", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query)),
+    ("fs.op", ToolSurfaceKind::ReadFile),
+    ("code.op", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query)),
+    ("fs.read_batch", ToolSurfaceKind::ReadFile),
+    ("fs.multi_edit", ToolSurfaceKind::EditFile),
+    ("fs.regex_replace", ToolSurfaceKind::EditFile),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

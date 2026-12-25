@@ -30,20 +30,14 @@ pub enum DependencyMilestoneFact {
 }
 
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DependencyMilestoneRule {
-    pub fact: DependencyMilestoneFact,
-    pub op: DependencyMilestone,
-}
-
 // @table:decisions object=DependencyMilestone module=dag_sched_op
-pub const DEPENDENCY_MILESTONE_TABLE: &[DependencyMilestoneRule] = &[
-    DependencyMilestoneRule { fact: DependencyMilestoneFact::Failed, op: DependencyMilestone::Failed },
-    DependencyMilestoneRule { fact: DependencyMilestoneFact::Submitted, op: DependencyMilestone::Submitted },
-    DependencyMilestoneRule { fact: DependencyMilestoneFact::Verified, op: DependencyMilestone::Verified },
-    DependencyMilestoneRule { fact: DependencyMilestoneFact::Accepted, op: DependencyMilestone::Accepted },
-    DependencyMilestoneRule { fact: DependencyMilestoneFact::Succeeded, op: DependencyMilestone::Succeeded },
-    DependencyMilestoneRule { fact: DependencyMilestoneFact::Pending, op: DependencyMilestone::Pending },
+pub const DEPENDENCY_MILESTONE_TABLE: &[(DependencyMilestoneFact, DependencyMilestone)] = &[
+    (DependencyMilestoneFact::Failed, DependencyMilestone::Failed),
+    (DependencyMilestoneFact::Submitted, DependencyMilestone::Submitted),
+    (DependencyMilestoneFact::Verified, DependencyMilestone::Verified),
+    (DependencyMilestoneFact::Accepted, DependencyMilestone::Accepted),
+    (DependencyMilestoneFact::Succeeded, DependencyMilestone::Succeeded),
+    (DependencyMilestoneFact::Pending, DependencyMilestone::Pending),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,49 +328,22 @@ pub const DEPENDENCY_RECOVERY_OWNER_TABLE: &[DependencyRecoveryOwnerRule] = &[
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DependencyRequirementAliasRule {
-    pub alias: &'static str,
-    pub requirement: ha_types::DependencyRequirement,
-}
-
 // @table:decisions object=DependencyRequirementAlias module=dag_sched_op
-pub const DEPENDENCY_REQUIREMENT_ALIAS_TABLE: &[DependencyRequirementAliasRule] = &[
-    DependencyRequirementAliasRule {
-        alias: "submitted",
-        requirement: ha_types::DependencyRequirement::Submitted,
-    },
-    DependencyRequirementAliasRule {
-        alias: "accepted",
-        requirement: ha_types::DependencyRequirement::Accepted,
-    },
-    DependencyRequirementAliasRule {
-        alias: "verified",
-        requirement: ha_types::DependencyRequirement::Verified,
-    },
-    DependencyRequirementAliasRule {
-        alias: "legacysuccess",
-        requirement: ha_types::DependencyRequirement::LegacySuccess,
-    },
-    DependencyRequirementAliasRule {
-        alias: "legacy_success",
-        requirement: ha_types::DependencyRequirement::LegacySuccess,
-    },
-    DependencyRequirementAliasRule {
-        alias: "succeeded",
-        requirement: ha_types::DependencyRequirement::LegacySuccess,
-    },
-    DependencyRequirementAliasRule {
-        alias: "completed",
-        requirement: ha_types::DependencyRequirement::LegacySuccess,
-    },
+pub const DEPENDENCY_REQUIREMENT_ALIAS_TABLE: &[(&'static str, ha_types::DependencyRequirement)] = &[
+    ("submitted", ha_types::DependencyRequirement::Submitted),
+    ("accepted", ha_types::DependencyRequirement::Accepted),
+    ("verified", ha_types::DependencyRequirement::Verified),
+    ("legacysuccess", ha_types::DependencyRequirement::LegacySuccess),
+    ("legacy_success", ha_types::DependencyRequirement::LegacySuccess),
+    ("succeeded", ha_types::DependencyRequirement::LegacySuccess),
+    ("completed", ha_types::DependencyRequirement::LegacySuccess),
 ];
 
 pub fn parse_dependency_requirement(raw: &str) -> Option<ha_types::DependencyRequirement> {
     let normalized = raw.trim().to_ascii_lowercase();
     appsdk_table_engine::find_rule(DEPENDENCY_REQUIREMENT_ALIAS_TABLE, |rule| {
-        rule.alias == normalized
+        rule.0 == normalized
     })
     .expect("DEPENDENCY_REQUIREMENT_ALIAS_TABLE aliases must be unique")
-    .map(|rule| rule.requirement)
+    .map(|rule| rule.1)
 }

@@ -270,89 +270,48 @@ pub fn resolve_daemon_permission_activation(
     appsdk_table_engine::find_rule(DAEMON_PERMISSION_ACTIVATION_TABLE, |row| row.id == id)
         .expect("DAEMON_PERMISSION_ACTIVATION_TABLE rules must be disjoint")
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DaemonAutoPermissionDirSpec {
-    pub subdir: &'static str,
-    pub mode: u32,
-}
-
 // @table:decisions object=DaemonAutoPermissionDir module=daemon_permission_op
-const DAEMON_AUTO_PERMISSION_DIR_TABLE: &[DaemonAutoPermissionDirSpec] = &[
-    DaemonAutoPermissionDirSpec { subdir: "releases", mode: 0o755 },
-    DaemonAutoPermissionDirSpec { subdir: "logs", mode: 0o755 },
-    DaemonAutoPermissionDirSpec { subdir: "tasks", mode: 0o755 },
-    DaemonAutoPermissionDirSpec { subdir: "workspace", mode: 0o755 },
-    DaemonAutoPermissionDirSpec { subdir: "security", mode: 0o700 },
+const DAEMON_AUTO_PERMISSION_DIR_TABLE: &[(&'static str, u32)] = &[
+    ("releases", 0o755),
+    ("logs", 0o755),
+    ("tasks", 0o755),
+    ("workspace", 0o755),
+    ("security", 0o700),
 ];
 
-pub fn daemon_auto_permission_dirs() -> &'static [DaemonAutoPermissionDirSpec] {
+pub fn daemon_auto_permission_dirs() -> &'static [(&'static str, u32)] {
     DAEMON_AUTO_PERMISSION_DIR_TABLE
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MacosForbiddenSigningIdentityRule {
-    pub raw: &'static str,
-}
-
-// @table:decisions object=MacosSigningExplicitInput module=daemon_permission_op
-const MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE: &[MacosForbiddenSigningIdentityRule] = &[
-    MacosForbiddenSigningIdentityRule { raw: "-" },
-    MacosForbiddenSigningIdentityRule { raw: "adhoc" },
-    MacosForbiddenSigningIdentityRule { raw: "ad-hoc" },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MacosSigningIdentityTierRule {
-    pub prefix: &'static str,
-    pub priority: u8,
-}
+const MACOS_FORBIDDEN_SIGNING_IDENTITIES: &[&str] = &["-", "adhoc", "ad-hoc"];
 
 // @table:decisions object=MacosSigningIdentityPriority module=daemon_permission_op
-const MACOS_SIGNING_IDENTITY_PRIORITY_TABLE: &[MacosSigningIdentityTierRule] = &[
-    MacosSigningIdentityTierRule {
-        prefix: "Developer ID Application:",
-        priority: 1,
-    },
-    MacosSigningIdentityTierRule {
-        prefix: "Apple Development:",
-        priority: 2,
-    },
-    MacosSigningIdentityTierRule {
-        prefix: "Mac Developer:",
-        priority: 3,
-    },
-    MacosSigningIdentityTierRule {
-        prefix: "Apple Distribution:",
-        priority: 4,
-    },
-    MacosSigningIdentityTierRule {
-        prefix: "",
-        priority: 9,
-    },
+const MACOS_SIGNING_IDENTITY_PRIORITY_TABLE: &[(&'static str, u8)] = &[
+    ("Developer ID Application:", 1),
+    ("Apple Development:", 2),
+    ("Mac Developer:", 3),
+    ("Apple Distribution:", 4),
+    ("", 9),
 ];
 
 fn is_forbidden_signing_identity(candidate: &str) -> bool {
     let lower = candidate.trim().to_ascii_lowercase();
-    appsdk_table_engine::find_rule(MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE, |row| {
-        row.raw == lower
-    })
-    .expect("MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE rules must be disjoint")
-    .is_some()
+    MACOS_FORBIDDEN_SIGNING_IDENTITIES.contains(&lower.as_str())
 }
 
 fn score_signing_identity_label(label: &str) -> u8 {
     let specific = appsdk_table_engine::find_rule(MACOS_SIGNING_IDENTITY_PRIORITY_TABLE, |row| {
-        !row.prefix.is_empty() && label.starts_with(row.prefix)
+        !row.0.is_empty() && label.starts_with(row.0)
     })
     .expect("MACOS_SIGNING_IDENTITY_PRIORITY_TABLE rules must be disjoint");
     if let Some(row) = specific {
-        return row.priority;
+        return row.1;
     }
     appsdk_table_engine::find_rule(MACOS_SIGNING_IDENTITY_PRIORITY_TABLE, |row| {
-        row.prefix.is_empty()
+        row.0.is_empty()
     })
     .expect("MACOS_SIGNING_IDENTITY_PRIORITY_TABLE fallback must be unique")
-    .map(|row| row.priority)
+    .map(|row| row.1)
     .unwrap_or(9)
 }
 

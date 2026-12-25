@@ -55,58 +55,19 @@ pub enum RequirementsJsonExtractorKind {
     LatestChangeRequestProjectId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RequirementsGoalJsonFieldRow {
-    pub priority: u8,
-    pub extractor: RequirementsJsonExtractorKind,
-}
-
 // @table:decisions object=RequirementsGoalJsonField module=project_center_op
-pub const REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE: &[RequirementsGoalJsonFieldRow] = &[
-    RequirementsGoalJsonFieldRow {
-        priority: 1,
-        extractor: RequirementsJsonExtractorKind::RootField("title"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 2,
-        extractor: RequirementsJsonExtractorKind::RootField("goal"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 3,
-        extractor: RequirementsJsonExtractorKind::RootField("name"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 4,
-        extractor: RequirementsJsonExtractorKind::FirstRequirementField("title"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 5,
-        extractor: RequirementsJsonExtractorKind::FirstRequirementField("summary"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 6,
-        extractor: RequirementsJsonExtractorKind::FirstRequirementField("id"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 7,
-        extractor: RequirementsJsonExtractorKind::ActiveChangeResultFirstLine,
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 8,
-        extractor: RequirementsJsonExtractorKind::ActiveChangeResultField("requirement_id"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 9,
-        extractor: RequirementsJsonExtractorKind::LatestChangeRequestProjectId,
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 10,
-        extractor: RequirementsJsonExtractorKind::RootField("project_id"),
-    },
-    RequirementsGoalJsonFieldRow {
-        priority: 11,
-        extractor: RequirementsJsonExtractorKind::RootField("projectId"),
-    },
+pub const REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE: &[(u8, RequirementsJsonExtractorKind)] = &[
+    (1, RequirementsJsonExtractorKind::RootField("title")),
+    (2, RequirementsJsonExtractorKind::RootField("goal")),
+    (3, RequirementsJsonExtractorKind::RootField("name")),
+    (4, RequirementsJsonExtractorKind::FirstRequirementField("title")),
+    (5, RequirementsJsonExtractorKind::FirstRequirementField("summary")),
+    (6, RequirementsJsonExtractorKind::FirstRequirementField("id")),
+    (7, RequirementsJsonExtractorKind::ActiveChangeResultFirstLine),
+    (8, RequirementsJsonExtractorKind::ActiveChangeResultField("requirement_id")),
+    (9, RequirementsJsonExtractorKind::LatestChangeRequestProjectId),
+    (10, RequirementsJsonExtractorKind::RootField("project_id")),
+    (11, RequirementsJsonExtractorKind::RootField("projectId")),
 ];
 
 fn non_empty_trimmed(val: Option<&Value>) -> Option<String> {
@@ -235,10 +196,10 @@ pub(crate) fn extract_requirements_goal_from_json(raw: &str) -> Option<String> {
     (1..=REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE.len() as u8).fold(None, |found, priority| {
         found.or_else(|| {
             appsdk_table_engine::find_rule(REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE, |r| {
-                r.priority == priority
+                r.0 == priority
             })
             .expect("REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE must have unique priorities")
-            .and_then(|row| eval_json_goal_extractor(&val, row.extractor))
+            .and_then(|row| eval_json_goal_extractor(&val, row.1))
         })
     })
 }

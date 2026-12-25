@@ -46,13 +46,8 @@ pub enum AcpExec {
     Async(fn(Arc<KernelRuntime>, Value) -> AcpFuture),
 }
 
-pub struct AcpMethodRow {
-    pub method: &'static str,
-    pub exec: AcpExec,
-}
-
-const fn acp_row(method: &'static str, exec: AcpExec) -> AcpMethodRow {
-    AcpMethodRow { method, exec }
+const fn acp_row(method: &'static str, exec: AcpExec) -> (&'static str, AcpExec) {
+    (method, exec)
 }
 
 fn cluster_role_label(role: ClusterNodeRole) -> &'static str {
@@ -287,8 +282,8 @@ fn acp_resolve_permission(runtime: Arc<KernelRuntime>, params: Value) -> AcpFutu
     })
 }
 
-// @table:routes protocol=acp_jsonrpc module=acp
-pub static ACP_METHOD_TABLE: &[AcpMethodRow] = &[
+// @table:protocols protocol=acp_jsonrpc module=acp
+pub static ACP_METHOD_TABLE: &[(&'static str, AcpExec)] = &[
     acp_row("initialize", AcpExec::Sync(acp_initialize)),
     acp_row("session/new", AcpExec::Sync(acp_session_new)),
     acp_row("session/load", AcpExec::Sync(acp_session_load)),
@@ -310,7 +305,7 @@ pub async fn dispatch_acp_request(
 ) -> JsonRpcResponse {
     let id = req.id.clone();
     let Some(row) =
-        appsdk_table_engine::find_rule(ACP_METHOD_TABLE, |r| r.method == req.method.as_str())
+        appsdk_table_engine::find_rule(ACP_METHOD_TABLE, |r| r.0 == req.method.as_str())
             .expect("ACP_METHOD_TABLE must be conflict-free")
     else {
         return jsonrpc_err(id, -32601, format!("Method not found: {}", req.method), None);
@@ -321,7 +316,7 @@ pub async fn dispatch_acp_request(
     if let Err(msg) = ha_config::validate_acp_op_args(&req.method, &req.params) {
         return jsonrpc_err(id, -32602, msg, None);
     }
-    let outcome = match row.exec {
+    let outcome = match row.1 {
         AcpExec::Sync(f) => f(runtime, auth, headless, &req.params),
         AcpExec::Async(f) => f(Arc::clone(runtime), req.params).await,
     };

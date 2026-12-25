@@ -266,84 +266,36 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DispatchWireKindAliasRow {
-    pub raw_alias: &'static str,
-    pub canonical_wire_name: &'static str,
-}
-
 // @table:protocols protocol=dispatch_wire_kind_alias module=task_dispatch
-pub const DISPATCH_WIRE_KIND_ALIAS_TABLE: &[DispatchWireKindAliasRow] = &[
-    DispatchWireKindAliasRow {
-        raw_alias: "simple",
-        canonical_wire_name: "simple",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "fast",
-        canonical_wire_name: "fast",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "search",
-        canonical_wire_name: "search",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "discussion",
-        canonical_wire_name: "discussion",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "bug",
-        canonical_wire_name: "bug",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "debug",
-        canonical_wire_name: "debug",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "feature",
-        canonical_wire_name: "feature",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "dev",
-        canonical_wire_name: "dev",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "coding",
-        canonical_wire_name: "dev",
-    },
-    DispatchWireKindAliasRow {
-        raw_alias: "work",
-        canonical_wire_name: "work",
-    },
+pub const DISPATCH_WIRE_KIND_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
+    ("simple", "simple"),
+    ("fast", "fast"),
+    ("search", "search"),
+    ("discussion", "discussion"),
+    ("bug", "bug"),
+    ("debug", "debug"),
+    ("feature", "feature"),
+    ("dev", "dev"),
+    ("coding", "dev"),
+    ("work", "work"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GateTierRow {
-    pub wire_tier: &'static str,
-    pub task_kind: TaskKind,
-}
-
 // @table:protocols protocol=dispatch_gate_tier module=task_dispatch
-pub const GATE_TIER_TABLE: &[GateTierRow] = &[
-    GateTierRow {
-        wire_tier: "fast",
-        task_kind: TaskKind::Fast,
-    },
-    GateTierRow {
-        wire_tier: "simple",
-        task_kind: TaskKind::Simple,
-    },
+pub const GATE_TIER_TABLE: &[(&'static str, TaskKind)] = &[
+    ("fast", TaskKind::Fast),
+    ("simple", TaskKind::Simple),
 ];
 
 pub fn try_lookup_admission_by_wire_kind_with_tables<'a>(
     raw: &str,
-    aliases: &[DispatchWireKindAliasRow],
+    aliases: &[(&'static str, &'static str)],
     admissions: &'a [SwarmDispatchAdmissionRow],
 ) -> Result<Option<&'a SwarmDispatchAdmissionRow>, &'static str> {
     let norm = raw.trim().to_ascii_lowercase();
-    let Some(alias) = appsdk_table_engine::find_rule(aliases, |row| row.raw_alias == norm)? else {
+    let Some(alias) = appsdk_table_engine::find_rule(aliases, |row| row.0 == norm)? else {
         return Ok(None);
     };
-    appsdk_table_engine::find_rule(admissions, |row| row.wire_name == alias.canonical_wire_name)
+    appsdk_table_engine::find_rule(admissions, |row| row.wire_name == alias.1)
 }
 
 pub fn try_lookup_admission_by_wire_kind(
@@ -378,8 +330,8 @@ pub fn lookup_admission_by_task_kind(task_kind: TaskKind) -> &'static SwarmDispa
 pub fn resolve_gate_tier_task_kind(raw_gate_tier: Option<&str>) -> Option<TaskKind> {
     let key = raw_gate_tier.map(str::trim).filter(|key| !key.is_empty())?;
     let norm = key.to_ascii_lowercase();
-    appsdk_table_engine::find_rule(GATE_TIER_TABLE, |row| row.wire_tier == norm)
+    appsdk_table_engine::find_rule(GATE_TIER_TABLE, |row| row.0 == norm)
         .ok()
         .flatten()
-        .map(|row| row.task_kind)
+        .map(|row| row.1)
 }

@@ -24,6 +24,7 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{
@@ -1089,33 +1090,21 @@ pub fn resolve_compact_card_status_visual(
     .unwrap_or(&COMPACT_CARD_STATUS_VISUAL_TABLE[6])
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct CompactCardScrollRule {
-    pub should_scroll: bool,
-    pub css_mod: &'static str,
-}
-
 pub const COMPACT_CARD_SCROLL_MIN_CHARS: usize = 16;
 
 // @table:decisions object=UiV2CompactCardScroll kind=compact_card_scroll module=borderless_stream_chip
-pub const COMPACT_CARD_SCROLL_CLASS_TABLE: &[CompactCardScrollRule] = &[
-    CompactCardScrollRule {
-        should_scroll: true,
-        css_mod: " is-scrolling",
-    },
-    CompactCardScrollRule {
-        should_scroll: false,
-        css_mod: "",
-    },
+pub const COMPACT_CARD_SCROLL_CLASS_TABLE: &[(bool, &'static str)] = &[
+    (true, " is-scrolling"),
+    (false, ""),
 ];
 
 pub fn resolve_compact_card_scroll_class(should_scroll: bool) -> &'static str {
     appsdk_table_engine::find_rule(COMPACT_CARD_SCROLL_CLASS_TABLE, |r| {
-        r.should_scroll == should_scroll
+        r.0 == should_scroll
     })
     .ok()
     .flatten()
-    .map(|r| r.css_mod)
+    .map(|r| r.1)
     .unwrap_or("")
 }
 
@@ -1943,46 +1932,64 @@ pub enum V2MessageTransitionEvent {
     Clear,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct V2MessageTransitionRule {
-    pub current_state: Option<V2MessageInteractionState>,
-    pub event: V2MessageTransitionEvent,
-    pub same_turn: Option<bool>,
-    pub next_state: V2MessageInteractionState,
-    pub open_more: bool,
-    pub toggle_more: bool,
-}
-
-// @table:decisions object=UiV2MessageTransition kind=message_transition module=borderless_stream_chip
-pub const V2_MESSAGE_TRANSITION_TABLE: &[V2MessageTransitionRule] = &[
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Idle), event: V2MessageTransitionEvent::SelectToggle, same_turn: None, next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(true), next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(false), next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Editing), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(true), next_state: V2MessageInteractionState::Editing, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Editing), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(false), next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::EnterEdit, same_turn: None, next_state: V2MessageInteractionState::Editing, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::CancelEdit, same_turn: None, next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::SubmitEdit, same_turn: None, next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::ToggleMore, same_turn: Some(true), next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: true },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::ToggleMore, same_turn: Some(false), next_state: V2MessageInteractionState::Selected, open_more: true, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Idle), event: V2MessageTransitionEvent::ToggleMore, same_turn: None, next_state: V2MessageInteractionState::Selected, open_more: true, toggle_more: false },
-    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Editing), event: V2MessageTransitionEvent::ToggleMore, same_turn: None, next_state: V2MessageInteractionState::Selected, open_more: true, toggle_more: false },
-    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::Clear, same_turn: None, next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
+// @table:transitions id=ui.v2-message.fsm initial=Idle
+pub const V2_MESSAGE_TRANSITION_TABLE: &[TransitionRow<
+    V2MessageInteractionState,
+    (V2MessageTransitionEvent, bool),
+    (bool, bool),
+>] = &[
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::SelectToggle, false), to: V2MessageInteractionState::Selected, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::SelectToggle, true), to: V2MessageInteractionState::Selected, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::SelectToggle, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::SelectToggle, false), to: V2MessageInteractionState::Selected, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::SelectToggle, true), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::SelectToggle, false), to: V2MessageInteractionState::Selected, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::EnterEdit, false), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::EnterEdit, true), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::EnterEdit, false), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::EnterEdit, true), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::EnterEdit, false), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::EnterEdit, true), to: V2MessageInteractionState::Editing, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::CancelEdit, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::CancelEdit, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::CancelEdit, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::CancelEdit, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::CancelEdit, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::CancelEdit, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::SubmitEdit, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::SubmitEdit, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::SubmitEdit, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::SubmitEdit, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::SubmitEdit, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::SubmitEdit, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::ToggleMore, true), to: V2MessageInteractionState::Selected, action: (false, true) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::ToggleMore, false), to: V2MessageInteractionState::Selected, action: (true, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::ToggleMore, false), to: V2MessageInteractionState::Selected, action: (true, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::ToggleMore, true), to: V2MessageInteractionState::Selected, action: (true, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::ToggleMore, false), to: V2MessageInteractionState::Selected, action: (true, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::ToggleMore, true), to: V2MessageInteractionState::Selected, action: (true, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::Clear, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Idle, on: (V2MessageTransitionEvent::Clear, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::Clear, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Selected, on: (V2MessageTransitionEvent::Clear, true), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::Clear, false), to: V2MessageInteractionState::Idle, action: (false, false) },
+    TransitionRow { from: V2MessageInteractionState::Editing, on: (V2MessageTransitionEvent::Clear, true), to: V2MessageInteractionState::Idle, action: (false, false) },
 ];
 
 pub fn resolve_v2_message_transition(
     current_state: V2MessageInteractionState,
     event: V2MessageTransitionEvent,
     same_turn: bool,
-) -> &'static V2MessageTransitionRule {
+) -> (V2MessageInteractionState, bool, bool) {
     appsdk_table_engine::find_rule(V2_MESSAGE_TRANSITION_TABLE, |r| {
-        r.current_state.is_none_or(|v| v == current_state)
-            && r.event == event
-            && r.same_turn.is_none_or(|v| v == same_turn)
+        r.from == current_state && r.on == (event, same_turn)
     })
     .ok()
     .flatten()
-    .unwrap_or(&V2_MESSAGE_TRANSITION_TABLE[12])
+    .map_or(
+        (V2MessageInteractionState::Idle, false, false),
+        |r| (r.to, r.action.0, r.action.1),
+    )
 }
 
 /// Parses V1-compatible `[来自 sender · subject] body` inter-agent envelopes so the V2

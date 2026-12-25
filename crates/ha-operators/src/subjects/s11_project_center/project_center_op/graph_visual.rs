@@ -32,58 +32,25 @@ impl GraphSemanticRoleKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GraphSemanticRoleRule {
-    pub role: GraphSemanticRoleKind,
-    pub label: &'static str,
-}
-
 // @table:decisions object=GraphSemanticRole module=project_center_op
-pub const GRAPH_NODE_SEMANTIC_ROLE_TABLE: &[GraphSemanticRoleRule] = &[
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Explicit,
-        label: "目标负责",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Ceo,
-        label: "全局总控",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Implicit,
-        label: "拆解编排",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Worker,
-        label: "工程实施",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Reviewer,
-        label: "独立审查",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Auditor,
-        label: "深度审计",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Patrol,
-        label: "定时巡检",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Memory,
-        label: "记忆整理",
-    },
-    GraphSemanticRoleRule {
-        role: GraphSemanticRoleKind::Task,
-        label: "任务执行",
-    },
+pub const GRAPH_NODE_SEMANTIC_ROLE_TABLE: &[(GraphSemanticRoleKind, &'static str)] = &[
+    (GraphSemanticRoleKind::Explicit, "目标负责"),
+    (GraphSemanticRoleKind::Ceo, "全局总控"),
+    (GraphSemanticRoleKind::Implicit, "拆解编排"),
+    (GraphSemanticRoleKind::Worker, "工程实施"),
+    (GraphSemanticRoleKind::Reviewer, "独立审查"),
+    (GraphSemanticRoleKind::Auditor, "深度审计"),
+    (GraphSemanticRoleKind::Patrol, "定时巡检"),
+    (GraphSemanticRoleKind::Memory, "记忆整理"),
+    (GraphSemanticRoleKind::Task, "任务执行"),
 ];
 
 pub fn resolve_graph_semantic_role(raw_role: &str) -> Result<&'static str, String> {
     let kind = GraphSemanticRoleKind::from_role_str(raw_role);
-    let row = appsdk_table_engine::find_rule(GRAPH_NODE_SEMANTIC_ROLE_TABLE, |r| r.role == kind)
+    let row = appsdk_table_engine::find_rule(GRAPH_NODE_SEMANTIC_ROLE_TABLE, |r| r.0 == kind)
         .map_err(|code| format!("GRAPH_NODE_SEMANTIC_ROLE_TABLE conflict: {code}"))?
         .ok_or_else(|| format!("GRAPH_NODE_SEMANTIC_ROLE_TABLE missing rule for {:?}", kind))?;
-    Ok(row.label)
+    Ok(row.1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

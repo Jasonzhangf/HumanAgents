@@ -162,19 +162,13 @@ enum ErrorFamilyMatchKind {
     Any,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ErrorFamilyRule {
-    match_kind: ErrorFamilyMatchKind,
-    error_kind: ErrorKind,
-}
-
 // @table:decisions object=ErrorFamily module=error_fsm_op
-const ERROR_FAMILY_TABLE: &[ErrorFamilyRule] = &[
-    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::ToolPrefix, error_kind: ErrorKind::ToolFailure },
-    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusExact(429), error_kind: ErrorKind::RateLimited },
-    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusRange(400, 499), error_kind: ErrorKind::Client4xx },
-    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::StatusRange(500, 599), error_kind: ErrorKind::Upstream5xx },
-    ErrorFamilyRule { match_kind: ErrorFamilyMatchKind::Any, error_kind: ErrorKind::Unknown },
+const ERROR_FAMILY_TABLE: &[(ErrorFamilyMatchKind, ErrorKind)] = &[
+    (ErrorFamilyMatchKind::ToolPrefix, ErrorKind::ToolFailure),
+    (ErrorFamilyMatchKind::StatusExact(429), ErrorKind::RateLimited),
+    (ErrorFamilyMatchKind::StatusRange(400, 499), ErrorKind::Client4xx),
+    (ErrorFamilyMatchKind::StatusRange(500, 599), ErrorKind::Upstream5xx),
+    (ErrorFamilyMatchKind::Any, ErrorKind::Unknown),
 ];
 
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error
@@ -210,11 +204,11 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
             let family = appsdk_table_engine::decide(
                 ERROR_FAMILY_TABLE,
                 appsdk_table_engine::Mode::Ordered,
-                |row| match row.match_kind {
+                |(match_kind, _)| match match_kind {
                     ErrorFamilyMatchKind::ToolPrefix => code.starts_with("tool."),
-                    ErrorFamilyMatchKind::StatusExact(expected) => status == Some(expected),
+                    ErrorFamilyMatchKind::StatusExact(expected) => status == Some(*expected),
                     ErrorFamilyMatchKind::StatusRange(start, end) => {
-                        status.is_some_and(|value| (start..=end).contains(&value))
+                        status.is_some_and(|value| (*start..=*end).contains(&value))
                     }
                     ErrorFamilyMatchKind::Any => true,
                 },
@@ -224,7 +218,7 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
             .into_iter()
             .next()
             .expect("ERROR_FAMILY_TABLE must contain a default row");
-            family.error_kind
+            family.1
         })
 }
 
@@ -316,23 +310,17 @@ enum HttpErrorTextTemplate {
     BodyPassthrough,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HttpErrorTextRule {
-    body_empty: bool,
-    template: HttpErrorTextTemplate,
-}
-
 // @table:decisions object=HttpErrorText module=error_fsm_op
-const HTTP_ERROR_TEXT_TABLE: &[HttpErrorTextRule] = &[
-    HttpErrorTextRule { body_empty: true, template: HttpErrorTextTemplate::StatusOnly },
-    HttpErrorTextRule { body_empty: false, template: HttpErrorTextTemplate::BodyPassthrough },
+const HTTP_ERROR_TEXT_TABLE: &[(bool, HttpErrorTextTemplate)] = &[
+    (true, HttpErrorTextTemplate::StatusOnly),
+    (false, HttpErrorTextTemplate::BodyPassthrough),
 ];
 
 pub fn format_http_status_error(protocol_label: &str, code: u16, body: &str) -> String {
-    let rule = appsdk_table_engine::find_rule(HTTP_ERROR_TEXT_TABLE, |r| r.body_empty == body.is_empty())
+    let template = pipeline_runtime::lut::lookup_value(HTTP_ERROR_TEXT_TABLE, &body.is_empty())
         .expect("unambiguous HTTP error text table")
         .expect("total HTTP error text table");
-    match rule.template {
+    match template {
         HttpErrorTextTemplate::StatusOnly => format!("{protocol_label} HTTP {code}"),
         HttpErrorTextTemplate::BodyPassthrough => body.to_owned(),
     }
@@ -374,18 +362,12 @@ enum RetryPolicyAction {
     Backoff,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RetryActionRule {
-    predicate: RetryActionPredicate,
-    action: RetryPolicyAction,
-}
-
 // @table:decisions object=RetryPolicyAction module=error_fsm_op
-const ERROR_RETRY_ACTION_TABLE: &[RetryActionRule] = &[
-    RetryActionRule { predicate: RetryActionPredicate::KindIs(ErrorKind::Aborted), action: RetryPolicyAction::Cancel },
-    RetryActionRule { predicate: RetryActionPredicate::NoLimit, action: RetryPolicyAction::Stop },
-    RetryActionRule { predicate: RetryActionPredicate::ExceedsLimit, action: RetryPolicyAction::Limit },
-    RetryActionRule { predicate: RetryActionPredicate::WithinLimit, action: RetryPolicyAction::Backoff },
+const ERROR_RETRY_ACTION_TABLE: &[(RetryActionPredicate, RetryPolicyAction)] = &[
+    (RetryActionPredicate::KindIs(ErrorKind::Aborted), RetryPolicyAction::Cancel),
+    (RetryActionPredicate::NoLimit, RetryPolicyAction::Stop),
+    (RetryActionPredicate::ExceedsLimit, RetryPolicyAction::Limit),
+    (RetryActionPredicate::WithinLimit, RetryPolicyAction::Backoff),
 ];
 
 fn retry_action_matches(
@@ -420,15 +402,17 @@ pub fn evaluate_retry_policy(
     })
     .expect("unique table rule");
     let action = appsdk_table_engine::decide(
-        &ERROR_RETRY_ACTION_TABLE.iter().collect::<Vec<_>>(),
+        ERROR_RETRY_ACTION_TABLE,
         appsdk_table_engine::Mode::Ordered,
-        |__r| retry_action_matches(__r.predicate, kind, limit.map(|r| r.allowed_retries), failed_attempt),
-        |__r| Ok(*__r),
+        |(predicate, _)| {
+            retry_action_matches(*predicate, kind, limit.map(|r| r.allowed_retries), failed_attempt)
+        },
+        |row| Ok(*row),
     )
     .ok()
     .and_then(|__v| __v.into_iter().next())
     .expect("complete retry policy")
-    .action;
+    .1;
     match action {
         RetryPolicyAction::Cancel => Abort,
         RetryPolicyAction::Stop => StopNoRetry,

@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use pipeline_runtime::operators::{cmp, logic, mux};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 
 
 // ---------------------------------------------------------------------------
@@ -16,8 +16,8 @@ pub fn context_retry_error(code: &str, message: impl Into<String>) -> RetryError
 }
 
 pub fn lookup_rotation_reason_label(reason: RotationReason) -> &'static str {
-    appsdk_table_engine::find_rule(ROTATION_REASON_LABEL_TABLE, |r| r.reason == reason).expect("unique table rule")
-        .map(|r| r.process_label_zh)
+    lut::lookup_value(ROTATION_REASON_LABEL_TABLE, &reason)
+        .expect("unique table rule")
         .unwrap_or("上下文达到阈值自动压成 Checkpoint")
 }
 
@@ -34,8 +34,8 @@ pub fn resolve_agy_role_readonly_pure(
         has_write_scope,
     );
     let exec_scope = lookup_role_scope_and_tool(profile).execution_scope;
-    appsdk_table_engine::find_rule(AGY_EXECUTION_SCOPE_READONLY_TABLE, |r| r.scope == exec_scope).expect("unique table rule")
-        .map(|r| r.is_readonly)
+    lut::lookup_value(AGY_EXECUTION_SCOPE_READONLY_TABLE, &exec_scope)
+        .expect("unique table rule")
         .unwrap_or(false)
 }
 

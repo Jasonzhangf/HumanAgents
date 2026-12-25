@@ -41,12 +41,12 @@ fn validate_provider_select_input<'a>(
                     let agent_role = ConsoleAgentRole::from_agent_key(&agent_key);
                     let role_rule = appsdk_table_engine::find_rule(
                         INTAKE_AGENT_ROLE_ROUTING_TABLE,
-                        |r| r.agent_role == agent_role,
+                        |r| r.0 == agent_role,
                     )
                     .map_err(str::to_string)?
                     .ok_or_else(|| "INTAKE_AGENT_ROLE_ROUTING_TABLE missing agent role".to_string())?;
                     Ok((
-                        role_rule.role_key.to_string(),
+                        role_rule.1.to_string(),
                         false,
                         clean_opt(req.provider_id),
                         clean_opt(req.model_override),

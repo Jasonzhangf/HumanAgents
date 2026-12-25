@@ -78,38 +78,14 @@ pub enum SeatbeltPathMatcher {
     Regex,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SeatbeltDeviceWriteRule {
-    pub matcher: SeatbeltPathMatcher,
-    pub pattern: &'static str,
-}
-
 // @table:permissions object=SeatbeltDeviceWrite module=fs_sandbox
-pub const SEATBELT_DEVICE_WRITE_RULE_TABLE: &[SeatbeltDeviceWriteRule] = &[
-    SeatbeltDeviceWriteRule {
-        matcher: SeatbeltPathMatcher::Literal,
-        pattern: "/dev/null",
-    },
-    SeatbeltDeviceWriteRule {
-        matcher: SeatbeltPathMatcher::Literal,
-        pattern: "/dev/zero",
-    },
-    SeatbeltDeviceWriteRule {
-        matcher: SeatbeltPathMatcher::Literal,
-        pattern: "/dev/tty",
-    },
-    SeatbeltDeviceWriteRule {
-        matcher: SeatbeltPathMatcher::Literal,
-        pattern: "/dev/ptmx",
-    },
-    SeatbeltDeviceWriteRule {
-        matcher: SeatbeltPathMatcher::Subpath,
-        pattern: "/dev/fd",
-    },
-    SeatbeltDeviceWriteRule {
-        matcher: SeatbeltPathMatcher::Regex,
-        pattern: "^/dev/ttys[0-9]+",
-    },
+pub const SEATBELT_DEVICE_WRITE_RULE_TABLE: &[(SeatbeltPathMatcher, &'static str)] = &[
+    (SeatbeltPathMatcher::Literal, "/dev/null"),
+    (SeatbeltPathMatcher::Literal, "/dev/zero"),
+    (SeatbeltPathMatcher::Literal, "/dev/tty"),
+    (SeatbeltPathMatcher::Literal, "/dev/ptmx"),
+    (SeatbeltPathMatcher::Subpath, "/dev/fd"),
+    (SeatbeltPathMatcher::Regex, "^/dev/ttys[0-9]+"),
 ];
 
 pub(crate) fn push_unique_sb_path(paths: &mut Vec<PathBuf>, p: PathBuf) {
@@ -162,18 +138,18 @@ pub(crate) fn build_macos_seatbelt_profile(
 
     let emit_device_allows = |out: &mut String| {
         for dev in SEATBELT_DEVICE_WRITE_RULE_TABLE {
-            match dev.matcher {
+            match dev.0 {
                 SeatbeltPathMatcher::Literal => out.push_str(&format!(
                     "(allow file-write* (literal \"{}\"))\n",
-                    escape_str(dev.pattern)
+                    escape_str(dev.1)
                 )),
                 SeatbeltPathMatcher::Subpath => out.push_str(&format!(
                     "(allow file-write* (subpath \"{}\"))\n",
-                    escape_str(dev.pattern)
+                    escape_str(dev.1)
                 )),
                 SeatbeltPathMatcher::Regex => out.push_str(&format!(
                     "(allow file-write* (regex #\"{}\"))\n",
-                    dev.pattern
+                    dev.1
                 )),
             }
         }

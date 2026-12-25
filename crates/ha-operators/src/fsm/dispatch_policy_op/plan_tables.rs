@@ -9,26 +9,11 @@ pub enum DispatchDeliveryMode {
     Steer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DispatchDeliveryModeRow {
-    pub wire_mode: &'static str,
-    pub mode: DispatchDeliveryMode,
-}
-
 // @table:protocols protocol=dispatch_delivery_mode module=task_dispatch
-pub const DISPATCH_DELIVERY_MODE_TABLE: &[DispatchDeliveryModeRow] = &[
-    DispatchDeliveryModeRow {
-        wire_mode: "parallel",
-        mode: DispatchDeliveryMode::Parallel,
-    },
-    DispatchDeliveryModeRow {
-        wire_mode: "queue",
-        mode: DispatchDeliveryMode::Queue,
-    },
-    DispatchDeliveryModeRow {
-        wire_mode: "steer",
-        mode: DispatchDeliveryMode::Steer,
-    },
+pub const DISPATCH_DELIVERY_MODE_TABLE: &[(&'static str, DispatchDeliveryMode)] = &[
+    ("parallel", DispatchDeliveryMode::Parallel),
+    ("queue", DispatchDeliveryMode::Queue),
+    ("steer", DispatchDeliveryMode::Steer),
 ];
 
 pub fn parse_dispatch_delivery_mode(raw: Option<&str>) -> Result<DispatchDeliveryMode, String> {
@@ -37,7 +22,7 @@ pub fn parse_dispatch_delivery_mode(raw: Option<&str>) -> Result<DispatchDeliver
     };
     let norm = trimmed.to_ascii_lowercase();
     let row = appsdk_table_engine::find_rule(DISPATCH_DELIVERY_MODE_TABLE, |r| {
-        r.wire_mode == norm
+        r.0 == norm
     })
     .map_err(|code| {
         format_agent_error(
@@ -51,7 +36,7 @@ pub fn parse_dispatch_delivery_mode(raw: Option<&str>) -> Result<DispatchDeliver
             &format!("未知的 deliveryMode `{trimmed}`（仅支持 parallel / queue / steer）。"),
         )
     })?;
-    Ok(row.mode)
+    Ok(row.1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

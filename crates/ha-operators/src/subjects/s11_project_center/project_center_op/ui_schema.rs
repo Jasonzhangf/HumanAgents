@@ -9,7 +9,7 @@ pub struct ProjectCenterTabRow {
     pub is_default: bool,
 }
 
-// @table:ui object=ProjectCenterTab kind=project_center_tabs module=project_center_op
+// @table:protocols object=ProjectCenterTab kind=project_center_tabs module=project_center_op
 pub const PROJECT_CENTER_TABS_TABLE: &[ProjectCenterTabRow] = &[
     ProjectCenterTabRow {
         id: "overview",
@@ -84,7 +84,7 @@ pub struct MemberStatusUiMetaRow {
     pub healthy: bool,
 }
 
-// @table:ui object=MemberBusinessStatus kind=member_business_status_ui module=project_center_op
+// @table:protocols object=MemberBusinessStatus kind=member_business_status_ui module=project_center_op
 pub const MEMBER_BUSINESS_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     MemberStatusUiMetaRow {
         key: "executing",
@@ -130,7 +130,7 @@ pub const MEMBER_BUSINESS_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     },
 ];
 
-// @table:ui object=MemberRuntimeStatus kind=member_runtime_status_ui module=project_center_op
+// @table:protocols object=MemberRuntimeStatus kind=member_runtime_status_ui module=project_center_op
 pub const MEMBER_RUNTIME_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     MemberStatusUiMetaRow {
         key: "running",

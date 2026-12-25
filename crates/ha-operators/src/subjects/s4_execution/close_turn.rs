@@ -18,30 +18,12 @@ const TURN_END_EFFECT_MAP: &[(TurnEndEffect, CloseTurnEffectKind)] = &[
     (TurnEndEffect::Return, CloseTurnEffectKind::Return),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WakeOnBoardRule {
-    raw: &'static str,
-    canonical: &'static str,
-}
-
 // @table:decisions module=s4_execution object=CloseTurnWakeOnBoard
-const WAKE_ON_BOARD_TABLE: &[WakeOnBoardRule] = &[
-    WakeOnBoardRule {
-        raw: "mentions",
-        canonical: "mentions",
-    },
-    WakeOnBoardRule {
-        raw: "mentions_only",
-        canonical: "mentions",
-    },
-    WakeOnBoardRule {
-        raw: "any",
-        canonical: "any",
-    },
-    WakeOnBoardRule {
-        raw: "all",
-        canonical: "any",
-    },
+const WAKE_ON_BOARD_TABLE: &[(&'static str, &'static str)] = &[
+    ("mentions", "mentions"),
+    ("mentions_only", "mentions"),
+    ("any", "any"),
+    ("all", "any"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,81 +138,39 @@ const CLOSE_TURN_EFFECT_SIDE_FLAGS_TABLE: &[CloseTurnEffectSideFlagsRow] = &[
     },
 ];
 
-struct OwnershipModeHandlerRow {
-    mode: CloseTurnMode,
-    run: for<'a> fn(
+// @table:decisions module=s4_execution object=CloseTurnOwnershipMode
+static CLOSE_TURN_OWNERSHIP_MODE_TABLE: &[(CloseTurnMode, for<'a> fn(
         &CloseTurnContext,
         &TaskSnapshot,
         TaskExecutionRef,
         bool,
         String,
         &CloseTurnRequest<'a>,
-    ) -> Result<ValidatedCloseTurnOwnership, KernelError>,
-}
-
-// @table:decisions module=s4_execution object=CloseTurnOwnershipMode
-static CLOSE_TURN_OWNERSHIP_MODE_TABLE: &[OwnershipModeHandlerRow] = &[
-    OwnershipModeHandlerRow {
-        mode: CloseTurnMode::TaskClose,
-        run: validate_task_close_mode,
-    },
-    OwnershipModeHandlerRow {
-        mode: CloseTurnMode::AdmitClose,
-        run: validate_admit_close_mode,
-    },
-    OwnershipModeHandlerRow {
-        mode: CloseTurnMode::TurnEnd,
-        run: validate_turn_end_mode,
-    },
+    ) -> Result<ValidatedCloseTurnOwnership, KernelError>)] = &[
+    (CloseTurnMode::TaskClose, validate_task_close_mode),
+    (CloseTurnMode::AdmitClose, validate_admit_close_mode),
+    (CloseTurnMode::TurnEnd, validate_turn_end_mode),
 ];
 
-struct ConservationModeHandlerRow {
-    mode: CloseTurnMode,
-    run: fn(
+// @table:decisions module=s4_execution object=CloseTurnConservationMode
+static CLOSE_TURN_CONSERVATION_MODE_TABLE: &[(CloseTurnMode, fn(
         &CloseTurnContext,
         &TaskSnapshot,
         ValidatedCloseTurnOwnership,
-    ) -> Result<AdjudicatedCloseTurnConservation, KernelError>,
-}
-
-// @table:decisions module=s4_execution object=CloseTurnConservationMode
-static CLOSE_TURN_CONSERVATION_MODE_TABLE: &[ConservationModeHandlerRow] = &[
-    ConservationModeHandlerRow {
-        mode: CloseTurnMode::TaskClose,
-        run: adjudicate_task_close_mode,
-    },
-    ConservationModeHandlerRow {
-        mode: CloseTurnMode::AdmitClose,
-        run: adjudicate_admit_close_mode,
-    },
-    ConservationModeHandlerRow {
-        mode: CloseTurnMode::TurnEnd,
-        run: adjudicate_turn_end_mode,
-    },
+    ) -> Result<AdjudicatedCloseTurnConservation, KernelError>)] = &[
+    (CloseTurnMode::TaskClose, adjudicate_task_close_mode),
+    (CloseTurnMode::AdmitClose, adjudicate_admit_close_mode),
+    (CloseTurnMode::TurnEnd, adjudicate_turn_end_mode),
 ];
 
-struct SideEffectModeHandlerRow {
-    mode: CloseTurnMode,
-    run: fn(
+// @table:decisions module=s4_execution object=CloseTurnSideEffectMode
+static CLOSE_TURN_SIDE_EFFECT_MODE_TABLE: &[(CloseTurnMode, fn(
         &TaskSnapshot,
         AdjudicatedCloseTurnConservation,
-    ) -> Result<AdmittedCloseTurn, KernelError>,
-}
-
-// @table:decisions module=s4_execution object=CloseTurnSideEffectMode
-static CLOSE_TURN_SIDE_EFFECT_MODE_TABLE: &[SideEffectModeHandlerRow] = &[
-    SideEffectModeHandlerRow {
-        mode: CloseTurnMode::TaskClose,
-        run: plan_close_or_admit_side_effects,
-    },
-    SideEffectModeHandlerRow {
-        mode: CloseTurnMode::AdmitClose,
-        run: plan_close_or_admit_side_effects,
-    },
-    SideEffectModeHandlerRow {
-        mode: CloseTurnMode::TurnEnd,
-        run: plan_turn_end_side_effects,
-    },
+    ) -> Result<AdmittedCloseTurn, KernelError>)] = &[
+    (CloseTurnMode::TaskClose, plan_close_or_admit_side_effects),
+    (CloseTurnMode::AdmitClose, plan_close_or_admit_side_effects),
+    (CloseTurnMode::TurnEnd, plan_turn_end_side_effects),
 ];
 
 fn parse_close_turn_delivery_outcome(
@@ -322,7 +262,7 @@ fn validate_task_close_mode(
     let alias_default_stop_reason = alias_row.and_then(|row| row.default_stop_reason);
 
     let found_outcome = appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| {
-        cmp::eq(row.outcome, outcome.as_str())
+        cmp::eq(row.0, outcome.as_str())
     })
     .map_err(|code| {
         KernelError::Invalid(format!("TASK_OUTCOME_CLASSIFICATION_TABLE error: {code}"))
@@ -567,8 +507,8 @@ fn validate_turn_end_mode(
     let wake_on_board = parse_gate::first_non_empty(&[req.raw_wake_on_board])
         .map(|v| {
             let lower = v.to_ascii_lowercase();
-            lut::lookup_unique(WAKE_ON_BOARD_TABLE, |r| cmp::eq(r.raw, lower.as_str()))
-                .map(|r| r.canonical.to_string())
+            lut::lookup_unique(WAKE_ON_BOARD_TABLE, |(raw, _)| cmp::eq(*raw, lower.as_str()))
+                .map(|(_, canonical)| canonical.to_string())
                 .map_err(|_| {
                     KernelError::Invalid(format_agent_error(
                         AgentErrorCode::InvalidInput,
@@ -699,11 +639,11 @@ fn validate_close_turn_ownership<'a>(
         .map_err(KernelError::Invalid)?;
         let outcome = req.outcome.trim().to_string();
 
-        let mode_row = lut::lookup_unique(CLOSE_TURN_OWNERSHIP_MODE_TABLE, |r| {
-            cmp::eq(r.mode, req.mode)
+        let (_, run) = lut::lookup_unique(CLOSE_TURN_OWNERSHIP_MODE_TABLE, |(mode, _)| {
+            cmp::eq(*mode, req.mode)
         })
         .expect("CLOSE_TURN_OWNERSHIP_MODE_TABLE covers every CloseTurnMode");
-        (mode_row.run)(ctx, target, task, closing_self, outcome, &req)
+        run(ctx, target, task, closing_self, outcome, &req)
     })())
 }
 
@@ -1256,11 +1196,11 @@ fn adjudicate_close_turn_conservation(
             .target_task
             .as_ref()
             .ok_or_else(|| KernelError::UnknownTask(v.task.task_id().to_string()))?;
-        let mode_row = lut::lookup_unique(CLOSE_TURN_CONSERVATION_MODE_TABLE, |r| {
-            cmp::eq(r.mode, v.mode)
+        let (_, run) = lut::lookup_unique(CLOSE_TURN_CONSERVATION_MODE_TABLE, |(mode, _)| {
+            cmp::eq(*mode, v.mode)
         })
         .expect("CLOSE_TURN_CONSERVATION_MODE_TABLE covers every CloseTurnMode");
-        (mode_row.run)(ctx, target, v)
+        run(ctx, target, v)
     }))
 }
 
@@ -1439,11 +1379,11 @@ fn plan_close_turn_side_effects(
             .target_task
             .as_ref()
             .ok_or_else(|| KernelError::UnknownTask(a.task.task_id().to_string()))?;
-        let mode_row = lut::lookup_unique(CLOSE_TURN_SIDE_EFFECT_MODE_TABLE, |r| {
-            cmp::eq(r.mode, a.mode)
+        let (_, run) = lut::lookup_unique(CLOSE_TURN_SIDE_EFFECT_MODE_TABLE, |(mode, _)| {
+            cmp::eq(*mode, a.mode)
         })
         .expect("CLOSE_TURN_SIDE_EFFECT_MODE_TABLE covers every CloseTurnMode");
-        (mode_row.run)(target, a)
+        run(target, a)
     }))
 }
 

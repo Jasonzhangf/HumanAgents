@@ -56,7 +56,7 @@ pub(crate) fn op_tech_master_evolution_inspect(ctx: &KernelToolCtx<'_>) -> Resul
     let route = resolve_tech_master_evolution_inspect_action(action)
         .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
     let limit = ctx.args.opt_usize("limit").unwrap_or(50);
-    match route.action {
+    match route {
         TechMasterEvolutionInspectAction::Status => {
             let out = ctx
                 .rt
@@ -149,7 +149,7 @@ pub(crate) fn op_tech_master_evolution_transition(
     let action = ctx.args.req_str_with("action", "missing required `action`")?;
     let route = resolve_tech_master_evolution_transition_action(action)
         .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
-    match route.action {
+    match route {
         TechMasterEvolutionTransitionAction::Promote => {
             let version = ctx
                 .args

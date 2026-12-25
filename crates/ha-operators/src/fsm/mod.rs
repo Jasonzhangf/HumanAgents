@@ -57,7 +57,7 @@ pub use approval_policy_op::{
     lookup_task_dispatch_policy, projected_approval_authority_rules,
     resolve_agent_session_task_scope, resolve_escalation_route, resolve_next_approval_escalation,
     resolve_role_profile_id, should_extend_sandbox_with_write_scope, AgentSessionTaskScopeMode,
-    AgentSessionTaskScopeRule, ApprovalKindEventRow, ApprovalPolicyRule,
+    ApprovalKindEventRow, ApprovalPolicyRule,
     ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteEntry, ApprovalRouteTarget,
     ApprovalTrigger, CrossProjectCoordPolicy, ExecutionScopeKind, ResolvedApprovalEscalation,
     RoleApprovalRoutes, RoleProfileId, RoleScopeAndToolRule, SandboxModePolicyRule,
@@ -120,7 +120,7 @@ pub use dispatch_policy_op::{
     resolve_collab_delivery_event_id, resolve_gate_tier_task_kind, validate_dispatch_archive_facts,
     validate_swarm_send_task_scope,
     ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
-    DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SameProjectSwarmCallerClass,
+    DispatchReviewPolicy, RequestedSwarmRole, SameProjectSwarmCallerClass,
     SameProjectSwarmRoleAdmissionRow, SameProjectSwarmRoleVerdict, SubagentRoleDispatchRow,
     SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, DISPATCH_PURPOSE_POLICY_TABLE,
     DISPATCH_RESPONSE_TABLE, SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE, SUBAGENT_ROLE_DISPATCH_TABLE,
@@ -142,7 +142,7 @@ pub use inbox_fsm_op::{
     evaluate_inbox_reconcile, evaluate_inbox_transition, extract_inbox_ref_ids_from_dedupe_key,
     is_inbox_active, is_inbox_target_slot_consumable, is_inbox_terminal,
     should_complete_claimed_inbox_on_turn_finalize, should_reclaim_stale_claimed,
-    InboxConsumableRoleRule, InboxFinalizeSettleRule, InboxOp, InboxReconcileAction,
+    InboxFinalizeSettleRule, InboxOp, InboxReconcileAction,
     InboxReconcileFacts, InboxReconcileRule, INBOX_CONSUMABLE_ROLE_TABLE,
     INBOX_FINALIZE_SETTLE_TABLE, INBOX_RECONCILE_TABLE, INBOX_ZOMBIE_TTL_SECS,
 };
@@ -157,7 +157,7 @@ pub use managed_exec_fsm_op::{
     ExecJobAccessFacts, ExecStatusPollAction, ExecStatusPollFacts, ExecTimeoutSource,
     ExecTimeoutSourceFacts, ExecTimeoutUpdateAction, ExecTimeoutUpdateFacts, ExecWaitMode,
     ExecWaitModeFacts, ManagedExecDeliveryAction, ManagedExecDeliveryFacts,
-    ManagedExecPendingRule, ManagedExecStatusPolicy, ManagedExecStatusPolicyRule,
+    ManagedExecPendingRule, ManagedExecStatusPolicy,
     TurnEndManagedExecGateAction, TurnEndManagedExecGateFacts, DEFAULT_EXEC_SYNC_GRACE_MS,
     DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS, DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
     MANAGED_EXEC_PENDING_TABLE, MANAGED_EXEC_STATUS_POLICY_TABLE,
@@ -232,8 +232,8 @@ pub use patrol_fsm_op::{
 pub use queue_admission_op::{
     classify_foreground_load_tier, classify_scheduler_slot,
     evaluate_effective_worker_concurrency, evaluate_background_maintenance_cap,
-    SchedulerSlotClass, SchedulerSlotClassRule, WorkerConcurrencyFloorRule,
-    SCHEDULER_SLOT_CLASS_TABLE, WORKER_CONCURRENCY_FLOOR_TABLE,
+    SchedulerSlotClass, SchedulerSlotClassRule,
+    SCHEDULER_SLOT_CLASS_TABLE, WORKER_CONCURRENCY_FLOOR,
     evaluate_memory_audit_cap, evaluate_project_swarm_concurrency_policy,
     evaluate_queue_admission, is_background_maintenance_role,
     BackgroundMaintenanceConcurrencyRule, ForegroundLoadTier, ProjectConcurrencyTier,
@@ -258,10 +258,10 @@ pub use stall_watchdog_op::{
     evaluate_stall_watchdog_step, format_review_wakeup_marker, is_execution_activity_event,
     is_stall_progress_event, merge_review_wakeup_markers, parse_review_wakeup_marker,
     BootReviewWakeupHydrationAction, BootReviewWakeupHydrationFacts, BootReviewWakeupHydrationRule,
-    StallCandidateDisposition, StallCandidateFacts, StallCandidateRule, StallProgressEventRule,
-    StallWatchdogOp, StallWatchdogState, TaskExecutionActivityEventRule,
+    StallCandidateDisposition, StallCandidateFacts, StallCandidateRule,
+    StallWatchdogOp, StallWatchdogState,
     BOOT_REVIEW_WAKEUP_HYDRATION_TABLE, STALL_CANDIDATE_ELIGIBILITY_TABLE,
-    STALL_PROGRESS_EVENT_TABLE, TASK_EXECUTION_ACTIVITY_EVENT_TABLE,
+    STALL_PROGRESS_EVENT_TABLE, TASK_EXECUTION_ACTIVITY_EVENTS,
 };
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,
@@ -350,7 +350,7 @@ pub use compaction_hygiene_op::{
 };
 pub use output_cap_policy_op::{
     evaluate_fitted_output_cap, evaluate_truncation_recovery, is_max_tokens_finish_reason,
-    is_truncation_codec_error, FinishReasonTruncationRule, OutputCapFitDecision, OutputCapFitKind,
+    is_truncation_codec_error, OutputCapFitDecision, OutputCapFitKind,
     OutputCapFitPolicyRule, TruncationRecoveryAction, TruncationRecoveryFacts,
     TruncationRecoveryRule, FINISH_REASON_TRUNCATION_TABLE, MAX_TRUNCATION_COMPACT_RETRIES,
     MIN_FITTED_OUTPUT_TOKENS, OUTPUT_CAP_FIT_POLICY_TABLE, OUTPUT_CAP_SAFETY_MARGIN_TOKENS,
@@ -359,7 +359,6 @@ pub use output_cap_policy_op::{
 pub use repeat_tool_guard_op::{
     canonicalize_tool_arguments, classify_repeat_tool, evaluate_repeat_tool_call,
     RepeatChainAction, RepeatReminderTier, RepeatToolChain, RepeatToolClass,
-    RepeatToolClassRule, RepeatToolThresholdRule, RepeatToolTransitionRule,
     REPEAT_ARG_PREVIEW_MAX_CHARS, REPEAT_TOOL_CLASS_TABLE, REPEAT_TOOL_THRESHOLD_TABLE,
     REPEAT_TOOL_TRANSITION_TABLE,
 };

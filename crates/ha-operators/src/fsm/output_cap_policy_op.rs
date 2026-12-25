@@ -105,28 +105,17 @@ pub fn evaluate_fitted_output_cap(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FinishReasonTruncationRule {
-    pub finish_reason: &'static str,
-    pub is_truncated: bool,
-}
-
-// @table:decisions object=FinishReasonTruncation module=output_cap_policy_op
-pub const FINISH_REASON_TRUNCATION_TABLE: &[FinishReasonTruncationRule] = &[
-    FinishReasonTruncationRule { finish_reason: "length", is_truncated: true },
-    FinishReasonTruncationRule { finish_reason: "max_tokens", is_truncated: true },
-    FinishReasonTruncationRule { finish_reason: "max_output_tokens", is_truncated: true },
+// Non-table constant whitelist of finish reasons that indicate token-cap truncation.
+pub const FINISH_REASON_TRUNCATION_TABLE: &[&str] = &[
+    "length",
+    "max_tokens",
+    "max_output_tokens",
 ];
 
 pub fn is_max_tokens_finish_reason(reason: Option<&str>) -> bool {
     reason.is_some_and(|raw| {
         let lower = raw.trim().to_ascii_lowercase();
-        appsdk_table_engine::find_rule(FINISH_REASON_TRUNCATION_TABLE, |r| {
-            cmp::eq(r.finish_reason, lower.as_str())
-        })
-        .ok()
-        .flatten()
-        .is_some_and(|r| r.is_truncated)
+        FINISH_REASON_TRUNCATION_TABLE.contains(&lower.as_str())
     })
 }
 

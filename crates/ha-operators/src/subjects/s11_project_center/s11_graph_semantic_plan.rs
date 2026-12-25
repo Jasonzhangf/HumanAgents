@@ -56,88 +56,40 @@ pub const DEFAULT_GRAPH_SEMANTIC_POLICY_TABLE: GraphSemanticPolicyTable = GraphS
     kept_bracket_tags: &["巡检", "巡检发现问题", "P0", "P1", "P2"],
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DependencyWaitReasonLabelRow {
-    pub reason: DependencyWaitReason,
-    pub label_zh: Option<&'static str>,
-}
-
 // @table:decisions object=DependencyWaitReasonLabel module=s11_graph_semantic_plan
-pub const DEPENDENCY_WAIT_REASON_LABEL_TABLE: &[DependencyWaitReasonLabelRow] = &[
-    DependencyWaitReasonLabelRow {
-        reason: DependencyWaitReason::None,
-        label_zh: None,
-    },
-    DependencyWaitReasonLabelRow {
-        reason: DependencyWaitReason::AwaitingUpstreamSubmission,
-        label_zh: Some("等待前置任务提交结果"),
-    },
-    DependencyWaitReasonLabelRow {
-        reason: DependencyWaitReason::AwaitingManagerAcceptance,
-        label_zh: Some("等待前置任务通过验收"),
-    },
-    DependencyWaitReasonLabelRow {
-        reason: DependencyWaitReason::AwaitingVerifiedClosure,
-        label_zh: Some("等待前置任务完成独立审查并结案"),
-    },
-    DependencyWaitReasonLabelRow {
-        reason: DependencyWaitReason::UpstreamFailedOrStopped,
-        label_zh: Some("前置任务已失败或停止，需恢复处理"),
-    },
-    DependencyWaitReasonLabelRow {
-        reason: DependencyWaitReason::UpstreamTerminalWithoutProducer,
-        label_zh: Some("前置任务已结束但无有效产出（无存活生产者）"),
-    },
+pub const DEPENDENCY_WAIT_REASON_LABEL_TABLE: &[(DependencyWaitReason, Option<&'static str>)] = &[
+    (DependencyWaitReason::None, None),
+    (DependencyWaitReason::AwaitingUpstreamSubmission, Some("等待前置任务提交结果")),
+    (DependencyWaitReason::AwaitingManagerAcceptance, Some("等待前置任务通过验收")),
+    (DependencyWaitReason::AwaitingVerifiedClosure, Some("等待前置任务完成独立审查并结案")),
+    (DependencyWaitReason::UpstreamFailedOrStopped, Some("前置任务已失败或停止，需恢复处理")),
+    (DependencyWaitReason::UpstreamTerminalWithoutProducer, Some("前置任务已结束但无有效产出（无存活生产者）")),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeliveryOutcomeSummaryLabelRow {
-    pub outcome: DeliveryOutcome,
-    pub label_zh: &'static str,
-}
-
 // @table:decisions object=DeliveryOutcomeSummaryLabel module=s11_graph_semantic_plan
-pub const DELIVERY_OUTCOME_SUMMARY_LABEL_TABLE: &[DeliveryOutcomeSummaryLabelRow] = &[
-    DeliveryOutcomeSummaryLabelRow {
-        outcome: DeliveryOutcome::InvestigatedOnly,
-        label_zh: "已完成只读调查",
-    },
-    DeliveryOutcomeSummaryLabelRow {
-        outcome: DeliveryOutcome::PlanProposed,
-        label_zh: "已形成方案规划",
-    },
-    DeliveryOutcomeSummaryLabelRow {
-        outcome: DeliveryOutcome::ExecutedPendingReview,
-        label_zh: "已实施，等待独立审查",
-    },
-    DeliveryOutcomeSummaryLabelRow {
-        outcome: DeliveryOutcome::VerifiedDelivered,
-        label_zh: "已通过独立审查并交付",
-    },
-    DeliveryOutcomeSummaryLabelRow {
-        outcome: DeliveryOutcome::Rejected,
-        label_zh: "复审退回待返工",
-    },
-    DeliveryOutcomeSummaryLabelRow {
-        outcome: DeliveryOutcome::HandedOff,
-        label_zh: "已移交下游推进",
-    },
+pub const DELIVERY_OUTCOME_SUMMARY_LABEL_TABLE: &[(DeliveryOutcome, &'static str)] = &[
+    (DeliveryOutcome::InvestigatedOnly, "已完成只读调查"),
+    (DeliveryOutcome::PlanProposed, "已形成方案规划"),
+    (DeliveryOutcome::ExecutedPendingReview, "已实施，等待独立审查"),
+    (DeliveryOutcome::VerifiedDelivered, "已通过独立审查并交付"),
+    (DeliveryOutcome::Rejected, "复审退回待返工"),
+    (DeliveryOutcome::HandedOff, "已移交下游推进"),
 ];
 
 pub fn lookup_wait_reason_label_zh(reason: DependencyWaitReason) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(DEPENDENCY_WAIT_REASON_LABEL_TABLE, |r| r.reason == reason)
+    appsdk_table_engine::find_rule(DEPENDENCY_WAIT_REASON_LABEL_TABLE, |r| r.0 == reason)
         .ok()
         .flatten()
-        .and_then(|r| r.label_zh)
+        .and_then(|r| r.1)
 }
 
 pub fn lookup_delivery_outcome_summary_label(outcome: DeliveryOutcome) -> &'static str {
     appsdk_table_engine::find_rule(DELIVERY_OUTCOME_SUMMARY_LABEL_TABLE, |r| {
-        r.outcome == outcome
+        r.0 == outcome
     })
     .ok()
     .flatten()
-    .map(|r| r.label_zh)
+    .map(|r| r.1)
     .unwrap_or("任务执行中")
 }
 

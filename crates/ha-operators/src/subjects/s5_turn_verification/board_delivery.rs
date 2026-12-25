@@ -143,27 +143,12 @@ enum BoardCursorSelection {
     UseLatestStrictlyBelowThroughOrZero,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct BoardBatchCursorPolicyRule {
-    relation: LatestCursorRelation,
-    selection: BoardCursorSelection,
-}
-
 // @table:decisions object=BoardBatchCursorPolicy module=s5_turn_verification
 // Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const BOARD_BATCH_CURSOR_POLICY_TABLE: &[BoardBatchCursorPolicyRule] = &[
-    BoardBatchCursorPolicyRule {
-        relation: LatestCursorRelation::NoPriorCursor,
-        selection: BoardCursorSelection::FromZero,
-    },
-    BoardBatchCursorPolicyRule {
-        relation: LatestCursorRelation::StrictlyBelowThrough,
-        selection: BoardCursorSelection::UseLatest,
-    },
-    BoardBatchCursorPolicyRule {
-        relation: LatestCursorRelation::AtOrAboveThrough,
-        selection: BoardCursorSelection::UseLatestStrictlyBelowThroughOrZero,
-    },
+const BOARD_BATCH_CURSOR_POLICY_TABLE: &[(LatestCursorRelation, BoardCursorSelection)] = &[
+    (LatestCursorRelation::NoPriorCursor, BoardCursorSelection::FromZero),
+    (LatestCursorRelation::StrictlyBelowThrough, BoardCursorSelection::UseLatest),
+    (LatestCursorRelation::AtOrAboveThrough, BoardCursorSelection::UseLatestStrictlyBelowThroughOrZero),
 ];
 
 /// Resolves the `since` Board cursor for BOTH `MonitorBatch` and `CatchupBatch` uniformly.
@@ -181,12 +166,12 @@ pub fn resolve_board_batch_since_cursor(prior_cursors_rev: &[u64], through: u64)
         ),
     );
     let rule =
-        appsdk_table_engine::find_rule(BOARD_BATCH_CURSOR_POLICY_TABLE, |r| r.relation == rel)
+        appsdk_table_engine::find_rule(BOARD_BATCH_CURSOR_POLICY_TABLE, |r| r.0 == rel)
             .expect("BOARD_BATCH_CURSOR_POLICY_TABLE is mutually exclusive")
             .expect("BOARD_BATCH_CURSOR_POLICY_TABLE is total");
-    let use_latest = cmp::eq(rule.selection, BoardCursorSelection::UseLatest);
+    let use_latest = cmp::eq(rule.1, BoardCursorSelection::UseLatest);
     let use_strictly_below = cmp::eq(
-        rule.selection,
+        rule.1,
         BoardCursorSelection::UseLatestStrictlyBelowThroughOrZero,
     );
     let fallback_cursor = prior_cursors_rev

@@ -1,23 +1,17 @@
 // @chip:circuit-pure
 use pipeline_runtime::operators::mux;
 
-#[derive(Debug, Clone, Copy)]
-struct AgyImageMimeExtRule {
-    mime: &'static str,
-    ext: &'static str,
-}
-
 // @table:decisions object=AgyImageMimeExt module=s5_turn_verification
 // Declarative MIME -> file extension table evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const AGY_IMAGE_MIME_EXT_TABLE: &[AgyImageMimeExtRule] = &[
-    AgyImageMimeExtRule { mime: "image/png", ext: "png" },
-    AgyImageMimeExtRule { mime: "image/jpeg", ext: "jpg" },
-    AgyImageMimeExtRule { mime: "image/jpg", ext: "jpg" },
-    AgyImageMimeExtRule { mime: "image/webp", ext: "webp" },
-    AgyImageMimeExtRule { mime: "image/gif", ext: "gif" },
-    AgyImageMimeExtRule { mime: "image/bmp", ext: "bmp" },
-    AgyImageMimeExtRule { mime: "image/avif", ext: "avif" },
-    AgyImageMimeExtRule { mime: "image/svg+xml", ext: "svg" },
+const AGY_IMAGE_MIME_EXT_TABLE: &[(&'static str, &'static str)] = &[
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/jpg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+    ("image/bmp", "bmp"),
+    ("image/avif", "avif"),
+    ("image/svg+xml", "svg"),
 ];
 
 /// Validates an attached image `data_url` and maps its MIME type to a canonical file extension.
@@ -45,9 +39,9 @@ pub fn parse_agy_image_attachment<'a>(
         mime_type.trim().to_ascii_lowercase(),
     );
     let rule = appsdk_table_engine::find_rule(AGY_IMAGE_MIME_EXT_TABLE, |r| {
-        r.mime == normalized_mime
+        r.0 == normalized_mime
     })
     .expect("AGY_IMAGE_MIME_EXT_TABLE is mutually exclusive")
     .ok_or_else(|| format!("不支持的图片 MIME 类型：{normalized_mime}"))?;
-    Ok((rule.ext, payload))
+    Ok((rule.1, payload))
 }
