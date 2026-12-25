@@ -285,10 +285,10 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                     .and_then(|aid| ckpts.iter().find(|c| c.checkpoint_id == aid))
             })
             .or_else(|| ckpts.last());
-        let (from_seq, to_seq) = selected
-            .map(|c| (c.journal_from_seq.unwrap_or(1), c.journal_to_seq))
-            .unwrap_or((1, None));
         let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
+        let (from_seq, to_seq) = selected
+            .map(|c| ha_operators::context_op::resolve_checkpoint_trace_seq_bounds(c, &entries))
+            .unwrap_or((1, None));
         let filtered: Vec<Value> = entries
             .into_iter()
             .filter(|e| e.seq >= from_seq && to_seq.is_none_or(|hi| e.seq <= hi))
