@@ -29,7 +29,6 @@ pub use mcp::*;
 pub use ontology::*;
 pub use op_args::*;
 pub use sse_frame::*;
-pub use table_rule::{RuleTable, TableMode, TableSpec};
 pub use provider::*;
 pub use task::*;
 pub use task_journal_status::*;

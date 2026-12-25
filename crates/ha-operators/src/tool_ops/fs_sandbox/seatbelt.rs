@@ -78,7 +78,7 @@ pub enum SeatbeltPathMatcher {
     Regex,
 }
 
-// @table:permissions object=SeatbeltDeviceWrite module=fs_sandbox
+// Seatbelt device path matcher allowlist consumed by `SEATBELT_PROFILE_POLICY_TABLE`.
 pub const SEATBELT_DEVICE_WRITE_RULE_TABLE: &[(SeatbeltPathMatcher, &'static str)] = &[
     (SeatbeltPathMatcher::Literal, "/dev/null"),
     (SeatbeltPathMatcher::Literal, "/dev/zero"),

@@ -5,7 +5,7 @@
 //! recovery prompt. Runtime shells supply elapsed time facts and execute the
 //! single returned action.
 
-use ha_types::{rule_row, table_rule, RuleTable};
+use ha_types::table_rule;
 use serde::{Deserialize, Serialize};
 
 
@@ -56,108 +56,123 @@ table_rule! {
 
 // @table:decisions object=DeadlineGuard module=lifecycle-deadline
 /// Exact finite policy for deterministic deadlines. No rescue/re-enqueue row exists.
-pub const DEADLINE_GUARD_TABLE: RuleTable<DeadlineGuardRule> = RuleTable::ordered("DEADLINE_GUARD_TABLE", &[
-    rule_row!(DeadlineGuardRule {
+pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ActiveTurn),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "运行轮次未达硬超时阈值",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ActiveTurn),
         threshold_reached: Some(true),
         action: DeadlineGuardAction::FailActiveTurnHardTimeout,
         rationale: "运行轮次达到硬超时，确定性失败并由接力状态机通知父任务与下游依赖",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "人类等待未达首阶段超时阈值",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
         threshold_reached: Some(true),
         escalation_stage: Some(0),
         action: DeadlineGuardAction::EscalateHumanWaitFirst,
         rationale: "人类等待首阶段超时，直接通过 QQ Bot 提醒用户审批",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
         threshold_reached: Some(true),
         escalation_stage: Some(1),
         action: DeadlineGuardAction::EscalateHumanWaitSecond,
         rationale: "人类等待二次超时，再次通过 QQ Bot 提醒用户并继续等待，不转交 CEO",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
         escalation_stage: Some(2),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "两阶段超时升级已完成，保持等待人类/CEO 明确裁决，不循环打捞",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ReadyForReview),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "待验收未达超时阈值",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ReadyForReview),
         threshold_reached: Some(true),
         action: DeadlineGuardAction::FailReadyForReviewTimeout,
         rationale: "待验收超时确定性失败收敛，绝不伪造成功",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ReadyForReviewParentBusy),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "父任务仍在运行、排队或阻塞等待审批，不提前判死已交付待验收子任务",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::InternalApprovalWait),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "内部审批等待未达硬超时阈值",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::InternalApprovalWait),
         threshold_reached: Some(true),
         action: DeadlineGuardAction::FailInternalApprovalTimeout,
         rationale: "内部审批等待超时，确定性失败并由父任务/发起者接手，不后台重发唤醒",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::RootInternalApprovalWait),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "用户根任务内部协调等待未达硬超时阈值",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::RootInternalApprovalWait),
         threshold_reached: Some(true),
         action: DeadlineGuardAction::EscalateInternalApprovalToHuman,
         rationale: "用户根任务内部协调超时，自动升级至人类审批收件箱，不静默判死",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::OrphanedWait),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
         rationale: "无阻塞对象的等待未达硬超时阈值",
-    }),
-    rule_row!(DeadlineGuardRule {
+            ..DeadlineGuardRule::dflt()
+        },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::OrphanedWait),
         threshold_reached: Some(true),
         action: DeadlineGuardAction::FailOrphanedWaitTimeout,
         rationale: "无审批/提问/子任务/后台命令可等待的孤儿等待超时，确定性失败收口",
-    }),
-]);
+            ..DeadlineGuardRule::dflt()
+        },
+];
 
 fn matches<T: PartialEq>(expected: Option<T>, actual: T) -> bool {
     expected.is_none_or(|value| value == actual)
 }
 
 pub fn evaluate_deadline_guard(facts: DeadlineGuardFacts) -> DeadlineGuardAction {
-    DEADLINE_GUARD_TABLE.find(|rule| { matches(rule.kind, facts.kind)
+    Ok::<_, &'static str>(appsdk_table_engine::ordered(DEADLINE_GUARD_TABLE, |rule| { matches(rule.kind, facts.kind)
                 && matches(rule.threshold_reached, facts.threshold_reached)
-                && matches(rule.escalation_stage, facts.escalation_stage) }).ok().flatten()
+                && matches(rule.escalation_stage, facts.escalation_stage) })).ok().flatten()
     .map(|rule| rule.action)
     .unwrap_or(DeadlineGuardAction::KeepWaiting)
 }
@@ -206,80 +221,92 @@ table_rule! {
 // @table:decisions object=DeadlineGuard module=unresolved-wait-admission
 /// Single ordered admission table classifying unresolved `Waiting`/`Blocked` tasks.
 /// Runtime callers supply raw facts only and must not re-encode wait-target rules inline.
-pub const UNRESOLVED_WAIT_ADMISSION_TABLE: RuleTable<UnresolvedWaitAdmissionRule> = RuleTable::ordered("UNRESOLVED_WAIT_ADMISSION_TABLE", &[
-    rule_row!(UnresolvedWaitAdmissionRule {
+pub const UNRESOLVED_WAIT_ADMISSION_TABLE: &[UnresolvedWaitAdmissionRule] = &[
+    UnresolvedWaitAdmissionRule {
         is_waiting_or_blocked: Some(false),
         disposition: UnresolvedWaitDisposition::SkipNotEligible,
         rationale: "非 Waiting/Blocked 状态不进入未决等待超时判定",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         is_paused_or_closed_or_design: Some(true),
         disposition: UnresolvedWaitDisposition::SkipNotEligible,
         rationale: "已暂停、已关闭或设计成员任务不进入未决等待超时判定",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         is_active_or_scheduled: Some(true),
         disposition: UnresolvedWaitDisposition::SkipNotEligible,
         rationale: "仍在 active/queue/pending_requeue/pending_coalesced_wakes 中的任务跳过超时判定",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         is_human_wait: Some(true),
         disposition: UnresolvedWaitDisposition::SkipNotEligible,
         rationale: "等待人类审批或提问由两阶段人类等待超时策略接管",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_live_descendants: Some(true),
         disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
         rationale: "存在活跃直属子任务，保护任务不触发未决等待超时",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_pending_managed_execs: Some(true),
         disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
         rationale: "存在运行中或待回投的非取消托管命令，保护任务不触发未决等待超时",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(false),
         has_live_delegated_peers: Some(true),
         disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
         rationale: "共享主会话存在活跃委托后台任务，保护其不触发孤儿等待超时",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(false),
         has_live_outgoing_tickets: Some(true),
         disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
         rationale: "存在活跃跨项目外发工单，保护任务不触发孤儿等待超时",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(false),
         has_pending_timers: Some(true),
         disposition: UnresolvedWaitDisposition::SkipProtectedByWaitTarget,
         rationale: "存在挂起定时器，保护任务不触发孤儿等待超时",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(true),
         is_user_root: Some(true),
         disposition: UnresolvedWaitDisposition::Evaluate(
             DeadlineGuardKind::RootInternalApprovalWait,
         ),
         rationale: "用户根任务内部协调等待超时时升级至人类审批收件箱",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(true),
         is_user_root: Some(false),
         disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::InternalApprovalWait),
         rationale: "非根任务内部审批等待超时时确定性失败收口",
-    }),
-    rule_row!(UnresolvedWaitAdmissionRule {
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(false),
         disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::OrphanedWait),
         rationale: "无任何有效等待对象的孤儿等待进入超时判定",
-    }),
-]);
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+];
 
 pub fn evaluate_unresolved_wait_disposition(
     facts: UnresolvedWaitFacts,
 ) -> UnresolvedWaitDisposition {
-    UNRESOLVED_WAIT_ADMISSION_TABLE.find(|rule| { matches(rule.is_waiting_or_blocked, facts.is_waiting_or_blocked)
+    Ok::<_, &'static str>(appsdk_table_engine::ordered(UNRESOLVED_WAIT_ADMISSION_TABLE, |rule| { matches(rule.is_waiting_or_blocked, facts.is_waiting_or_blocked)
                 && matches(rule.is_active_or_scheduled, facts.is_active_or_scheduled)
                 && matches(
                     rule.is_paused_or_closed_or_design,
@@ -301,7 +328,7 @@ pub fn evaluate_unresolved_wait_disposition(
                 && matches(
                     rule.has_pending_managed_execs,
                     facts.has_pending_managed_execs,
-                ) }).ok().flatten()
+                ) })).ok().flatten()
     .map(|rule| rule.disposition)
     .unwrap_or(UnresolvedWaitDisposition::SkipNotEligible)
 }
@@ -351,38 +378,38 @@ table_rule! {
 /// either inactivity reaches `inactivity_limit_secs` (default 1800s) or total turn runtime
 /// hits `absolute_limit_secs` (default 14400s / 4h).
 // @table:decisions object=ActiveTurnTimeoutPolicy module=deadline_guard_op
-pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: RuleTable<ActiveTurnTimeoutRule> = RuleTable::ordered("ACTIVE_TURN_TIMEOUT_POLICY_TABLE", &[
-    rule_row!(ActiveTurnTimeoutRule {
+pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: &[ActiveTurnTimeoutRule] = &[
+    ActiveTurnTimeoutRule {
         inactivity_reached: Some(true),
         disposition: ActiveTurnTimeoutDisposition::FailInactivityTimeout,
         rationale: "运行轮次连续无真实进展超过静默超时上限，确定性失败释放槽位",
-    }),
-    rule_row!(ActiveTurnTimeoutRule {
+            ..ActiveTurnTimeoutRule::dflt()
+        },
+    ActiveTurnTimeoutRule {
         inactivity_reached: Some(false),
         absolute_reached: Some(true),
         disposition: ActiveTurnTimeoutDisposition::FailAbsoluteTurnCeiling,
         rationale: "运行轮次虽有零星进展但达到绝对兜底时长上限，确定性失败收口",
-    }),
-    rule_row!(ActiveTurnTimeoutRule {
+            ..ActiveTurnTimeoutRule::dflt()
+        },
+    ActiveTurnTimeoutRule {
         inactivity_reached: Some(false),
         absolute_reached: Some(false),
         disposition: ActiveTurnTimeoutDisposition::KeepRunning,
         rationale: "运行轮次仍在持续产出真实进展且未达绝对上限，保持运行",
-    }),
-]);
+            ..ActiveTurnTimeoutRule::dflt()
+        },
+];
 
 pub fn evaluate_active_turn_timeout(
     facts: ActiveTurnTimeoutFacts,
 ) -> ActiveTurnTimeoutDisposition {
     let inactivity_reached = facts.inactivity_elapsed_secs >= facts.inactivity_limit_secs;
     let absolute_reached = facts.total_elapsed_secs >= facts.absolute_limit_secs;
-    ACTIVE_TURN_TIMEOUT_POLICY_TABLE
-        .find(|rule| {
-            matches(rule.inactivity_reached, inactivity_reached)
-                && matches(rule.absolute_reached, absolute_reached)
-        })
-        .ok()
-        .flatten()
+    appsdk_table_engine::ordered(ACTIVE_TURN_TIMEOUT_POLICY_TABLE, |rule| {
+        matches(rule.inactivity_reached, inactivity_reached)
+            && matches(rule.absolute_reached, absolute_reached)
+    })
         .map(|rule| rule.disposition)
         .expect("ACTIVE_TURN_TIMEOUT_POLICY_TABLE is total")
 }

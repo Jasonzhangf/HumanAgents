@@ -122,7 +122,7 @@ pub fn adjudicate_engineering_delivery_acceptance(
             opt.is_none_or(|v| v == actual)
         };
     let mut plans = decide(
-        ENGINEERING_DELIVERY_ACCEPTANCE_TABLE.rows(),
+        ENGINEERING_DELIVERY_ACCEPTANCE_TABLE,
         Mode::Ordered,
         |r| {
             m(r.has_live_children, facts.has_live_children_or_delegations)
