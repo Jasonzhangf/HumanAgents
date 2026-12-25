@@ -380,35 +380,31 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         "top bar must show current session identity instead of a global CEO shortcut: {shell}"
     );
 
-    // 1. Left Sidebar mirrors V1: GLOBAL section first, then WORKSPACES, with no extra footer.
+    // 1. Left Sidebar is Sessions-only: CEO and projects with flat session rows.
     let c2 = render_surface_html("c2");
     assert!(
-        c2.contains(">GLOBAL<")
-            && c2.contains("WORKSPACES")
-            && c2.contains("+ Workspace")
-            && c2.contains("审批收件箱")
-            && c2.contains("全局总控")
-            && c2.contains(r#"data-select-session="global:ceo""#)
-            && c2.contains("全局 Dashboard")
-            && c2.contains("监控与用量")
-            && c2.contains("远程节点监控"),
-        "expected flat parallel project menu with CEO as a regular project in left sidebar: {c2}"
+        c2.contains("ha-sessions-sidebar")
+            && c2.contains("Sessions")
+            && c2.contains("CEO")
+            && c2.contains(r#"data-select-project=""#)
+            && c2.contains(r#"data-toggle-fold="space_proj:"#)
+            && !c2.contains(">GLOBAL<")
+            && !c2.contains("+ Workspace"),
+        "left sidebar lists sessions per project without the old global/workspace tree: {c2}"
     );
     assert!(
         c2.matches("class=\"space-foot").count() <= 1,
         "left sidebar must not waste bottom-left area with duplicate stacked footers: {c2}"
     );
 
-    // 2. Top 2-Row Toolbar: pruned direct view tabs (Members/Patrol/Browser/Tickets removed).
-    for tab_label in [
-        "Session", "Overview", "Graph", "Design", "Bugs",
-    ] {
+    // 2. Top Toolbar: only Session and Board as primary entries.
+    for tab_label in ["Session", "Board"] {
         assert!(
             shell.contains(tab_label),
             "expected top navigation toolbar to expose '{tab_label}', got shell: {shell}"
         );
     }
-    for removed_label in [">Board<", ">Stats<", ">Nodes<", ">Access<", "切回 V1", "data-switch-ui-v1"] {
+    for removed_label in [">Overview<", ">Graph<", ">Design<", ">Bugs<", ">History<", ">Stats<", ">Access<", "切回 V1", "data-switch-ui-v1"] {
         assert!(
             !shell.contains(removed_label),
             "top navigation toolbar must not expose removed project tab '{removed_label}': {shell}"
@@ -423,12 +419,8 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
     );
     for expected_attr in [
         "data-bridge-pick=\"pick_photo\"",
-        "data-ui-act=\"open-paths-modal\"",
         "data-open-drawer=\"model_picker\"",
-        "data-open-drawer=\"mcp_picker\"",
         "data-open-drawer=\"context\"",
-        "data-ui-act=\"toggle-turbo\"",
-        "set_busy_input_mode",
         "data-bridge-pick=\"toggle_voice\"",
         "id=\"ha-composer-send\"",
     ] {
@@ -437,8 +429,25 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
             "expected composer bottom quick toolbar to directly expose `{expected_attr}`, got: {c4}"
         );
     }
+    let advanced = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "composer_more" },
+        "include_shell_html": true
+    }));
+    let advanced_shell = advanced["payload"]["shellHtml"].as_str().unwrap_or("");
+    for expected_attr in [
+        "data-ui-act=\"open-paths-modal\"",
+        "data-open-drawer=\"mcp_picker\"",
+        "data-ui-act=\"toggle-turbo\"",
+        "set_busy_input_mode",
+    ] {
+        assert!(
+            advanced_shell.contains(expected_attr),
+            "expected composer advanced panel to expose `{expected_attr}`, got: {advanced_shell}"
+        );
+    }
 
-    // 4. Center-Stage View Switching (`open_panel("board")` is merged into Overview while keeping right drawer closed and `c6` backwards compatible).
+    // 4. Center-Stage View Switching (`open_panel("board")` renders Board full-width in main center stage).
     let board = dispatch(json!({
         "cmd": "dispatch_action",
         "action": { "act": "open_panel", "panel_tab": "board" },
@@ -451,8 +460,8 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
     );
     let board_shell = board["payload"]["shellHtml"].as_str().unwrap_or("");
     assert!(
-        board_shell.contains("data-center-stage-tab=\"overview\""),
-        "expected legacy Board route to mount merged Overview view: {board_shell}"
+        board_shell.contains("data-center-stage-tab=\"board\""),
+        "expected Board route to mount the Board view: {board_shell}"
     );
     let c6 = render_surface_html("c6");
     assert!(!c6.is_empty());
@@ -584,15 +593,8 @@ fn blackbox_v2_local_project_hides_workspace_category() {
         "local project Access panel must hide workspace registration/management sections: {inbox_shell}"
     );
     assert!(
-        inbox_shell.contains(r#"data-goto-panel="workspaces""#)
-            && inbox_shell.contains(r#"data-icon="act_plus""#),
-        "+ Workspace must route to the dedicated global workspace management panel: {inbox_shell}"
-    );
-    assert!(
-        inbox_shell.contains(r#"data-goto-panel="memory""#)
-            && inbox_shell.contains(r#"data-icon="p_memory""#)
-            && inbox_shell.contains(r#"<span>记忆中心</span>"#),
-        "project tree must expose per-project Memory Center entry aligned with V1: {inbox_shell}"
+        inbox_shell.contains("ha-sessions-sidebar") && !inbox_shell.contains("+ Workspace"),
+        "Sessions sidebar must not expose workspace management entries: {inbox_shell}"
     );
 
     // Explicit + Workspace entry still opens global workspace management even from a local project.

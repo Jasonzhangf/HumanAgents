@@ -708,9 +708,10 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   // 2. Space Index
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   assert.ok(c2.includes('data-toggle-fold="space_proj:proj-43ed7fd5"'), 'Space Index must provide collapsible project toggle');
-  assert.ok(c2.includes('>交互<') && c2.includes('技术大师'), 'Space Index must display canonical readable roles');
-  assert.ok(c2.includes('修复 omniai 路由 403 抖动') && c2.includes('tree-branch'), 'Space Index must nest active task tree under live project');
-  assert.ok(c2.includes('data-goto-panel="history"'), 'Space Index must link to history panel');
+  assert.ok(c2.includes('ha-sessions-sidebar'), 'Space Index must render the Sessions-only sidebar');
+  assert.ok(c2.includes('data-select-chat-session='), 'Space Index must list sessions directly');
+  assert.ok(c2.includes('data-sidebar-project-menu="proj-43ed7fd5"'), 'Space Index must keep the project menu');
+  assert.ok(!c2.includes('tree-branch') && !c2.includes('ws-peek-name'), 'Space Index must not render the old role/task tree');
   assert.ok(!c2.includes('当前项目角色会话直达') && !c2.includes('(global:ceo)'), 'Space Index must remove old direct-session heading and raw CEO key');
 
   // 3. Project Session
@@ -722,18 +723,16 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   const projC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   const projC4 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c4' }).payload.html;
   assert.ok(projC3.includes('router-network'), 'Project Session must show router-network');
-  for (const role of ['交互', '技术大师', '后台编排']) {
-    assert.ok(projC3.includes(role) || projSel.payload.shellHtml.includes(role), `Project Session must show role ${role}`);
-  }
+  assert.ok(projC3.includes('data-session-subview="interactive"') && projC3.includes('data-session-subview="workers"'), 'Project Session must expose the second-layer overview tabs');
   assert.ok(!stripHtmlTags(projC3).includes('proj-43ed7fd5:explicit') && !stripHtmlTags(projSel.payload.shellHtml).includes('proj-43ed7fd5:explicit'), 'Project Session visible text must not leak proj-43ed7fd5:explicit');
   for (const leaked of ['(explicit)', '(implicit)', '[Agent]', 'Turn #']) {
     assert.ok(!projC3.includes(leaked) && !projSel.payload.shellHtml.includes(leaked), `Project Session must not leak ${leaked}`);
   }
-  assert.ok(projC3.includes('v2-task-dock') && projC3.includes('v2-task-dock-icon'), 'Project Session must render the executor icon dock');
-  assert.ok(projC3.includes('data-icon="agent_implicit"') && projC3.includes('data-icon="agent_worker"'), 'Executor dock must render Implicit and Worker icons');
-  assert.ok(projC3.includes('v2-task-dock-icon is-live'), 'Executor dock must animate the running executor icon');
+  assert.ok(!projC3.includes('v2-task-dock'), 'Project Session must not render the retired executor dock');
   assert.ok(!projC3.includes('stream_live_strip'), 'Project Session must NOT inline the bulky expanded stream_live_strip tree');
-  assert.ok(!projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Project Session main stream must exclude completed history tasks');
+  const interactiveC3 = projC3.split('data-session-pane="orchestrator"')[0];
+  assert.ok(!interactiveC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Default interactive stream excludes completed history tasks');
+  assert.ok(projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Completed tasks stay visible in the session workers overview');
   assert.equal((projC3.match(/data-goto-panel="history"/g) || []).length, 1, 'Project Session must have a single history footer link');
   assert.ok(projC3.includes('查看任务历史'), 'Project Session must show 查看任务历史');
   assert.ok(projC4.includes('router-network'), 'Composer c4 must show router-network');
@@ -761,7 +760,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   assert.ok(detailC3.includes('router-network') && !stripHtmlTags(detailC3).includes('proj-43ed7fd5'), 'Task Detail must show router-network and hide proj-43ed7fd5 in visible text');
 });
 
-test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 only on genuinely working role headers and tasks while waiting/idle stay distinct', async () => {
+test('shipped docs/ui/v2/ha_ui.wasm sidebar shows single project status and working worker count', async () => {
   const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const ex = instance.exports;
@@ -844,17 +843,10 @@ test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 only on genuinely working 
   });
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
-  const runningCount = (c2.match(/运行中/g) || []).length;
-  assert.equal(runningCount, 2, `Expected only the busy implicit role header and working Worker row to show 运行中, got ${runningCount}`);
-  assert.ok((c2.match(/等待中/g) || []).length >= 2, 'waiting tasks must be labeled 等待中');
-  const tmRow = c2.split('data-select-session="proj-48522357:tech_master">')[1]?.split('</button>')[0] || '';
-  assert.ok(
-    tmRow.includes('data-icon="agent_tech_master"')
-      && tmRow.includes('<span class="dot idle" aria-hidden="true"></span><span class="role-label-text">技术大师</span></span>')
-      && !tmRow.includes('空闲'),
-    'idle role header must render quiet idle dot and Codex icon without a node-state badge',
-  );
-  assert.ok(!c2.includes('>空闲<'), 'idle roles must not emit redundant 空闲 badge text');
+  assert.ok(c2.includes('ha-sessions-sidebar'), 'sidebar renders in Sessions-only mode');
+  assert.ok(c2.includes('1 workers'), 'project row summarizes the single genuinely working worker');
+  assert.ok(c2.includes('data-select-chat-session=') || c2.includes('session-empty'), 'sessions list or its empty state is present');
+  assert.ok(!c2.includes('role-label-text') && !c2.includes('ws-peek-name'), 'old role headers and peeks are gone');
 });
 
 test('docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens', () => {
@@ -959,11 +951,14 @@ test('shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instea
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-rc' } });
 
   const c3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(c3.includes('rc-live-1'), 'c3 must display active task rc-live-1');
-  assert.ok(!c3.includes('rc-old-fail-1'), 'c3 live dock must NOT display closed failed task rc-old-fail-1');
+  const interactiveC3 = c3.split('data-session-pane="orchestrator"')[0];
+  assert.ok(interactiveC3.includes('rc-live-1') || c3.includes('rc-live-1'), 'c3 must display active task rc-live-1');
+  assert.ok(!interactiveC3.includes('rc-old-fail-1'), 'c3 default interactive pane must NOT display closed failed task rc-old-fail-1');
+  assert.ok(c3.includes('rc-old-fail-1'), 'session workers overview retains closed tasks for review');
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
-  assert.ok(c2.includes('rc-live-1'), 'c2 must display active task rc-live-1');
+  assert.ok(c2.includes('routecodex') && c2.includes('1 workers'), 'c2 Sessions sidebar summarizes working workers without listing task rows');
+  assert.ok(!c2.includes('rc-live-1'), 'c2 Sessions sidebar no longer lists individual task titles');
   assert.ok(!c2.includes('rc-old-fail-1'), 'c2 left rail must NOT display closed failed task rc-old-fail-1');
 
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'history' } });

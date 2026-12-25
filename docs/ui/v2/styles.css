@@ -1851,3 +1851,243 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
   border-color:color-mix(in srgb,var(--status-danger) 46%,transparent);
   background:color-mix(in srgb,var(--status-danger) 13%,transparent);
 }
+
+/* V2 Session / Board: Board owns the main stage edge-to-edge. */
+.ha-center-panel-stage{padding:8px 20px 30px;overflow-x:hidden}
+.ha-panel-stage-inner{max-width:none;width:100%;padding:0}
+.ha-board-page{width:100%;min-width:0;display:flex;flex-direction:column;gap:14px}
+.ha-board-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.ha-board-title{font-size:18px;font-weight:680;letter-spacing:-0.015em;color:var(--text);line-height:1.3}
+.ha-board-sub{font-size:11.5px;color:var(--text-muted);margin-top:4px}
+.ha-board-live{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--edge);border-radius:999px;background:var(--surface);font-size:11px;font-weight:600;color:var(--text-muted);white-space:nowrap}
+.ha-board-stats{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ha-board-stat{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--edge);border-radius:999px;background:var(--surface);color:var(--text-muted);font-size:11px;white-space:nowrap}
+.ha-board-stat b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
+.ha-board-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:start;width:100%;min-width:0}
+.ha-board-lane{min-width:0;display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--edge);border-radius:var(--radius);background:color-mix(in srgb,var(--surface) 62%,transparent)}
+.ha-board-lane-head{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:650;color:var(--text-muted);padding:2px 2px 4px}
+.ha-board-lane-count{margin-left:auto;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text-muted);font-size:10.5px;font-variant-numeric:tabular-nums}
+.ha-board-cards{display:flex;flex-direction:column;gap:7px;min-width:0}
+.ha-board-card{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0;padding:10px 11px;border:1px solid var(--edge);border-radius:10px;background:var(--surface);color:var(--text);text-align:left;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease}
+.ha-board-card:hover{border-color:var(--edge-strong);background:var(--surface-raised)}
+.ha-board-card:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ha-board-card-title{font-size:12.5px;font-weight:620;line-height:1.45;overflow-wrap:anywhere}
+.ha-board-card-desc{font-size:11px;line-height:1.45;color:var(--text-muted);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ha-board-card-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
+.ha-board-role{padding:1px 6px;border-radius:5px;border:1px solid var(--edge);background:color-mix(in srgb,var(--text) 4%,transparent);color:var(--text-muted);font-size:10px;font-weight:600;white-space:nowrap}
+.ha-board-status{display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--text-muted);white-space:nowrap}
+.ha-board-worker-badge{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:600;color:var(--status-success);white-space:nowrap}
+.ha-board-empty{padding:16px 8px;text-align:center;color:var(--text-muted);font-size:11px;border:1px dashed var(--edge);border-radius:9px}
+@media (max-width:1180px){
+  .ha-board-grid{grid-template-columns:repeat(5,minmax(210px,1fr));overflow-x:auto;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+}
+@media (max-width:720px){
+  .ha-center-panel-stage{padding:8px 12px 24px}
+  .ha-board-grid{grid-template-columns:repeat(5,minmax(78vw,1fr));gap:8px}
+  .ha-board-lane{padding:8px}
+}
+
+/* V2 Sessions-only sidebar: project groups + flat session rows, no worker/task nesting. */
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar{
+  display:flex;flex-direction:column;gap:0;padding:0;min-height:0;
+  background:var(--sidebar);border-right:1px solid var(--edge);
+}
+.ha-sessions-sidebar .sb-top{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:14px 12px 8px;flex:0 0 auto;
+}
+.ha-sessions-sidebar .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:13px;letter-spacing:.01em;color:var(--text)}
+.ha-sessions-sidebar .brand-mark{width:22px;height:22px;border-radius:7px;background:var(--text);color:var(--bg);display:grid;place-items:center;font-size:11px;font-weight:800}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .account-entry-card{
+  margin:0 10px 10px;padding:8px 9px;border:1px solid var(--edge);border-radius:10px;
+  display:flex;align-items:center;gap:8px;flex:0 0 auto;background:transparent;
+}
+.ha-sessions-sidebar .account-entry-info{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto}
+.ha-sessions-sidebar .account-entry-title{font-size:11.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ha-sessions-sidebar .sb-section-label{
+  display:flex;justify-content:space-between;align-items:center;
+  padding:8px 14px 6px;font-size:10px;font-weight:650;letter-spacing:.09em;
+  color:var(--text-muted);text-transform:uppercase;flex:0 0 auto;
+}
+.ha-sessions-sidebar .sb-session-count{font-variant-numeric:tabular-nums}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-list{
+  flex:1 1 auto;min-height:0;overflow-y:auto;padding:0 8px 14px;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-node{
+  margin:0 0 8px;padding:0;border:none;border-radius:0;background:transparent;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row{
+  display:flex;align-items:center;gap:6px;width:100%;min-height:30px;
+  padding:5px 6px;border:none;border-radius:8px;background:transparent;
+  color:var(--text-muted);text-align:left;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-title{display:flex;align-items:center;gap:2px;min-width:0;flex:1 1 auto}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;padding:0;border:none;background:transparent;color:inherit;cursor:pointer;text-align:left}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-name{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-folder-icon{display:inline-flex;align-items:center;color:var(--text-muted);flex:0 0 auto}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .caret-btn{width:14px;padding:0;border:none;background:transparent;color:var(--text-muted);font-size:10px;cursor:pointer;flex:0 0 14px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-right{display:flex;align-items:center;gap:4px;flex:0 0 auto;min-width:0}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-busy-badge{
+  display:inline-flex;align-items:center;gap:4px;padding:0;border:none;
+  background:transparent;font-size:10px;font-weight:500;color:var(--text-muted);white-space:nowrap;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .ws-pending-badge{
+  display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--status-waiting) 28%,transparent);
+  background:color-mix(in srgb,var(--status-waiting) 7%,transparent);
+  color:var(--status-waiting);font-size:10px;cursor:pointer;line-height:16px;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-menu-btn{width:22px;height:22px;border:none;background:transparent;color:var(--text-muted);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-menu-btn:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-list{
+  display:flex;flex-direction:column;gap:2px;margin:2px 0 4px 18px;padding-left:8px;
+  border-left:1px solid var(--edge);min-width:0;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-row{
+  display:flex;flex-direction:column;gap:4px;width:100%;min-height:0;
+  padding:7px 7px;border:none;border-radius:9px;background:transparent;
+  color:var(--text-muted);text-align:left;cursor:pointer;transition:background-color .14s ease,color .14s ease;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-row:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-row.is-selected{
+  background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text);
+  box-shadow:inset 0 0 0 1px var(--edge);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-main{display:flex;align-items:center;gap:7px;min-width:0}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-title{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12px;font-weight:500;color:inherit;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-foot{
+  display:flex;align-items:center;gap:6px;padding-left:13px;min-width:0;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-sub{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:10px;color:var(--text-muted);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge{
+  margin-left:auto;flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;
+  padding:1px 6px;border-radius:999px;border:1px solid var(--edge);
+  background:color-mix(in srgb,var(--text) 4%,transparent);
+  font-size:10px;color:var(--text-muted);line-height:18px;white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge .dot{width:5px;height:5px;min-width:5px;min-height:5px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge.is-live{
+  color:color-mix(in srgb,var(--status-success) 84%,var(--text));
+  border-color:color-mix(in srgb,var(--status-success) 28%,transparent);
+  background:color-mix(in srgb,var(--status-success) 7%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge.is-wait{
+  color:color-mix(in srgb,var(--status-waiting) 82%,var(--text));
+  border-color:color-mix(in srgb,var(--status-waiting) 26%,transparent);
+  background:color-mix(in srgb,var(--status-waiting) 6%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge.is-zero{color:var(--text-muted)}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-empty{padding:4px 2px;font-size:10px;color:var(--text-muted)}
+@media (max-width:720px){
+  .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .account-entry-card{margin:0 8px 8px}
+  .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-list{padding:0 6px 12px}
+}
+
+/* V2 Session second layer: interactive by default, Orchestrator / Workers overview inside the session. */
+.ha-ui-v2-shell.v1-replica .session-view-toolbar{
+  display:flex;align-items:center;gap:8px;flex:0 0 auto;
+  padding:8px 22px 0;min-height:36px;
+}
+.session-view-tabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
+.session-view-tab{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 10px;
+  border:none;border-radius:7px;background:transparent;color:var(--text-muted);
+  font-size:11.5px;font-weight:550;cursor:pointer;transition:background-color .14s ease,color .14s ease;
+}
+.session-view-tab:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.session-view-tab.is-active{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);font-weight:650}
+.session-view-tab:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.session-view-count{
+  margin-left:1px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--text) 8%,transparent);
+  color:var(--text-muted);font-size:10px;font-variant-numeric:tabular-nums;line-height:16px;
+}
+.session-panes{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.session-pane{display:none;flex:1 1 auto;min-height:0;flex-direction:column}
+.session-pane.is-active{display:flex}
+.session-pane[data-session-pane="interactive"] .session-scroll-host{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.session-subview-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding:16px 22px 30px}
+.session-subview-inner{width:100%;max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.session-subview-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.session-subview-title{font-size:16px;font-weight:650;letter-spacing:-0.01em;color:var(--text);line-height:1.35}
+.session-subview-desc{font-size:11px;color:var(--text-muted);margin-top:3px}
+.session-subview-live{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:color-mix(in srgb,var(--status-success) 78%,var(--text));white-space:nowrap}
+.session-stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.session-stat-card{min-width:0;padding:11px 13px;border:1px solid var(--edge);border-radius:var(--radius);background:var(--surface)}
+.session-stat-label{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--text-muted);margin-bottom:6px}
+.session-stat-value{font-size:20px;line-height:1.15;font-weight:680;letter-spacing:-0.01em;color:var(--text);font-variant-numeric:tabular-nums}
+.session-stat-value small{font-size:10.5px;font-weight:500;color:var(--text-muted)}
+.session-stat-note{margin-top:4px;font-size:10px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.session-worker-tabs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--edge)}
+.session-worker-tab{
+  display:inline-flex;align-items:center;gap:5px;max-width:220px;padding:4px 9px;
+  border:1px solid var(--edge);border-radius:8px;background:transparent;color:var(--text-muted);
+  font-size:10.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.session-worker-tab:hover{color:var(--text);border-color:var(--edge-strong)}
+.session-worker-tab.is-active{color:var(--text);background:color-mix(in srgb,var(--text) 7%,transparent);border-color:var(--edge-strong);font-weight:600}
+.session-worker-tab:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.session-overview-list{display:flex;flex-direction:column;gap:7px}
+.session-overview-row{
+  display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:10px 12px;
+  border:1px solid var(--edge);border-radius:10px;background:var(--surface);
+  color:var(--text);text-align:left;cursor:pointer;transition:border-color .14s ease,background-color .14s ease;
+}
+.session-overview-row:hover{border-color:var(--edge-strong);background:var(--surface-raised)}
+.session-overview-row:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.session-overview-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.session-overview-title{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.session-overview-note{font-size:10.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.session-overview-role{padding:1px 6px;border-radius:5px;border:1px solid var(--edge);color:var(--text-muted);font-size:10px;white-space:nowrap;flex:0 0 auto}
+.session-overview-status{font-size:10px;color:var(--text-muted);white-space:nowrap;flex:0 0 auto}
+.session-focus-card{padding:14px 16px;border:1px solid var(--edge);border-radius:var(--radius);background:var(--surface)}
+.session-focus-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.session-focus-main{min-width:0}
+.session-focus-title{display:flex;align-items:center;gap:7px;font-size:13.5px;font-weight:650;line-height:1.45;color:var(--text);overflow-wrap:anywhere}
+.session-focus-meta{margin-top:4px;font-size:11px;color:var(--text-muted)}
+.session-focus-note{margin-top:12px;padding-top:11px;border-top:1px solid var(--edge);font-size:12px;line-height:1.6;color:var(--text-muted);overflow-wrap:anywhere}
+.session-empty-overview{padding:20px 12px;text-align:center;border:1px dashed var(--edge);border-radius:10px;color:var(--text-muted);font-size:11.5px}
+@media (max-width:720px){
+  .ha-ui-v2-shell.v1-replica .session-view-toolbar{padding:6px 12px 0;overflow-x:auto;scrollbar-width:none}
+  .session-subview-scroll{padding:12px 12px 22px}
+  .session-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+  .session-overview-row{gap:7px;padding:9px 10px}
+  .session-overview-role{display:none}
+}
+
+/* V2 global freshness: visible aggregate state + expandable details, offline degrades gracefully. */
+.ha-freshness-wrap{position:relative;display:inline-flex;align-items:center}
+button.ha-global-freshness{
+  display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;
+  border:1px solid var(--edge);background:var(--surface-raised);color:var(--text-muted);
+  font-size:11px;font-weight:600;line-height:1.2;cursor:pointer;white-space:nowrap;
+}
+button.ha-global-freshness:hover{border-color:var(--edge-strong);color:var(--text)}
+button.ha-global-freshness:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ha-global-freshness .fresh-caret{font-size:9px;opacity:.65;transition:transform .14s ease}
+.ha-global-freshness[aria-expanded="true"] .fresh-caret{transform:rotate(180deg)}
+.ha-global-freshness[data-freshness="live"]{color:color-mix(in srgb,var(--status-success) 78%,var(--text));border-color:color-mix(in srgb,var(--status-success) 26%,var(--edge))}
+.ha-global-freshness[data-freshness="live"] .fresh-dot{background:var(--status-success)}
+.ha-global-freshness[data-freshness="degraded"]{color:color-mix(in srgb,var(--status-warning) 82%,var(--text));border-color:color-mix(in srgb,var(--status-warning) 34%,var(--edge));background:color-mix(in srgb,var(--status-warning) 8%,transparent)}
+.ha-global-freshness[data-freshness="degraded"] .fresh-dot{background:var(--status-warning)}
+.ha-global-freshness[data-freshness="offline"]{color:color-mix(in srgb,var(--status-danger) 84%,var(--text));border-color:color-mix(in srgb,var(--status-danger) 36%,var(--edge));background:color-mix(in srgb,var(--status-danger) 8%,transparent)}
+.ha-global-freshness[data-freshness="offline"] .fresh-dot{background:var(--status-danger)}
+.ha-freshness-panel{
+  position:absolute;right:0;top:calc(100% + 6px);z-index:85;width:252px;max-width:calc(100vw - 24px);
+  padding:10px 12px;border:1px solid var(--edge-strong);border-radius:10px;background:var(--surface);
+  box-shadow:0 12px 32px color-mix(in srgb,var(--overlay) 42%,transparent);
+  display:flex;flex-direction:column;gap:8px;
+}
+.ha-freshness-row{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;color:var(--text-muted)}
+.ha-freshness-row b{display:inline-flex;align-items:center;gap:5px;color:var(--text);font-weight:600;text-align:right;overflow-wrap:anywhere}
+@media (max-width:720px){
+  button.ha-global-freshness .fresh-label{max-width:96px;overflow:hidden;text-overflow:ellipsis}
+  .ha-freshness-panel{width:232px}
+}

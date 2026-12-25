@@ -4,6 +4,8 @@
 //! classes, while distinguishing human-targeted decisions (`requiresHuman: true` / `ask.user`)
 //! from internal agent-to-agent escalations (`requiresHuman: false`, e.g. Reviewer -> Explicit).
 
+#![allow(dead_code)]
+
 use crate::icons::{DotSemantic, IconId};
 use ha_types::task_projection_core::TaskSemanticDot;
 use ha_types::{AgentRuntimeStatus, TaskSnapshot, TaskStatus};
@@ -12,7 +14,7 @@ pub use ha_types::task_projection_core::{
     build_task_tree_nodes, classify_board_lane_snapshot as project_task_board_lane,
     classify_task_timeline_bucket, derive_task_actions, is_role_always_visible,
     is_task_currently_active, resolve_role_display_label, resolve_role_display_row,
-    resolve_role_sidebar_label, resolve_role_taxonomy_css_class, BoardLane, TaskTimelineBucket,
+    BoardLane, TaskTimelineBucket,
     TaskTreeNode, UiTaskAction,
 };
 

@@ -494,6 +494,20 @@ pub enum UiV2Action {
     OpenPanel {
         panel_tab: String,
     },
+    SetSessionSubview {
+        subview: String,
+    },
+    FocusWorker {
+        task_id: String,
+    },
+    ToggleFreshness,
+    SetDebugMode {
+        on: bool,
+    },
+    RaiseSystemDanger {
+        message: String,
+    },
+    DismissDanger,
     DrillTask {
         task_id: String,
     },
@@ -691,6 +705,20 @@ impl UiV2Action {
             "open_panel" => Ok(Self::OpenPanel {
                 panel_tab: str_field("panel_tab"),
             }),
+            "set_session_subview" => Ok(Self::SetSessionSubview {
+                subview: str_field("subview"),
+            }),
+            "focus_worker" => Ok(Self::FocusWorker {
+                task_id: str_field("task_id"),
+            }),
+            "toggle_freshness" => Ok(Self::ToggleFreshness),
+            "set_debug_mode" => Ok(Self::SetDebugMode {
+                on: v.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            }),
+            "raise_system_danger" => Ok(Self::RaiseSystemDanger {
+                message: str_field("message"),
+            }),
+            "dismiss_danger" => Ok(Self::DismissDanger),
             "drill_task" => Ok(Self::DrillTask {
                 task_id: str_field("task_id"),
             }),
@@ -885,6 +913,11 @@ pub struct UiV2AppStore {
     pub active_session_by_agent: BTreeMap<String, String>,
     pub session_filter_query: String,
     pub active_drill_task_id: Option<String>,
+    pub session_subview: String,
+    pub active_worker_focus: String,
+    pub freshness_open: bool,
+    pub debug_mode: bool,
+    pub system_danger_message: Option<String>,
     pub preview_target: String,
     pub markdown_preview_title: String,
     pub markdown_preview_content: String,
@@ -993,19 +1026,6 @@ impl UiV2AppStore {
         crate::ops::is_task_runtime_actively_working(snap, self.task_runtime_status_for(&snap.task_id))
     }
 
-    pub fn is_agent_slot_busy(&self, agent_key: &str) -> bool {
-        if self.active_intakes.iter().any(|i| i.agent_key == agent_key) {
-            return true;
-        }
-        if let Some(rt) = self.agent_runtime_status.get(agent_key).copied() {
-            return rt == ha_types::AgentRuntimeStatus::Busy;
-        }
-        self.sse_store
-            .tasks()
-            .values()
-            .any(|t| t.agent_key.as_deref() == Some(agent_key) && self.is_task_actually_working(t))
-    }
-
     #[cfg(test)]
     pub fn new(viewport_width_px: u32) -> Self {
         Self::demo(viewport_width_px)
@@ -1025,6 +1045,11 @@ impl UiV2AppStore {
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
             active_drill_task_id: None,
+            session_subview: "interactive".to_string(),
+            active_worker_focus: String::new(),
+            freshness_open: false,
+            debug_mode: false,
+            system_danger_message: None,
             preview_target: String::new(),
             markdown_preview_title: String::new(),
             markdown_preview_content: String::new(),
@@ -1445,6 +1470,11 @@ impl UiV2AppStore {
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
             active_drill_task_id: None,
+            session_subview: "interactive".to_string(),
+            active_worker_focus: String::new(),
+            freshness_open: false,
+            debug_mode: false,
+            system_danger_message: None,
             preview_target: String::new(),
             markdown_preview_title: String::new(),
             markdown_preview_content: String::new(),
@@ -2330,6 +2360,8 @@ impl UiV2AppStore {
                     RouteTarget::Scene(sc) => {
                         self.scene = sc;
                         self.active_center_tab = "session".to_string();
+                        self.session_subview = "interactive".to_string();
+                        self.active_worker_focus.clear();
                         if sc != PrimaryScene::ImplicitReadonlyDrill {
                             self.active_drill_task_id = None;
                         }
@@ -2425,6 +2457,8 @@ impl UiV2AppStore {
                 self.active_session_id = self.default_session_id_for_agent(&explicit_ak);
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_center_tab = "session".to_string();
+                self.session_subview = "interactive".to_string();
+                self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
@@ -2451,6 +2485,8 @@ impl UiV2AppStore {
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
                 self.active_center_tab = "session".to_string();
+                self.session_subview = "interactive".to_string();
+                self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
@@ -2494,6 +2530,8 @@ impl UiV2AppStore {
                         .insert(clean_ak.clone(), sid.clone());
                 }
                 self.active_center_tab = "session".to_string();
+                self.session_subview = "interactive".to_string();
+                self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
@@ -2551,13 +2589,15 @@ impl UiV2AppStore {
                 let key = panel_tab.trim().to_ascii_lowercase();
                 let norm = match key.as_str() {
                     "" | "session" | "chat" => "session".to_string(),
-                    "dashboard" | "global_dashboard" | "board" => "overview".to_string(),
+                    "dashboard" | "global_dashboard" => "board".to_string(),
                     "usage" => "stats".to_string(),
                     "remote_monitor" | "nodes" => "nodes".to_string(),
                     other => other.to_string(),
                 };
                 if norm == "session" {
                     self.active_center_tab = "session".to_string();
+                self.session_subview = "interactive".to_string();
+                self.active_worker_focus.clear();
                     self.drawer.drawer_open = false;
                 } else if norm == "approvals" {
                     self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
@@ -2570,12 +2610,43 @@ impl UiV2AppStore {
                     live_sync::on_panel_opened(self, &norm);
                 }
             }
+            UiV2Action::SetSessionSubview { subview } => {
+                let clean = subview.trim();
+                self.session_subview = match clean {
+                    "orchestrator" => "orchestrator".to_string(),
+                    "workers" => "workers".to_string(),
+                    _ => "interactive".to_string(),
+                };
+                self.active_worker_focus.clear();
+            }
+            UiV2Action::FocusWorker { task_id } => {
+                self.session_subview = "workers".to_string();
+                self.active_worker_focus = task_id.trim().to_string();
+            }
+            UiV2Action::ToggleFreshness => {
+                self.freshness_open = !self.freshness_open;
+            }
+            UiV2Action::SetDebugMode { on } => {
+                self.debug_mode = on;
+            }
+            UiV2Action::RaiseSystemDanger { message } => {
+                let clean = message.trim().to_string();
+                if !clean.is_empty() {
+                    self.system_danger_message = Some(clean);
+                }
+            }
+            UiV2Action::DismissDanger => {
+                self.auth_issue = None;
+                self.system_danger_message = None;
+            }
             UiV2Action::DrillTask { task_id } => {
                 let clean_tid = task_id.trim().to_string();
                 if clean_tid.is_empty() {
                     return Err("task_id 不能为空".to_string());
                 }
                 self.active_center_tab = "session".to_string();
+                self.session_subview = "interactive".to_string();
+                self.active_worker_focus.clear();
                 self.active_drill_task_id = Some(clean_tid.clone());
                 self.scene = PrimaryScene::ImplicitReadonlyDrill;
                 live_sync::on_task_drilled(self, &clean_tid);
@@ -2585,6 +2656,8 @@ impl UiV2AppStore {
             }
             UiV2Action::ExitDrill => {
                 self.active_center_tab = "session".to_string();
+                self.session_subview = "interactive".to_string();
+                self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
                 if self.active_agent_key == self.ceo_agent_key {
                     self.scene = PrimaryScene::CeoOriginHome;

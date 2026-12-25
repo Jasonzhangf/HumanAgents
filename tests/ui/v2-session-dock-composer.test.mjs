@@ -100,24 +100,18 @@ test('V2 session dock gives executor icons full-size animation, popover details,
   });
   const html = base.payload.shellHtml;
 
-  // Top dock: executor icons only, fat/animated, click opens the full task card.
-  assert.ok(html.includes('class="v2-task-dock"'), 'top dock renders');
-  assert.ok(html.includes('class="v2-task-dock-icon is-live"'), 'running executor icon animates');
-  assert.ok(/aria-label="执行者 [^"]*验证顶部执行者图标与底部 live 渲染/.test(html), 'icon carries executor + task semantics');
-  assert.ok(!html.includes('v2-task-dock-label'), 'no per-task text rows in the dock');
-  assert.ok(html.includes('id="active-tasks"'), 'session keeps its bottom live zone');
-  const pop = callWasm(ex, {
-    cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', fold_key: 'task_dock:t-dock' },
-    include_shell_html: true,
-  }).payload.shellHtml;
-  assert.ok(pop.includes('class="v2-task-dock-popover"'), 'clicking the executor icon opens a detail card');
-  assert.ok(pop.includes('验证顶部执行者图标与底部 live 渲染'), 'popover shows the full task title');
-  assert.ok(pop.includes('打开任务详情 ›'), 'popover links to task details');
+  // Default session keeps only interactive pane, with orchestration/workers behind a second layer.
+  assert.ok(html.includes('class="session-view-tabs"'), 'session view tabs render');
+  assert.ok(html.includes('data-session-subview="interactive"'), 'interactive pane tab renders');
+  assert.ok(html.includes('data-session-subview="orchestrator"'), 'orchestrator tab renders');
+  assert.ok(html.includes('data-session-subview="workers"'), 'workers tab renders');
+  assert.ok(!html.includes('v2-task-dock'), 'old top executor dock is gone');
 
   // Top navigation keeps readable text labels; composer is one compact row.
-  for (const label of ['Overview', 'Graph', 'Design', 'Bugs', 'History', 'Memory']) {
-    assert.ok(html.includes(label), `top nav label ${label} stays visible`);
+  assert.ok(html.includes('data-goto-panel="session"'), 'top view exposes Session');
+  assert.ok(html.includes('data-goto-panel="board"'), 'top view exposes Board');
+  for (const old of ['Overview', 'Graph', 'Design', 'Bugs', 'History', 'Memory']) {
+    assert.ok(!html.includes(`>${old}<`), `old top nav label ${old} is removed`);
   }
   assert.ok(html.includes('class="composer-context-ring"'), 'composer has a proportional context ring');
   assert.ok(html.includes('class="composer-context-ring-svg"'), 'context ring ships an SVG arc');
@@ -155,7 +149,7 @@ test('V2 session dock gives executor icons full-size animation, popover details,
   // Shipped CSS contracts.
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   assert.ok(css.includes('.tool-tab .tool-tab-label{display:inline}'), 'nav labels are never hidden on narrow widths');
-  assert.ok(css.includes('.v2-task-dock-icon .ha-ic svg{width:28px;height:28px;stroke-width:2.4}'), 'dock icons are enlarged and bold');
+  assert.ok(css.includes('.session-view-tab'), 'session second-layer tabs ship styles');
   assert.ok(css.includes('.composer-provider-picker-btn') && css.includes('text-overflow:ellipsis'), 'long model names truncate');
   assert.ok(css.includes('.ha-space-index .proj-busy-badge.ws-alert-badge') && css.includes('var(--status-danger)'), 'project alert badge is danger red');
 });

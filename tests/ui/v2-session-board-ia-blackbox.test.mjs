@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const WASM_PATH = path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm');
+
+function callWasm(exportsObj, cmdObj) {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const inputBytes = enc.encode(JSON.stringify(cmdObj));
+  const ptr = exportsObj.ha_ui_alloc(inputBytes.length);
+  try {
+    new Uint8Array(exportsObj.memory.buffer, ptr, inputBytes.length).set(inputBytes);
+    const outLen = exportsObj.ha_ui_dispatch(ptr, inputBytes.length);
+    const outPtr = exportsObj.ha_ui_output_ptr();
+    return JSON.parse(dec.decode(new Uint8Array(exportsObj.memory.buffer, outPtr, outLen)));
+  } finally {
+    exportsObj.ha_ui_dealloc(ptr, inputBytes.length);
+  }
+}
+
+test('shipped V2 WASM top entry is Session/Board, Board is reachable, and sidebar is Sessions-only', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  const boot = callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
+  assert.equal(boot.ok, true);
+  const shell = boot.payload.shellHtml;
+  const tabs = shell.split('class="pc-primary-tabs"')[1]?.split('</div>')[0] || '';
+  assert.ok(tabs.includes('class="tool-tab-label">Session</span>'), 'top tab is Session');
+  assert.ok(tabs.includes('class="tool-tab-label">Board</span>'), 'top tab is Board');
+  assert.ok(!tabs.includes('Overview'), 'old tabs do not return to the primary row');
+  for (const old of ['>Overview<', '>Graph<', '>Design<', '>Bugs<', '>History<']) {
+    assert.ok(!shell.includes(old), `old top tab ${old} stays removed`);
+  }
+  assert.ok(shell.includes('ha-sessions-sidebar') && !shell.includes('ws-peek-name'), 'sidebar is Sessions-only');
+
+  const opened = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'open_panel', panel_tab: 'board' },
+    include_shell_html: true,
+  });
+  assert.equal(opened.ok, true);
+  const board = opened.payload.shellHtml;
+  assert.ok(board.includes('data-center-stage-tab="board"'), 'Board mounts directly in center stage');
+  assert.ok(board.includes('ha-board-page') && board.includes('ha-board-grid'), 'Board renders its full-width lanes');
+  assert.equal((board.match(/class="ha-board-lane"/g) || []).length, 5, 'Board renders five lanes');
+});
+
+test('shipped V2 WASM session keeps interactive pane default and exposes workers behind second layer', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        workspaces: [{
+          id: 'ws-ha',
+          name: 'humanagent',
+          cwd: '/srv/humanagent',
+          projects: [{
+            id: 'humanagent',
+            name: 'humanagent',
+            cwd: '/srv/humanagent',
+            agents: [
+              { key: 'humanagent:explicit', role: 'explicit', name: '交互 Agent' },
+              { key: 'humanagent:implicit', role: 'implicit', name: '后台编排' },
+            ],
+          }],
+        }],
+      }),
+    },
+  });
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'humanagent' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'runtime_status',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasks: [{
+          taskId: 'ia-task-1',
+          projectId: 'humanagent',
+          agentKey: 'humanagent:implicit',
+          title: 'IA second layer worker',
+          status: 'running',
+          stage: 'in_progress',
+        }],
+      }),
+    },
+  });
+  const base = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(base.includes('class="session-pane is-active" data-session-pane="interactive"'), 'interactive pane is active by default');
+  assert.ok(!base.includes('class="session-pane is-active" data-session-pane="workers"'), 'workers pane is not active by default');
+  assert.ok(base.includes('data-session-subview="workers"'), 'workers tab is reachable');
+
+  const workers = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'set_session_subview', subview: 'workers' },
+    include_shell_html: true,
+  });
+  assert.ok(workers.payload.shellHtml.includes('class="session-pane is-active" data-session-pane="workers"'), 'workers tab activates second layer');
+  assert.ok(workers.payload.shellHtml.includes('session-stat-grid') && workers.payload.shellHtml.includes('session-overview-list'), 'workers overview shows stats and worker rows');
+});
+
+test('shipped V2 WASM freshness expands while DEBUG stays out of DOM until enabled', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
+  const base = callWasm(ex, { cmd: 'render_surface', surface: 'c1' }).payload.html;
+  assert.ok(base.includes('data-freshness='), 'global freshness pill renders');
+  assert.ok(!base.includes('class="ha-freshness-panel"'), 'freshness details stay collapsed by default');
+  const noDebug = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'set_debug_mode', on: false }, include_shell_html: true }).payload.shellHtml;
+  assert.ok(!noDebug.includes('ha-debug-strip'), 'DEBUG strip stays out of DOM when disabled');
+
+  const fresh = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'toggle_freshness' }, include_shell_html: true }).payload.shellHtml;
+  assert.ok(fresh.includes('class="ha-freshness-panel"'), 'freshness panel expands');
+  const debug = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'set_debug_mode', on: true }, include_shell_html: true }).payload.shellHtml;
+  assert.ok(debug.includes('ha-debug-strip'), 'DEBUG strip renders when enabled');
+});

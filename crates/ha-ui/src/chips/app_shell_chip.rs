@@ -48,7 +48,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
     mux::priority_mux_lazy(
         (kind, scene),
         [
-            (kind == DrawerKind::BentoHub, |_| "工作台面板"),
+            (kind == DrawerKind::BentoHub, |_| "工具"),
             (kind == DrawerKind::ComposerInject, |_| "多模态注入与模型预算"),
             (kind == DrawerKind::ModelPicker, |_| "Provider 与模型路由选择"),
             (kind == DrawerKind::McpPicker, |_| "按需 MCP 工具选择"),
@@ -102,39 +102,21 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
 }
 
 fn render_top_view_tabs_bar(active_tab: &str) -> String {
-    const PRIMARY: &[(&str, &str, IconId)] = &[
-        ("overview", "Overview", IconId::PanelOverview),
-        ("graph", "Graph", IconId::PanelGraph),
-    ];
-    const SECONDARY: &[(&str, &str, IconId)] = &[
-        ("design", "Design", IconId::PanelDesign),
-        ("bugs", "Bugs", IconId::PanelBugs),
-        ("history", "History", IconId::PanelHistory),
-        ("memory", "Memory", IconId::PanelMemory),
-    ];
-    let session_cls = mux::mux2(
-        active_tab == "session",
-        "tool-tab session-nav-tab active",
-        "tool-tab session-nav-tab",
+    let mut bar = String::from(
+        r#"<nav class="group toolbar-nav-group" aria-label="主入口"><div class="pc-tabs-row" role="tablist" aria-label="主视图"><div class="pc-primary-tabs">"#,
     );
-    let session_ic = render_icon_svg(IconId::AgentExplicit, 15, DotSemantic::None);
-    let mut bar = format!(
-        r#"<nav class="group toolbar-nav-group" aria-label="主舞台视图切换"><button type="button" class="{session_cls}" data-goto-panel="session" role="tab" aria-pressed="{}" title="Session" aria-label="Session">{session_ic}<span class="tool-tab-label">Session</span></button><div class="pc-tabs-row" role="tablist" aria-label="项目视图"><div class="pc-primary-tabs">"#,
-        mux::mux2(active_tab == "session", "true", "false")
-    );
-    for (key, label, icon) in PRIMARY {
-        let is_act = active_tab == *key;
-        let cls = mux::mux2(is_act, "tool-tab active", "tool-tab");
-        let ic = render_icon_svg(*icon, 15, DotSemantic::None);
-        bar.push_str(&format!(
-            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}" title="{label}" aria-label="{label}">{ic}<span class="tool-tab-label">{label}</span></button>"#
-        ));
-    }
-    bar.push_str(r#"</div><span class="pc-tabs-divider" aria-hidden="true"></span><div class="pc-secondary-tabs">"#);
-    for (key, label, icon) in SECONDARY {
-        let is_act = active_tab == *key;
-        let cls = mux::mux2(is_act, "tool-tab active", "tool-tab");
-        let ic = render_icon_svg(*icon, 15, DotSemantic::None);
+    for (key, label, icon) in [
+        ("session", "Session", IconId::AgentExplicit),
+        ("board", "Board", IconId::PanelOverview),
+    ] {
+        let is_act = active_tab == key
+            || (key == "session" && active_tab.is_empty());
+        let cls = mux::mux2(
+            is_act,
+            "tool-tab session-nav-tab active",
+            "tool-tab session-nav-tab",
+        );
+        let ic = render_icon_svg(icon, 15, DotSemantic::None);
         bar.push_str(&format!(
             r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}" title="{label}" aria-label="{label}">{ic}<span class="tool-tab-label">{label}</span></button>"#
         ));
@@ -171,11 +153,10 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     );
 
     let total_pending_cnt = store.total_projected_approval_count();
-    let active_identity = store.session_display_label(&store.active_agent_key);
-    let header_title = mux::mux2_owned(
-        store.is_ceo_agent_key(&store.active_agent_key),
-        "全局总控处理中心 / CEO".to_string(),
-        active_identity.clone(),
+    let header_title = mux::mux2(
+        store.active_center_tab == "board",
+        "Board",
+        "Session",
     );
     let gear_dot = mux::mux2(
         store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false),
@@ -206,20 +187,10 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     );
     let header_title_esc = escape_html(&header_title);
     let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
-    let status_dot_cls = mux::mux2(
-        store.conn.status_dot() == DotSemantic::Normal,
-        "dot",
-        "dot alert",
-    );
-    let status_text = mux::mux2(
-        store.conn.status_dot() == DotSemantic::Normal,
-        "在线",
-        "连接中",
-    );
-    let status_line_html = mux::mux2_owned(
+    let header_approval_html = mux::mux2_owned(
         total_pending_cnt > 0,
         approval_btn.clone(),
-        format!(r#"<span id="liveness-badge">{status_text}</span>"#),
+        String::new(),
     );
     let mobile_space_btn = mux::mux2_lazy(
         proj.show_top_left_trigger,
@@ -232,12 +203,53 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         },
         |_| String::new(),
     );
-    let freshness_degraded = store.conn.status_dot() != DotSemantic::Normal
-        || store.conn.last_probe_ok == Some(false);
-    let fresh_attr = mux::mux2(freshness_degraded, "degraded", "live");
-    let fresh_label = mux::mux2(freshness_degraded, "部分降级", "全部正常");
+    let probe_state = store.conn.last_probe_ok;
+    let freshness_offline = probe_state == Some(false);
+    let freshness_waiting = probe_state.is_none();
+    let fresh_attr = mux::mux2(
+        freshness_offline,
+        "offline",
+        mux::mux2(freshness_waiting, "degraded", "live"),
+    );
+    let fresh_label = mux::mux2(
+        freshness_offline,
+        "离线 · 已降级",
+        mux::mux2(freshness_waiting, "等待同步", "全局在线"),
+    );
+    let fresh_dot = mux::mux2(
+        freshness_offline,
+        "dot alert",
+        mux::mux2(freshness_waiting, "dot wait", "dot live"),
+    );
+    let latency_text = store
+        .conn
+        .last_probe_latency_ms
+        .map(|ms| format!("{ms} ms"))
+        .unwrap_or_else(|| "—".to_string());
+    let sync_text = mux::mux2(
+        freshness_offline,
+        "离线 · 使用最近缓存",
+        mux::mux2(store.live_hydrating, "同步中", "已同步"),
+    );
+    let endpoint_profile = store.conn.profile.label();
+    let freshness_panel = mux::mux2_lazy(
+        store.freshness_open,
+        (),
+        |_| {
+            format!(
+                r#"<div class="ha-freshness-panel" id="ha-freshness-panel" role="dialog" aria-label="数据新鲜度明细"><div class="ha-freshness-row"><span>连接状态</span><b><span class="{fresh_dot}" aria-hidden="true"></span>{fresh_label}</b></div><div class="ha-freshness-row"><span>接入方式</span><b>{profile}</b></div><div class="ha-freshness-row"><span>响应延迟</span><b>{latency}</b></div><div class="ha-freshness-row"><span>实时同步</span><b>{sync}</b></div><div class="ha-freshness-row"><span>待处理</span><b>{pending}</b></div></div>"#,
+                profile = escape_html(endpoint_profile),
+                latency = escape_html(&latency_text),
+                sync = escape_html(sync_text),
+                pending = total_pending_cnt,
+            )
+        },
+        |_| String::new(),
+    );
     let fresh_html = format!(
-        r#"<span class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" title="全局数据新鲜度 · {fresh_label}" aria-label="{fresh_label}"><span class="fresh-dot" aria-hidden="true"></span></span>"#
+        r#"<div class="ha-freshness-wrap"><button type="button" class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" data-ui-act="toggle-freshness" aria-expanded="{expanded}" aria-controls="ha-freshness-panel" title="全局数据新鲜度 · {fresh_label}"><span class="fresh-dot" aria-hidden="true"></span><span class="fresh-label">{fresh_label}</span><span class="fresh-caret" aria-hidden="true">▾</span></button>{freshness_panel}</div>"#,
+        expanded = store.freshness_open,
+        fresh_label = escape_html(fresh_label),
     );
     let workspace_focus_html = mux::mux2_lazy(
         store.scene == PrimaryScene::ProjectExplicitSession,
@@ -274,25 +286,51 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         pending_items.len(),
         store.sse_store.tasks().len(),
     );
-    let debug_strip_html = format!(
-        r#"<div class="ha-debug-strip" id="ha-debug-strip" data-debug-strip="1" data-debug-info="{}"></div>"#,
-        escape_html(&debug_info),
+    let debug_strip_html = mux::mux2_lazy(
+        store.debug_mode,
+        (),
+        |_| {
+            format!(
+                r#"<div class="ha-debug-strip" id="ha-debug-strip" data-debug-strip="1" data-debug-info="{}"></div>"#,
+                escape_html(&debug_info),
+            )
+        },
+        |_| String::new(),
     );
-    let danger_modal_html = store
-        .auth_issue
-        .map(|kind| {
-            let meta = lookup_remote_auth_issue_meta(kind);
+    let danger_title = mux::mux2_owned(
+        store.system_danger_message.is_some(),
+        "系统告警".to_string(),
+        store
+            .auth_issue
+            .map(|kind| lookup_remote_auth_issue_meta(kind).title.to_string())
+            .unwrap_or_default(),
+    );
+    let danger_body = mux::mux_opt_lazy(
+        store.system_danger_message.as_deref(),
+        |msg| msg.to_string(),
+        || {
+            store
+                .auth_issue
+                .map(|k| lookup_remote_auth_issue_meta(k).guidance.to_string())
+                .unwrap_or_default()
+        },
+    );
+    let danger_modal_html = mux::mux2_lazy(
+        !danger_title.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
             format!(
                 r#"<div class="ha-danger-modal" id="ha-l3-danger-modal" role="alertdialog" aria-modal="true" aria-labelledby="ha-l3-danger-title"><div class="ha-danger-card"><div class="ha-danger-title" id="ha-l3-danger-title">{}</div><div class="ha-danger-body">{}</div><div class="ha-danger-actions"><button type="button" class="subtle-btn" data-ui-act="dismiss-danger">忽略</button></div></div></div>"#,
-                escape_html(meta.title),
-                escape_html(meta.guidance),
+                escape_html(&danger_title),
+                escape_html(&danger_body),
             )
-        })
-        .unwrap_or_default();
+        },
+    );
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{fresh_html}<span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{header_approval_html}{fresh_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_space_html = render_space_index_chip(store)?;
@@ -306,7 +344,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
             let tab_esc = escape_html(&store.active_center_tab);
             Ok((
                 format!(
-                    r#"<main class="ha-stream-canvas ha-center-panel-stage" id="ha-stream-scroll" data-center-stage-tab="{tab_esc}"><div class="stream-inner-wrap ha-panel-stage-inner" style="max-width:1040px;margin:0 auto;">{panel_html}</div></main>"#
+                    r#"<main class="ha-stream-canvas ha-center-panel-stage" id="ha-stream-scroll" data-center-stage-tab="{tab_esc}"><div class="stream-inner-wrap ha-panel-stage-inner">{panel_html}</div></main>"#
                 ),
                 String::new(),
             ))

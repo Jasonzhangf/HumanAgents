@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="90cd3bcd9caa4168" />
+  <meta name="ha-ui-build-id" content="52be20a2850deea1" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -579,7 +579,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act'];
     function morphKeyOf(node) {
       if (!node || node.nodeType !== 1) return null;
       if (node.id) return `#${node.id}`;
@@ -1498,11 +1498,11 @@
         applyDebugMode(next);
         try { localStorage.setItem(DEBUG_KEY, next ? 'on' : 'off'); } catch (_) {}
         btn.setAttribute('aria-pressed', String(next));
+        dispatchAction({ act: 'set_debug_mode', on: next }, true);
         return;
       }
       if (ds.uiAct === 'dismiss-danger') {
-        const modal = document.getElementById('ha-l3-danger-modal');
-        if (modal) modal.hidden = true;
+        dispatchAction({ act: 'dismiss_danger' }, true);
         return;
       }
 
@@ -1744,6 +1744,14 @@
           agent_key: ds.chatAgentKey || '',
           session_id: ds.archiveChatSession,
         });
+      }
+      if (ds.sessionSubview) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'set_session_subview', subview: ds.sessionSubview });
+      }
+      if (ds.focusWorker) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'focus_worker', task_id: ds.focusWorker });
       }
       if (ds.gotoPanel) {
         blurDrawerInputOnUserCommit();
@@ -2139,6 +2147,7 @@
           'client-check-update': { act: 'refresh_live_state' },
           'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
           'toggle-global-pause': { act: 'toggle_global_pause' },
+          'toggle-freshness': { act: 'toggle_freshness' },
           'toggle-token-vis': { act: 'toggle_token_visibility' },
           'toggle-token-mask': { act: 'toggle_token_visibility' },
           'switch-account': { act: 'switch_account' },
@@ -2613,6 +2622,9 @@
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });
       processWasmResponse(bootRes, false);
+      if (initialDebug) {
+        dispatchAction({ act: 'set_debug_mode', on: true }, true);
+      }
       startOtaStatusWatcher();
       startLiveConnectionWatchdog();
       const initAgent = String(params.get('agent') || '').trim();

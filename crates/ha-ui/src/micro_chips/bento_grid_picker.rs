@@ -128,7 +128,7 @@ mod tests {
             BentoTileSpec {
                 key: "board".into(),
                 title: "Board 看板".into(),
-                subtitle: "2 正常执行 · 五泳道".into(),
+                subtitle: "2 项正常执行".into(),
                 icon: IconId::PanelBoard,
                 dot: DotSemantic::Normal,
                 action_hint: Some("展开 ›".into()),

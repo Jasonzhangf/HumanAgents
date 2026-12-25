@@ -95,9 +95,9 @@ test('V2 default chat streams live prose and thinking inline while tool trace de
     include_shell_html: true,
   });
   const closedHtml = closed.payload.shellHtml;
-  assert.ok(closedHtml.includes('class="v2-task-dock"'), 'active executors render as a top icon dock');
-  assert.ok(closedHtml.includes('v2-task-dock-icon is-live'), 'running executor icons animate');
-  assert.ok(!closedHtml.includes('v2-task-dock-label'), 'top dock stays executor-icon only without per-task text rows');
+  assert.ok(!closedHtml.includes('class="v2-task-dock"'), 'default session no longer renders the old executor dock');
+  assert.ok(closedHtml.includes('data-session-subview="workers"'), 'workers stay reachable from the session second layer');
+  assert.ok(closedHtml.includes('data-session-subview="orchestrator"'), 'orchestrator stays reachable from the session second layer');
   const feedStart = closedHtml.indexOf('class="chat-feed"');
   const liveZoneStart = closedHtml.indexOf('id="active-tasks"');
   assert.ok(feedStart >= 0 && liveZoneStart > feedStart, 'session chat feed stays separate from live zone');
@@ -110,38 +110,6 @@ test('V2 default chat streams live prose and thinking inline while tool trace de
   assert.ok(feedHtml.includes('<code class="code-inline">gh pr checks</code>'), 'live prose markdown is parsed');
   assert.ok(!feedHtml.includes('v2-live-step-list'), 'tool steps stay out of the default live conversation body');
   assert.ok(!closedHtml.includes('class="v2-live-stream"'), 'collapsed live stream block is not rendered in the default chat feed');
-
-  const dockOpen = callWasm(ex, {
-    cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', fold_key: 'task_dock:t-live' },
-    include_shell_html: true,
-  });
-  const dockHtml = dockOpen.payload.shellHtml;
-  assert.ok(dockHtml.includes('class="v2-live-stream"'), 'executor popover exposes the detailed live stream block');
-  assert.ok(!dockHtml.includes('v2-live-stream-body'), 'live stream detail stays collapsed by default');
-
-  const expanded = callWasm(ex, {
-    cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', fold_key: 'live_stream:t-live' },
-    include_shell_html: true,
-  });
-  const expandedHtml = expanded.payload.shellHtml;
-  assert.ok(expandedHtml.includes('v2-live-stream-title is-shimmer'), 'executing command line must shimmer dynamically');
-  assert.ok(expandedHtml.includes('v2-live-step-svg is-spinning'), 'running state must show a spinning icon');
-  assert.ok(expandedHtml.includes('执行命令 · git push origin fix/bug0043'), 'headline must show the live command semantics');
-  assert.ok(expandedHtml.includes('v2-live-stream-body'), 'explicitly expanded live turn shows details');
-  assert.ok(expandedHtml.includes('v2-live-stream-steps'), 'live turn lists journal steps');
-  assert.ok(expandedHtml.includes('v2-live-step-detail'), 'tool steps expose nested command/output details');
-  assert.ok(expandedHtml.includes('执行命令 · gh pr checks 919'), 'live steps show the actual command');
-  assert.ok(expandedHtml.includes('checks passed'), 'live step detail includes tool output');
-
-  const collapsed = callWasm(ex, {
-    cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', fold_key: 'live_stream:t-live' },
-    include_shell_html: true,
-  });
-  const collapsedHtml = collapsed.payload.shellHtml;
-  assert.ok(!collapsedHtml.includes('v2-live-stream-body'), 'clicking the line collapses live details');
 
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   assert.ok(css.includes('@keyframes ha-live-spin'), 'spinner animation must ship in generated CSS');

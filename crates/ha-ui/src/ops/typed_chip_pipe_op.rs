@@ -147,7 +147,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "board",
         },
-        description: "打开项目 Board 五泳道看板",
+        description: "打开 Board",
     },
     UiRouteRow {
         action_key: "nav.panel.graph",
@@ -179,7 +179,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "tickets",
         },
-        description: "打开 Tickets 协作工单与 ReviewReceipt 留痕",
+        description: "打开工单",
     },
     UiRouteRow {
         action_key: "nav.panel.history",
@@ -187,7 +187,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "history",
         },
-        description: "打开项目任务历史与完成留痕",
+        description: "打开任务历史",
     },
     UiRouteRow {
         action_key: "nav.panel.overview",
@@ -219,7 +219,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "browser",
         },
-        description: "打开 Browser 实时画面与人工接管",
+        description: "打开浏览器",
     },
     UiRouteRow {
         action_key: "nav.panel.memory",
@@ -251,7 +251,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "inbox",
         },
-        description: "打开 Access 寻址与免审批目录白名单",
+        description: "打开访问与目录",
     },
     UiRouteRow {
         action_key: "nav.panel.workspaces",
