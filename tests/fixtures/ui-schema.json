@@ -879,6 +879,22 @@
         "targetEndpoint": "POST /api/op/bug/new"
       },
       {
+        "aliases": [
+          "get",
+          "inspect"
+        ],
+        "subcommand": "show",
+        "targetEndpoint": "GET /api/bugs"
+      },
+      {
+        "aliases": [
+          "notify",
+          "assign"
+        ],
+        "subcommand": "dispatch",
+        "targetEndpoint": "POST /api/op/bug/{id}"
+      },
+      {
         "aliases": [],
         "subcommand": "update",
         "targetEndpoint": "POST /api/op/bug/{id}"
@@ -909,6 +925,13 @@
         "aliases": [],
         "command": "projects",
         "targetEndpoint": "GET /api/workspaces"
+      },
+      {
+        "aliases": [
+          "workspaces"
+        ],
+        "command": "workspace",
+        "targetEndpoint": "CLI_WORKSPACE_OP_ROUTE_TABLE"
       },
       {
         "aliases": [],
@@ -7689,7 +7712,11 @@
           {
             "guard": "human_ui_only",
             "params": {
-              "properties": {},
+              "properties": {
+                "force": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
             "route": "project.delete",
