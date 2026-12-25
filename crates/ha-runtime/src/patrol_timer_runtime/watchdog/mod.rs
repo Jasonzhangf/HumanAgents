@@ -22,7 +22,7 @@ impl KernelRuntime {
 
     pub(crate) fn persist_watchdog_woken_state(&self) {
         let snapshot: BTreeMap<String, String> = {
-            let st = self.read_state();
+            let st = self.read_patrol();
             let persistent: Vec<(String, String)> = st
                 .patrol_woken_parents
                 .iter()
@@ -58,7 +58,7 @@ impl KernelRuntime {
         let tasks = self.list_tasks(project_id);
         let proj_cfg = self.get_project_concurrency(project_id);
         let (global_busy, active_snapshot, queued_snapshot) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             let qset: HashSet<String> = st.queue.iter().cloned().collect();
             (st.active.len(), st.active.clone(), qset)
         };

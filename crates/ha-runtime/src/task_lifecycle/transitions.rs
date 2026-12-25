@@ -39,8 +39,9 @@ impl KernelRuntime {
         use PatrolTickOutcome::*;
         let mut drop_persist = false;
         let outcome = {
-            let mut st = self.write_state();
-            let Some(holder_agent) = st.pending_timers.get(timer_id).map(|r| r.holder_agent.clone()) else {
+            let mut st = self.write_scheduler();
+            let mut exec_pool = self.write_exec_pool();
+            let Some(holder_agent) = exec_pool.pending_timers.get(timer_id).map(|r| r.holder_agent.clone()) else {
                 return Ok(Inactive);
             };
             // The write lock opens its journal with create=true. A timer is never a Task creator.
@@ -77,7 +78,7 @@ impl KernelRuntime {
                     .map_err(KernelError::Invalid)?;
                 match action {
                     TimerFireAdmissionAction::DropInactive => {
-                        drop_persist = st.pending_timers.remove(timer_id).is_some();
+                        drop_persist = exec_pool.pending_timers.remove(timer_id).is_some();
                         Ok(Inactive)
                     }
                     TimerFireAdmissionAction::DeferBusyOrJitter => Ok(DeferredBusy),
@@ -89,7 +90,7 @@ impl KernelRuntime {
                         }
                         let queued = append_queue_plan(journal, id, plan, timer_id)?;
                         publish_queued(&mut st, id, queued);
-                        drop_persist = st.pending_timers.remove(timer_id).is_some();
+                        drop_persist = exec_pool.pending_timers.remove(timer_id).is_some();
                         Ok(Sent)
                     }
                 }
@@ -106,7 +107,7 @@ impl KernelRuntime {
     /// `enqueue_without_drain`.
     pub(crate) fn wake_dependency_dependents(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
         let dependents: Vec<String> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let upstream = st.tasks.get(task_id);
             st.tasks
                 .values()
@@ -165,7 +166,7 @@ impl KernelRuntime {
     /// without draining. Used by batch boot/gate recovery so dependent tasks are all queued
     /// before `drain_queue()` evaluates `depends_on`.
     pub(crate) fn enqueue_without_drain(&self, task_id: &str) -> Result<bool, KernelError> {
-        let mut st = self.write_state();
+        let mut st = self.write_scheduler();
         if st.active.contains(task_id) {
             return Ok(false);
         }
@@ -189,7 +190,7 @@ impl KernelRuntime {
     /// journal, and broadcasts a lightweight `task.updated` delta so the UI reflects it immediately.
     pub(crate) fn set_task_live_focus(&self, task_id: &str, focus: &str) {
         let trimmed = focus.trim();
-        if trimmed.is_empty() || !self.read_state().tasks.contains_key(task_id) {
+        if trimmed.is_empty() || !self.read_scheduler().tasks.contains_key(task_id) {
             return;
         }
         let clipped: String = trimmed.chars().take(120).collect();
@@ -204,7 +205,7 @@ impl KernelRuntime {
             );
         }
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             if let Some(t) = st.tasks.get_mut(task_id) {
                 let t = Arc::make_mut(t);
                 t.progress_note = Some(clipped.clone());
@@ -293,7 +294,7 @@ impl KernelRuntime {
         let clean_ev = parse_gate::first_non_empty(&[delivery_event_id.as_deref()]);
         if let Some(ev_id) = clean_ev {
             let already_consumed_in_projection = self
-                .read_state()
+                .read_scheduler()
                 .tasks
                 .get(task_id)
                 .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id));
@@ -330,7 +331,7 @@ impl KernelRuntime {
         }
         if clean_ev.is_some() {
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+                self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
             }
         }
         Ok(Some(entry))
@@ -370,7 +371,7 @@ impl KernelRuntime {
         )?;
 
         let (is_active, is_queued, coalesce_decision) = if spec.coalesce_notification {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let active = st.active.contains(task_id);
             let queued = st.queue.iter().any(|q| q == task_id);
             let failed_status = st
@@ -383,7 +384,8 @@ impl KernelRuntime {
                 let window_ms = self
                     .notification_coalesce_window_ms
                     .load(std::sync::atomic::Ordering::Relaxed);
-                let elapsed_ms = st
+                let elapsed_ms = self
+                    .read_mailbox()
                     .last_notification_wake_at
                     .get(task_id)
                     .map(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64);
@@ -445,7 +447,7 @@ impl KernelRuntime {
             self.store.append(&jpath, "task.updated", upd)?;
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+            self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
 
         if let ha_operators::fsm::NotificationWakeDecision::CoalesceUntil { delay_ms } =
@@ -458,7 +460,7 @@ impl KernelRuntime {
         }
 
         if !spec.coalesce_notification {
-            let mut st = self.write_state();
+            let mut st = self.write_mailbox();
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
         }
 
@@ -466,7 +468,7 @@ impl KernelRuntime {
             Ok(true)
         } else {
             {
-                let mut st = self.write_state();
+                let mut st = self.write_mailbox();
                 Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
                 st.last_notification_wake_at
                     .insert(task_id.to_string(), Instant::now());
@@ -500,7 +502,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_scheduler();
         let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
         let mut bfs: VecDeque<String> = root_ids.iter().cloned().collect();
         let mut descendants = Vec::new();
@@ -562,13 +564,15 @@ impl KernelRuntime {
         let mut exec_txs = Vec::new();
         let mut exec_changed = false;
         let (txs, notifies) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            let mut exec_pool = self.write_exec_pool();
             st.queue.retain(|id| !id_set.contains(id));
             for id in &unique_ids {
                 st.pending_requeue.remove(id);
-                Self::cancel_coalesced_notification_wake_in_state(&mut st, id);
+                Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, id);
                 let (etxs, echanged) = Self::cancel_managed_exec_for_task_in_state(
-                    &mut st,
+                    &mut exec_pool,
                     id,
                     &format!("任务停止，终止关联托管命令：{reason}"),
                 );
@@ -611,7 +615,7 @@ impl KernelRuntime {
             }
         }
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             for id in &unique_ids {
                 st.active.remove(id);
                 st.abort_txs.remove(id);
@@ -622,9 +626,7 @@ impl KernelRuntime {
         let mut stopped = Vec::new();
         for tid in &unique_ids {
             let snap_before = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .read_scheduler()
                 .tasks
                 .get(tid)
                 .cloned();
@@ -716,14 +718,16 @@ impl KernelRuntime {
         let mut removed_any_timer = false;
         let mut abort_txs = Vec::new();
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            let mut exec_pool = self.write_exec_pool();
             st.queue.retain(|id| !id_set.contains(id));
             for id in &live_descendants {
                 st.pending_requeue.remove(id);
-                Self::cancel_coalesced_notification_wake_in_state(&mut st, id);
-                removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut st, id);
+                Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, id);
+                removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut exec_pool, id);
                 let (etxs, echanged) =
-                    Self::cancel_managed_exec_for_task_in_state(&mut st, id, &cascade_reason);
+                    Self::cancel_managed_exec_for_task_in_state(&mut exec_pool, id, &cascade_reason);
                 exec_txs.extend(etxs);
                 exec_changed |= echanged;
                 if let Some(tx) = st.abort_txs.get(id).cloned() {
@@ -746,9 +750,7 @@ impl KernelRuntime {
 
         for tid in &live_descendants {
             let snap_opt = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .read_scheduler()
                 .tasks
                 .get(tid)
                 .cloned();
@@ -806,7 +808,7 @@ impl KernelRuntime {
         reason: &str,
     ) -> Result<ProjectedTask, KernelError> {
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             let snap = st
                 .tasks
                 .get(task_id)
@@ -849,7 +851,7 @@ impl KernelRuntime {
     pub async fn stop_agent_cascade(self: &Arc<Self>, agent_key: &str, reason: &str) -> Value {
         let stopped_intakes = self.cancel_active_intakes_for_agent(agent_key, reason);
         let root_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
@@ -901,7 +903,7 @@ impl KernelRuntime {
         let target_sid = ha_types::normalize_session_id(Some(session_id));
         let stopped_intakes = self.cancel_active_intakes_for_session(agent_key, &target_sid, reason);
         let root_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
@@ -952,10 +954,11 @@ impl KernelRuntime {
     pub async fn stop_all_reasoning(self: &Arc<Self>, reason: &str) -> Value {
         let stopped_intakes = self.cancel_all_active_intakes(reason);
         let all_live_ids: Vec<String> = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
             st.queue.clear();
             st.pending_requeue.clear();
-            for (_, handle) in st.pending_coalesced_wakes.drain() {
+            for (_, handle) in mailbox.pending_coalesced_wakes.drain() {
                 handle.abort();
             }
             let mut ids: HashSet<String> = st.active.iter().cloned().collect();
@@ -985,7 +988,7 @@ impl KernelRuntime {
         )
         .expect("PAUSE_SCOPE_RECONCILE_TABLE covers Global/Pause");
         let pause_snapshot = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             if let Some(flag) = plan.set_global_paused {
                 st.inference_pause.global_paused = flag;
             }
@@ -1028,7 +1031,7 @@ impl KernelRuntime {
     }
 
     /// Persists a task's live turn message history directly to disk (`live-turn-context.json`)
-    /// without cloning `messages` or holding a duplicate copy in `RuntimeState.live_turn_contexts`.
+    /// without cloning `messages` or holding a duplicate copy in `KernelRuntime.live_turn_contexts`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn save_live_turn_context_disk_only(
         &self,
@@ -1179,7 +1182,7 @@ impl KernelRuntime {
         let mut target_ids: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let cleared_pause_state = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let had_pause_entries = st.inference_pause.global_paused
                 || !st.inference_pause.global_frozen_task_ids.is_empty()
                 || !st.inference_pause.paused_projects.is_empty()
@@ -1265,7 +1268,7 @@ impl KernelRuntime {
         let result = {
             let _amend_guard = self.goal_amend_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (already_recorded, next_seq, needs_stage_exec) = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_scheduler();
                 let snap = st
                     .tasks
                     .get(task_id)
@@ -1314,9 +1317,7 @@ impl KernelRuntime {
                     self.cache_task_snapshot(task_id, current);
                 }
                 let is_active_now = self
-                    .state
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .read_scheduler()
                     .active
                     .contains(task_id);
                 Some((next_seq, is_active_now))
@@ -1337,9 +1338,7 @@ impl KernelRuntime {
             if self.enqueue_without_drain(task_id)? {
                 self.drain_queue();
             } else if !self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .read_scheduler()
                 .active
                 .contains(task_id)
             {
@@ -1389,7 +1388,7 @@ impl KernelRuntime {
         let human = ha_operators::fsm::classify_task_input_source(Some(input_source), false, false)?
             .is_human_origin;
         let needs_stop = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_scheduler();
             let snap = st
                 .tasks
                 .get(task_id)
@@ -1474,16 +1473,14 @@ impl KernelRuntime {
     }
 
     pub fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.write_scheduler()
             .tasks
             .insert(task_id.to_string(), Arc::new(snapshot));
     }
 
     /// Single authoritative task state commit funnel (`BUG-0017` / `BUG-0020`):
     /// rebuilds the `TaskSnapshot` from the append-only `ha-store` Journal, atomically updates
-    /// `RuntimeState.tasks`, and broadcasts the SSE update event through one exit.
+    /// `TaskSchedulerState.tasks`, and broadcasts the SSE update event through one exit.
     pub fn commit_task_state_and_broadcast(
         &self,
         task_id: &str,
@@ -1513,7 +1510,7 @@ impl KernelRuntime {
     /// expansion) so new terminal statuses cannot silently drift out of the gate.
     ///
     /// All validation runs **before** `store.append`, so a rejected resume leaves the Journal with
-    /// zero new `task.resumed` entries and never mutates `RuntimeState.active` / queue.
+    /// zero new `task.resumed` entries and never mutates `TaskSchedulerState.active` / queue.
     ///
     /// 若业务需重开已关闭任务，应走独立 reopen 入口（actions 目前在
     /// `create.rs::reuse_or_reopen_session` 的 `task.reopened` 路径），resume 不承担该语义。
@@ -1523,7 +1520,7 @@ impl KernelRuntime {
         actor: &str,
     ) -> Result<ProjectedTask, KernelError> {
         let snap = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(task_id)
             .cloned()
@@ -1563,7 +1560,7 @@ impl KernelRuntime {
         actor: &str,
     ) -> Result<ProjectedTask, KernelError> {
         let snap = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let mut s = st
                 .tasks
                 .get(task_id)
@@ -1610,7 +1607,7 @@ impl KernelRuntime {
         update: BTreeMap<String, Value>,
         broadcast_payload: Value,
     ) -> Result<(), KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
+        if !self.read_scheduler().tasks.contains_key(task_id) {
             return Err(KernelError::UnknownTask(task_id.to_string()));
         }
         self.store
@@ -1620,7 +1617,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> bool {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.write_scheduler();
         if st.active.contains(task_id) {
             st.pending_requeue.insert(task_id.to_string());
             true
@@ -1637,14 +1634,16 @@ impl KernelRuntime {
     ) {
         let agent_key_opt = snapshot.agent_key.clone();
         let (abort_tx, timer_removed, exec_txs, exec_changed) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            let mut exec_pool = self.write_exec_pool();
             st.tasks.insert(task_id.to_string(), Arc::new(snapshot));
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
-            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
-            let timer_removed = Self::cancel_timers_for_task_in_state(&mut st, task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
+            let timer_removed = Self::cancel_timers_for_task_in_state(&mut exec_pool, task_id);
             let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
-                &mut st,
+                &mut exec_pool,
                 task_id,
                 "任务已关闭，终止关联托管命令",
             );
@@ -1655,7 +1654,7 @@ impl KernelRuntime {
                 None
             };
             if let Some(ref ak) = agent_key_opt {
-                Self::refresh_agent_idle_since_in_state(&mut st, ak, None);
+                Self::refresh_agent_idle_since_in_state(&mut st, &exec_pool, ak, None);
             }
             (tx, timer_removed, exec_txs, exec_changed)
         };
@@ -1680,13 +1679,14 @@ impl KernelRuntime {
         task_id: &str,
         transition: impl FnOnce(&dyn ha_types::JournalSink) -> Result<TaskSnapshot, KernelError>,
     ) -> Result<(), KernelError> {
-        let mut st = self.write_state();
+        let mut st = self.write_scheduler();
         self.store.with_task_journal(task_id, |journal| {
             let snapshot = transition(journal)?;
             st.tasks.insert(task_id.into(), Arc::new(snapshot));
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
-            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
+            let mut mailbox = self.write_mailbox();
+            Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
             Ok(())
         })?
     }
@@ -1707,13 +1707,13 @@ fn wake_task_via_chip(
     let clean_ev = delivery_event_id
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let task_exists = rt.read_state().tasks.contains_key(task_id);
+    let task_exists = rt.read_scheduler().tasks.contains_key(task_id);
     let already_persisted_in_input = match clean_ev {
         Some(ev_id) if task_exists => rt.has_persisted_task_input_event(task_id, ev_id),
         _ => false,
     };
     let admitted = {
-        let st = rt.read_state();
+        let st = rt.read_scheduler();
         let ctx = TaskWakeupContext {
             snapshot: st.tasks.get(task_id).map(|v| v.as_ref()),
             is_active: st.active.contains(task_id),

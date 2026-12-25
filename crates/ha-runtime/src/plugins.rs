@@ -567,7 +567,7 @@ impl KernelRuntime {
         if requested.is_empty() {
             return None;
         }
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let short = requested.strip_prefix("task-").unwrap_or(requested);
         st.tasks
             .values()
@@ -602,22 +602,22 @@ impl KernelRuntime {
     }
 
     pub fn active_task_count(&self) -> usize {
-        self.read_state().active.len()
+        self.read_scheduler().active.len()
     }
 
     pub fn current_sandbox_mode(&self) -> SandboxMode {
-        self.read_state().sandbox_mode
+        self.read_config().sandbox_mode
     }
 
     pub fn provider_custom_system_prompt(&self, provider_id: &str) -> Option<String> {
-        self.read_state()
+        self.read_provider()
             .provider_pool
             .get(provider_id)
             .and_then(|e| e.custom_system_prompt.clone())
     }
 
     pub fn is_task_inference_paused(&self, snap: &TaskSnapshot) -> bool {
-        Self::is_task_inference_paused_in_state(&self.read_state(), snap)
+        Self::is_task_inference_paused_in_state(&self.read_scheduler(), snap)
     }
 
     pub fn take_pending_context_reset_for_plugin(
@@ -755,7 +755,7 @@ impl KernelRuntime {
             }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             st.tasks.insert(task_id.to_string(), Arc::new(rebuilt));
             st.pending_requeue.insert(task_id.to_string());
         }

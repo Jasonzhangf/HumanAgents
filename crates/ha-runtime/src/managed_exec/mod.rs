@@ -12,7 +12,7 @@
 //!    on completion via `MANAGED_EXEC_DELIVERY_TABLE`.
 
 use crate::dispatch::{ok_json, KernelToolCtx};
-use crate::{KernelRuntime, RuntimeState};
+use crate::{KernelRuntime, ManagedExecPoolState};
 use ha_operators::fsm::{
     evaluate_exec_job_access, evaluate_exec_status_poll, evaluate_exec_wait_mode,
     evaluate_managed_exec_delivery, evaluate_managed_exec_transition,

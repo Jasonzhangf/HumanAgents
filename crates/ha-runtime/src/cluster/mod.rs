@@ -26,7 +26,7 @@ pub mod udp_punch;
 pub(crate) use lease::{load_initial_cluster_state, now_epoch_ms};
 pub use sync::ProviderErrorReport;
 
-pub struct ClusterReadGuard<'a>(std::sync::RwLockReadGuard<'a, crate::RuntimeState>);
+pub struct ClusterReadGuard<'a>(std::sync::RwLockReadGuard<'a, crate::RuntimeConfigState>);
 
 impl std::ops::Deref for ClusterReadGuard<'_> {
     type Target = ha_operators::cluster_op::ClusterState;
@@ -48,64 +48,80 @@ pub struct LocalInfraState {
 
 impl KernelRuntime {
     pub(crate) fn mutate_cluster<R>(&self, f: impl FnOnce(&mut ha_operators::cluster_op::ClusterState) -> R) -> R {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.write_config();
         f(&mut st.cluster)
     }
 
     pub fn read_cluster(&self) -> ClusterReadGuard<'_> {
-        ClusterReadGuard(self.state.read().unwrap_or_else(|e| e.into_inner()))
+        ClusterReadGuard(self.read_config())
     }
 
     pub fn task_and_cluster_snapshot(&self) -> (Vec<ha_types::TaskSnapshot>, ha_operators::cluster_op::ClusterState) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        (st.tasks.values().map(|v| v.as_ref().clone()).collect(), st.cluster.clone())
+        let cluster = self.read_config().cluster.clone();
+        let tasks = self.read_scheduler().tasks.values().map(|v| v.as_ref().clone()).collect();
+        (tasks, cluster)
     }
 
     pub fn publish_local_infra_state(&self) -> LocalInfraState {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.cluster.sync_version = st.cluster.sync_version.saturating_add(1);
         let mut proj_map = std::collections::BTreeMap::new();
-        for w in &st.workspaces.workspaces {
-            for p in &w.projects {
-                proj_map.insert(
-                    p.id.clone(),
-                    ha_operators::cluster_op::RemoteProjectSummary {
-                        project_id: p.id.clone(),
-                        name: p.name.clone(),
-                        cwd: Some(w.cwd.clone()),
-                        live_tasks: 0,
-                        waiting_tasks: 0,
-                        total_tasks: 0,
-                    },
-                );
+        {
+            let ws_st = self.read_workspaces();
+            for w in &ws_st.workspaces.workspaces {
+                for p in &w.projects {
+                    proj_map.insert(
+                        p.id.clone(),
+                        ha_operators::cluster_op::RemoteProjectSummary {
+                            project_id: p.id.clone(),
+                            name: p.name.clone(),
+                            cwd: Some(w.cwd.clone()),
+                            live_tasks: 0,
+                            waiting_tasks: 0,
+                            total_tasks: 0,
+                        },
+                    );
+                }
             }
         }
         let mut live_total = 0usize;
         let mut wait_total = 0usize;
-        for t in st.tasks.values() {
-            if t.archived {
-                continue;
-            }
-            let is_live = matches!(t.status, ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued);
-            let is_wait = matches!(t.status, ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked);
-            if is_live {
-                live_total += 1;
-            }
-            if is_wait {
-                wait_total += 1;
-            }
-            if let Some(pid) = t.project_id.as_deref() {
-                if let Some(ps) = proj_map.get_mut(pid) {
-                    ps.total_tasks += 1;
-                    if is_live {
-                        ps.live_tasks += 1;
-                    }
-                    if is_wait {
-                        ps.waiting_tasks += 1;
+        {
+            let sched = self.read_scheduler();
+            for t in sched.tasks.values() {
+                if t.archived {
+                    continue;
+                }
+                let is_live = matches!(t.status, ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued);
+                let is_wait = matches!(t.status, ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked);
+                if is_live {
+                    live_total += 1;
+                }
+                if is_wait {
+                    wait_total += 1;
+                }
+                if let Some(pid) = t.project_id.as_deref() {
+                    if let Some(ps) = proj_map.get_mut(pid) {
+                        ps.total_tasks += 1;
+                        if is_live {
+                            ps.live_tasks += 1;
+                        }
+                        if is_wait {
+                            ps.waiting_tasks += 1;
+                        }
                     }
                 }
             }
         }
-        LocalInfraState { local_node_id: st.cluster.local_node_id.clone(), account_id: st.cluster.account_id.clone(), role: st.cluster.role, lease_epoch: st.cluster.lease_epoch, sync_version: st.cluster.sync_version, live_tasks: live_total, waiting_tasks: wait_total, projects: proj_map.into_values().collect(), }
+        let mut cfg = self.write_config();
+        cfg.cluster.sync_version = cfg.cluster.sync_version.saturating_add(1);
+        LocalInfraState {
+            local_node_id: cfg.cluster.local_node_id.clone(),
+            account_id: cfg.cluster.account_id.clone(),
+            role: cfg.cluster.role,
+            lease_epoch: cfg.cluster.lease_epoch,
+            sync_version: cfg.cluster.sync_version,
+            live_tasks: live_total,
+            waiting_tasks: wait_total,
+            projects: proj_map.into_values().collect(),
+        }
     }
 }

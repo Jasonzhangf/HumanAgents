@@ -240,7 +240,7 @@ pub(super) fn op_checkpoint_prune(ctx: &KernelToolCtx<'_>) -> Result<String, Str
 }
 
 fn load_full_task_snapshot(rt: &crate::KernelRuntime, tid: &str) -> Option<ha_types::TaskSnapshot> {
-    let cached = rt.read_state().tasks.get(tid).cloned()?;
+    let cached = rt.read_scheduler().tasks.get(tid).cloned()?;
     let needs_disk_reload = cached.checkpoints.is_empty()
         || cached.archived
         || cached.stage == Some(TaskStage::Closed)
@@ -326,7 +326,7 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
 }
 
 fn collect_live_branch_child_ids(
-    st: &crate::RuntimeState,
+    st: &crate::TaskSchedulerState,
     parent_task_id: &str,
     parent_branch_epoch: u64,
 ) -> Vec<String> {
@@ -385,7 +385,7 @@ pub(super) fn op_checkpoint_tree(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let unsaved_steps_count = entries.iter().filter(|e| e.seq > last_boundary_seq).count();
 
     let (live_branch_children, loads_used) = {
-        let st = ctx.rt.read_state();
+        let st = ctx.rt.read_scheduler();
         (
             collect_live_branch_child_ids(&st, tid, snap.branch_epoch),
             st.checkpoint_loads_by_task.get(tid).copied().unwrap_or(0),
@@ -525,7 +525,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .map_err(|e| e.to_string())?;
 
     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(ctx.task_id) {
-        let mut st = ctx.rt.write_state();
+        let mut st = ctx.rt.write_scheduler();
         st.tasks.insert(ctx.task_id.to_string(), Arc::new(rebuilt));
         st.pending_context_resets.insert(
             ctx.task_id.to_string(),
@@ -589,7 +589,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .ok_or_else(|| format!("找不到当前任务：{}", ctx.task_id))?;
 
         let (loads_used, live_children) = {
-            let st = ctx.rt.read_state();
+            let st = ctx.rt.read_scheduler();
             (
                 st.checkpoint_loads_by_task
                     .get(ctx.task_id)
@@ -663,7 +663,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         // Unconditionally cancel own running/undelivered ManagedExecJob & PendingTimer first.
         let (own_exec_txs, exec_changed, removed_timer) = {
-            let mut st = ctx.rt.write_state();
+            let mut st = ctx.rt.write_exec_pool();
             let (txs, changed) = crate::KernelRuntime::cancel_managed_exec_for_task_in_state(
                 &mut st,
                 ctx.task_id,
@@ -853,7 +853,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         );
 
         {
-            let mut st = ctx.rt.write_state();
+            let mut st = ctx.rt.write_scheduler();
             st.tasks.insert(ctx.task_id.to_string(), Arc::new(rebuilt));
             let used = st
                 .checkpoint_loads_by_task
@@ -916,20 +916,23 @@ fn compute_task_available_ops(
     actor_subagent_role: Option<ha_types::SubagentRole>,
 ) -> Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>> {
     let engineering_delivery_blocked_reason = rt.delivery_blocked_reason(snap);
-    let state = rt.read_state();
-    let st = &*state;
-    let eff_status = crate::KernelRuntime::effective_task_status_in_state(st, snap);
+    let (eff_status, is_paused, has_live_children) = {
+        let sched = rt.read_scheduler();
+        let eff_status = crate::KernelRuntime::effective_task_status_in_state(&sched, snap);
+        let is_paused = crate::KernelRuntime::is_task_inference_paused_in_state(&sched, snap);
+        let has_live_children = sched.tasks.values().any(|child| {
+            !child.archived
+                && child.parent_task_id.as_deref() == Some(snap.task_id.as_str())
+                && child.stage != Some(TaskStage::Closed)
+                && !crate::KernelRuntime::effective_task_status_in_state(&sched, child).is_terminal()
+        });
+        (eff_status, is_paused, has_live_children)
+    };
     let eff_snap = ha_types::TaskSnapshot {
         status: eff_status,
         ..snap.clone()
     };
-    let is_paused = crate::KernelRuntime::is_task_inference_paused_in_state(st, snap);
-    let has_live_children = st.tasks.values().any(|child| {
-        !child.archived
-            && child.parent_task_id.as_deref() == Some(snap.task_id.as_str())
-            && child.stage != Some(TaskStage::Closed)
-            && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
-    });
+    let has_pending_exec = rt.has_pending_managed_exec(&snap.task_id);
     let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, actor_subagent_role, false);
     ha_operators::subjects::s11_runtime_projection_plan::compute_enabled_task_ops_pure(
         &eff_snap,
@@ -937,7 +940,7 @@ fn compute_task_available_ops(
         true,
         has_live_children,
         false,
-        crate::KernelRuntime::has_pending_managed_exec_in_state(&st, &snap.task_id),
+        has_pending_exec,
         Some(holder_policy.base_role),
         Some(ApprovalChannel::Agent),
         engineering_delivery_blocked_reason,
@@ -961,7 +964,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let limit = ctx.args.u64_or("limit", 40).clamp(1, 200) as usize;
 
     let (raw_subagents, live_task_ids): (Vec<(String, Value)>, HashSet<String>) = {
-        let st = ctx.rt.read_state();
+        let st = ctx.rt.read_scheduler();
         let live_ids: HashSet<String> = st
             .tasks
             .values()
@@ -1010,7 +1013,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .take(limit)
             .map(|c| {
                 let ops = compute_task_available_ops(ctx.rt, c, ctx.holder, ctx.snap.policy_subagent_role());
-                let st = ctx.rt.read_state();
+                let st = ctx.rt.read_scheduler();
                 let eff_status = crate::KernelRuntime::effective_task_status_in_state(&st, c);
                 let blocked_reason = c
                     .pending_approval
@@ -1179,7 +1182,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     ) = {
         let (es, ao) = if let Some(ref s) = full_snap_opt {
             let status =
-                crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_state(), s);
+                crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_scheduler(), s);
             (
                 Some(status),
                 Some(compute_task_available_ops(ctx.rt, s, ctx.holder, ctx.snap.policy_subagent_role())),
@@ -1189,7 +1192,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         };
         let mut kids: Vec<ha_types::TaskSnapshot> = ctx
             .rt
-            .read_state()
+            .read_scheduler()
             .tasks
             .values()
             .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
@@ -1204,7 +1207,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .iter()
             .map(|c| {
                 let k_eff =
-                    crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_state(), c);
+                    crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_scheduler(), c);
                 let k_ops = compute_task_available_ops(ctx.rt, c, ctx.holder, ctx.snap.policy_subagent_role());
                 json!({
                     "taskId": c.task_id,
@@ -1358,7 +1361,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         let existing = ctx
             .rt
-            .read_state()
+            .read_workspaces()
             .workspaces
             .workspaces
             .iter()

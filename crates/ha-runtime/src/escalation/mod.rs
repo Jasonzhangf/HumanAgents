@@ -46,7 +46,7 @@ impl KernelRuntime {
         }
     }
     pub(crate) fn match_workspace_cwd_project_id_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::WorkspaceRegistryState,
         raw_cwd: Option<&str>,
     ) -> Option<String> {
         let task_cwd = raw_cwd?.trim().trim_end_matches('/');
@@ -80,15 +80,16 @@ impl KernelRuntime {
     }
 
     pub(crate) fn resolve_task_owning_project_in_state(
-        st: &crate::RuntimeState,
+        ws_st: &crate::WorkspaceRegistryState,
+        sched: &crate::TaskSchedulerState,
         snap: &TaskSnapshot,
         ticket_project_id: Option<&str>,
     ) -> String {
         let mut reg = HashSet::new();
-        for p in &st.workspaces.global_projects {
+        for p in &ws_st.workspaces.global_projects {
             reg.insert(p.id.clone());
         }
-        for w in &st.workspaces.workspaces {
+        for w in &ws_st.workspaces.workspaces {
             for p in &w.projects {
                 reg.insert(p.id.clone());
             }
@@ -98,16 +99,16 @@ impl KernelRuntime {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .and_then(|pid| st.tasks.get(pid))
+            .and_then(|pid| sched.tasks.get(pid))
             .or_else(|| {
                 snap.creator_id
                     .as_deref()
                     .map(str::trim)
                     .filter(|id| !id.is_empty() && id.starts_with("task-"))
-                    .and_then(|cid| st.tasks.get(cid))
+                    .and_then(|cid| sched.tasks.get(cid))
             });
         let workspace_cwd_project_id =
-            Self::match_workspace_cwd_project_id_in_state(st, snap.workspace_cwd.as_deref());
+            Self::match_workspace_cwd_project_id_in_state(ws_st, snap.workspace_cwd.as_deref());
         ha_operators::escalation_op::resolve_approval_owning_project(
             ha_operators::escalation_op::ApprovalOwningProjectFacts {
                 task_project_id: snap.project_id.as_deref(),
@@ -172,7 +173,8 @@ impl KernelRuntime {
             issuer
         };
         let snaps: Vec<TaskSnapshot> = {
-            let st = self.read_state();
+            let ws_st = self.read_workspaces();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.subagent_role != Some(ha_types::SubagentRole::Reviewer))
@@ -198,7 +200,7 @@ impl KernelRuntime {
                         .and_then(|id| tickets_by_id.get(id))
                         .map(|rec| rec.project_id.as_str());
                     let owning_proj =
-                        Self::resolve_task_owning_project_in_state(&st, t, ticket_project_id);
+                        Self::resolve_task_owning_project_in_state(&ws_st, &st, t, ticket_project_id);
                     let task_is_global_project = ha_types::is_global_project(&owning_proj);
                     let root_issuer = resolve_root_ticket_issuer(t);
                     let viewer_matches_approval_chain = t.pending_approval.as_ref().is_some_and(|ap| {
@@ -258,7 +260,7 @@ impl KernelRuntime {
     /// for the same Ticket) and clearly shows who issued the Ticket (`issuedBy`).
     pub(crate) fn list_approval_inbox(&self) -> Value {
         let pending_snaps: Vec<TaskSnapshot> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter_map(|t| {
@@ -281,7 +283,7 @@ impl KernelRuntime {
         // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局总控处理中心`)
         // over truncated auto-generated project titles or raw `proj--...` IDs.
         let proj_names: std::collections::HashMap<String, String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_workspaces();
             let mut names = std::collections::HashMap::new();
             for p in &st.workspaces.global_projects {
                 names.insert(p.id.clone(), p.name.clone());
@@ -356,8 +358,10 @@ impl KernelRuntime {
 
             let ap = s.pending_approval.as_ref();
             let raw_proj = {
-                let st = self.read_state();
+                let ws_st = self.read_workspaces();
+                let st = self.read_scheduler();
                 Self::resolve_task_owning_project_in_state(
+                    &ws_st,
                     &st,
                     s,
                     canonical_tkt.map(|r| r.project_id.as_str()),
@@ -430,9 +434,7 @@ impl KernelRuntime {
             };
             let directive_summary: String = s.directive.trim().chars().take(240).collect();
             let audit_advice = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .read_scheduler()
                 .approval_audits
                 .get(&s.task_id)
                 .cloned();
@@ -566,9 +568,7 @@ impl KernelRuntime {
         task_id: &str,
     ) -> Result<Value, KernelError> {
         let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_scheduler()
             .tasks
             .get(task_id)
             .cloned()
@@ -653,9 +653,7 @@ impl KernelRuntime {
             reviewer_task_id: Some(reviewer_tid.clone()),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.write_scheduler()
             .approval_audits
             .insert(task_id.to_string(), advice.clone());
         self.broadcast_update(
@@ -720,9 +718,7 @@ impl KernelRuntime {
             reviewer_task_id: Some(snap.task_id.clone()),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.write_scheduler()
             .approval_audits
             .insert(target_tid.to_string(), advice.clone());
         let mut close_map = BTreeMap::new();
@@ -739,7 +735,7 @@ impl KernelRuntime {
             );
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
-            self.write_state().tasks.insert(snap.task_id.clone(), Arc::new(rebuilt));
+            self.write_scheduler().tasks.insert(snap.task_id.clone(), Arc::new(rebuilt));
         }
         self.broadcast_update(
             "approval.audit.completed",

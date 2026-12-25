@@ -225,9 +225,7 @@ impl KernelRuntime {
 
     fn save_patrol_jobs(&self) {
         let mut jobs: Vec<PatrolJob> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_patrol()
             .patrol_jobs
             .values()
             .cloned()
@@ -241,9 +239,7 @@ impl KernelRuntime {
     pub fn list_patrol_jobs(&self, project_id: Option<&str>) -> Vec<PatrolJob> {
         let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
         let mut jobs: Vec<PatrolJob> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_patrol()
             .patrol_jobs
             .values()
             .filter(|j| match pid_filter {
@@ -260,9 +256,7 @@ impl KernelRuntime {
     }
 
     pub fn get_patrol_job(&self, id: &str) -> Option<PatrolJob> {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_patrol()
             .patrol_jobs
             .get(id)
             .cloned()
@@ -387,9 +381,7 @@ impl KernelRuntime {
         if let Some(pb_path) = self.ensure_patrol_playbook_initialized(&job) {
             job.playbook_path = Some(pb_path);
         }
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.write_patrol()
             .patrol_jobs
             .insert(job.id.clone(), job.clone());
         self.save_patrol_jobs();
@@ -431,7 +423,7 @@ impl KernelRuntime {
             .map(ToString::to_string);
 
         let updated = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_patrol();
             let job = st
                 .patrol_jobs
                 .get_mut(id)
@@ -622,7 +614,7 @@ impl KernelRuntime {
                     None
                 };
                 {
-                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut st = self.write_patrol();
                     if let Some(job) = st.patrol_jobs.get_mut(id) {
                         let old_pid = job.project_id.clone();
                         if !ha_types::is_global_project(&old_pid)
@@ -652,9 +644,7 @@ impl KernelRuntime {
 
     pub fn delete_patrol_job(&self, id: &str) -> Result<bool, KernelError> {
         let removed = self
-            .state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .write_patrol()
             .patrol_jobs
             .remove(id)
             .is_some();
@@ -670,8 +660,9 @@ impl KernelRuntime {
     /// (`scriptCommand = "builtin:host-cluster-health"`).
     pub fn run_builtin_host_cluster_health_probe(&self) -> (i32, String, String) {
         let (active_len, queue_len, cached_metrics) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            (st.active.len(), st.queue.len(), st.latest_system_metrics.clone())
+            let cached_metrics = self.read_config().latest_system_metrics.clone();
+            let sched = self.read_scheduler();
+            (sched.active.len(), sched.queue.len(), cached_metrics)
         };
         let now_ms = crate::cluster::now_epoch_ms();
         let metrics = match cached_metrics {
@@ -858,7 +849,7 @@ impl KernelRuntime {
     ) -> Vec<(String, String, Option<String>)> {
         let mut known_projects: Vec<(String, String, Option<String>)> = Vec::new();
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_workspaces();
             for ws in &st.workspaces.workspaces {
                 for p in &ws.projects {
                     let cwd = if !p.cwd.trim().is_empty() {
@@ -959,7 +950,7 @@ impl KernelRuntime {
     }
 
     fn find_active_patrol_task_for_job_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         job: &PatrolJob,
     ) -> Option<String> {
         if let Some(tid) = job.last_task_id.as_deref() {
@@ -996,12 +987,13 @@ impl KernelRuntime {
             false
         };
         let (enabled, prev_active_tid, prev_last_run_at, prev_schedule) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let j = st
+            let sched = self.read_scheduler();
+            let patrol = self.read_patrol();
+            let j = patrol
                 .patrol_jobs
                 .get(id)
                 .ok_or_else(|| KernelError::Invalid(format!("patrol job not found: {id}")))?;
-            let open_tid = Self::find_active_patrol_task_for_job_in_state(&st, j);
+            let open_tid = Self::find_active_patrol_task_for_job_in_state(&sched, j);
             (
                 j.enabled,
                 open_tid,
@@ -1047,7 +1039,7 @@ impl KernelRuntime {
             PatrolScheduleGateDecision::SkipAlreadyRunning => {
                 let active_tid = prev_active_tid.unwrap_or_default();
                 {
-                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut st = self.write_patrol();
                     if let Some(j) = st.patrol_jobs.get_mut(id) {
                         j.last_summary = Some(format!(
                             "上一轮巡检仍在执行（{active_tid}），本轮跳过重复触发"
@@ -1072,7 +1064,7 @@ impl KernelRuntime {
             PatrolScheduleGateDecision::RecoverStaleAndRun => {
                 if let Some(ref stale_tid) = prev_active_tid {
                     let _removed = self.remove_task_entry(stale_tid);
-                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut st = self.write_patrol();
                     if let Some(j) = st.patrol_jobs.get_mut(id) {
                         j.delta_log.push(PatrolDeltaEntry {
                             checked_at: now.to_rfc3339(),
@@ -1147,7 +1139,7 @@ impl KernelRuntime {
         let silence_key = format!("patrol-job:{id}");
 
         let (prev_ephemeral_tid, round_cursor, every_n_opt, has_script_command) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_patrol();
             let j = st
                 .patrol_jobs
                 .get(id)
@@ -1184,7 +1176,7 @@ impl KernelRuntime {
                 ) => {
                     // Zero-token fast path: record healthy check state silently without spawning any LLM task!
                     let updated_job = {
-                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                        let mut st = self.write_patrol();
                         let j = st.patrol_jobs.get_mut(id).ok_or_else(|| {
                             KernelError::Invalid(format!("patrol job not found: {id}"))
                         })?;
@@ -1275,7 +1267,7 @@ impl KernelRuntime {
         }
 
         let job = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_patrol();
             let j = st
                 .patrol_jobs
                 .get_mut(id)
@@ -1309,7 +1301,7 @@ impl KernelRuntime {
         {
             if let Some(pb) = self.ensure_patrol_playbook_initialized(&job_with_pb) {
                 job_with_pb.playbook_path = Some(pb.clone());
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.write_patrol();
                 if let Some(j) = st.patrol_jobs.get_mut(id) {
                     j.playbook_path = Some(pb);
                 }
@@ -1335,7 +1327,7 @@ impl KernelRuntime {
             .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string());
 
         let (patrol_provider, patrol_model) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_provider();
             let cfg = st.subagent_defaults.get("patrol");
             (
                 cfg.and_then(|c| c.provider.clone())
@@ -1440,7 +1432,7 @@ impl KernelRuntime {
 
         let last_tid = created_task_ids.last().cloned().unwrap_or_default();
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_patrol();
             if let Some(j) = st.patrol_jobs.get_mut(id) {
                 j.last_task_id = Some(last_tid.clone());
                 j.project_sweep_cursor = j.project_sweep_cursor.saturating_add(created_task_ids.len());
@@ -1465,7 +1457,7 @@ impl KernelRuntime {
     /// unchanged runs for O(1) ephemeral cleanup. Returns `true` if `snap` belongs to a `PatrolJob`.
     pub(crate) fn on_patrol_task_turn_finalized(&self, snap: &TaskSnapshot) -> bool {
         let matching_job_id = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_patrol();
             st.patrol_jobs
                 .values()
                 .find(|j| {
@@ -1514,13 +1506,13 @@ impl KernelRuntime {
         }
 
         let action = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let still_has_other_running = st.tasks.values().any(|t| {
+            let still_has_other_running = self.read_scheduler().tasks.values().any(|t| {
                 t.task_id != snap.task_id
                     && is_patrol_task_active_status(t.archived, t.stage, t.status)
                     && t.agent_key.as_deref() == Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY)
                     && t.directive.contains(&format!("(id={job_id})"))
             });
+            let mut st = self.write_patrol();
             let Some(job) = st.patrol_jobs.get_mut(&job_id) else {
                 return true;
             };
@@ -1669,14 +1661,17 @@ impl KernelRuntime {
         let now_epoch = Utc::now().timestamp();
         let jobs = self.list_patrol_jobs(project_id);
         let (active_ids, proj_names) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let mut names = std::collections::HashMap::<String, String>::new();
-            for ws in &st.workspaces.workspaces {
-                for p in &ws.projects {
-                    names.insert(p.id.clone(), p.name.clone());
+            {
+                let ws_st = self.read_workspaces();
+                for ws in &ws_st.workspaces.workspaces {
+                    for p in &ws.projects {
+                        names.insert(p.id.clone(), p.name.clone());
+                    }
                 }
             }
-            (st.active.clone(), names)
+            let active = self.read_scheduler().active.clone();
+            (active, names)
         };
 
         let mut cards: Vec<(u8, String, Value)> = jobs
@@ -1688,9 +1683,7 @@ impl KernelRuntime {
                     .is_some_and(|tid| active_ids.contains(tid))
                     || job.last_status.as_deref() == Some("running")
                         && job.last_task_id.as_deref().is_some_and(|tid| {
-                            self.state
-                                .read()
-                                .unwrap_or_else(|e| e.into_inner())
+                            self.read_scheduler()
                                 .tasks
                                 .get(tid)
                                 .is_some_and(|t| {
@@ -1863,7 +1856,7 @@ impl KernelRuntime {
     /// so CEO explicitly reclassifies each as either `project_timer` or `global_patrol`.
     pub fn enqueue_legacy_project_patrol_triage_for_ceo(self: &Arc<Self>) -> usize {
         let untriaged: Vec<PatrolJob> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_patrol();
             st.patrol_jobs
                 .values()
                 .filter(|j| !ha_types::is_global_project(&j.project_id) && !j.legacy_scope_triaged)
@@ -1925,7 +1918,7 @@ impl KernelRuntime {
         if let Ok(Some(jobs)) = self.patrol_jobs_table().read_optional() {
             {
                 let now = Utc::now();
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.write_patrol();
                 for mut j in jobs {
                     if j.inbox_address != ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY {
                         j.inbox_address = ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string();
@@ -1970,7 +1963,7 @@ impl KernelRuntime {
                 .is_none_or(|s| s.trim().is_empty())
             {
                 if let Some(pb_path) = self.ensure_patrol_playbook_initialized(job) {
-                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut st = self.write_patrol();
                     if let Some(entry) = st.patrol_jobs.get_mut(&job.id) {
                         entry.playbook_path = Some(pb_path);
                         migrated_dirty = true;
@@ -1997,7 +1990,7 @@ impl KernelRuntime {
                 }
                 let now = Utc::now();
                 let due_ids: Vec<String> = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = rt.read_patrol();
                     st.patrol_jobs
                         .values()
                         .filter(|j| j.enabled)

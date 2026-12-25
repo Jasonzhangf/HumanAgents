@@ -17,7 +17,7 @@ impl KernelRuntime {
             .or_else(|| extract_ticket_id_from_text(&snap.title));
 
         let (root_task_id, root_task_title) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let mut cur = snap;
             let mut visited = HashSet::new();
             visited.insert(cur.task_id.clone());
@@ -81,7 +81,7 @@ impl KernelRuntime {
                     .map(|rec| rec.from_agent_key)
             });
         let parent_agent = snap.parent_task_id.as_deref().and_then(|parent_id| {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks.get(parent_id).and_then(|parent| {
                 parent
                     .agent_key
@@ -187,7 +187,7 @@ impl KernelRuntime {
             .iter()
             .map(|t| (t.ticket_id.as_str(), t))
             .collect();
-        let st = self.read_state();
+        let st = self.read_scheduler();
         Self::try_resolve_origin_initiator_in_state(&st.tasks, &tickets_by_id, snap)
     }
 
@@ -287,7 +287,7 @@ impl KernelRuntime {
         capability: Option<ha_types::BlockedCapability>,
         agent_only: bool,
     ) -> Result<ProjectedTask, KernelError> {
-        let Some(snap) = self.read_state().tasks.get(task_id).cloned() else {
+        let Some(snap) = self.read_scheduler().tasks.get(task_id).cloned() else {
             return Err(KernelError::UnknownTask(task_id.to_string()));
         };
         let admitted = self.admit_escalation_triage(
@@ -338,7 +338,7 @@ impl KernelRuntime {
             .append(&self.store.journal_path(task_id), admitted.event_kind, m)?;
 
         let tx_opt = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             st.active.remove(task_id);
             st.queue.retain(|id| id != task_id);
             st.abort_txs.remove(task_id)
@@ -349,7 +349,7 @@ impl KernelRuntime {
             }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+            self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
 
         let opts_suffix = if !admitted.normalized_options.is_empty() {
@@ -429,7 +429,7 @@ impl KernelRuntime {
         reason: &str,
         opts_suffix: &str,
     ) -> Result<(), KernelError> {
-        let sandbox_mode = self.read_state().sandbox_mode;
+        let sandbox_mode = self.read_config().sandbox_mode;
         let mode_policy = ha_operators::fsm::lookup_sandbox_mode_policy(sandbox_mode);
         let mode_hint = ha_operators::escalation_op::lookup_sandbox_triage_mode_hint(
             mode_policy.explicit_auto_approves_necessary_ops,
@@ -447,7 +447,7 @@ impl KernelRuntime {
         }
         let target_tag = format!("[{}]", snap.task_id);
         let already_adjudicating = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks.values().any(|t| {
                 t.task_id != snap.task_id
                     && ha_operators::task_ops::is_task_active_or_scheduled(t)

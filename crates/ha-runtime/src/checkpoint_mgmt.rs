@@ -15,7 +15,7 @@ impl KernelRuntime {
         summary: Option<&str>,
         detail: Option<&str>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
+        if !self.read_scheduler().tasks.contains_key(task_id) {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
         }
         let mut m = BTreeMap::new();
@@ -32,7 +32,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+            self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
         self.broadcast_update(
             "task.updated",
@@ -48,7 +48,7 @@ impl KernelRuntime {
         task_id: &str,
         checkpoint_id: &str,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
+        if !self.read_scheduler().tasks.contains_key(task_id) {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
         }
         let mut m = BTreeMap::new();
@@ -56,7 +56,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "checkpoint.removed", m)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
+            self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
         self.broadcast_update(
             "task.updated",
@@ -195,7 +195,7 @@ impl KernelRuntime {
         &self,
         task_id: &str,
     ) -> Option<crate::PendingContextReset> {
-        self.write_state().pending_context_resets.remove(task_id)
+        self.write_scheduler().pending_context_resets.remove(task_id)
     }
 
     /// Captures a lightweight workspace fingerprint (Git HEAD + dirty file hashes, or

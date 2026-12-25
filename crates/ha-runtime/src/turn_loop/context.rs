@@ -555,7 +555,7 @@ impl KernelRuntime {
             return false;
         };
         let self_tid = snap.task_id.as_str();
-        let st = self.read_state();
+        let st = self.read_scheduler();
         st.tasks.values().any(|t| {
             t.task_id != self_tid
                 && !t.archived
@@ -1129,7 +1129,7 @@ impl KernelRuntime {
                         .unwrap_or(false);
                     if is_human && !text.contains("<user-triggered-skills>") && text.contains('$') {
                         let task_cwd = self
-                            .read_state()
+                            .read_scheduler()
                             .tasks
                             .get(task_id)
                             .and_then(|s| s.workspace_cwd.clone())
@@ -1449,7 +1449,7 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
-        self.write_state().tasks.insert(task_id.to_string(), Arc::new(fresh_snap.clone()));
+        self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(fresh_snap.clone()));
         budget.require_final(after)?;
         self.persist_fold_receipt(
             task_id,

@@ -104,7 +104,7 @@ impl KernelRuntime {
                     "succeeded",
                     Some(&summary),
                 )?;
-                self.write_state().tasks.insert(task_id.into(), Arc::new(closed));
+                self.write_scheduler().tasks.insert(task_id.into(), Arc::new(closed));
             }
         }
         Ok(())
@@ -135,7 +135,7 @@ impl KernelRuntime {
                 Self::slim_cold_task_snapshot(&mut to_store);
             }
             final_snap_for_notify = Some(to_store.clone());
-            self.write_state()
+            self.write_scheduler()
                 .tasks
                 .insert(task_id.to_string(), Arc::new(to_store));
             self.bump_tasks_version();
@@ -155,7 +155,8 @@ impl KernelRuntime {
             }
         }
         {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
+            let exec = self.read_exec_pool();
             st.active.remove(task_id);
             st.active_started_at.remove(task_id);
             st.abort_txs.remove(task_id);
@@ -163,7 +164,7 @@ impl KernelRuntime {
                 .as_ref()
                 .and_then(|s| s.agent_key.clone())
             {
-                Self::refresh_agent_idle_since_in_state(&mut st, &ak, None);
+                Self::refresh_agent_idle_since_in_state(&mut st, &exec, &ak, None);
             }
         }
         let is_patrol_job_task = final_snap_for_notify
@@ -328,7 +329,7 @@ impl KernelRuntime {
         );
         let has_automatic_successor = bucket
             == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
-            && self.read_state().tasks.values().any(|candidate| {
+            && self.read_scheduler().tasks.values().any(|candidate| {
                 !candidate.archived
                     && candidate.depends_on.iter().any(|dependency| dependency == &snap.task_id)
                     && ha_operators::dag_sched_op::dependency_edge_readiness(
@@ -456,7 +457,7 @@ impl KernelRuntime {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let parent_snap = parent_id.and_then(|pid| {
-                    self.read_state()
+                    self.read_scheduler()
                         .tasks
                         .get(pid)
                         .cloned()

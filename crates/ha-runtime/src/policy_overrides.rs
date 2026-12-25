@@ -4,9 +4,7 @@ use super::*;
 
 impl KernelRuntime {
     pub fn get_safety_guard(&self) -> ha_types::SafetyGuardConfig {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_config()
             .safety_guard
             .clone()
     }
@@ -19,18 +17,14 @@ impl KernelRuntime {
             .map_err(KernelError::Invalid)?;
         ha_store::write_json_document(&self.config.data_root.join("safety-guard.json"), &cfg)
             .map_err(KernelError::Io)?;
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.write_config()
             .safety_guard = cfg.clone();
         self.broadcast_update("safety_guard.updated", json!({ "enabled": cfg.enabled }));
         Ok(cfg)
     }
 
     pub fn get_runtime_policy_overrides(&self) -> ha_operators::fsm::RuntimePolicyTableOverride {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_config()
             .policy_overrides
             .clone()
     }
@@ -109,7 +103,7 @@ impl KernelRuntime {
         ov.updated_at = Some(chrono::Utc::now().to_rfc3339());
         ov.updated_by = Some(actor_str.to_string());
         let before = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_config();
             let prev = st.policy_overrides.clone();
             st.policy_overrides = ov.clone();
             prev
@@ -151,7 +145,7 @@ impl KernelRuntime {
         pov.updated_at = Some(chrono::Utc::now().to_rfc3339());
         pov.updated_by = Some(actor_str.to_string());
         let (before_proj, saved) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_config();
             let prev = st.policy_overrides.project_overrides.get(pid).cloned();
             st.policy_overrides
                 .project_overrides

@@ -46,7 +46,7 @@ impl ActiveIntakeGuard {
     ) {
         let now = chrono::Utc::now().to_rfc3339();
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_scheduler();
             if let Some(rec) = st.active_intakes.get_mut(&self.request_id) {
                 rec.stage = stage.to_string();
                 rec.attempt = attempt;
@@ -100,10 +100,11 @@ impl ActiveIntakeGuard {
             obj.insert("requestId".into(), Value::String(self.request_id.clone()));
         }
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_scheduler();
+            let exec_pool = self.rt.read_exec_pool();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
-            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &exec_pool, &self.agent_key, None);
             if st.completed_intake_results.len() >= 512 {
                 if let Some(oldest_key) = st.completed_intake_results.keys().next().cloned() {
                     st.completed_intake_results.remove(&oldest_key);
@@ -156,10 +157,11 @@ impl ActiveIntakeGuard {
 
     fn finish_failed(&mut self, err_msg: &str) {
         {
-            let mut st = self.rt.write_state();
+            let mut st = self.rt.write_scheduler();
+            let exec_pool = self.rt.read_exec_pool();
             st.active_intakes.remove(&self.request_id);
             st.active_intake_aborts.remove(&self.request_id);
-            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &self.agent_key, None);
+            KernelRuntime::refresh_agent_idle_since_in_state(&mut st, &exec_pool, &self.agent_key, None);
         }
         let entry = BTreeMap::from([
             ("requestId".into(), Value::String(self.request_id.clone())),
@@ -278,8 +280,8 @@ impl KernelRuntime {
         self.config.data_root.join("intake-log.jsonl")
     }
 
-    fn has_live_active_intake_for_agent_in_state(
-        st: &crate::RuntimeState,
+    pub(crate) fn has_live_active_intake_for_agent_in_state(
+        st: &crate::TaskSchedulerState,
         agent_key: &str,
     ) -> bool {
         st.active_intakes.iter().any(|(id, rec)| {
@@ -292,7 +294,7 @@ impl KernelRuntime {
     }
 
     fn signal_abort_in_state(
-        st: &mut crate::RuntimeState,
+        st: &mut crate::TaskSchedulerState,
         ids: &[String],
         reason: &str,
     ) -> Vec<(String, String, String)> {
@@ -346,14 +348,14 @@ impl KernelRuntime {
             return false;
         }
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             Self::signal_abort_in_state(&mut st, &[req_id.to_string()], reason)
         };
         !self.broadcast_cancelled_intakes(signalled, reason).is_empty()
     }
 
     fn has_live_active_intake_for_session_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         agent_key: &str,
         session_id: &str,
     ) -> bool {
@@ -373,7 +375,7 @@ impl KernelRuntime {
     ) -> Vec<String> {
         let target_sid = ha_types::normalize_session_id(Some(session_id));
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st
                 .active_intakes
                 .iter()
@@ -390,7 +392,7 @@ impl KernelRuntime {
 
     pub fn cancel_active_intakes_for_agent(&self, agent_key: &str, reason: &str) -> Vec<String> {
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st
                 .active_intakes
                 .iter()
@@ -404,7 +406,7 @@ impl KernelRuntime {
 
     pub fn cancel_all_active_intakes(&self, reason: &str) -> Vec<String> {
         let signalled = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let ids: Vec<String> = st.active_intakes.keys().cloned().collect();
             Self::signal_abort_in_state(&mut st, &ids, reason)
         };
@@ -443,7 +445,7 @@ impl KernelRuntime {
         };
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let superseded = {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             let has_active =
                 Self::has_live_active_intake_for_session_in_state(&st, agent_key, &norm_sid);
             let action = evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
@@ -538,7 +540,7 @@ impl KernelRuntime {
     }
 
     fn collect_project_cwds_map(&self) -> HashMap<String, String> {
-        let st = self.read_state();
+        let st = self.read_workspaces();
         let mut out = HashMap::new();
         for p in st
             .workspaces
@@ -596,7 +598,7 @@ impl KernelRuntime {
         {
             return true;
         }
-        let st = self.read_state();
+        let st = self.read_scheduler();
         Self::has_live_active_intake_for_agent_in_state(&st, agent_key)
     }
 
@@ -618,7 +620,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let (has_task_journal_receipt, target_task_has_pending_approval) = {
-            let state = self.read_state();
+            let state = self.read_scheduler();
             match state.tasks.values().find(|t| {
                 target_id.is_none_or(|id| id == t.task_id)
                     && t.consumed_delivery_ids.iter().any(|x| x == &ev_id)
@@ -716,13 +718,13 @@ impl KernelRuntime {
         impl Drop for UserFifoFlushGuard<'_> {
             fn drop(&mut self) {
                 self.rt
-                    .write_state()
+                    .write_mailbox()
                     .flushing_user_fifo_agents
                     .remove(&self.agent_key);
             }
         }
         let acquired = {
-            let mut st = self.write_state();
+            let mut st = self.write_mailbox();
             st.flushing_user_fifo_agents.insert(agent_key.to_string())
         };
         if !acquired {
@@ -1055,7 +1057,7 @@ impl KernelRuntime {
             .map(|t| t.snapshot)
             .collect();
         let shared_main_tasks: Vec<(String, Option<String>)> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -1075,7 +1077,7 @@ impl KernelRuntime {
         let candidate_session_id =
             format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let session_is_busy = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let disp = ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_session_iter(
                 agent_key,
                 Some(&eff_sid),
@@ -1240,7 +1242,7 @@ impl KernelRuntime {
             self.resolve_effective_session_id(ak_preview, session_id)
         };
         if cutoff.is_none() {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             if let Some(cached) = st.completed_intake_results.get(&request_id) {
                 let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
                 let chosen_provider = provider_id
@@ -1461,7 +1463,7 @@ impl KernelRuntime {
 
         let mut tasks_map = std::collections::HashMap::new();
         if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-            if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
+            if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
                 tasks_map.insert(task_id.clone(), t);
             } else if let Some(t) = self.get_task(task_id) {
                 tasks_map.insert(task_id.clone(), Arc::new(t.snapshot));
@@ -2435,7 +2437,7 @@ impl KernelRuntime {
         let repair_reason = {
             let mut tasks_for_repair = std::collections::HashMap::new();
             if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-                if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
+                if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
                     tasks_for_repair.insert(task_id.clone(), t);
                 } else if let Some(t) = self.get_task(task_id) {
                     tasks_for_repair.insert(task_id.clone(), Arc::new(t.snapshot));
@@ -2538,7 +2540,7 @@ impl KernelRuntime {
         );
         let cutoff_dt =
             cutoff.and_then(|(_, ts)| chrono::DateTime::parse_from_rfc3339(ts).ok());
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let before_cutoff = |t: &TaskSnapshot| match (cutoff, cutoff_dt) {
             (None, _) => true,
             (Some((_, c_ts)), Some(c_dt)) => chrono::DateTime::parse_from_rfc3339(&t.created_at)
@@ -2682,7 +2684,7 @@ impl KernelRuntime {
     }
 
     fn admit_chat_intake_preemption(&self, agent_key: &str) -> ha_types::ChatPreemptionDisposition {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_agent_iter(
             agent_key,
             st.active.iter().filter_map(|aid| st.tasks.get(aid).map(|v| v.as_ref())),
@@ -2719,7 +2721,7 @@ impl KernelRuntime {
             Vec<ha_types::TaskSnapshot>,
             Option<String>,
         ) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let active = st
                 .active
                 .iter()
@@ -2901,7 +2903,7 @@ mod deterministic_intake_tests {
             "updatedAt": now
         }))
         .expect("deserialize seeded root task");
-        let mut st = rt.write_state();
+        let mut st = rt.write_scheduler();
         st.tasks.insert(task_id.to_string(), Arc::new(snap));
     }
 

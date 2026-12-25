@@ -111,7 +111,7 @@ impl KernelRuntime {
         let linked_outcome = rec
             .linked_task_id
             .as_deref()
-            .and_then(|task_id| self.read_state().tasks.get(task_id).cloned())
+            .and_then(|task_id| self.read_scheduler().tasks.get(task_id).cloned())
             .filter(|task| !task.archived)
             .and_then(|task| task.delivery_outcome);
         evaluate_ticket_delivery_outcome_pure(rec, linked_outcome, explicit)
@@ -122,7 +122,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn collect_registered_agent_keys_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::WorkspaceRegistryState,
     ) -> HashSet<String> {
         let mut keys = HashSet::new();
         for p in st
@@ -146,7 +146,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn collect_registered_agent_keys(&self) -> HashSet<String> {
-        let st = self.read_state();
+        let st = self.read_workspaces();
         Self::collect_registered_agent_keys_in_state(&st)
     }
 
@@ -187,8 +187,8 @@ impl KernelRuntime {
             .iter()
             .map(|t| (t.ticket_id.as_str(), t))
             .collect();
-        let st = self.read_state();
-        let registered_agents = Self::collect_registered_agent_keys_in_state(&st);
+        let registered_agents = self.collect_registered_agent_keys();
+        let st = self.read_scheduler();
         Self::resolve_registered_explicit_hub_in_state(
             &st.tasks,
             &tickets_by_id,
@@ -204,7 +204,7 @@ impl KernelRuntime {
         summary: Option<&str>,
     ) -> crate::projection::TaskConclusionMeta {
         let (task_title, task_outcome, delivery_outcome, conclusion_summary, delegated_steps) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             build_task_conclusion_fields(snap, st.tasks.values().map(|v| v.as_ref()), outcome, summary)
         };
         crate::projection::TaskConclusionMeta {
@@ -220,7 +220,7 @@ impl KernelRuntime {
 
     pub(crate) fn emit_explicit_session_summary_if_top_level(&self, task_id: &str, summary: &str) {
         let outcome = self
-            .read_state()
+            .read_scheduler()
             .tasks
             .get(task_id)
             .map(|s| resolve_default_conclusion_outcome(s.status))
@@ -238,7 +238,7 @@ impl KernelRuntime {
         if user_delivery.trim().is_empty() {
             return;
         }
-        let Some(snap) = self.read_state().tasks.get(task_id).cloned() else {
+        let Some(snap) = self.read_scheduler().tasks.get(task_id).cloned() else {
             return;
         };
         let registered_agents = self.collect_registered_agent_keys();
@@ -254,7 +254,7 @@ impl KernelRuntime {
         };
         let has_inflight_delegations = self.has_inflight_delegations(task_id);
         let plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let has_live_parent = is_parent_live_for_conclusion(&snap, &st.tasks);
             let ctx = ExplicitConclusionPlanContext {
                 snap: &snap,
@@ -379,7 +379,7 @@ impl KernelRuntime {
     }
 
     pub fn resolve_root_task_id(&self, task_id: &str) -> String {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         resolve_root_task_id_pure(&st.tasks, task_id, &DEFAULT_TERMINAL_REVIEW_POLICY_TABLE)
     }
 
@@ -428,7 +428,7 @@ impl KernelRuntime {
             .ok_or_else(|| KernelError::Invalid("review handoff missing parent".into()))?;
         // Phase 1: short read-lock precheck
         {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             if let Some(parent) = st.tasks.get(parent_tid) {
                 if parent.review_receipts.contains(receipt) {
                     return Ok(());
@@ -460,7 +460,7 @@ impl KernelRuntime {
         })??;
         // Phase 3: short write-lock commit + broadcast
         {
-            let mut st = self.write_state();
+            let mut st = self.write_scheduler();
             st.tasks.insert(parent_tid.into(), Arc::new(rebuilt_parent));
         }
         if !published {
@@ -487,7 +487,7 @@ impl KernelRuntime {
     }
 
     pub fn task_requires_plan_and_review(&self, tid: &str) -> Result<bool, String> {
-        let task = self.read_state().tasks.get(tid).cloned();
+        let task = self.read_scheduler().tasks.get(tid).cloned();
         task.map(|task| self.requires_review_for(&task, false))
             .unwrap_or(Ok(false))
     }
@@ -504,7 +504,7 @@ impl KernelRuntime {
     }
 
     fn requires_review_for(&self, task: &TaskSnapshot, pending_edits: bool) -> Result<bool, String> {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let children = st
             .tasks
             .values()
@@ -523,7 +523,7 @@ impl KernelRuntime {
         consumer: ha_operators::review_op::AcceptanceConsumer,
         delivery_outcome: Option<ha_types::DeliveryOutcome>,
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
-        let Some(task) = self.read_state().tasks.get(tid).cloned() else {
+        let Some(task) = self.read_scheduler().tasks.get(tid).cloned() else {
             return ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
                 verified_receipt: None,
             };
@@ -554,7 +554,7 @@ impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_snapshot_delivery_indexed(
         &self,
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
         ticket_idx: &crate::tickets::TicketLedgerIndex,
         task: &TaskSnapshot,
@@ -741,7 +741,7 @@ impl KernelRuntime {
         pending_edits: bool,
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         let ticket_idx = self.load_ticket_ledger_index();
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
         for c in st.tasks.values() {
             if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
@@ -789,7 +789,7 @@ impl KernelRuntime {
         let (local_linked_snap, local_linked_has_live_kids) = if remote_receipt {
             (None, false)
         } else {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let snap = rec
                 .linked_task_id
                 .as_deref()
@@ -877,7 +877,7 @@ impl KernelRuntime {
                 .expect("review tier chip must handle remote receipt")
                 .tier
         } else if let Some(linked) = local_linked_snap.as_ref() {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
             for c in st.tasks.values() {
                 if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
@@ -1143,7 +1143,7 @@ impl KernelRuntime {
                     .rebuild_task_snapshot(pid)
                     .map(|p| p.accounted_delivery_sources)
                     .or_else(|| {
-                        self.read_state()
+                        self.read_scheduler()
                             .tasks
                             .get(pid)
                             .map(|p| p.accounted_delivery_sources.clone())
@@ -1151,7 +1151,7 @@ impl KernelRuntime {
             })
             .unwrap_or_default();
         let (parent_agent_key, has_open_parent_to_wake, stale_branch_parent, project_has_other_live) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let parent_snap = parent_tid.and_then(|pid| st.tasks.get(pid));
             let p_ak = parent_snap.and_then(|p| p.agent_key.clone());
             let stale_branch = parent_snap.is_some_and(|p| {
@@ -1224,7 +1224,7 @@ impl KernelRuntime {
                     .store
                     .rebuild_task_snapshot(pid)
                     .ok_or_else(|| KernelError::UnknownTask(pid.clone()))?;
-                self.write_state().tasks.insert(pid.clone(), Arc::new(rebuilt_parent));
+                self.write_scheduler().tasks.insert(pid.clone(), Arc::new(rebuilt_parent));
             }
             if let Some(pid) = parent_tid {
                 self.merge_child_changed_files_into_parent(pid, effective_snap)?;
@@ -1310,7 +1310,7 @@ impl KernelRuntime {
             return Ok(());
         }
         let parent_snap = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks.get(parent_id).cloned()
         }
         .or_else(|| self.store.rebuild_task_snapshot(parent_id).map(Arc::new));
@@ -1341,7 +1341,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(parent_id), "task.child_changes_merged", m)?;
         if let Some(rebuilt_parent) = self.store.rebuild_task_snapshot(parent_id) {
-            self.write_state()
+            self.write_scheduler()
                 .tasks
                 .insert(parent_id.to_string(), Arc::new(rebuilt_parent));
         }
@@ -1349,14 +1349,14 @@ impl KernelRuntime {
     }
 
     pub(crate) fn collect_live_descendant_ids_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         parent_task_id: &str,
     ) -> Vec<String> {
         collect_live_descendant_ids_pure(&st.tasks, &st.active, &st.queue, parent_task_id)
     }
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
-        let st = self.read_state();
+        let st = self.read_scheduler();
         Self::collect_live_descendant_ids_in_state(&st, parent_task_id)
     }
 
@@ -1365,14 +1365,14 @@ impl KernelRuntime {
     }
 
     pub(crate) fn is_outgoing_ticket_still_live_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         t: &ha_types::TicketRecord,
     ) -> bool {
         is_outgoing_ticket_still_live_pure(&st.tasks, &st.active, &st.queue, t)
     }
 
     pub(crate) fn has_live_outgoing_tickets_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         ticket_idx: &crate::tickets::TicketLedgerIndex,
         from_task_id: &str,
     ) -> bool {
@@ -1391,7 +1391,7 @@ impl KernelRuntime {
 
     pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
         let ticket_idx = self.load_ticket_ledger_index();
-        let st = self.read_state();
+        let st = self.read_scheduler();
         let mut ids: Vec<String> = ticket_idx
             .live_outgoing_by_from_task
             .get(from_task_id)
@@ -1406,7 +1406,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn live_delegated_peer_ids_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         session_task_id: &str,
     ) -> Vec<String> {
         let Some(session) = st.tasks.get(session_task_id) else {
@@ -1422,7 +1422,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn live_outgoing_ticket_count_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         ticket_idx: &crate::tickets::TicketLedgerIndex,
         from_task_id: &str,
     ) -> usize {
@@ -1437,40 +1437,44 @@ impl KernelRuntime {
     }
 
     pub(crate) fn inflight_wait_counts_in_state(
-        st: &crate::RuntimeState,
+        sched: &crate::TaskSchedulerState,
+        exec_pool: &crate::ManagedExecPoolState,
         ticket_idx: &crate::tickets::TicketLedgerIndex,
         task_id: &str,
     ) -> InflightWaitCounts {
         InflightWaitCounts {
-            live_descendants: Self::collect_live_descendant_ids_in_state(st, task_id).len(),
-            live_delegated_peers: Self::live_delegated_peer_ids_in_state(st, task_id).len(),
+            live_descendants: Self::collect_live_descendant_ids_in_state(sched, task_id).len(),
+            live_delegated_peers: Self::live_delegated_peer_ids_in_state(sched, task_id).len(),
             live_outgoing_tickets: Self::live_outgoing_ticket_count_in_state(
-                st, ticket_idx, task_id,
+                sched, ticket_idx, task_id,
             ),
-            pending_timers: st
+            pending_timers: exec_pool
                 .pending_timers
                 .values()
                 .filter(|tmr| tmr.task_id.as_deref() == Some(task_id))
                 .count(),
-            pending_managed_execs: Self::pending_managed_exec_count_in_state(st, task_id),
+            pending_managed_execs: Self::pending_managed_exec_count_in_state(exec_pool, task_id),
         }
     }
 
     pub(crate) fn has_live_delegation_work(&self, task_id: &str) -> bool {
         let ticket_idx = self.load_ticket_ledger_index();
-        let st = self.read_state();
-        Self::inflight_wait_counts_in_state(&st, &ticket_idx, task_id).has_live_delegation_work()
+        let sched = self.read_scheduler();
+        let exec_pool = self.read_exec_pool();
+        Self::inflight_wait_counts_in_state(&sched, &exec_pool, &ticket_idx, task_id)
+            .has_live_delegation_work()
     }
 
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
         let ticket_idx = self.load_ticket_ledger_index();
-        let st = self.read_state();
-        Self::inflight_wait_counts_in_state(&st, &ticket_idx, task_id).has_any()
+        let sched = self.read_scheduler();
+        let exec_pool = self.read_exec_pool();
+        Self::inflight_wait_counts_in_state(&sched, &exec_pool, &ticket_idx, task_id).has_any()
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
         let plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let ctx = CascadeCloseContext {
                 parent_task_id,
                 parent_outcome: outcome,
@@ -1494,7 +1498,7 @@ impl KernelRuntime {
         let mut cancelled_exec_txs = Vec::new();
         let mut cancelled_any_exec = false;
         for dir in plan.directives {
-            let child_snap_opt = self.read_state().tasks.get(&dir.child_task_id).cloned();
+            let child_snap_opt = self.read_scheduler().tasks.get(&dir.child_task_id).cloned();
             if let Some(ref child_snap) = child_snap_opt {
                 if child_snap.parent_task_id.is_none()
                     && dir.outcome == "succeeded"
@@ -1529,13 +1533,15 @@ impl KernelRuntime {
                     eprintln!("[cascade_close] merge child changed_files into {parent_task_id} failed: {err}");
                 }
                 {
-                    let mut st = self.write_state();
+                    let mut st = self.write_scheduler();
+                    let mut mailbox = self.write_mailbox();
+                    let mut exec_pool = self.write_exec_pool();
                     st.queue.retain(|id| id != &dir.child_task_id);
                     st.pending_requeue.remove(&dir.child_task_id);
-                    Self::cancel_coalesced_notification_wake_in_state(&mut st, &dir.child_task_id);
-                    removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut st, &dir.child_task_id);
+                    Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, &dir.child_task_id);
+                    removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut exec_pool, &dir.child_task_id);
                     let (exec_txs, exec_changed) = Self::cancel_managed_exec_for_task_in_state(
-                        &mut st,
+                        &mut exec_pool,
                         &dir.child_task_id,
                         "父任务关闭级联停止子任务",
                     );
@@ -1567,7 +1573,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn project_exists(&self, project_id: &str) -> bool {
-        let st = self.read_state();
+        let st = self.read_workspaces();
         st.workspaces
             .global_projects
             .iter()
@@ -1577,7 +1583,7 @@ impl KernelRuntime {
 
     pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
         let summary = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             if st
                 .tasks
                 .get(trigger_task_id)

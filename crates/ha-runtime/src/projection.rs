@@ -232,7 +232,7 @@ impl DescendantSummary {
     #[inline]
     fn fold_child(
         &mut self,
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         child: &TaskSnapshot,
         child_sub: DescendantSummary,
     ) {
@@ -256,7 +256,7 @@ impl DescendantSummary {
 }
 
 fn summarize_descendants_bfs(
-    st: &crate::RuntimeState,
+    st: &crate::TaskSchedulerState,
     root_id: &str,
     children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
 ) -> DescendantSummary {
@@ -279,7 +279,7 @@ fn summarize_descendants_bfs(
 }
 
 fn compute_descendant_summary_memo<'a>(
-    st: &crate::RuntimeState,
+    st: &crate::TaskSchedulerState,
     node_id: &'a str,
     children_by_parent: &HashMap<&'a str, Vec<&'a TaskSnapshot>>,
     state: &mut HashMap<&'a str, u8>,
@@ -311,7 +311,7 @@ fn compute_descendant_summary_memo<'a>(
 }
 
 fn resolve_descendant_summary<'a>(
-    st: &crate::RuntimeState,
+    st: &crate::TaskSchedulerState,
     node_id: &'a str,
     children_by_parent: &HashMap<&'a str, Vec<&'a TaskSnapshot>>,
     state: &mut HashMap<&'a str, u8>,
@@ -324,7 +324,7 @@ fn resolve_descendant_summary<'a>(
         .unwrap_or_else(|| summarize_descendants_bfs(st, node_id, children_by_parent))
 }
 
-fn is_human_approval_required_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
+fn is_human_approval_required_in_state(st: &crate::TaskSchedulerState, snap: &TaskSnapshot) -> bool {
     let eff = KernelRuntime::effective_task_status_in_state(st, snap);
     ha_operators::subjects::s11_runtime_projection_plan::is_human_approval_required_pure(eff, snap)
 }
@@ -335,7 +335,7 @@ fn has_rejected_review_receipt(snap: &TaskSnapshot) -> bool {
         .any(|r| r.verdict.eq_ignore_ascii_case("rejected"))
 }
 
-fn is_rejected_reviewer_task_in_state(st: &crate::RuntimeState, snap: &TaskSnapshot) -> bool {
+fn is_rejected_reviewer_task_in_state(st: &crate::TaskSchedulerState, snap: &TaskSnapshot) -> bool {
     if !matches!(
         snap.subagent_role,
         Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
@@ -347,7 +347,7 @@ fn is_rejected_reviewer_task_in_state(st: &crate::RuntimeState, snap: &TaskSnaps
 }
 
 fn resolve_projected_execution_phase(
-    st: &crate::RuntimeState,
+    st: &crate::TaskSchedulerState,
     snap: &TaskSnapshot,
     desc_summary: &DescendantSummary,
     children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
@@ -497,7 +497,7 @@ impl KernelRuntime {
 
     /// Single Authoritative In-Memory Execution Truth (唯一内存态运行状态出口).
     pub(crate) fn effective_task_status_in_state(
-        st: &crate::RuntimeState,
+        st: &crate::TaskSchedulerState,
         t: &TaskSnapshot,
     ) -> TaskStatus {
         ha_operators::status_projection_op::resolve_effective_task_status(
@@ -537,26 +537,29 @@ impl KernelRuntime {
         }
         let now_unix_ms = chrono::Utc::now().timestamp_millis();
         let ticket_idx = self.load_ticket_ledger_index();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let ws_st = self.read_workspaces();
+        let st = self.read_scheduler();
+        let exec_pool = self.read_exec_pool();
+        let prov = self.read_provider();
         let stats_map = self
             .task_live_stats
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        let timer_task_ids: HashSet<&str> = st
+        let timer_task_ids: HashSet<&str> = exec_pool
             .pending_timers
             .values()
             .filter_map(|tmr| tmr.task_id.as_deref())
             .collect();
-        let managed_exec_counts = Self::pending_managed_exec_task_counts_in_state(&st);
+        let managed_exec_counts = Self::pending_managed_exec_task_counts_in_state(&exec_pool);
         let mut known_project_ids: HashSet<String> = HashSet::new();
         let mut known_agent_keys: HashSet<String> = HashSet::new();
-        for p in &st.workspaces.global_projects {
+        for p in &ws_st.workspaces.global_projects {
             known_project_ids.insert(p.id.clone());
             for a in &p.agents {
                 known_agent_keys.insert(a.key.clone());
             }
         }
-        for w in &st.workspaces.workspaces {
+        for w in &ws_st.workspaces.workspaces {
             for p in &w.projects {
                 known_project_ids.insert(p.id.clone());
                 for a in &p.agents {
@@ -633,7 +636,8 @@ impl KernelRuntime {
                     .expect("TASK_RUNTIME_STATUS_PROJECTION_TABLE covers all combinations");
                 let eff_routing =
                     self.effective_provider_routing_for_project_in_state(
-                        &st,
+                        &ws_st,
+                        &prov,
                         effective.project_id.as_deref(),
                     );
                 let ctx = CallChainStallPlanContext {
@@ -645,7 +649,7 @@ impl KernelRuntime {
                     children_by_parent: &children_by_parent,
                     snap: &effective,
                     subagent_defaults: &eff_routing.subagent_defaults,
-                    provider_pool: &st.provider_pool,
+                    provider_pool: &prov.provider_pool,
                     default_provider_id: eff_routing.default_provider.as_deref(),
                     default_model_id: eff_routing.default_model.as_deref(),
                     fallback_endpoint_model: &self.config.default_endpoint.model,
@@ -752,7 +756,7 @@ impl KernelRuntime {
                     );
                 if ha_types::is_global_project(&attributed_project_id) {
                     let owning_pid =
-                        Self::resolve_task_owning_project_in_state(&st, &effective, None);
+                        Self::resolve_task_owning_project_in_state(&ws_st, &st, &effective, None);
                     if !ha_types::is_global_project(&owning_pid)
                         && known_project_ids.contains(&owning_pid)
                     {
@@ -974,13 +978,16 @@ impl KernelRuntime {
             .task_live_stats
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        let st = self.read_state();
-        let mut timer_task_ids: HashSet<&str> = st
+        let ws_st = self.read_workspaces();
+        let st = self.read_scheduler();
+        let exec_pool = self.read_exec_pool();
+        let prov = self.read_provider();
+        let mut timer_task_ids: HashSet<&str> = exec_pool
             .pending_timers
             .values()
             .filter_map(|tmr| tmr.task_id.as_deref())
             .collect();
-        for job in st.managed_exec_jobs.values() {
+        for job in exec_pool.managed_exec_jobs.values() {
             if Self::is_managed_exec_pending(job) {
                 timer_task_ids.insert(job.task_id.as_str());
             }
@@ -992,7 +999,7 @@ impl KernelRuntime {
             }
         }
         let eff_routing = self
-            .effective_provider_routing_for_project_in_state(&st, snap.project_id.as_deref());
+            .effective_provider_routing_for_project_in_state(&ws_st, &prov, snap.project_id.as_deref());
         let ctx = CallChainStallPlanContext {
             tasks: &st.tasks,
             active: &st.active,
@@ -1002,7 +1009,7 @@ impl KernelRuntime {
             children_by_parent: &children_by_parent,
             snap,
             subagent_defaults: &eff_routing.subagent_defaults,
-            provider_pool: &st.provider_pool,
+            provider_pool: &prov.provider_pool,
             default_provider_id: eff_routing.default_provider.as_deref(),
             default_model_id: eff_routing.default_model.as_deref(),
             fallback_endpoint_model: &self.config.default_endpoint.model,
@@ -1024,7 +1031,11 @@ impl KernelRuntime {
     pub fn runtime_status_without_tasks(&self) -> Value {
         let def = &self.config.default_endpoint;
         let (active_count, queued_count, default_id, providers) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let (active_count, queued_count) = {
+                let sched = self.read_scheduler();
+                (sched.active.len(), sched.queue.len())
+            };
+            let st = self.read_provider();
             let mut oauth_map = HashMap::new();
             for e in st.provider_pool.values() {
                 if e.enabled
@@ -1041,7 +1052,7 @@ impl KernelRuntime {
                 &def.model,
                 &oauth_map,
             );
-            (st.active.len(), st.queue.len(), def_id, list)
+            (active_count, queued_count, def_id, list)
         };
         json!({
             "ok": true,
@@ -1112,21 +1123,26 @@ impl KernelRuntime {
     ) -> Value {
         let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
         let (global_busy, active_snapshot, qset, proj_meta, workspaces_snapshot) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let meta = scoped_project_id.and_then(|pid| {
-                st.workspaces
-                    .global_projects
-                    .iter()
-                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                    .find(|p| p.id == pid)
-                    .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
-            });
+            let (meta, workspaces_snapshot) = {
+                let ws_st = self.read_workspaces();
+                let meta = scoped_project_id.and_then(|pid| {
+                    ws_st
+                        .workspaces
+                        .global_projects
+                        .iter()
+                        .chain(ws_st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                        .find(|p| p.id == pid)
+                        .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
+                });
+                (meta, ws_st.workspaces.workspaces.clone())
+            };
+            let st = self.read_scheduler();
             (
                 st.active.len(),
                 st.active.clone(),
                 st.queue.iter().cloned().collect::<HashSet<String>>(),
                 meta,
-                st.workspaces.workspaces.clone(),
+                workspaces_snapshot,
             )
         };
         let effective_global_max = self.effective_max_concurrency().max(2);
@@ -1785,7 +1801,7 @@ impl KernelRuntime {
         }
 
         let owned_tasks: Vec<(String, String, bool)> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -1804,7 +1820,7 @@ impl KernelRuntime {
         };
 
         let plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let ctx = SessionRollbackPlanContext {
                 effective_entries: &entries,
                 prevalidated_target: Some(target_entry),
@@ -1842,7 +1858,7 @@ impl KernelRuntime {
         let mirror_window_ms = DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.mirrored_input_window_ms;
 
         let live_rewind_ids: Vec<String> = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             plan.shared_main_rewind_task_ids
                 .iter()
                 .filter(|tid| {
@@ -1891,7 +1907,7 @@ impl KernelRuntime {
                         rebuilt = settled;
                     }
                 }
-                let mut st = self.write_state();
+                let mut st = self.write_scheduler();
                 st.tasks.insert(tid.clone(), Arc::new(rebuilt));
                 st.active.remove(&tid);
                 st.queue.retain(|q| q != &tid);
@@ -1902,7 +1918,7 @@ impl KernelRuntime {
 
         let rewound_set: HashSet<String> = rewound_task_ids.iter().cloned().collect();
         let child_to_archive = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             select_post_cutoff_child_archives(
                 &st.tasks,
                 agent_key,
@@ -1920,7 +1936,7 @@ impl KernelRuntime {
 
         if !to_archive.is_empty() {
             let need_stop: Vec<String> = {
-                let st = self.read_state();
+                let st = self.read_scheduler();
                 to_archive
                     .iter()
                     .filter(|tid| {
@@ -1977,7 +1993,7 @@ impl KernelRuntime {
         let chat_path = self.chat_path_for_session(Some(agent_key), Some(&eff_sid));
         let effective_entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
         let pre_plan = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let ctx = SessionRollbackPlanContext {
                 effective_entries: &effective_entries,
                 prevalidated_target: None,
@@ -2102,13 +2118,15 @@ impl KernelRuntime {
         active_intakes,
         tasks,
     ) = {
-        let st = self.read_state();
+        let ws_st = self.read_workspaces();
+        let st = self.read_scheduler();
+        let exec_pool = self.read_exec_pool();
         let mut known_projects = Vec::new();
         let mut known_agents = Vec::new();
         let mut scoped_proj_cwd: Option<String> = None;
         let target_pid = parse_gate::first_non_empty(&[project_id.as_deref()]);
 
-        for p in &st.workspaces.global_projects {
+        for p in &ws_st.workspaces.global_projects {
             if Some(p.id.as_str()) == target_pid {
                 scoped_proj_cwd = Some(p.cwd.clone());
             }
@@ -2117,7 +2135,7 @@ impl KernelRuntime {
                 known_agents.push(a.key.clone());
             }
         }
-        for w in &st.workspaces.workspaces {
+        for w in &ws_st.workspaces.workspaces {
             for p in &w.projects {
                 if Some(p.id.as_str()) == target_pid {
                     let cwd = if p.cwd.trim().is_empty() {
@@ -2136,13 +2154,13 @@ impl KernelRuntime {
 
         let active_ids: Vec<String> = st.active.iter().cloned().collect();
         let queued_ids: Vec<String> = st.queue.iter().cloned().collect();
-        let timer_ids: Vec<String> = st
+        let timer_ids: Vec<String> = exec_pool
             .pending_timers
             .values()
             .filter_map(|t| t.task_id.clone())
             .collect();
         let pending_managed_exec_task_counts =
-            Self::pending_managed_exec_task_counts_in_state(&st);
+            Self::pending_managed_exec_task_counts_in_state(&exec_pool);
         let intakes: Vec<ActiveIntakeProjectionInput> = st
             .active_intakes
             .values()
@@ -2160,7 +2178,8 @@ impl KernelRuntime {
             let mut cloned = snap.as_ref().clone();
             let raw_pid = cloned.project_id.as_deref().map(str::trim).unwrap_or("");
             if raw_pid.is_empty() || ha_types::is_global_project(raw_pid) {
-                let owning_pid = Self::resolve_task_owning_project_in_state(&st, snap.as_ref(), None);
+                let owning_pid =
+                    Self::resolve_task_owning_project_in_state(&ws_st, &st, snap.as_ref(), None);
                 if !ha_types::is_global_project(&owning_pid) {
                     cloned.project_id = Some(owning_pid);
                 }
@@ -2184,7 +2203,8 @@ impl KernelRuntime {
                             Some(pid),
                             Some(prefix.as_str()),
                             cwd_opt,
-                        ) || Self::resolve_task_owning_project_in_state(&st, snap, None) == pid
+                        ) || Self::resolve_task_owning_project_in_state(&ws_st, &st, snap, None)
+                            == pid
                     })
                     .map(normalize_snap_owner)
                     .collect()

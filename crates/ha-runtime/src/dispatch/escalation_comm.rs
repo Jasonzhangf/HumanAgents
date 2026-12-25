@@ -227,7 +227,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     let deferred = ctx.rt.defer_requeue_if_active(target_tid);
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
-                            .write_state()
+                            .write_scheduler()
                             .tasks
                             .insert(target_tid.to_string(), Arc::new(rebuilt));
                     }
@@ -257,7 +257,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .map_err(|e| e.to_string())?;
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
-                            .write_state()
+                            .write_scheduler()
                             .tasks
                             .insert(target_tid.to_string(), Arc::new(rebuilt));
                     }
@@ -342,7 +342,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .map_err(|e| e.to_string())?;
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
-                            .write_state()
+                            .write_scheduler()
                             .tasks
                             .insert(target_tid.to_string(), Arc::new(rebuilt));
                     }
@@ -563,7 +563,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 // so repeated `comm.send(wake/autoFix)` NEVER spawns duplicate runtimes.
                 let existing_single_rt = if route_rule.coalesce_single_runtime {
                     ctx.rt
-                        .read_state()
+                        .read_scheduler()
                         .tasks
                         .values()
                         .find(|t| {
@@ -590,7 +590,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 {
                     let already_consumed = resolved_delivery_id.as_deref().is_some_and(|eid| {
                         ctx.rt
-                            .read_state()
+                            .read_scheduler()
                             .tasks
                             .get(&existing_tid)
                             .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == eid))
@@ -625,7 +625,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid)
                             {
                                 ctx.rt
-                                    .write_state()
+                                    .write_scheduler()
                                     .tasks
                                     .insert(existing_tid.clone(), Arc::new(rebuilt));
                             }

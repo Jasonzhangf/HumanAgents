@@ -2,22 +2,26 @@ use super::*;
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
         let (mut reg, live_tasks, active_ids) = {
-            let st = self.read_state();
-            let mut reg = st.workspaces.clone();
+            let cfg = self.read_config();
+            let ws_st = self.read_workspaces();
+            let mut reg = ws_st.workspaces.clone();
+            drop(ws_st);
             for p in &mut reg.global_projects {
-                let conc = self.resolve_project_concurrency_in_state(&st, Some(&p.id));
+                let conc = self.resolve_project_concurrency_in_state(&cfg, Some(&p.id));
                 p.high_concurrency = conc.high_concurrency;
                 p.max_concurrency = conc.max_concurrency;
                 p.berserk_mode = conc.berserk_mode;
             }
             for w in &mut reg.workspaces {
                 for p in &mut w.projects {
-                    let conc = self.resolve_project_concurrency_in_state(&st, Some(&p.id));
+                    let conc = self.resolve_project_concurrency_in_state(&cfg, Some(&p.id));
                     p.high_concurrency = conc.high_concurrency;
                     p.max_concurrency = conc.max_concurrency;
                     p.berserk_mode = conc.berserk_mode;
                 }
             }
+            drop(cfg);
+            let st = self.read_scheduler();
             let active_ids = st.active.clone();
             let live_tasks: Vec<ha_types::TaskSnapshot> = st
                 .tasks
@@ -179,7 +183,7 @@ impl KernelRuntime {
             projects: vec![make_project(&proj_id, "新项目", cwd.trim(), false)],
         };
         let ws_snap = {
-            let mut st = self.write_state();
+            let mut st = self.write_workspaces();
             st.workspaces.workspaces.push(ws.clone());
             st.workspaces.clone()
         };
@@ -233,7 +237,7 @@ impl KernelRuntime {
         };
 
         let (result_ws, ws_snap) = {
-            let mut st = self.write_state();
+            let mut st = self.write_workspaces();
             let existing_idx = st.workspaces.workspaces.iter().position(|w| {
                 w.machine_id.is_none()
                     && (req_ws_id.map(|id| w.id == id).unwrap_or(false)
@@ -311,7 +315,7 @@ impl KernelRuntime {
         });
 
         let endpoint_url = {
-            let st = self.read_state();
+            let st = self.read_config();
             st.cluster
                 .peers
                 .get(remote_node_id)

@@ -129,7 +129,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|id| !id.is_empty());
         let (already_busy, main_task) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             let already_busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
                 st.tasks.get(tid).is_some_and(|t| {
                     ha_operators::fsm::effective_runtime_slot(t) == holder
@@ -575,13 +575,14 @@ impl KernelRuntime {
         }
         let mut cleared_stale_review = false;
         {
-            let mut st = self.write_state();
-            st.tasks.reserve(hydrated_batch.len());
+            let mut sched = self.write_scheduler();
+            let mut patrol = self.write_patrol();
+            sched.tasks.reserve(hydrated_batch.len());
             for (tid, snap, last_patrol_wakeup, last_review_wakeup, is_unsettled_review) in
                 hydrated_batch
             {
                 if let Some(last_sig) = last_patrol_wakeup {
-                    st.patrol_woken_parents.insert(tid.clone(), last_sig);
+                    patrol.patrol_woken_parents.insert(tid.clone(), last_sig);
                 }
                 let current_sig = format!("review:{}:{}", tid, snap.owner_epoch);
                 let rev_prefix = format!("review:{tid}:");
@@ -595,7 +596,7 @@ impl KernelRuntime {
                 let journal_for_current = last_review_wakeup
                     .as_ref()
                     .filter(|(sig, _)| !is_unsettled_review || sig == &current_sig);
-                let persisted_marker = st.patrol_woken_parents.get(&current_sig).cloned();
+                let persisted_marker = patrol.patrol_woken_parents.get(&current_sig).cloned();
                 let hydration_action = ha_operators::fsm::evaluate_boot_review_wakeup_hydration(
                     ha_operators::fsm::BootReviewWakeupHydrationFacts {
                         is_unsettled_review: is_unsettled_review && !owner_settled_or_stopped,
@@ -604,10 +605,11 @@ impl KernelRuntime {
                     },
                 );
                 if is_unsettled_review {
-                    let before_len = st.patrol_woken_parents.len();
-                    st.patrol_woken_parents
+                    let before_len = patrol.patrol_woken_parents.len();
+                    patrol
+                        .patrol_woken_parents
                         .retain(|k, _| !k.starts_with(&rev_prefix) || k == &current_sig);
-                    if st.patrol_woken_parents.len() != before_len {
+                    if patrol.patrol_woken_parents.len() != before_len {
                         cleared_stale_review = true;
                     }
                 }
@@ -617,21 +619,28 @@ impl KernelRuntime {
                         let (_, j) = journal_for_current.expect("checked has_journal_marker");
                         let merged = ha_operators::fsm::merge_review_wakeup_markers(p, j);
                         if persisted_marker.as_deref() != Some(merged.as_str()) {
-                            st.patrol_woken_parents.insert(current_sig, merged);
+                            patrol.patrol_woken_parents.insert(current_sig, merged);
                             cleared_stale_review = true;
                         }
                     }
                     ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromJournalMarker => {
                         let (sig, marker) = journal_for_current.expect("checked has_journal_marker");
-                        if st.patrol_woken_parents.get(sig).map(String::as_str) != Some(marker.as_str()) {
-                            st.patrol_woken_parents.insert(sig.clone(), marker.clone());
+                        if patrol
+                            .patrol_woken_parents
+                            .get(sig)
+                            .map(String::as_str)
+                            != Some(marker.as_str())
+                        {
+                            patrol
+                                .patrol_woken_parents
+                                .insert(sig.clone(), marker.clone());
                             cleared_stale_review = true;
                         }
                     }
                     ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromPersistedMarker
                     | ha_operators::fsm::BootReviewWakeupHydrationAction::ClearOrNone => {}
                 }
-                st.tasks.insert(tid, Arc::new(snap));
+                sched.tasks.insert(tid, Arc::new(snap));
             }
         }
 
@@ -650,7 +659,7 @@ impl KernelRuntime {
         // Collect all tasks currently holding a persisted built-in timer so Boot Recovery does not
         // misclassify timer-waiting or managed-exec-waiting tasks as orphan/dying Waiting tasks.
         let mut pending_timer_task_ids: std::collections::HashSet<String> = self
-            .read_state()
+            .read_exec_pool()
             .pending_timers
             .values()
             .filter_map(|tmr| tmr.task_id.clone())
@@ -676,7 +685,7 @@ impl KernelRuntime {
             std::collections::HashSet<String>,
             std::collections::HashSet<String>,
         ) = {
-            let st = self.read_state();
+            let st = self.read_scheduler();
             (
                 st.inference_pause
                     .paused_projects
@@ -777,7 +786,7 @@ impl KernelRuntime {
                 .map(PendingWakeHolder::from)
                 .collect();
             {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.write_scheduler();
                 st.startup_inference_gate = StartupInferenceGateState {
                     paused: true,
                     recent_restarts,
@@ -872,9 +881,7 @@ impl KernelRuntime {
     }
 
     pub fn get_startup_inference_gate(&self) -> StartupInferenceGateState {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_scheduler()
             .startup_inference_gate
             .clone()
     }
@@ -942,7 +949,7 @@ impl KernelRuntime {
         allow_inference: bool,
     ) -> StartupInferenceGateState {
         let (pending_ids, pending_wake_holders) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.write_scheduler();
             if !st.startup_inference_gate.paused {
                 return st.startup_inference_gate.clone();
             }

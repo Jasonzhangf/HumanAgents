@@ -1197,7 +1197,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let caller_snap = clean_caller_tid.and_then(|cid| {
-            self.read_state()
+            self.read_scheduler()
                 .tasks
                 .get(cid)
                 .cloned()
@@ -1206,15 +1206,16 @@ impl KernelRuntime {
         let inherited_cwd = workspace_cwd
             .or_else(|| caller_snap.as_ref().and_then(|s| s.workspace_cwd.clone()));
         let project_id = {
-            let st = self.read_state();
+            let ws_st = self.read_workspaces();
+            let sched = self.read_scheduler();
             if let Some(ref csnap) = caller_snap {
                 let mut probe = csnap.as_ref().clone();
                 if inherited_cwd.is_some() {
                     probe.workspace_cwd = inherited_cwd.clone();
                 }
-                Self::resolve_task_owning_project_in_state(&st, &probe, None)
+                Self::resolve_task_owning_project_in_state(&ws_st, &sched, &probe, None)
             } else {
-                Self::match_workspace_cwd_project_id_in_state(&st, inherited_cwd.as_deref())
+                Self::match_workspace_cwd_project_id_in_state(&ws_st, inherited_cwd.as_deref())
                     .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
             }
         };

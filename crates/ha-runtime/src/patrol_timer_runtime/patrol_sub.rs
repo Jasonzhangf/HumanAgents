@@ -4,9 +4,7 @@ use super::*;
 impl KernelRuntime {
     fn save_patrol_subscriptions(&self) {
         let active_subs: Vec<PatrolSubscription> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_patrol()
             .patrol_subscriptions
             .values()
             .filter(|s| s.active)
@@ -23,7 +21,8 @@ impl KernelRuntime {
     /// Returns `true` when `agent_key` is actively executing or queued for inference
     /// (request / response / tool execution). Waiting on a built-in timer is NOT busy.
     pub fn is_agent_busy(&self, agent_key: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_scheduler();
+        let exec = self.read_exec_pool();
         st.tasks.values().any(|t| {
             if t.archived || t.stage == Some(TaskStage::Closed) {
                 return false;
@@ -36,12 +35,12 @@ impl KernelRuntime {
             if st.active.contains(&t.task_id) || st.queue.iter().any(|q| q == &t.task_id) {
                 return true;
             }
-            let waiting_on_timer = st
+            let waiting_on_timer = exec
                 .pending_timers
                 .values()
                 .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
             let waiting_on_managed_exec =
-                Self::has_pending_managed_exec_in_state(&st, &t.task_id);
+                Self::has_pending_managed_exec_in_state(&exec, &t.task_id);
             if waiting_on_timer || waiting_on_managed_exec {
                 return false;
             }
@@ -53,9 +52,7 @@ impl KernelRuntime {
     /// Strictly defers without sending (`DeferredBusy`) while the subscriber agent is busy.
     pub fn try_dispatch_patrol_tick(self: &Arc<Self>, sid: &str) -> PatrolTickOutcome {
         let sub_opt = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_patrol()
             .patrol_subscriptions
             .get(sid)
             .filter(|s| s.active)
@@ -118,9 +115,7 @@ impl KernelRuntime {
             }
             let sid = sub.subscription_id.clone();
             let secs = sub.interval_secs.clamp(15, 3600);
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
+            self.write_patrol()
                 .patrol_subscriptions
                 .insert(sid.clone(), sub);
             self.spawn_patrol_loop(sid, secs);
@@ -146,9 +141,7 @@ impl KernelRuntime {
             active: true,
             created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         };
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        self.write_patrol()
             .patrol_subscriptions
             .insert(sub_id.clone(), sub.clone());
         self.save_patrol_subscriptions();
@@ -158,9 +151,7 @@ impl KernelRuntime {
 
     pub fn unsubscribe_patrol(&self, subscription_id: &str) -> bool {
         let changed = if let Some(sub) = self
-            .state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .write_patrol()
             .patrol_subscriptions
             .get_mut(subscription_id)
         {
@@ -176,9 +167,7 @@ impl KernelRuntime {
     }
 
     pub fn list_patrol_subscriptions(&self) -> Vec<PatrolSubscription> {
-        self.state
-            .read()
-            .unwrap()
+        self.read_patrol()
             .patrol_subscriptions
             .values()
             .filter(|s| s.active)
