@@ -291,6 +291,16 @@ fn emit_composer_quick_toolbar(
     let busy_lbl = mux::mux2(is_queue, "忙碌: Queue", "忙碌: Steer");
     let img_label = escape_html(&img_lbl);
     let path_label = escape_html(&path_lbl);
+    let paths_btn_html = mux::mux2_lazy(
+        vm.turbo_enabled,
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<button type="button" class="composer-ctx-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{path_label}</button>"#
+            )
+        },
+    );
     let model_label = escape_html(&model_lbl);
     let mcp_label = escape_html(&mcp_lbl);
     let context_ring = render_context_ring(vm.context_pct);
@@ -302,7 +312,7 @@ fn emit_composer_quick_toolbar(
         (),
         |_| {
             format!(
-                r#"<div class="composer-advanced"><button type="button" class="composer-ctx-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{path_label}</button><button type="button" class="composer-mcp-picker-btn{mcp_cls}" data-open-drawer="mcp_picker" title="按需启用本轮 MCP 工具">{mcp_label}</button><button type="button" class="turbo-pill{turbo_cls}" data-ui-act="toggle-turbo" title="切换 Turbo 免审批沙箱模式">Turbo</button><button type="button" class="composer-ctx-pill" data-bop="runtime:global:set_busy_input_mode" data-bop-arg1="{next_busy}" title="切换 Agent 忙碌时默认排队 (Queue) 或热转向 (Steer)">{busy_lbl}</button><button type="button" class="subtle-btn composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button></div>"#,
+                r#"<div class="composer-advanced">{paths_btn_html}<button type="button" class="composer-mcp-picker-btn{mcp_cls}" data-open-drawer="mcp_picker" title="按需启用本轮 MCP 工具">{mcp_label}</button><button type="button" class="turbo-pill{turbo_cls}" data-ui-act="toggle-turbo" title="切换 Turbo 免审批沙箱模式">Turbo</button><button type="button" class="composer-ctx-pill" data-bop="runtime:global:set_busy_input_mode" data-bop-arg1="{next_busy}" title="切换 Agent 忙碌时默认排队 (Queue) 或热转向 (Steer)">{busy_lbl}</button><button type="button" class="subtle-btn composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button></div>"#,
                 alt.act,
                 escape_html(alt.title),
                 escape_html(alt.title),
@@ -575,7 +585,7 @@ pub fn render_composer_inject_drawer_chip(store: &UiV2AppStore) -> String {
 }
 
 fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
-    let media_tiles = vec![
+    let mut media_tiles = vec![
         BentoTileSpec {
             key: "pick_photo".into(),
             title: "相册与截图直传".into(),
@@ -584,15 +594,19 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
             dot: DotSemantic::Normal,
             action_hint: Some("选图 ›".into()),
         },
-        BentoTileSpec {
+    ];
+    media_tiles.extend(mux::mux2_owned(
+        store.provider_model.turbo_enabled,
+        Vec::new(),
+        vec![BentoTileSpec {
             key: "grant_folder".into(),
             title: "授权工作区目录".into(),
             subtitle: "加入免审批安全边界".into(),
             icon: IconId::ActFolder,
             dot: DotSemantic::None,
             action_hint: Some("管理 ›".into()),
-        },
-    ];
+        }],
+    ));
     let is_steer = store.busy_input_mode == "steer";
     let next_mode = mux::mux2(is_steer, "queue", "steer");
     let busy_rows = vec![PlanarGroupRow {
@@ -701,5 +715,28 @@ mod tests {
         assert!(drawer.contains("v2-prov-picker-grid"));
         assert!(drawer.contains("Codex OAuth"));
         assert!(!drawer.contains("3b82f6"));
+    }
+
+    #[test]
+    fn turbo_mode_hides_directory_boundary_controls_while_standard_mode_keeps_them() {
+        let mut store = UiV2AppStore::new(1440);
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "composer_more".into(),
+            })
+            .unwrap();
+        store.provider_model.turbo_enabled = false;
+        let std_dock = render_composer_dock_chip(&store).unwrap();
+        assert!(std_dock.contains("data-ui-act=\"open-paths-modal\""));
+        let std_drawer = render_composer_inject_drawer_chip(&store);
+        assert!(std_drawer.contains("授权工作区目录"));
+
+        store.provider_model.turbo_enabled = true;
+        let turbo_dock = render_composer_dock_chip(&store).unwrap();
+        assert!(turbo_dock.contains("data-ui-act=\"toggle-turbo\""));
+        assert!(!turbo_dock.contains("data-ui-act=\"open-paths-modal\""));
+        let turbo_drawer = render_composer_inject_drawer_chip(&store);
+        assert!(!turbo_drawer.contains("授权工作区目录"));
+        assert!(turbo_drawer.contains("相册与截图直传"));
     }
 }
