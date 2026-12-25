@@ -32,7 +32,15 @@ test('live transport health clears stale 连接中 state and restores online sta
     include_shell_html: true,
   });
   assert.equal(down.ok, true);
-  assert.ok(down.payload.shellHtml.includes('部分降级') && down.payload.shellHtml.includes('连接中'));
+  assert.ok(down.payload.shellHtml.includes('data-freshness="offline"'), 'offline state is reflected in global freshness');
+  assert.ok(down.payload.shellHtml.includes('离线 · 已降级'), 'offline state falls back with explicit degraded label');
+  assert.ok(!down.payload.shellHtml.includes('连接中'), 'stale connecting label must clear');
+  const expanded = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_freshness' },
+    include_shell_html: true,
+  });
+  assert.ok(expanded.payload.shellHtml.includes('ha-freshness-panel') && expanded.payload.shellHtml.includes('离线 · 使用最近缓存'), 'offline state is injected into expanded freshness details');
 
   const up = callWasm(ex, {
     cmd: 'dispatch_action',
@@ -40,6 +48,8 @@ test('live transport health clears stale 连接中 state and restores online sta
     include_shell_html: true,
   });
   assert.equal(up.ok, true);
-  assert.ok(up.payload.shellHtml.includes('全部正常') && up.payload.shellHtml.includes('在线'));
+  assert.ok(up.payload.shellHtml.includes('data-freshness="live"'), 'recovered state restores live freshness');
+  assert.ok(up.payload.shellHtml.includes('全局在线'), 'recovered state shows global online label');
+  assert.ok(up.payload.shellHtml.includes('已同步') || up.payload.shellHtml.includes('同步中'), 'recovered details report sync state');
   assert.ok(!up.payload.shellHtml.includes('连接中'));
 });

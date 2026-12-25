@@ -190,7 +190,7 @@ mod tests {
         let strip = render_pill_tab_strip(
             "data-p-tab",
             &[
-                TabOption { key: "board", label: "Board 五泳道" },
+                TabOption { key: "board", label: "Board" },
                 TabOption { key: "graph", label: "Graph 拓扑" },
             ],
             "graph",

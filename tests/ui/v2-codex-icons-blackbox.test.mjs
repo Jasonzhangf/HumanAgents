@@ -96,6 +96,7 @@ test('shipped V2 WASM uses Codex 24x24 hollow SVG icons across topbar, sidebar, 
   assert.ok(!html.includes('viewBox="0 0 20 20"'), 'must not leave legacy 20x20 icons in shell');
   assert.ok(html.includes('data-icon="act_theme"') && !html.includes('◐ 主题'), 'theme toggle must be icon-only');
   assert.ok(html.includes('data-icon="sys_gear"') && !html.includes('⚙ 系统设置'), 'settings button must be icon-only');
-  assert.ok(html.includes('data-icon="agent_ceo"') && html.includes('data-icon="agent_explicit"') && html.includes('data-icon="agent_implicit"'), 'role rows must emit distinct Codex role icons');
-  assert.ok(html.includes('data-icon="p_inbox"') && html.includes('data-icon="p_overview"') && html.includes('data-icon="p_stats"') && html.includes('data-icon="p_nodes"'), 'global nav rows must emit Codex icons');
+  assert.ok(html.includes('data-icon="agent_ceo"'), 'CEO entry keeps its Codex icon');
+  assert.ok(html.includes('data-icon="act_folder"'), 'project rows use the folder icon');
+  assert.ok(!html.includes('ws-peek-name'), 'sidebar no longer renders old role peeks');
 });

@@ -17,7 +17,7 @@ use crate::micro_chips::{
 use crate::ops::{
     escape_html, is_role_always_visible, is_task_currently_active,
     is_task_runtime_actively_working, render_inline_image_card_html, render_safe_markdown_html,
-    resolve_role_display_label, resolve_live_stream_head_visual, task_dot_css_class, task_effective_dot_css_class,
+    resolve_role_display_label, resolve_task_role_badge, task_dot_css_class, task_effective_dot_css_class,
     task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
     ui_l0_view_guard, ui_task_needs_human_attention, FoldSet,
     PrimaryScene, SseDeltaStore, UiL0DomProjection, UiL0ViewGuard,
@@ -49,6 +49,9 @@ pub struct StreamCanvasViewModel<'a> {
     pub session_strip_is_ceo: bool,
     pub session_strip_items: Vec<crate::store::ChatSessionSummary>,
     pub session_filter_query: &'a str,
+    pub session_subview: &'a str,
+    pub active_worker_focus: &'a str,
+    pub session_worker_tasks: Vec<&'a TaskSnapshot>,
     pub header_title: String,
     pub header_subtitle: String,
     pub startup_gate_reason: Option<&'a str>,
@@ -371,6 +374,18 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         session_strip_is_ceo,
         session_strip_items,
         session_filter_query: &store.session_filter_query,
+        session_subview: &store.session_subview,
+        active_worker_focus: &store.active_worker_focus,
+        session_worker_tasks: {
+            let mut lane_tasks: Vec<&TaskSnapshot> = all_tasks
+                .iter()
+                .copied()
+                .filter(|t| store.task_belongs_to_active_session_lane(t))
+                .collect();
+            lane_tasks.sort_by_key(|t| (!is_task_currently_active(t), t.task_id.clone()));
+            lane_tasks.truncate(12);
+            lane_tasks
+        },
         header_title,
         header_subtitle,
         startup_gate_reason: store.startup_gate_reason.as_deref(),
@@ -781,163 +796,6 @@ fn render_live_turn_block_html(
 }
 
 
-fn render_live_stream_block_html(
-    task: &TaskSnapshot,
-    tele: Option<&TaskLiveTelemetry>,
-    detail: Option<&TaskDetailView>,
-    folds: &FoldSet,
-) -> String {
-    let tid = escape_html(&task.task_id);
-    let fold_key = format!("live_stream:{}", task.task_id);
-    let is_running = task.status == ha_types::TaskStatus::Running;
-    let is_open = folds.is_open_or(&fold_key, false);
-    let is_abnormal = matches!(
-        task.status,
-        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
-    );
-    let steps: &[crate::store::LiveJournalStep] = detail
-        .map(|d| d.live_steps.as_slice())
-        .unwrap_or(&[]);
-    let transient_err_step = steps.iter().rev().find(|s| s.status == "transient_error");
-    let has_transient_error = transient_err_step.is_some()
-        && task.status.is_live()
-        && task.status != ha_types::TaskStatus::ReadyForReview;
-    let running_step = steps.iter().rev().find(|s| s.status == "running");
-    let headline = transient_err_step
-        .filter(|_| has_transient_error)
-        .or(running_step)
-        .map(|s| s.title.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            detail
-                .map(|d| d.latest_headline.as_str())
-                .filter(|s| !s.is_empty() && *s != "继续处理任务中")
-        })
-        .or_else(|| {
-            tele.map(|t| t.progress_note.as_str())
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or_else(|| {
-            detail
-                .map(|d| d.semantic_stage.as_str())
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or_else(|| {
-            steps
-                .iter()
-                .rev()
-                .map(|s| s.title.as_str())
-                .find(|s| !s.trim().is_empty())
-        })
-        .unwrap_or_else(|| task_status_short_label(task));
-
-    let started_at = tele
-        .map(|t| t.started_at.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| detail.map(|d| d.started_at.as_str()).filter(|s| !s.is_empty()))
-        .unwrap_or("");
-    let last_activity_at = tele
-        .map(|t| t.last_activity_at.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            detail
-                .map(|d| d.last_activity_at.as_str())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("");
-    let step_count = tele
-        .map(|t| t.step_count)
-        .filter(|n| *n > 0)
-        .unwrap_or(steps.len() as u64);
-    let mut meta_parts: Vec<String> = Vec::new();
-    meta_parts.push(mux::mux2_lazy(
-        step_count == 0,
-        step_count,
-        |_| String::new(),
-        |n| format!(r#"<span class="v2-live-stream-meta-item">共 {n} 步</span>"#),
-    ));
-    meta_parts.push(mux::mux2_lazy(
-        last_activity_at.is_empty(),
-        last_activity_at,
-        |_| String::new(),
-        |ts| {
-            format!(
-                r#"<span class="v2-live-stream-meta-item" data-live-activity-at="{}" data-live-activity-prefix="最近活动 ">最近活动 刚刚</span>"#,
-                escape_html(ts)
-            )
-        },
-    ));
-    meta_parts.push(mux::mux_opt_lazy(
-        tele,
-        |t| {
-            mux::mux2_lazy(
-                t.model_calls == 0,
-                t.model_calls,
-                |_| String::new(),
-                |n| format!(r#"<span class="v2-live-stream-meta-item">调用 {n} 次</span>"#),
-            )
-        },
-        String::new,
-    ));
-    let meta_html = meta_parts
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(r#"<span class="v2-live-sep">·</span>"#);
-    let elapsed_html = mux::mux2_lazy(
-        started_at.is_empty(),
-        (),
-        |_| r#"<span class="v2-live-stream-elapsed">执行状态</span>"#.to_string(),
-        |_| {
-            format!(
-                r#"<span class="v2-live-stream-elapsed" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
-                escape_html(started_at)
-            )
-        },
-    );
-    let head_visual = resolve_live_stream_head_visual(has_transient_error, is_abnormal, is_running);
-    let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
-    let head_cls = head_visual.head_cls;
-    let title_cls = head_visual.title_cls;
-    let chevron = mux::mux2(is_open, "▾", "›");
-    let body_html = mux::mux2_lazy(is_open, steps, |steps| {
-        let mut body = String::from(r#"<div class="v2-live-stream-body">"#);
-        body.push_str(&mux::mux2_lazy(
-            steps.is_empty(),
-            steps,
-            |_| r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#.to_string(),
-            |steps| {
-                let mut s = String::from(r#"<div class="v2-live-stream-steps">"#);
-                for step in steps {
-                    s.push_str(&render_live_turn_step_html(step));
-                }
-                s.push_str("</div>");
-                s
-            },
-        ));
-        let prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
-        let prose_html = mux::mux2_lazy(
-            prose.is_empty(),
-            prose,
-            |_| String::new(),
-            |prose| {
-                format!(
-                    r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
-                    render_safe_markdown_html(prose)
-                )
-            },
-        );
-        body.push_str(&prose_html);
-        body.push_str("</div>");
-        body
-    }, |_| String::new());
-    format!(
-        r#"<div class="v2-live-stream" data-live-stream-task="{tid}"><div class="v2-live-stream-elapsed-row">{elapsed_html}<span class="v2-live-stream-meta">{meta_html}</span></div><button type="button" class="{head_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{title_cls}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{body_html}</div>"#,
-        escape_html(&fold_key),
-        escape_html(headline)
-    )
-}
-
 fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -947,7 +805,13 @@ fn render_live_inline_turn_html(
     };
     let prose = detail.live_prose.trim();
     let thinking = detail.live_thinking.trim();
-    if prose.is_empty() && thinking.is_empty() {
+    let transient_err = detail
+        .live_steps
+        .iter()
+        .rev()
+        .find(|s| s.status == "transient_error")
+        .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
+    if prose.is_empty() && thinking.is_empty() && transient_err.is_none() {
         return String::new();
     }
     let tid = escape_html(&task.task_id);
@@ -1002,8 +866,20 @@ fn render_live_inline_turn_html(
             )
         },
     );
+    let transient_err_html = mux::mux_opt_lazy(
+        transient_err,
+        |step| {
+            let err_text = mux::mux2(step.detail.trim().is_empty(), step.title.as_str(), step.detail.as_str());
+            format!(
+                r#"<div class="v2-live-stream-head is-error"><span class="v2-live-stream-icon" aria-hidden="true">{}</span><span class="v2-live-stream-title is-error">{}</span></div>"#,
+                render_live_step_svg("error", false),
+                escape_html(err_text.trim())
+            )
+        },
+        String::new,
+    );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{thinking_html}{prose_html}</article>"#
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{transient_err_html}{thinking_html}{prose_html}</article>"#
     )
 }
 
@@ -1374,13 +1250,6 @@ pub(crate) fn select_compact_live_task_cards<'a>(
     )
 }
 
-fn compact_single_line(raw: &str) -> String {
-    raw.replace(['\r', '\n'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn compute_live_descendant_counts(
     parent_id: &str,
     tasks: &[&TaskSnapshot],
@@ -1458,71 +1327,6 @@ fn render_pending_submission_row(vm: &StreamCanvasViewModel<'_>) -> String {
             )
         },
         String::new,
-    )
-}
-
-fn render_task_dock_html(vm: &StreamCanvasViewModel<'_>) -> String {
-    let active_tasks: &[&TaskSnapshot] = mux::mux2(
-        vm.scene == PrimaryScene::CeoOriginHome,
-        vm.ceo_global_active_tasks.as_slice(),
-        vm.project_active_tasks.as_slice(),
-    );
-    let (picked, _overflow) = select_compact_live_task_cards(active_tasks, vm.task_runtime_status);
-    mux::mux2_lazy(
-        picked.is_empty(),
-        (),
-        |_| String::new(),
-        |_| {
-            let mut out = String::from(r#"<section class="v2-task-dock" aria-label="任务执行者"><div class="v2-task-dock-icons">"#);
-            let mut popovers = String::new();
-            for task in picked.iter().copied() {
-                let tid = escape_html(&task.task_id);
-                let rt = vm.task_runtime_status.get(&task.task_id).copied();
-                let dot_cls = task_effective_dot_css_class(task, rt);
-                let status_lbl = task_effective_status_short_label(task, rt);
-                let role_rule = resolve_task_cartoon_role_rule(task);
-                let title = escape_html(&compact_single_line(&task.title));
-                let fold_key = format!("task_dock:{}", task.task_id);
-                let is_open = vm.folds.is_open(&fold_key);
-                let open_cls = mux::mux2(is_open, " is-open", "");
-                let is_live = task.status.is_live() || dot_cls.contains("live");
-                let live_cls = mux::mux2(is_live, " is-live", "");
-                let alert_cls = mux::mux2(dot_cls.contains("alert"), " is-alert", "");
-                let aria_expanded = mux::mux2(is_open, "true", "false");
-                let icon = render_icon_svg(role_rule.icon, 24, DotSemantic::None);
-                let popover = mux::mux2_lazy(
-                    is_open,
-                    (),
-                    |_| {
-                        let live_html = render_live_stream_block_html(
-                            task,
-                            vm.task_live_telemetry.get(&task.task_id),
-                            vm.task_details.get(&task.task_id),
-                            vm.folds,
-                        );
-                        format!(
-                            r#"<div class="v2-task-dock-popover" role="dialog" aria-label="任务 {title}"><button type="button" class="v2-task-dock-card-head" data-drill-task="{tid}" title="打开任务详情"><span class="v2-task-dock-pop-icon{live_cls}">{icon}</span><span class="v2-task-dock-card-main"><span class="v2-task-dock-card-title">{title}</span><span class="v2-task-dock-card-sub"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-dock-status"><span class="dot {dot_cls}"></span>{}</span></span></span></button>{live_html}<div class="v2-task-dock-card-foot"><button type="button" class="v2-task-dock-open-btn" data-drill-task="{tid}">打开任务详情 ›</button></div></div>"#,
-                            role_rule.css_mod,
-                            escape_html(role_rule.badge_label),
-                            escape_html(status_lbl),
-                        )
-                    },
-                    |_| String::new(),
-                );
-                out.push_str(&format!(
-                    r#"<div class="v2-task-dock-item"><button type="button" class="v2-task-dock-icon{open_cls}{live_cls}{alert_cls}" data-toggle-fold="{}" title="{title} · {}" aria-label="执行者 {}：{title} · {}" aria-expanded="{aria_expanded}">{icon}<span class="v2-task-dock-dot"><span class="dot {dot_cls}" aria-hidden="true"></span></span></button></div>"#,
-                    escape_html(&fold_key),
-                    escape_html(status_lbl),
-                    escape_html(role_rule.badge_label),
-                    escape_html(status_lbl),
-                ));
-                popovers.push_str(&popover);
-            }
-            out.push_str("</div>");
-            out.push_str(&popovers);
-            out.push_str("</section>");
-            out
-        },
     )
 }
 
@@ -1851,7 +1655,7 @@ fn render_stop_agent_btn(vm: &StreamCanvasViewModel<'_>) -> String {
 fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
     let stop_btn = mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new());
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="overview">总览 ›</button><button type="button" class="text-link" data-goto-panel="overview">看板 ›</button><button type="button" class="text-link" data-goto-panel="history">任务历史 ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="board">Board ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -1884,7 +1688,7 @@ fn render_stream_head_project(vm: &StreamCanvasViewModel<'_>) -> String {
         },
     );
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="overview">看板 ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">Board ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -2458,6 +2262,235 @@ fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
     )
 }
 
+fn worker_overview_note(task: &TaskSnapshot) -> String {
+    let raw = task
+        .progress_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task.title.trim());
+    let line = raw.lines().next().unwrap_or("").trim();
+    let clipped: String = line.chars().take(88).collect();
+    mux::mux2_owned(
+        line.chars().count() > 88,
+        format!("{clipped}…"),
+        clipped,
+    )
+}
+
+fn session_task_is_working(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
+) -> bool {
+    let rt = vm.task_runtime_status.get(&task.task_id).copied();
+    is_task_currently_active(task) && is_task_runtime_actively_working(task, rt)
+}
+
+fn session_task_dot(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &'static str {
+    let rt = vm.task_runtime_status.get(&task.task_id).copied();
+    task_effective_dot_css_class(task, rt)
+}
+
+fn session_task_status(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &'static str {
+    let rt = vm.task_runtime_status.get(&task.task_id).copied();
+    task_effective_status_short_label(task, rt)
+}
+
+fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
+    let working_count = vm
+        .session_worker_tasks
+        .iter()
+        .filter(|t| session_task_is_working(vm, t))
+        .count();
+    let orchestrator_count = vm
+        .session_worker_tasks
+        .iter()
+        .filter(|t| t.parent_task_id.is_none())
+        .count();
+    let rows = [
+        ("interactive", "交互 Agent", None::<usize>),
+        ("orchestrator", "编排", Some(orchestrator_count)),
+        ("workers", "Workers", Some(working_count)),
+    ];
+    let mut out = String::from(r#"<div class="session-view-tabs" role="tablist" aria-label="Session 视图">"#);
+    for (key, label, count) in rows {
+        let is_act = vm.session_subview == key;
+        let cls = mux::mux2(is_act, "session-view-tab is-active", "session-view-tab");
+        let aria = mux::mux2(is_act, "true", "false");
+        let dot = mux::mux2(
+            key == "interactive",
+            r#"<span class="dot live" aria-hidden="true"></span>"#,
+            "",
+        );
+        let num = mux::mux_opt_lazy(
+            count,
+            |n| format!(r#"<span class="session-view-count">{n}</span>"#),
+            String::new,
+        );
+        out.push_str(&format!(
+            r#"<button type="button" class="{cls}" data-session-subview="{key}" role="tab" aria-selected="{aria}">{dot}<span>{label}</span>{num}</button>"#
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn render_session_stat_card(dot_cls: &str, label: &str, value: usize, unit: &str, note: &str) -> String {
+    format!(
+        r#"<div class="session-stat-card"><div class="session-stat-label"><span class="dot {dot_cls}" aria-hidden="true"></span>{label}</div><div class="session-stat-value">{value} <small>{unit}</small></div><div class="session-stat-note">{note}</div></div>"#,
+        label = escape_html(label),
+        unit = escape_html(unit),
+        note = escape_html(note),
+    )
+}
+
+fn render_worker_overview_row(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+    let tid = escape_html(&task.task_id);
+    let title = escape_html(task.title.trim());
+    let note = escape_html(&worker_overview_note(task));
+    let (_, role_badge) = resolve_task_role_badge(task);
+    let dot = session_task_dot(vm, task);
+    let status = escape_html(session_task_status(vm, task));
+    format!(
+        r#"<button type="button" class="session-overview-row" data-focus-worker="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span class="session-overview-main"><span class="session-overview-title">{title}</span><span class="session-overview-note">{note}</span></span><span class="session-overview-role">{role}</span><span class="session-overview-status">{status}</span></button>"#,
+        role = escape_html(role_badge),
+    )
+}
+
+fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+    let title = escape_html(task.title.trim());
+    let note = escape_html(&worker_overview_note(task));
+    let (_, role_badge) = resolve_task_role_badge(task);
+    let dot = session_task_dot(vm, task);
+    let status = escape_html(session_task_status(vm, task));
+    let back = render_chip_btn(&ChipBtn::attr("← 返回 Workers 概览", "data-session-subview", "workers", false));
+    format!(
+        r#"<div class="session-focus-card"><div class="session-focus-head"><div class="session-focus-main"><div class="session-focus-title"><span class="dot {dot}" aria-hidden="true"></span>{title}</div><div class="session-focus-meta">{role} · {status}</div></div>{back}</div><div class="session-focus-note">{note}</div></div>"#,
+        role = escape_html(role_badge),
+    )
+}
+
+fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
+    let tasks = &vm.session_worker_tasks;
+    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = tasks
+        .iter()
+        .filter(|t| ui_task_needs_human_attention(t) && !session_task_is_working(vm, t))
+        .count();
+    let done_count = tasks
+        .iter()
+        .filter(|t| matches!(t.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped))
+        .count();
+    let focus_task = tasks
+        .iter()
+        .copied()
+        .find(|t| t.task_id == vm.active_worker_focus);
+    let mut body = String::new();
+    body.push_str(r#"<div class="session-subview-head"><div><div class="session-subview-title">Workers 总览</div></div>"#);
+    body.push_str(&format!(
+        r#"<span class="session-subview-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个 Worker 正在工作</span></div>"#
+    ));
+    body.push_str(r#"<div class="session-stat-grid">"#);
+    body.push_str(&render_session_stat_card("live", "运行中", working_count, "workers", &format!("共 {} 个任务", tasks.len())));
+    body.push_str(&render_session_stat_card("done", "已完成", done_count, "workers", "最近完成任务"));
+    body.push_str(&render_session_stat_card("wait", "等待中", waiting_count, "workers", "等待处理"));
+    body.push_str(&render_session_stat_card("idle", "正在执行", working_count, "tasks", "当前活跃任务"));
+    body.push_str("</div>");
+    body.push_str(r#"<div class="session-worker-tabs" role="tablist" aria-label="Worker 切换">"#);
+    let overview_cls = mux::mux2(
+        focus_task.is_none(),
+        "session-worker-tab is-active",
+        "session-worker-tab",
+    );
+    body.push_str(&format!(
+        r#"<button type="button" class="{overview_cls}" data-session-subview="workers"><span class="dot live" aria-hidden="true"></span>概览</button>"#
+    ));
+    for task in tasks {
+        let tid = escape_html(&task.task_id);
+        let is_focus = focus_task.is_some_and(|f| f.task_id == task.task_id);
+        let cls = mux::mux2(is_focus, "session-worker-tab is-active", "session-worker-tab");
+        let (_, role_badge) = resolve_task_role_badge(task);
+        let short_title: String = task.title.trim().chars().take(18).collect();
+        let label = mux::mux2_owned(
+            short_title.is_empty(),
+            escape_html(role_badge),
+            escape_html(&short_title),
+        );
+        let dot = session_task_dot(vm, task);
+        body.push_str(&format!(
+            r#"<button type="button" class="{cls}" data-focus-worker="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span>{label}</span></button>"#
+        ));
+    }
+    body.push_str("</div>");
+    match focus_task {
+        Some(task) => body.push_str(&render_worker_focus_card(vm, task)),
+        None => {
+            if tasks.is_empty() {
+                body.push_str(r#"<div class="session-empty-overview">当前没有派出的 Worker</div>"#);
+            } else {
+                body.push_str(r#"<div class="session-overview-list">"#);
+                for task in tasks {
+                    body.push_str(&render_worker_overview_row(vm, task));
+                }
+                body.push_str("</div>");
+            }
+        }
+    }
+    body
+}
+
+fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
+    let tasks = &vm.session_worker_tasks;
+    let roots: Vec<&TaskSnapshot> = tasks
+        .iter()
+        .copied()
+        .filter(|t| t.parent_task_id.is_none())
+        .collect();
+    let root_list = if roots.is_empty() { tasks.as_slice() } else { &roots };
+    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = tasks
+        .iter()
+        .filter(|t| ui_task_needs_human_attention(t) && !session_task_is_working(vm, t))
+        .count();
+    let done_count = tasks
+        .iter()
+        .filter(|t| matches!(t.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped))
+        .count();
+    let mut body = String::new();
+    body.push_str(r#"<div class="session-subview-head"><div><div class="session-subview-title">编排总览</div></div>"#);
+    body.push_str(&format!(
+        r#"<span class="session-subview-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个任务正在执行</span></div>"#
+    ));
+    body.push_str(r#"<div class="session-stat-grid">"#);
+    body.push_str(&render_session_stat_card("live", "运行中", working_count, "tasks", "当前活跃任务"));
+    body.push_str(&render_session_stat_card("done", "已完成", done_count, "tasks", "最近完成任务"));
+    body.push_str(&render_session_stat_card("wait", "等待中", waiting_count, "tasks", "等待处理"));
+    body.push_str(&render_session_stat_card("idle", "编排", root_list.len(), "tasks", "根任务数量"));
+    body.push_str("</div>");
+    if root_list.is_empty() {
+        body.push_str(r#"<div class="session-empty-overview">当前没有编排任务</div>"#);
+    } else {
+        body.push_str(r#"<div class="session-overview-list">"#);
+        for task in root_list {
+            body.push_str(&render_worker_overview_row(vm, task));
+        }
+        body.push_str("</div>");
+    }
+    body
+}
+
+fn render_session_subview_pane(
+    vm: &StreamCanvasViewModel<'_>,
+    key: &str,
+    inner: String,
+) -> String {
+    let is_act = vm.session_subview == key;
+    let cls = mux::mux2(is_act, "session-pane is-active", "session-pane");
+    format!(
+        r#"<div class="{cls}" data-session-pane="{key}"><div class="session-subview-scroll"><div class="session-subview-inner">{inner}</div></div></div>"#
+    )
+}
+
 fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
     let mut out = String::new();
     out.push_str(&mux::mux2_lazy(vm.has_older_chat, (), |_| {
@@ -2495,9 +2528,22 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
 }
 
 fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
-    let mut out = String::with_capacity(8600);
-    out.push_str(&render_task_dock_html(&vm));
-    out.push_str(r#"<div class="session-scroll-host"><div class="session-scroll" id="ha-stream-scroll"><div class="chat-feed" id="chat-feed">"#);
+    let mut out = String::with_capacity(9600);
+    let show_session_views = vm.scene != PrimaryScene::ImplicitReadonlyDrill;
+    if show_session_views {
+        out.push_str(r#"<div class="session-view-toolbar">"#);
+        out.push_str(&render_session_subview_tabs(&vm));
+        out.push_str("</div>");
+    }
+    out.push_str(r#"<div class="session-panes">"#);
+    let interactive_cls = mux::mux2(
+        !show_session_views || vm.session_subview == "interactive",
+        "session-pane is-active",
+        "session-pane",
+    );
+    out.push_str(&format!(
+        r#"<div class="{interactive_cls}" data-session-pane="interactive"><div class="session-scroll-host"><div class="session-scroll" id="ha-stream-scroll"><div class="chat-feed" id="chat-feed">"#
+    ));
     out.push_str(&render_scene_head(&vm));
 
     out.push_str(&mux::mux2_lazy(
@@ -2608,9 +2654,22 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     out.push_str(r#"</div><div class="active-tasks" id="active-tasks">"#);
     out.push_str(&render_bottom_live_run_zone(&vm));
     out.push_str(&format!(
-        r#"</div><button type="button" id="ha-scroll-jump-pill" class="{jump_cls}" data-ui-act="jump-bottom">↓ 回到底部{}</button></div></div>"#,
+        r#"</div><button type="button" id="ha-scroll-jump-pill" class="{jump_cls}" data-ui-act="jump-bottom">↓ 回到底部{}</button></div></div></div>"#,
         escape_html(&unread_suffix)
     ));
+    if show_session_views {
+        out.push_str(&render_session_subview_pane(
+            &vm,
+            "orchestrator",
+            render_session_orchestrator_pane(&vm),
+        ));
+        out.push_str(&render_session_subview_pane(
+            &vm,
+            "workers",
+            render_session_workers_pane(&vm),
+        ));
+    }
+    out.push_str("</div>");
     Ok(out)
 }
 
@@ -2679,9 +2738,7 @@ mod tests {
         assert!(!ceo_html.contains("ceo-tile-grid"));
         assert!(!ceo_html.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
         assert!(ceo_html.contains("跨机项目实时脉冲"));
-        assert!(ceo_html.contains(r#"data-goto-panel="overview""#));
-        assert!(ceo_html.contains(r#"data-goto-panel="overview""#));
-        assert!(ceo_html.contains(r#"data-goto-panel="history""#));
+        assert!(ceo_html.contains(r#"data-goto-panel="board""#));
 
         store
             .apply_action(UiV2Action::SelectProject {
@@ -2689,26 +2746,14 @@ mod tests {
             })
             .unwrap();
         let proj_html = render_borderless_stream_chip(&store).unwrap();
-        assert!(proj_html.contains("看板"));
-        assert!(proj_html.contains("v2-task-dock"));
-        assert!(proj_html.contains(r#"data-toggle-fold="task_dock:task-worker-chips""#));
-        assert!(proj_html.contains("v2-task-dock-icon is-live"));
-        assert!(!proj_html.contains("v2-task-mini-grid"));
-        assert!(!proj_html.contains("v2-task-dock-label"));
+        assert!(proj_html.contains("session-view-tabs"));
+        assert!(proj_html.contains(r#"data-session-subview="interactive""#));
+        assert!(proj_html.contains(r#"data-session-subview="workers""#));
+        assert!(proj_html.contains("task-worker-chips"));
+        assert!(!proj_html.contains("v2-task-dock"));
         assert!(!proj_html.contains("[Worker]"));
         assert!(!proj_html.contains("(explicit)"));
-        assert!(!proj_html.contains("v2-live-zone"));
         assert!(!proj_html.contains("v2-live-stream"));
-
-        store
-            .apply_action(UiV2Action::ToggleFold {
-                fold_key: "task_dock:task-worker-chips".into(),
-            })
-            .unwrap();
-        let dock_html = render_borderless_stream_chip(&store).unwrap();
-        assert!(dock_html.contains("v2-task-dock-popover"));
-        assert!(dock_html.contains("v2-live-stream"));
-        assert!(dock_html.contains("Worker"));
 
         store
             .apply_action(UiV2Action::DrillTask {

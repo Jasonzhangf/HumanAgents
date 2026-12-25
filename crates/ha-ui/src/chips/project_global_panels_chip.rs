@@ -27,7 +27,7 @@ use crate::micro_chips::{
     render_entity_action_card, render_fold_trigger, render_hairline_table,
     render_history_footer_link, render_history_task_tree_item_html,
     render_inline_input_submit_row, render_live_task_tree_html_with_runtime,
-    render_planar_group_box, render_sec_label, render_sec_label_raw, render_sec_label_spaced,
+    render_planar_group_box, render_sec_label, render_sec_label_spaced,
     render_task_action_card, render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig,
     BentoTileSpec, ChipBtn, EntityCardSpec, InlineSubmitRowSpec, PlanarGroupRow, TabOption,
     ToolTraceItem, TriageItemRow,
@@ -35,6 +35,7 @@ use crate::micro_chips::{
 use crate::ops::{
     build_raw_media_url, build_task_tree_nodes, classify_task_timeline_bucket, escape_html,
     is_task_currently_active, project_task_board_lane, render_safe_markdown_html,
+    resolve_task_role_badge, task_effective_dot_css_class, task_effective_status_short_label,
     task_status_short_label, ui_task_needs_human_attention,
     ui_l0_dom_projection, ui_l0_view_guard, BoardLaneId, DrawerKind, PrimaryScene,
     TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
@@ -50,7 +51,7 @@ use std::collections::BTreeMap;
 const ALL_PANEL_TABS: &[TabOption<'static>] = &[
     TabOption {
         key: "board",
-        label: "Board 五泳道",
+        label: "Board",
     },
     TabOption {
         key: "history",
@@ -58,55 +59,55 @@ const ALL_PANEL_TABS: &[TabOption<'static>] = &[
     },
     TabOption {
         key: "graph",
-        label: "Graph 拓扑",
+        label: "调用链",
     },
     TabOption {
         key: "design",
-        label: "Design 群聊",
+        label: "设计",
     },
     TabOption {
         key: "overview",
-        label: "Overview 总览",
+        label: "总览",
     },
     TabOption {
         key: "bugs",
-        label: "Bugs 账本",
+        label: "缺陷",
     },
     TabOption {
         key: "tickets",
-        label: "Tickets 留痕",
+        label: "工单",
     },
     TabOption {
         key: "members",
-        label: "Members 成员",
+        label: "成员",
     },
     TabOption {
         key: "patrol",
-        label: "Patrol 巡检",
+        label: "巡检",
     },
     TabOption {
         key: "browser",
-        label: "Browser 接管",
+        label: "浏览器",
     },
     TabOption {
         key: "inbox",
-        label: "Inbox 寻址",
+        label: "收件箱",
     },
     TabOption {
         key: "memory",
-        label: "Memory 记忆",
+        label: "记忆",
     },
     TabOption {
         key: "stats",
-        label: "Stats 算力",
+        label: "用量",
     },
     TabOption {
         key: "nodes",
-        label: "Nodes 节点",
+        label: "节点",
     },
     TabOption {
         key: "workspaces",
-        label: "Workspaces 管理",
+        label: "工作空间",
     },
 ];
 
@@ -277,7 +278,7 @@ fn render_ceo_active_projects(
                 (),
                 |_| {
                     format!(
-                        r#"<div class="ceo-tile-approval-proj"><span><span class="dot alert"></span> 原项目有 {} 项待审批（归属该项目，CEO 仅做投影）</span><button type="button" class="text-link" data-select-project="{}">前往原项目审批 ›</button></div>"#,
+                        r#"<div class="ceo-tile-approval-proj"><span><span class="dot alert"></span> {} 项待审批</span><button type="button" class="text-link" data-select-project="{}">前往原项目审批 ›</button></div>"#,
                         ep.approval_count,
                         escape_html(ep.id),
                     )
@@ -410,7 +411,7 @@ fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
     let pulse_right = mux::mux2_owned(
         total_projected_approvals_count > 0,
         format!(
-            r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待审投影 {total_projected_approvals_count} 项 ›</button>"#
+            r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">{total_projected_approvals_count} 项待审批 ›</button>"#
         ),
         r#"<button type="button" class="text-link" data-goto-panel="overview">看板 ›</button>"#
             .to_string(),
@@ -484,12 +485,12 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         (),
         |_| {
             let mut ceo_out = String::new();
-            ceo_out.push_str(&render_sec_label("CEO 全局统筹百宝箱", "全局总控"));
+            ceo_out.push_str(&render_sec_label("全局工具", ""));
             let global_tiles = vec![
                 BentoTileSpec {
                     key: "overview".into(),
                     title: "Overview 全局态势".into(),
-                    subtitle: "跨项目实时方块卡片与待审投影".into(),
+                    subtitle: "跨项目状态与待审批".into(),
                     icon: IconId::PanelOverview,
                     dot: DotSemantic::Normal,
                     action_hint: Some("查看 ›".into()),
@@ -536,8 +537,8 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
                 },
                 BentoTileSpec {
                     key: "inbox".into(),
-                    title: "Access 寻址与目录".into(),
-                    subtitle: "跨 Agent 消息 · 免审批目录白名单".into(),
+                    title: "访问与目录".into(),
+                    subtitle: "会话消息与目录白名单".into(),
                     icon: IconId::PanelInbox,
                     dot: DotSemantic::None,
                     action_hint: Some("管理 ›".into()),
@@ -562,7 +563,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         "全局工作台".to_string(),
         store.project_display_name(Some(&store.active_project_id), None),
     );
-    out.push_str(&render_sec_label_spaced(&format!("项目工作台面板（{proj_name}）"), "不中断对话", 12));
+    out.push_str(&render_sec_label_spaced(&proj_name, "", 12));
 
     let project_tiles = vec![
         BentoTileSpec {
@@ -575,7 +576,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         },
         BentoTileSpec {
             key: "graph".into(),
-            title: "Graph 拓扑调用链".into(),
+            title: "调用链".into(),
             subtitle: "主控 → Worker / Reviewer".into(),
             icon: IconId::PanelGraph,
             dot: DotSemantic::Normal,
@@ -599,7 +600,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         },
         BentoTileSpec {
             key: "tickets".into(),
-            title: "Tickets 工单留痕".into(),
+            title: "工单".into(),
             subtitle: "新建/完结工单 · ReviewReceipt".into(),
             icon: IconId::PanelTickets,
             dot: DotSemantic::Normal,
@@ -608,7 +609,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         BentoTileSpec {
             key: "overview".into(),
             title: "Overview 项目总览".into(),
-            subtitle: "五泳道 / 目录 / 暂停恢复 / 活跃任务".into(),
+            subtitle: "任务状态总览".into(),
             icon: IconId::PanelOverview,
             dot: DotSemantic::None,
             action_hint: Some("查看 ›".into()),
@@ -631,11 +632,11 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         },
         BentoTileSpec {
             key: "browser".into(),
-            title: "Browser 画面接管".into(),
-            subtitle: "实时帧预览 · 页面内人工接管".into(),
+            title: "浏览器".into(),
+            subtitle: "实时预览与人工操作".into(),
             icon: IconId::PanelBrowser,
             dot: DotSemantic::None,
-            action_hint: Some("接管 ›".into()),
+            action_hint: Some("打开 ›".into()),
         },
         BentoTileSpec {
             key: "memory".into(),
@@ -685,6 +686,96 @@ fn classify_board_lane_bucket(t: &TaskSnapshot) -> BoardLaneBucket {
     )
 }
 
+fn board_desc_text(task: &TaskSnapshot) -> String {
+    let raw = task
+        .progress_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task.title.trim());
+    let first = raw.lines().next().unwrap_or("").trim();
+    let clipped: String = first.chars().take(90).collect();
+    mux::mux2_owned(
+        first.chars().count() > 90,
+        format!("{clipped}…"),
+        clipped,
+    )
+}
+
+fn count_active_workers_under(
+    task_id: &str,
+    tasks: &[&TaskSnapshot],
+    store: &UiV2AppStore,
+) -> usize {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut frontier = vec![task_id.to_string()];
+    let mut count = 0usize;
+    while let Some(parent) = frontier.pop() {
+        for t in tasks {
+            if t.parent_task_id.as_deref() == Some(parent.as_str()) && seen.insert(t.task_id.clone()) {
+                if is_task_currently_active(t) && store.is_task_actually_working(t) {
+                    count += 1;
+                }
+                frontier.push(t.task_id.clone());
+            }
+        }
+    }
+    count
+}
+
+fn render_board_task_card(
+    store: &UiV2AppStore,
+    task: &TaskSnapshot,
+    scoped_tasks: &[&TaskSnapshot],
+) -> String {
+    let tid = escape_html(&task.task_id);
+    let title = escape_html(task.title.trim());
+    let desc = escape_html(&board_desc_text(task));
+    let rt = store.task_runtime_status.get(&task.task_id).copied();
+    let dot_cls = task_effective_dot_css_class(task, rt);
+    let status_lbl = escape_html(task_effective_status_short_label(task, rt));
+    let (_, role_badge) = resolve_task_role_badge(task);
+    let workers = count_active_workers_under(&task.task_id, scoped_tasks, store);
+    let worker_html = mux::mux2_lazy(
+        workers > 0,
+        workers,
+        |n| {
+            format!(
+                r#"<span class="ha-board-worker-badge"><span class="dot {dot_cls}" aria-hidden="true"></span>{n} workers</span>"#
+            )
+        },
+        |_| String::new(),
+    );
+    format!(
+        r#"<button type="button" class="ha-board-card" data-drill-task="{tid}"><span class="ha-board-card-title">{title}</span><span class="ha-board-card-desc">{desc}</span><span class="ha-board-card-foot"><span class="ha-board-role">{role_badge}</span><span class="ha-board-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span>{worker_html}</span></button>"#,
+        role_badge = escape_html(role_badge),
+    )
+}
+
+fn render_board_lane(
+    store: &UiV2AppStore,
+    label: &str,
+    dot_cls: &str,
+    tasks: &[&TaskSnapshot],
+    scoped_tasks: &[&TaskSnapshot],
+) -> String {
+    let mut cards = String::new();
+    for task in tasks {
+        cards.push_str(&render_board_task_card(store, task, scoped_tasks));
+    }
+    let body = mux::mux2_lazy(
+        tasks.is_empty(),
+        (),
+        |_| format!(r#"<div class="ha-board-empty">{}</div>"#, render_empty_lane_notice("暂无任务")),
+        |_| format!(r#"<div class="ha-board-cards">{cards}</div>"#),
+    );
+    format!(
+        r#"<section class="ha-board-lane"><header class="ha-board-lane-head"><span class="dot {dot_cls}" aria-hidden="true"></span><span>{label}</span>{count_pill}</header>{body}</section>"#,
+        label = escape_html(label),
+        count_pill = render_count_pill(&tasks.len().to_string(), DotSemantic::None),
+    )
+}
+
 fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
     let pick = |bucket: BoardLaneBucket| -> Vec<&TaskSnapshot> {
         scoped_tasks
@@ -698,71 +789,40 @@ fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
     let wait_tasks = pick(BoardLaneBucket::Waiting);
     let done_tasks = pick(BoardLaneBucket::Done);
     let arch_tasks = pick(BoardLaneBucket::Archived);
-
-    let mut out = String::new();
-    for (label, list, dot) in [
-        (
-            "待拍板 / 阻塞",
-            &attn_tasks,
-            mux::mux2(
-                attn_tasks.is_empty(),
-                DotSemantic::None,
-                DotSemantic::Abnormal,
-            ),
-        ),
-        (
-            BoardLaneId::Running.label(),
-            &run_tasks,
-            mux::mux2(
-                run_tasks.is_empty(),
-                DotSemantic::None,
-                DotSemantic::Normal,
-            ),
-        ),
-        (BoardLaneId::Waiting.label(), &wait_tasks, DotSemantic::None),
+    let working_count = scoped_tasks
+        .iter()
+        .filter(|t| store.is_task_actually_working(t))
+        .count();
+    let scope_label = mux::mux2_owned(
+        is_global_panel_scope(store),
+        "全部项目".to_string(),
+        store.project_display_name(Some(&store.active_project_id), None),
+    );
+    let mut out = String::with_capacity(4096);
+    out.push_str(r#"<div class="ha-board-page">"#);
+    out.push_str(&format!(
+        r#"<header class="ha-board-head"><div><div class="ha-board-title">任务板</div><div class="ha-board-sub">{scope} · 当前全部任务执行状态</div></div><span class="ha-board-live"><span class="dot live" aria-hidden="true"></span>{working} 个 Worker 正在工作</span></header>"#,
+        scope = escape_html(&scope_label),
+        working = working_count,
+    ));
+    out.push_str(&format!(
+        r#"<div class="ha-board-stats"><span class="ha-board-stat"><span class="dot live" aria-hidden="true"></span>运行中 <b>{}</b></span><span class="ha-board-stat"><span class="dot wait" aria-hidden="true"></span>待处理 <b>{}</b></span><span class="ha-board-stat"><span class="dot done" aria-hidden="true"></span>已完成 <b>{}</b></span><span class="ha-board-stat"><span class="dot" aria-hidden="true"></span>正在工作 <b>{} workers</b></span></div>"#,
+        run_tasks.len(),
+        attn_tasks.len() + wait_tasks.len(),
+        done_tasks.len() + arch_tasks.len(),
+        working_count,
+    ));
+    out.push_str(r#"<div class="ha-board-grid">"#);
+    for (label, dot, list) in [
+        ("待处理", "alert", &attn_tasks),
+        (BoardLaneId::Running.label(), "live", &run_tasks),
+        (BoardLaneId::Waiting.label(), "wait", &wait_tasks),
+        (BoardLaneId::Completed.label(), "done", &done_tasks),
+        (BoardLaneId::Archived.label(), "idle", &arch_tasks),
     ] {
-        out.push_str(&render_sec_label_raw(label, &render_count_pill(&list.len().to_string(), dot)));
-        out.push_str(&mux::mux2_lazy(
-            list.is_empty(),
-            (),
-            |_| render_empty_lane_notice("当前泳道无任务"),
-            |_| {
-                render_live_task_tree_html_with_runtime(
-                    &build_task_tree_nodes(list),
-                    false,
-                    &store.task_runtime_status,
-                )
-            },
-        ));
+        out.push_str(&render_board_lane(store, label, dot, list, scoped_tasks));
     }
-
-    for (label, fold_key, list) in [
-        (BoardLaneId::Completed.label(), "board_lane:completed", &done_tasks),
-        (BoardLaneId::Archived.label(), "board_lane:archived", &arch_tasks),
-    ] {
-        let is_open = store.folds.is_open(fold_key);
-        out.push_str(&render_fold_trigger(fold_key, &format!("{label}（{}）", list.len()), is_open));
-        out.push_str(&mux::mux2_lazy(
-            is_open,
-            (),
-            |_| {
-                mux::mux2_lazy(
-                    list.is_empty(),
-                    (),
-                    |_| render_empty_lane_notice("当前泳道无任务"),
-                    |_| {
-                        let tree = build_task_tree_nodes(list);
-                        let mut body = String::new();
-                        for node in &tree {
-                            body.push_str(&render_history_task_tree_item_html(node, &store.folds));
-                        }
-                        body
-                    },
-                )
-            },
-            |_| String::new(),
-        ));
-    }
+    out.push_str("</div></div>");
     out
 }
 
@@ -1388,7 +1448,7 @@ fn render_tickets_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
         (),
         |_| String::new(),
         |_| {
-            let mut tickets_out = render_sec_label("结构化工单留痕（查看关联任务 / 完结 / 审计）", "Tickets");
+            let mut tickets_out = render_sec_label("工单", "");
             for t in &store.tickets {
                 let is_done = t.status == "resolved" || t.status == "closed";
                 let dot = mux::mux2(is_done, DotSemantic::Normal, DotSemantic::Abnormal);
@@ -1621,7 +1681,7 @@ fn render_browser_panel(store: &UiV2AppStore) -> String {
     );
     let takeover_lbl = mux::mux2(is_human, "完成并交还 Agent", "请求人工接管");
     let mut out = format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:var(--text);">nn-browser 视口接管 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:var(--text);">浏览器 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
         escape_html(&bs.device),
         render_dot_label(
             mux::mux2(is_human, DotSemantic::Abnormal, DotSemantic::Normal),
@@ -1661,7 +1721,7 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
     );
     let mut addr_rows = vec![PlanarGroupRow::interactive(
         Some((IconId::CeoHome, DotSemantic::Normal)),
-        "CEO 全局寻址键",
+        "全局会话",
         Some(store.ceo_agent_key.clone()),
         "进入会话 ›",
         "data-select-session",
@@ -1679,10 +1739,10 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
         )],
         Vec::new(),
     ));
-    let mut out = render_sec_label("跨 Agent 寻址直达与消息投递 (agent.comm)", "Addressing");
+    let mut out = render_sec_label("发送消息", "");
     out.push_str(&render_planar_group_box(&addr_rows));
     out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">从 `{}` 发送到其他会话</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标会话" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
         escape_html(&store.active_agent_key),
         escape_html(&proj_exp)
     ));
@@ -2127,11 +2187,10 @@ fn render_unknown_panel_input(_input: PanelInput<'_>) -> String {
 }
 
 fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
-    let normalized_tab = mux::mux2(raw_tab == "board", "overview", raw_tab);
     let active_tab = mux::mux2(
-        ALL_PANEL_TABS.iter().any(|t| t.key == normalized_tab),
-        normalized_tab,
-        "overview",
+        ALL_PANEL_TABS.iter().any(|t| t.key == raw_tab),
+        raw_tab,
+        "board",
     );
     let mut out = String::with_capacity(6800);
     out.push_str(r#"<div class="panel-tab-body" style="margin-top:12px;">"#);
@@ -2221,9 +2280,9 @@ mod tests {
         let mut store = UiV2AppStore::new(392);
         store.drawer.drawer_kind = DrawerKind::BentoHub;
         let bento = render_project_global_panels_chip(&store).unwrap();
-        assert!(bento.contains("CEO 全局统筹百宝箱"));
+        assert!(bento.contains("全局工具"));
         assert!(!bento.contains("Board 五泳道看板"));
-        assert!(bento.contains("Graph 拓扑调用链"));
+        assert!(bento.contains("调用链"));
 
         for tab in [
             "board", "history", "graph", "design", "overview", "bugs", "tickets", "members",

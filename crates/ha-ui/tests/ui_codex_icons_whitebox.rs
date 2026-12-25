@@ -102,25 +102,17 @@ fn all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels() 
         "settings button must be icon-only with sys_gear"
     );
     assert!(
-        html.contains(r#"class="tool-tab-label">Overview</span>"#)
-            && html.contains(r#"data-icon="p_overview""#)
-            && html.contains(r#"data-icon="p_graph""#)
-            && html.contains(r#"data-icon="p_design""#)
-            && html.contains(r#"data-icon="p_bugs""#)
-            && html.contains(r#"data-icon="p_history""#)
-            && html.contains(r#"data-icon="p_memory""#),
-        "top view tabs must include Codex icons and collapsible labels"
+        html.contains(r#"class="tool-tab-label">Session</span>"#)
+            && html.contains(r#"class="tool-tab-label">Board</span>"#)
+            && html.contains(r#"data-icon="agent_explicit""#)
+            && html.contains(r#"data-icon="p_overview""#),
+        "top view tabs must be Session and Board with Codex icons"
     );
     assert!(
-        html.contains(r#"data-icon="p_inbox""#)
-            && html.contains(r#"data-icon="p_stats""#)
-            && html.contains(r#"data-icon="p_nodes""#)
-            && html.contains(r#"data-icon="agent_ceo""#)
-            && html.contains(r#"data-icon="agent_explicit""#)
-            && html.contains(r#"data-icon="agent_implicit""#)
-            && html.contains(r#"data-icon="act_plus""#)
+        html.contains(r#"data-icon="agent_ceo""#)
+            && html.contains(r#"data-icon="act_folder""#)
             && html.contains(r#"data-icon="act_more""#),
-        "sidebar must render distinct Codex role and global nav icons"
+        "Sessions sidebar must render CEO, project folder and project menu icons"
     );
     assert!(
         !html.to_ascii_lowercase().contains("#3b82f6"),

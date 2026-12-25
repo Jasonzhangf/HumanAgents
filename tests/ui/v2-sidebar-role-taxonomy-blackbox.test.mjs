@@ -21,7 +21,7 @@ function callWasm(exportsObj, cmdObj) {
   }
 }
 
-test('shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker role taxonomy without raw implicit', async () => {
+test('shipped V2 WASM sidebar is Sessions-only with worker counts and no old role tree', async () => {
   const wasmBytes = fs.readFileSync(WASM_PATH);
   assert.equal(wasmBytes.subarray(0, 4).toString('latin1'), '\u0000asm');
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
@@ -103,22 +103,12 @@ test('shipped V2 WASM sidebar presents canonical 交互 / 后台编排 / Worker 
     include_shell_html: true,
   });
   const html = ingestOut.payload.shellHtml;
-  assert.ok(!html.includes('ws-peek-name">implicit<'), 'sidebar peek must not show raw `implicit`');
-  assert.ok(html.includes('ws-peek-name">后台编排<'), 'sidebar peek must show canonical `后台编排`');
-  assert.ok(
-    html.includes('<span class="role-label-text">交互</span>')
-      && html.includes('<span class="role-label-text">后台编排</span>'),
-    'role headers must use canonical `交互` / `后台编排`',
-  );
-  assert.ok(
-    html.includes('role-kind-interactive') && html.includes('role-kind-orchestrator'),
-    'role headers must carry taxonomy color classes for clear hierarchy',
-  );
-  assert.ok(html.includes('role-task-tree'), 'role task trees must be marked for hierarchy-specific styling');
-  assert.ok(
-    html.includes('class="proj-folder-icon"') && html.includes('data-icon="act_folder"'),
-    'workspace project header must use a folder icon like a file-tree parent',
-  );
-  assert.ok(!html.includes('>交互 Agent<'), 'role headers must not mix `交互 Agent` into the canonical taxonomy');
-  assert.ok(html.includes('>Worker<'), 'worker subtask must retain canonical `Worker` role tag');
+  assert.ok(html.includes('ha-sessions-sidebar'), 'sidebar renders the Sessions-only shell');
+  assert.ok(html.includes('data-toggle-fold="space_proj:proj-route"'), 'project row stays collapsible');
+  assert.ok(html.includes('data-sidebar-project-menu="proj-route"'), 'project row keeps its action menu');
+  assert.ok(html.includes('proj-busy-badge') && html.includes('workers'), 'project row summarizes working worker count');
+  assert.ok(!html.includes('ws-peek-name'), 'sidebar no longer renders role peeks');
+  assert.ok(!html.includes('role-label-text'), 'sidebar no longer renders role header rows');
+  assert.ok(!html.includes('tree-branch'), 'sidebar no longer nests task trees');
+  assert.ok(!html.includes('implicit'), 'sidebar never leaks raw implicit keys');
 });
