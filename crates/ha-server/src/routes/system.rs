@@ -410,6 +410,23 @@ pub async fn put_android_storage_policy(
     .into_response()
 }
 
+pub async fn get_mobile_device_security(State(st): State<AppState>) -> Response {
+    match st.runtime.get_mobile_device_security() {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+pub async fn put_mobile_device_security(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_operators::mobile_device_op::MobileDeviceSecurityConfig>,
+) -> Response {
+    match st.runtime.put_mobile_device_security(cfg) {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
 pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_system_metrics_report().await)
 }

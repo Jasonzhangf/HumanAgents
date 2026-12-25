@@ -529,6 +529,200 @@ pub fn on_generic_backend_op(
             });
         });
     });
+    when(resource == "vscreen", || {
+        let append_target = |body: &mut String, vs_target: &str| {
+            when(!vs_target.is_empty(), || {
+                body.push_str(&format!(",\"targetDevice\":{}", q(vs_target)));
+            });
+        };
+        let security_mode_str = |mode: MobileDeviceSecurityMode| {
+            mux2_lazy(
+                mode == MobileDeviceSecurityMode::SpareUnattended,
+                || "spare_unattended",
+                || "daily_driver",
+            )
+        };
+        when(op == "refresh_status", || {
+            store.remote_flags.status_notice = Some("正在刷新移动设备安全策略与虚拟屏状态...".to_string());
+            queue_vscreen_hydration(store);
+        });
+        when(op == "toggle_security_mode", || {
+            let next_mode = mux2_lazy(
+                store.vscreen_state.security_mode == MobileDeviceSecurityMode::DailyDriver,
+                || MobileDeviceSecurityMode::SpareUnattended,
+                || MobileDeviceSecurityMode::DailyDriver,
+            );
+            store.vscreen_state.security_mode = next_mode;
+            let mode_str = security_mode_str(next_mode);
+            let mode_label = mux2_lazy(
+                next_mode == MobileDeviceSecurityMode::SpareUnattended,
+                || "备用机无人值守托管",
+                || "主力机分级确认",
+            );
+            store.remote_flags.status_notice = Some(format!("已切换设备安全模式：{mode_label}"));
+            when(store.live_sync_enabled, || {
+                let pkgs_json = store
+                    .vscreen_state
+                    .extra_blocked_packages
+                    .iter()
+                    .map(|p| q(p))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let allow_remote = mux2_lazy(
+                    store.vscreen_state.allow_remote_control,
+                    || "true",
+                    || "false",
+                );
+                let body = format!(
+                    "{{\"securityMode\":{},\"allowRemoteControl\":{allow_remote},\"preferredChannel\":{},\"extraBlockedPackages\":[{pkgs_json}]}}",
+                    q(mode_str),
+                    q(&store.vscreen_state.preferred_channel),
+                );
+                push_put_raw(
+                    store,
+                    "put:vscreen_security",
+                    "api/android/device-security",
+                    "android.device_security.put",
+                    body,
+                );
+            });
+        });
+        when(op == "select_target", || {
+            let raw = target_id.trim();
+            let next_target = mux2_lazy(
+                raw.is_empty() || raw == "local",
+                String::new,
+                || raw.to_string(),
+            );
+            store.vscreen_state.target_device = next_target.clone();
+            store.vscreen_state.last_screenshot_jpeg_base64 = None;
+            store.vscreen_state.active_display_id = None;
+            store.vscreen_state.active_displays.clear();
+            let lbl = mux2_lazy(
+                next_target.is_empty(),
+                || "本机 (Local)".to_string(),
+                || next_target.clone(),
+            );
+            store.remote_flags.status_notice = Some(format!("已切换虚拟屏控制目标：{lbl}"));
+            queue_vscreen_hydration(store);
+        });
+        when(op == "toggle_takeover", || {
+            let next_takeover = !store.vscreen_state.takeover_active;
+            store.vscreen_state.takeover_active = next_takeover;
+            let notice = mux2_lazy(
+                next_takeover,
+                || "已进入人工接管模式（暂停 Agent 虚拟屏操作）",
+                || "已退出接管，恢复虚拟屏托管",
+            );
+            store.remote_flags.status_notice = Some(notice.to_string());
+        });
+        when(op == "create", || {
+            store.vscreen_state.in_flight = true;
+            store.vscreen_state.last_error.clear();
+            store.remote_flags.status_notice = Some("正在创建 VirtualDisplay...".to_string());
+            when(store.live_sync_enabled, || {
+                let target = store.vscreen_state.target_device.trim().to_string();
+                let mut body = String::from("{\"width\":720,\"height\":1280,\"dpi\":320,\"name\":\"ha_vscreen\"");
+                append_target(&mut body, &target);
+                body.push('}');
+                push_post_raw(store, "op:vscreen.create", "api/vscreen/create", "vscreen.create", body);
+            });
+        });
+        when(op == "destroy", || {
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id);
+            on_some(did, |display_id| {
+                store.vscreen_state.in_flight = true;
+                store.remote_flags.status_notice = Some(format!("正在销毁虚拟屏 #{display_id}..."));
+                when(store.live_sync_enabled, || {
+                    let target = store.vscreen_state.target_device.trim().to_string();
+                    let mut body = format!("{{\"displayId\":{display_id}");
+                    append_target(&mut body, &target);
+                    body.push('}');
+                    push_post_raw(store, "op:vscreen.destroy", "api/vscreen/destroy", "vscreen.destroy", body);
+                });
+            });
+        });
+        when(op == "launch_app", || {
+            let pkg = arg1.trim();
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id)
+                .unwrap_or(0);
+            when(!pkg.is_empty(), || {
+                store.vscreen_state.in_flight = true;
+                store.remote_flags.status_notice = Some(format!("正在虚拟屏 #{did} 启动 {pkg}..."));
+                when(store.live_sync_enabled, || {
+                    let target = store.vscreen_state.target_device.trim().to_string();
+                    let activity = arg2.trim();
+                    let takeover = store.vscreen_state.takeover_active;
+                    let mut body = format!("{{\"displayId\":{did},\"packageName\":{}", q(pkg));
+                    when(!activity.is_empty(), || {
+                        body.push_str(&format!(",\"activity\":{}", q(activity)));
+                    });
+                    when(takeover, || {
+                        body.push_str(",\"userTakeoverActive\":true");
+                    });
+                    append_target(&mut body, &target);
+                    body.push('}');
+                    push_post_raw(store, "op:vscreen.launch_app", "api/vscreen/launch", "vscreen.launch", body);
+                });
+            });
+        });
+        when(op == "observe", || {
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id)
+                .unwrap_or(0);
+            store.vscreen_state.in_flight = true;
+            store.remote_flags.status_notice = Some(format!("正在抓取虚拟屏 #{did} 画面与节点树..."));
+            when(store.live_sync_enabled, || {
+                let target = store.vscreen_state.target_device.trim().to_string();
+                let mut body = format!(
+                    "{{\"displayId\":{did},\"includeScreenshot\":true,\"includeTree\":true,\"maxWidth\":540,\"quality\":70"
+                );
+                append_target(&mut body, &target);
+                body.push('}');
+                push_post_raw(store, "op:vscreen.observe", "api/vscreen/observe", "vscreen.observe", body);
+            });
+        });
+        when(op == "tap", || {
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id)
+                .unwrap_or(0);
+            let x = arg1.trim().parse::<u32>().unwrap_or(0);
+            let y = arg2.trim().parse::<u32>().unwrap_or(0);
+            store.vscreen_state.in_flight = true;
+            store.remote_flags.status_notice = Some(format!("正在虚拟屏 #{did} 点击 ({x}, {y})..."));
+            when(store.live_sync_enabled, || {
+                let target = store.vscreen_state.target_device.trim().to_string();
+                let pkg = arg3.trim();
+                let takeover = store.vscreen_state.takeover_active;
+                let mut body = format!(
+                    "{{\"displayId\":{did},\"action\":\"tap\",\"args\":{{\"x\":{x},\"y\":{y}}}"
+                );
+                when(!pkg.is_empty(), || {
+                    body.push_str(&format!(",\"packageName\":{}", q(pkg)));
+                });
+                when(takeover, || {
+                    body.push_str(",\"userTakeoverActive\":true");
+                });
+                append_target(&mut body, &target);
+                body.push('}');
+                push_post_raw(store, "op:vscreen.tap", "api/vscreen/act", "vscreen.act", body);
+            });
+        });
+    });
     when(resource == "mcp" && op == "toggle_select", || {
         let name = target_id.trim();
         when(!name.is_empty(), || {

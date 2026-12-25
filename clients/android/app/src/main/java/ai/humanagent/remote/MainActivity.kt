@@ -207,6 +207,22 @@ class MainActivity : AppCompatActivity() {
                 pushStorageStatusToWebView(status)
                 status.toString()
             },
+            onGetVScreenStatus = {
+                val status = VScreenContracts.statusToJson(
+                    VScreenPrivilegeManager.buildStatusSnapshot(this@MainActivity),
+                )
+                pushVScreenStatusToWebView(status)
+                status.toString()
+            },
+            onStartVScreen = {
+                runOnUiThread { startVScreenService() }
+            },
+            onStopVScreen = {
+                runOnUiThread { stopVScreenService() }
+            },
+            onToggleVScreenPreview = { enabled ->
+                runOnUiThread { toggleVScreenPreviewOverlay(enabled) }
+            },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
 
@@ -476,6 +492,62 @@ class MainActivity : AppCompatActivity() {
             window.dispatchEvent(new CustomEvent('ha:storage-status', { detail: $payload }));
         """.trimIndent()
         webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun pushVScreenStatusToWebView(status: JSONObject) {
+        val payload = status.toString()
+        val js = """
+            window.__HA_VSCREEN_STATUS__ = $payload;
+            window.dispatchEvent(new CustomEvent('ha:vscreen-status', { detail: $payload }));
+        """.trimIndent()
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun startVScreenService() {
+        val intent = VScreenService.startIntent(this)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+        Toast.makeText(this, "正在启动虚拟副屏服务…", Toast.LENGTH_SHORT).show()
+        thread(name = "ha-vscreen-status-push", isDaemon = true) {
+            Thread.sleep(600L)
+            pushVScreenStatusToWebView(
+                VScreenContracts.statusToJson(VScreenPrivilegeManager.buildStatusSnapshot(this)),
+            )
+        }
+    }
+
+    private fun stopVScreenService() {
+        VScreenPreviewOverlay.hide()
+        stopService(VScreenService.stopIntent(this))
+        Toast.makeText(this, "已停止虚拟副屏服务", Toast.LENGTH_SHORT).show()
+        pushVScreenStatusToWebView(
+            VScreenContracts.statusToJson(VScreenPrivilegeManager.buildStatusSnapshot(this)),
+        )
+    }
+
+    private fun toggleVScreenPreviewOverlay(explicit: Boolean?) {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请授予“显示在其他应用上层”权限以开启虚拟副屏预览", Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            overlayPermissionLauncher.launch(intent)
+            return
+        }
+        when (explicit) {
+            true -> VScreenPreviewOverlay.show(this)
+            false -> VScreenPreviewOverlay.hide()
+            null -> VScreenPreviewOverlay.toggle(this)
+        }
+        pushVScreenStatusToWebView(
+            VScreenContracts.statusToJson(VScreenPrivilegeManager.buildStatusSnapshot(this)),
+        )
     }
 
     private fun connectLocalEndpointOrShowStatus() {

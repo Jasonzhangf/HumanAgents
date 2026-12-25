@@ -492,6 +492,72 @@ pub struct ZTermRemoteState {
     pub last_exec: Option<ZTermExecResultState>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MobileDeviceSecurityMode {
+    #[default]
+    DailyDriver,
+    SpareUnattended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VScreenDisplayEntry {
+    pub display_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    pub name: String,
+    pub package_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VScreenStatusState {
+    pub loaded: bool,
+    pub security_mode: MobileDeviceSecurityMode,
+    pub allow_remote_control: bool,
+    pub preferred_channel: String,
+    pub extra_blocked_packages: Vec<String>,
+    pub channel: String,
+    pub active_displays: Vec<VScreenDisplayEntry>,
+    pub active_display_id: Option<u32>,
+    pub display0_package: String,
+    pub conflict_paused: bool,
+    pub blocked_reason: String,
+    pub requires_human: bool,
+    pub last_screenshot_jpeg_base64: Option<String>,
+    pub last_ui_tree: String,
+    pub last_package_name: String,
+    pub target_device: String,
+    pub in_flight: bool,
+    pub takeover_active: bool,
+    pub last_error: String,
+}
+
+impl Default for VScreenStatusState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            security_mode: MobileDeviceSecurityMode::DailyDriver,
+            allow_remote_control: false,
+            preferred_channel: "auto".to_string(),
+            extra_blocked_packages: Vec::new(),
+            channel: "inactive".to_string(),
+            active_displays: Vec::new(),
+            active_display_id: None,
+            display0_package: String::new(),
+            conflict_paused: false,
+            blocked_reason: String::new(),
+            requires_human: false,
+            last_screenshot_jpeg_base64: None,
+            last_ui_tree: String::new(),
+            last_package_name: String::new(),
+            target_device: String::new(),
+            in_flight: false,
+            takeover_active: false,
+            last_error: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserLiveState {
     pub device: String,
@@ -1202,6 +1268,7 @@ pub struct UiV2AppStore {
     pub safety_guard_raw_config: Option<serde_json::Value>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub zterm_state: ZTermRemoteState,
+    pub vscreen_state: VScreenStatusState,
     pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
     pub live_sync_enabled: bool,
@@ -1339,6 +1406,7 @@ impl UiV2AppStore {
             safety_guard_raw_config: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
             zterm_state: ZTermRemoteState::default(),
+            vscreen_state: VScreenStatusState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1772,6 +1840,7 @@ impl UiV2AppStore {
             safety_guard_raw_config: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
             zterm_state: ZTermRemoteState::default(),
+            vscreen_state: VScreenStatusState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,

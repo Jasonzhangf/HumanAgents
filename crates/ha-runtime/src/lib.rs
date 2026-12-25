@@ -19,6 +19,7 @@ mod intake;
 pub mod inbox;
 pub mod hot_override;
 pub mod mcp;
+pub mod mobile_device;
 pub mod pause_control;
 pub mod platform;
 pub mod topology;

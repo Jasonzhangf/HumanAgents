@@ -64,6 +64,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.safety_guard_raw_config = None;
     store.android_storage_policy = AndroidStoragePolicyState::default();
     store.zterm_state = ZTermRemoteState::default();
+    store.vscreen_state = VScreenStatusState::default();
     store.browser_state = BrowserLiveState::default();
     store.startup_gate_reason = None;
 
@@ -588,6 +589,18 @@ pub fn queue_zterm_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "zterm_machines", "api/zterm/machines");
 }
 
+pub fn queue_vscreen_hydration(store: &mut UiV2AppStore) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    push_get_effect(store, "vscreen_security", "api/android/device-security");
+    let target = store.vscreen_state.target_device.trim().to_string();
+    let path = mux2_lazy(
+        target.is_empty(),
+        || "api/vscreen/status".to_string(),
+        || format!("api/vscreen/status?targetDevice={}", urlencode_component(&target)),
+    );
+    push_get_effect(store, "vscreen_status", &path);
+}
+
 pub fn on_settings_opened(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     push_get_effect(store, "providers_config", "api/providers");
@@ -600,6 +613,7 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
         push_get_effect(store, "android_storage_policy", "api/android/storage-policy");
     });
     queue_zterm_hydration(store);
+    queue_vscreen_hydration(store);
     queue_mcp_hydration(store);
 }
 

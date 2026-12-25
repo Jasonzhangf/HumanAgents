@@ -583,7 +583,17 @@ pub fn ingest_http_response(
     content_type: &str,
     body: &str,
 ) {
-    let issue = classify_http_response_issue(status_code, Some(content_type), body);
+    let is_vscreen_pdp_deny = tag.starts_with("op:vscreen.")
+        && status_code == 403
+        && serde_json::from_str::<Value>(body).ok().is_some_and(|v| {
+            v.get("decision").is_some() || v.get("blockedReason").is_some()
+        });
+    let issue = pipeline_runtime::operators::mux::mux2_lazy(
+        is_vscreen_pdp_deny,
+        (),
+        |_| None,
+        |_| classify_http_response_issue(status_code, Some(content_type), body),
+    );
     let has_issue = issue.is_some();
     on_some(issue, |issue| {
         // Tactical fetch timeouts/network blips on mobile WebViews must not pin the shell to
@@ -598,6 +608,34 @@ pub fn ingest_http_response(
     when(status_error, || {
         when(tag == "put:safety_guard", || {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
+        });
+        when(tag == "put:vscreen_security", || {
+            store.vscreen_state.security_mode = pipeline_runtime::operators::mux::mux2(
+                store.vscreen_state.security_mode == MobileDeviceSecurityMode::DailyDriver,
+                MobileDeviceSecurityMode::SpareUnattended,
+                MobileDeviceSecurityMode::DailyDriver,
+            );
+        });
+        when(tag.starts_with("op:vscreen."), || {
+            let parsed = serde_json::from_str::<Value>(body).ok();
+            let vs = &mut store.vscreen_state;
+            vs.in_flight = false;
+            on_some(parsed.as_ref(), |v| {
+                on_some(str_or(v, "blockedReason", "reason"), |r| {
+                    vs.blocked_reason = r.trim().to_string();
+                });
+                vs.conflict_paused = v.get("conflictPaused").and_then(Value::as_bool).unwrap_or(false);
+                vs.requires_human = v.get("requiresHuman").and_then(Value::as_bool).unwrap_or(false);
+                when(v.get("decision").and_then(Value::as_str) == Some("deny") && vs.blocked_reason.is_empty(), || {
+                    vs.blocked_reason = "deny".to_string();
+                });
+            });
+            let err_msg = parsed
+                .as_ref()
+                .and_then(|v| str_or(v, "error", "reason").or_else(|| v.get("blockedReason").and_then(Value::as_str)))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            store.vscreen_state.last_error = err_msg;
         });
         when(tag == "chat_send", || {
             store.pending_submission = None;
@@ -691,6 +729,12 @@ pub fn ingest_http_response(
     when(tag == "op:zterm.login", || hydrate_zterm_auth_result(store, &val, false));
     when(tag == "op:zterm.logout", || hydrate_zterm_auth_result(store, &val, true));
     when(tag == "op:zterm.exec", || hydrate_zterm_exec_result(store, &val));
+    when(
+        tag == "vscreen_security" || tag == "put:vscreen_security",
+        || hydrate_vscreen_security(store, &val),
+    );
+    when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
+    when(tag.starts_with("op:vscreen."), || hydrate_vscreen_op_result(store, tag, &val));
     when(tag == "daemon_permissions", || {
         hydrate_daemon_permissions(store, &val)
     });

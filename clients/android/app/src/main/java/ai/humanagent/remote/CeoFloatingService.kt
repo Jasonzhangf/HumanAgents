@@ -345,6 +345,9 @@ class CeoFloatingService : Service() {
             }
             startActivity(intent)
         }
+        val vscreenBtn = makeSmallButton("副屏") {
+            VScreenPreviewOverlay.toggle(this)
+        }
         val closeOrbBtn = makeSmallButton("关浮窗") {
             stopSelf()
         }
@@ -354,6 +357,7 @@ class CeoFloatingService : Service() {
         header.addView(dot)
         header.addView(statusTv)
         header.addView(homeBtn)
+        header.addView(vscreenBtn)
         header.addView(closeOrbBtn)
         header.addView(collapseBtn)
 

@@ -237,6 +237,8 @@ class LocalKernelService : Service() {
         val binary = kernelBinaryFile(this)
 
         syncBundledUiAssets(dataRoot, logDir)
+        VScreenPrivilegeManager.ensureDexExtracted(this)
+        VScreenPrivilegeManager.ensureToken(this)
 
         if (!binary.exists() || !binary.isFile) {
             publishState(

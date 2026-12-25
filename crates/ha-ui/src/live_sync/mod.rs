@@ -22,8 +22,8 @@ use crate::store::{
     DesignSessionRow, LiveAskUser, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
     ProviderPoolOption, QueuedPromptEntry, RoleRoutingSlot, TargetTaskRef, TaskDetailView,
     TaskLiveTelemetry, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
-    WorkspaceEntryRow, WorkspaceProjectEntry, ZTermAuthMode, ZTermExecResultState,
-    ZTermMachineEntry, ZTermRemoteState,
+    WorkspaceEntryRow, WorkspaceProjectEntry, MobileDeviceSecurityMode, VScreenDisplayEntry,
+    VScreenStatusState, ZTermAuthMode, ZTermExecResultState, ZTermMachineEntry, ZTermRemoteState,
 };
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
 use serde_json::Value;

@@ -1253,6 +1253,28 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[])
         .with_group(G::Edge).with_hot(R::NONE),
 
+    // Android VirtualDisplay / Dual-Mode Mobile Control (Layer-2 cold only; PDP-gated by mobile_device_op) (5)
+    kr_mut("vscreen.create", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Create an offscreen Android VirtualDisplay on local or remote peer device.",
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), opt("width", Int, "VirtualDisplay width px"), opt("height", Int, "VirtualDisplay height px"), opt("dpi", Int, "VirtualDisplay DPI"), opt("name", Str, "Display label"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("vscreen.destroy", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Destroy an Android VirtualDisplay by displayId.",
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("vscreen.launch_app", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Launch an Android app on a VirtualDisplay (gated by sensitive-package PDP and Display 0 conflict guard).",
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("packageName", Str, "Android package name"), opt("activity", Str, "Optional activity name"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_ro("vscreen.observe", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Observe an Android VirtualDisplay UI tree and/or JPEG screenshot.",
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), opt("includeTree", Bool, "Include accessibility/UI node tree"), opt("includeScreenshot", Bool, "Include base64 JPEG screenshot"), opt("maxWidth", Int, "Optional max screenshot width px"), opt("quality", Int, "Optional JPEG quality (1-100)"), opt("packageName", Str, "Optional known package hint for PDP"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("vscreen.act", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Send tap/swipe/text/keyevent action to an Android VirtualDisplay (conflict-guarded & PDP-gated).",
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("action", StrEnum(&["tap", "swipe", "text", "keyevent"]), "Input action kind"), opt("args", AnyObj, "Action arguments ({x,y,x2,y2,durationMs,text,keycode})"), opt("packageName", Str, "Optional target package name for PDP & conflict check"), opt("activity", Str, "Optional target activity name for PDP"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        .with_group(G::Edge).with_hot(R::NONE),
+
     // 9b. Lazy MCP Client Operations (Layer-2 Cold Only — Zero Dynamic Schema Churn in L1 tools[]) (5)
     kr_ro("mcp.list_servers", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "List configured MCP servers and session status.",

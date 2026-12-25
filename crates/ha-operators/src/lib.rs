@@ -29,6 +29,7 @@ pub mod image_gen_op;
 pub mod inbox_op;
 pub mod mcp_op;
 pub mod media_op;
+pub mod mobile_device_op;
 pub mod shared_chips;
 pub mod model_sample_op;
 pub mod ota_op;

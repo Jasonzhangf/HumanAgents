@@ -76,7 +76,7 @@ impl KernelRuntime {
         load_standalone_zterm_auth(&self.config.data_root)
     }
 
-    fn resolve_cluster_secret(&self) -> Option<String> {
+    pub(crate) fn resolve_cluster_secret(&self) -> Option<String> {
         if let Ok(env_secret) = std::env::var("HA_CLUSTER_SECRET") {
             let trimmed = env_secret.trim();
             if !trimmed.is_empty() && !trimmed.contains(['\r', '\n']) {

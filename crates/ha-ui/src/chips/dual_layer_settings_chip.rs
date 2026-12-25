@@ -23,7 +23,8 @@ use crate::ops::{
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{
-    ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore, ZTermAuthMode,
+    MobileDeviceSecurityMode, ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore,
+    ZTermAuthMode,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -2030,6 +2031,161 @@ fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+struct VScreenChannelBadgeRule {
+    key: &'static str,
+    label: &'static str,
+    css_cls: &'static str,
+}
+
+// @table:decisions object=UiV2VScreenChannelBadge kind=vscreen_channel_badge module=dual_layer_settings_chip
+const VSCREEN_CHANNEL_BADGE_TABLE: &[VScreenChannelBadgeRule] = &[
+    VScreenChannelBadgeRule { key: "root", label: "Root", css_cls: "status-dot is-ok" },
+    VScreenChannelBadgeRule { key: "shizuku_adb", label: "Shizuku+ADB", css_cls: "status-dot is-ok" },
+    VScreenChannelBadgeRule { key: "accessibility", label: "Accessibility", css_cls: "status-dot is-warn" },
+    VScreenChannelBadgeRule { key: "inactive", label: "Inactive", css_cls: "status-dot is-muted" },
+];
+
+fn vscreen_channel_badge(channel: &str) -> &'static VScreenChannelBadgeRule {
+    let ch = channel.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(VSCREEN_CHANNEL_BADGE_TABLE, |r| r.key == ch.as_str())
+        .ok()
+        .flatten()
+        .unwrap_or(&VSCREEN_CHANNEL_BADGE_TABLE[3])
+}
+
+fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
+    let vs = &store.vscreen_state;
+    let badge = vscreen_channel_badge(&vs.channel);
+    let is_spare = vs.security_mode == MobileDeviceSecurityMode::SpareUnattended;
+    let mode_title = mux::mux2(
+        is_spare,
+        "备用机无人值守托管",
+        "主力机分级确认",
+    );
+    let mode_sub = mux::mux2(
+        is_spare,
+        "SpareUnattended · 标准应用可后台托管，支付/锁屏/重置仍硬拒绝",
+        "DailyDriver · 敏感操作需人工确认，虚拟屏运行时显示提示",
+    );
+    let mode_badge = mux::mux2(is_spare, "SpareUnattended", "DailyDriver");
+    let mode_dot = mux::mux2(is_spare, DotSemantic::Normal, DotSemantic::None);
+
+    let d0_lbl = mux::mux2_lazy(
+        !vs.display0_package.is_empty(),
+        (),
+        |_| escape_html(&vs.display0_package),
+        |_| "未知 / 桌面".to_string(),
+    );
+    let active_did_txt = vs
+        .active_display_id
+        .map_or_else(|| "无".to_string(), |id| format!("#{id}"));
+    let rows = [
+        PlanarGroupRow {
+            leading_icon: Some((IconId::ToolGuard, mode_dot)),
+            title: mode_title.into(),
+            subtitle: Some(mode_sub.into()),
+            trailing_text: Some(mode_badge.into()),
+            trailing_dot: mode_dot,
+            action_attr: Some(("data-bop".into(), "vscreen:local:toggle_security_mode".into())),
+            highlighted: false,
+        },
+    ];
+
+    let mut out = render_sec_label("Mobile Device Security & VirtualDisplay", badge.label);
+    out.push_str(&render_planar_group_box(&rows));
+
+    let status_header = format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">displays={} · active={active_did_txt}</span></span><button type="button" class="text-link-mini" data-bop="vscreen:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-size:11px;color:var(--text-3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Display 0: {d0_lbl}</div></div></div>"#,
+        badge.css_cls,
+        badge.label,
+        vs.active_displays.len(),
+    );
+    out.push_str(&status_header);
+
+    let local_sel = vs.target_device.trim().is_empty();
+    let local_style = mux::mux2(
+        local_sel,
+        "border:1px solid var(--text);background:rgba(255,255,255,0.08);",
+        "",
+    );
+    let mut target_pills = format!(
+        r#"<button type="button" class="mini-pill-action" style="{local_style}" data-bop="vscreen:local:select_target">本机 (Local)</button>"#
+    );
+    for m in store.zterm_state.machines.iter().filter(|m| m.online && !m.is_local) {
+        let is_sel = vs.target_device == m.device_id;
+        let sel_style = mux::mux2(
+            is_sel,
+            "border:1px solid var(--text);background:rgba(255,255,255,0.08);",
+            "",
+        );
+        let id_esc = escape_html(&m.device_id);
+        let name_esc = escape_html(&m.device_name);
+        target_pills.push_str(&format!(
+            r#"<button type="button" class="mini-pill-action" style="{sel_style}" data-bop="vscreen:{id_esc}:select_target">{name_esc}</button>"#
+        ));
+    }
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">控制目标</div><div style="display:flex;flex-wrap:wrap;gap:6px;">{target_pills}</div></div></div>"#
+    ));
+
+    let has_banner = vs.conflict_paused || !vs.blocked_reason.is_empty() || !vs.last_error.is_empty();
+    out.push_str(&mux::mux2_lazy(
+        has_banner,
+        (),
+        |_| {
+            let is_conflict = vs.conflict_paused;
+            let banner_color = mux::mux2(is_conflict, "#fbbf24", "#f87171");
+            let banner_bg = mux::mux2(
+                is_conflict,
+                "rgba(251,191,36,0.12)",
+                "rgba(248,113,113,0.12)",
+            );
+            let title = mux::mux2(
+                is_conflict,
+                "冲突暂停：Display 0 正在使用目标应用",
+                mux::mux2(vs.requires_human, "PDP 暂停：等待人工确认", "PDP / 虚拟屏阻断"),
+            );
+            let detail = mux::mux2_lazy(
+                !vs.blocked_reason.is_empty(),
+                (),
+                |_| escape_html(&vs.blocked_reason),
+                |_| escape_html(&vs.last_error),
+            );
+            format!(
+                r#"<div class="group-box" style="margin-top:6px;background:{banner_bg};border:1px solid {banner_color};"><div class="mono-field-row" style="font-size:11.5px;color:{banner_color};"><strong>{title}</strong><div style="margin-top:2px;font-family:var(--mono);font-size:11px;word-break:break-word;">{detail}</div></div></div>"#
+            )
+        },
+        |_| String::new(),
+    ));
+
+    let preview_html = mux::mux_opt_lazy(
+        vs.last_screenshot_jpeg_base64.as_deref().filter(|s| !s.is_empty()),
+        |b64| {
+            let b64_esc = escape_html(b64);
+            let pkg_hint = mux::mux2_lazy(
+                !vs.last_package_name.is_empty(),
+                (),
+                |_| format!(r#"<div style="font-size:10.5px;color:var(--text-3);font-family:var(--mono);margin-bottom:4px;">{}</div>"#, escape_html(&vs.last_package_name)),
+                |_| String::new(),
+            );
+            format!(
+                r#"{pkg_hint}<img src="data:image/jpeg;base64,{b64_esc}" alt="VirtualDisplay preview" style="display:block;width:100%;max-height:220px;object-fit:contain;border-radius:6px;background:rgba(0,0,0,0.32);" />"#
+            )
+        },
+        || r#"<div style="font-size:11.5px;color:var(--text-3);text-align:center;padding:12px 0;">暂无虚拟屏实时预览，点击「观察」抓取画面</div>"#.to_string(),
+    );
+    let active_id_arg = vs
+        .active_display_id
+        .map_or_else(|| "local".to_string(), |id| id.to_string());
+    let takeover_lbl = mux::mux2(vs.takeover_active, "恢复托管", "接管");
+    let busy_lbl = mux::mux2(vs.in_flight, " · 执行中...", "");
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:6px;">VirtualDisplay 实时预览{busy_lbl}</div>{preview_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="vscreen:local:create">创建</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:observe">观察</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:destroy">销毁</button><button type="button" class="mini-pill-action" data-bop="vscreen:local:toggle_takeover">{takeover_lbl}</button></div></div></div>"#
+    ));
+    out
+}
+
 fn render_settings_client(store: &UiV2AppStore) -> String {
     let mut out = render_endpoint_account_chip_with_bootstrap(
         &store.conn,
@@ -2038,6 +2194,7 @@ fn render_settings_client(store: &UiV2AppStore) -> String {
         Some(&store.bootstrap),
     );
     out.push_str(&render_zterm_remote_card(store));
+    out.push_str(&render_vscreen_security_card(store));
     out.push_str(&mux::mux2_lazy(
         is_storage_bridge_client(&store.bootstrap),
         (),
@@ -2456,5 +2613,168 @@ mod tests {
         assert_eq!(store.zterm_state.auth_mode, ZTermAuthMode::LoggedOut);
         assert!(store.zterm_state.machines.is_empty());
         assert!(store.zterm_state.last_exec.is_none());
+    }
+
+    #[test]
+    fn vscreen_security_mode_toggle_conflict_banner_and_preview_state() {
+        let mut store = UiV2AppStore::new(392);
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+
+        let init_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(init_html.contains("Mobile Device Security &amp; VirtualDisplay"));
+        assert!(init_html.contains("主力机分级确认"));
+        assert!(init_html.contains("Inactive"));
+        assert!(init_html.contains("data-bop=\"vscreen:local:toggle_security_mode\""));
+        assert!(init_html.contains("data-bop=\"vscreen:local:create\""));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "vscreen_security" && e.request.url.ends_with("/api/android/device-security")));
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "vscreen_status" && e.request.url.ends_with("/api/vscreen/status")));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "vscreen",
+            "local",
+            "toggle_security_mode",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(
+            store.vscreen_state.security_mode,
+            MobileDeviceSecurityMode::SpareUnattended
+        );
+        let put_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "put:vscreen_security")
+            .expect("put security effect");
+        assert!(put_eff.request.url.ends_with("/api/android/device-security"));
+        assert!(put_eff
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("\"securityMode\":\"spare_unattended\""));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "put:vscreen_security",
+            200,
+            "application/json",
+            r#"{"ok":true,"config":{"securityMode":"spare_unattended","allowRemoteControl":true,"preferredChannel":"auto","extraBlockedPackages":["com.example.bank"]}}"#,
+        );
+        assert_eq!(
+            store.vscreen_state.security_mode,
+            MobileDeviceSecurityMode::SpareUnattended
+        );
+        assert!(store.vscreen_state.allow_remote_control);
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "vscreen_status",
+            200,
+            "application/json",
+            r#"{"ok":true,"channel":"shizuku_adb","display0Package":"com.android.launcher3","conflictPaused":false,"displays":[{"displayId":7,"width":720,"height":1280,"dpi":320,"name":"ha_vscreen","packageName":"com.example.app"}]}"#,
+        );
+        assert_eq!(store.vscreen_state.channel, "shizuku_adb");
+        assert_eq!(store.vscreen_state.active_display_id, Some(7));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(&mut store, "vscreen", "7", "observe", "", "", "");
+        let obs_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:vscreen.observe")
+            .expect("observe effect");
+        assert!(obs_eff.request.url.ends_with("/api/vscreen/observe"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.observe",
+            200,
+            "application/json",
+            r#"{"ok":true,"displayId":7,"packageName":"com.example.app","display0Package":"com.android.launcher3","screenshotJpegBase64":"data:image/jpeg;base64,/9j/4AAQSkZJRg==","uiTree":"<node/>"}"#,
+        );
+        assert_eq!(
+            store.vscreen_state.last_screenshot_jpeg_base64.as_deref(),
+            Some("/9j/4AAQSkZJRg==")
+        );
+        let preview_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(preview_html.contains("备用机无人值守托管"));
+        assert!(preview_html.contains("Shizuku+ADB"));
+        assert!(preview_html.contains(r#"<img src="data:image/jpeg;base64,/9j/4AAQSkZJRg==""#));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.launch_app",
+            200,
+            "application/json",
+            r#"{"ok":false,"displayId":7,"packageName":"com.example.app","display0Package":"com.example.app","conflictPaused":true,"decision":"pause_notify","blockedReason":"display0_conflict"}"#,
+        );
+        let conflict_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(conflict_html.contains("冲突暂停：Display 0 正在使用目标应用"));
+        assert!(conflict_html.contains("display0_conflict"));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "vscreen",
+            "7",
+            "tap",
+            "120",
+            "340",
+            "com.example.app",
+        );
+        let tap_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:vscreen.tap")
+            .expect("tap effect");
+        assert!(tap_eff.request.url.ends_with("/api/vscreen/act"));
+        let tap_body = tap_eff.request.body_json.as_deref().unwrap_or("");
+        assert!(tap_body.contains("\"action\":\"tap\""));
+        assert!(tap_body.contains("\"x\":120"));
+        assert!(tap_body.contains("\"y\":340"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.tap",
+            403,
+            "application/json",
+            r#"{"ok":false,"decision":"deny","blockedReason":"payment_package_hard_deny"}"#,
+        );
+        let deny_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(deny_html.contains("PDP / 虚拟屏阻断"));
+        assert!(deny_html.contains("payment_package_hard_deny"));
+
+        crate::live_sync::on_generic_backend_op(&mut store, "vscreen", "peer-phone-2", "select_target", "", "", "");
+        assert_eq!(store.vscreen_state.target_device, "peer-phone-2");
+        assert!(store.pending_http_effects.iter().any(|e| {
+            e.tag == "vscreen_status" && e.request.url.contains("targetDevice=peer-phone-2")
+        }));
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.destroy",
+            200,
+            "application/json",
+            r#"{"ok":true,"displayId":7}"#,
+        );
+        assert!(store.vscreen_state.active_display_id.is_none());
+        assert!(store.vscreen_state.last_screenshot_jpeg_base64.is_none());
     }
 }

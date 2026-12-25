@@ -710,6 +710,202 @@ pub(crate) fn hydrate_zterm_exec_result(store: &mut UiV2AppStore, val: &Value) {
     store.remote_flags.status_notice = Some(format!("远端命令已完成（{device} · {code_lbl}）"));
 }
 
+fn parse_mobile_security_mode(raw: &str) -> MobileDeviceSecurityMode {
+    let lc = raw.trim().to_ascii_lowercase();
+    let is_spare = matches!(lc.as_str(), "spare_unattended" | "spareunattended" | "unattended");
+    pipeline_runtime::operators::mux::mux2(
+        is_spare,
+        MobileDeviceSecurityMode::SpareUnattended,
+        MobileDeviceSecurityMode::DailyDriver,
+    )
+}
+
+fn normalize_vscreen_channel(raw: &str) -> String {
+    let lc = raw.trim().to_ascii_lowercase();
+    let known = ["root", "shizuku_adb", "accessibility", "inactive"];
+    known
+        .iter()
+        .find(|k| **k == lc.as_str())
+        .copied()
+        .unwrap_or("inactive")
+        .to_string()
+}
+
+fn strip_jpeg_data_url_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .find(";base64,")
+        .map_or_else(|| trimmed.to_string(), |idx| trimmed[idx + 8..].trim().to_string())
+}
+
+pub(crate) fn hydrate_vscreen_security(store: &mut UiV2AppStore, val: &Value) {
+    let cfg = val.get("config").unwrap_or(val);
+    let vs = &mut store.vscreen_state;
+    vs.loaded = true;
+    on_some(cfg.get("securityMode").and_then(Value::as_str), |m| {
+        vs.security_mode = parse_mobile_security_mode(m);
+    });
+    on_some(cfg.get("allowRemoteControl").and_then(Value::as_bool), |allow| {
+        vs.allow_remote_control = allow;
+    });
+    on_some(cfg.get("preferredChannel").and_then(Value::as_str), |ch| {
+        let trimmed = ch.trim();
+        when(!trimmed.is_empty(), || {
+            vs.preferred_channel = trimmed.to_string();
+        });
+    });
+    on_some(cfg.get("extraBlockedPackages").and_then(Value::as_array), |arr| {
+        vs.extra_blocked_packages = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    });
+    vs.last_error.clear();
+}
+
+pub(crate) fn hydrate_vscreen_status(store: &mut UiV2AppStore, val: &Value) {
+    let vs = &mut store.vscreen_state;
+    vs.loaded = true;
+    on_some(val.get("channel").and_then(Value::as_str), |ch| {
+        vs.channel = normalize_vscreen_channel(ch);
+    });
+    on_some(val.get("securityMode").and_then(Value::as_str), |m| {
+        vs.security_mode = parse_mobile_security_mode(m);
+    });
+    on_some(val.get("display0Package").and_then(Value::as_str), |pkg| {
+        vs.display0_package = pkg.trim().to_string();
+    });
+    on_some(val.get("conflictPaused").and_then(Value::as_bool), |paused| {
+        vs.conflict_paused = paused;
+    });
+    on_some(str_or(val, "blockedReason", "reason"), |reason| {
+        vs.blocked_reason = reason.trim().to_string();
+    });
+    when(val.get("blockedReason").is_some_and(Value::is_null), || {
+        vs.blocked_reason.clear();
+    });
+    on_some(val.get("error").and_then(Value::as_str), |err| {
+        vs.last_error = err.trim().to_string();
+    });
+    when(val.get("ok").and_then(Value::as_bool).unwrap_or(false) && val.get("error").is_none(), || {
+        vs.last_error.clear();
+    });
+    on_some(val.get("displays").and_then(Value::as_array), |arr| {
+        let mut parsed = Vec::with_capacity(arr.len());
+        for d in arr {
+            let Some(display_id) = d.get("displayId").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else {
+                continue;
+            };
+            parsed.push(VScreenDisplayEntry {
+                display_id,
+                width: d.get("width").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                height: d.get("height").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                dpi: d.get("dpi").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                name: d.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                package_name: d.get("packageName").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            });
+        }
+        let still_exists = vs
+            .active_display_id
+            .is_some_and(|id| parsed.iter().any(|d| d.display_id == id));
+        when(!still_exists, || {
+            vs.active_display_id = parsed.first().map(|d| d.display_id);
+        });
+        vs.active_displays = parsed;
+    });
+}
+
+pub(crate) fn hydrate_vscreen_op_result(store: &mut UiV2AppStore, tag: &str, val: &Value) {
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let decision = val.get("decision").and_then(Value::as_str).unwrap_or("").trim();
+    let is_destroyed = tag == "op:vscreen.destroy" && ok;
+    let vs = &mut store.vscreen_state;
+    vs.in_flight = false;
+    on_some(
+        val.get("displayId")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        |did| {
+            when(!is_destroyed, || {
+                vs.active_display_id = Some(did);
+            });
+            when(is_destroyed && vs.active_display_id == Some(did), || {
+                vs.active_display_id = None;
+                vs.last_screenshot_jpeg_base64 = None;
+                vs.last_package_name.clear();
+                vs.last_ui_tree.clear();
+            });
+        },
+    );
+    when(is_destroyed && val.get("displayId").is_none(), || {
+        vs.active_display_id = None;
+        vs.last_screenshot_jpeg_base64 = None;
+        vs.last_package_name.clear();
+        vs.last_ui_tree.clear();
+    });
+    on_some(val.get("packageName").and_then(Value::as_str), |pkg| {
+        vs.last_package_name = pkg.trim().to_string();
+    });
+    on_some(val.get("display0Package").and_then(Value::as_str), |pkg| {
+        vs.display0_package = pkg.trim().to_string();
+    });
+    let conflict_paused = val.get("conflictPaused").and_then(Value::as_bool).unwrap_or(false);
+    vs.conflict_paused = conflict_paused;
+    let req_human = val.get("requiresHuman").and_then(Value::as_bool).unwrap_or(false)
+        || decision == "pause_hitl";
+    vs.requires_human = req_human;
+    let blocked = str_or(val, "blockedReason", "reason")
+        .or_else(|| {
+            matches!(decision, "deny" | "pause_hitl" | "pause_notify")
+                .then_some(decision)
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    vs.blocked_reason = blocked.clone();
+    on_some(val.get("error").and_then(Value::as_str), |err| {
+        vs.last_error = err.trim().to_string();
+    });
+    when(ok && !conflict_paused && val.get("error").is_none(), || {
+        vs.last_error.clear();
+    });
+    on_some(val.get("screenshotJpegBase64").and_then(Value::as_str), |raw_b64| {
+        let clean = strip_jpeg_data_url_prefix(raw_b64);
+        when(!clean.is_empty(), || {
+            vs.last_screenshot_jpeg_base64 = Some(clean);
+        });
+    });
+    on_some(val.get("uiTree").and_then(Value::as_str), |tree| {
+        vs.last_ui_tree = tree.to_string();
+    });
+    let notice = pipeline_runtime::operators::mux::mux2_lazy(
+        conflict_paused,
+        (),
+        |_| "虚拟屏与主屏 Display 0 应用冲突，已自动暂停".to_string(),
+        |_| {
+            pipeline_runtime::operators::mux::mux2_lazy(
+                !blocked.is_empty(),
+                (),
+                |_| format!("虚拟屏策略提示：{blocked}"),
+                |_| {
+                    pipeline_runtime::operators::mux::mux2_owned(
+                        ok,
+                        format!("虚拟屏操作已完成（{tag}）"),
+                        format!("虚拟屏操作未成功（{tag}）"),
+                    )
+                },
+            )
+        },
+    );
+    store.remote_flags.status_notice = Some(notice);
+    when(matches!(tag, "op:vscreen.create" | "op:vscreen.destroy") && ok, || {
+        queue_vscreen_hydration(store);
+    });
+}
+
 pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
     store.daemon_permissions_any_needs_restart = val
         .get("anyNeedsRestart")

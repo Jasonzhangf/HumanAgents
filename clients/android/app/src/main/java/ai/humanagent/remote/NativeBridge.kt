@@ -17,6 +17,10 @@ class NativeBridge(
     private val onRequestStoragePermission: () -> Unit = {},
     private val onGetLocalKernelStatus: () -> String = { "{}" },
     private val onGetStorageStatus: () -> String = { "{}" },
+    private val onGetVScreenStatus: () -> String = { "{}" },
+    private val onStartVScreen: () -> Unit = {},
+    private val onStopVScreen: () -> Unit = {},
+    private val onToggleVScreenPreview: (enabled: Boolean?) -> Unit = {},
 ) {
     companion object {
         /**
@@ -94,6 +98,13 @@ class NativeBridge(
             "requestStoragePermission" -> onRequestStoragePermission()
             "getLocalKernelStatus" -> onGetLocalKernelStatus()
             "getStorageStatus" -> onGetStorageStatus()
+            "getVScreenStatus" -> onGetVScreenStatus()
+            "startVScreen" -> onStartVScreen()
+            "stopVScreen" -> onStopVScreen()
+            "toggleVScreenPreview" -> {
+                val explicit = if (obj.has("enabled")) obj.optBoolean("enabled") else null
+                onToggleVScreenPreview(explicit)
+            }
         }
     }
 
@@ -102,4 +113,7 @@ class NativeBridge(
 
     @JavascriptInterface
     fun getStorageStatus(): String = onGetStorageStatus()
+
+    @JavascriptInterface
+    fun getVScreenStatus(): String = onGetVScreenStatus()
 }
