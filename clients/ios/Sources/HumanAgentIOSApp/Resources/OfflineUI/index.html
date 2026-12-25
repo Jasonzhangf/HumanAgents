@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="f2a85416652c26dc" />
+  <meta name="ha-ui-build-id" content="21d807151cc05388" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -466,6 +466,10 @@
           return true;
         }
         if (window.HumanAgentAndroid) {
+          if (typeof window.HumanAgentAndroid.postCommand === 'function') {
+            window.HumanAgentAndroid.postCommand(JSON.stringify(cmd));
+            return true;
+          }
           const fn = window.HumanAgentAndroid[cmd.action];
           if (typeof fn === 'function') {
             fn.call(window.HumanAgentAndroid, JSON.stringify(cmd));
@@ -481,6 +485,24 @@
         return false;
       }
     }
+
+    window.addEventListener('ha:storage-status', (ev) => {
+      try {
+        if (!ev || !ev.detail || typeof dispatchAction !== 'function') return;
+        dispatchAction(
+          {
+            act: 'ingest_http_response',
+            tag: 'android_storage_policy',
+            status_code: 200,
+            content_type: 'application/json',
+            body: JSON.stringify(ev.detail),
+          },
+          true,
+        );
+      } catch {
+        // Ignore before WASM bootstrap completes.
+      }
+    });
 
     function callWasm(cmdObj) {
       if (!wasmExports) return null;

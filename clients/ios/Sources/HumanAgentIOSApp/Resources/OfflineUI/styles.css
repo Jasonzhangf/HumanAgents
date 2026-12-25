@@ -1144,6 +1144,10 @@ textarea{resize:none;background:var(--surface);border:1px solid var(--edge);colo
 .ask-user-box{background:var(--surface);border:1px solid color-mix(in srgb,var(--status-info) 34%,transparent);border-radius:12px}
 .readonly-composer-lock{background:var(--surface);border:1px solid var(--edge);color:var(--text-muted)}
 .slash-popup{background:var(--surface-raised);border:1px solid var(--edge);border-radius:11px;box-shadow:0 14px 34px color-mix(in srgb,var(--overlay) 70%,transparent)}
+.slash-popup .group-item{display:grid;grid-template-columns:124px minmax(0,1fr);align-items:start;justify-content:initial;column-gap:12px;row-gap:2px;padding:9px 12px}
+.slash-popup .group-item > strong{min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal;word-break:normal;font-size:12.5px;line-height:20px;font-weight:650;color:var(--text)}
+.slash-popup .group-item > span{min-width:0;overflow-wrap:anywhere;line-height:20px;text-align:left}
+@media (max-width:560px){.slash-popup .group-item{grid-template-columns:minmax(0,1fr);column-gap:0}}
 .target-ref-pill{background:var(--surface-raised);border:1px solid var(--edge);color:var(--text)}
 
 /* Status observability: color + motion + restrained copy */
