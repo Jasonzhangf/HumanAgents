@@ -1032,6 +1032,17 @@ fn render_live_inline_telemetry_html(
     )
 }
 
+fn latest_thinking_line(thinking: &str) -> String {
+    let line = thinking
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .trim_start_matches(|c: char| c == '#' || c == '-' || c == '*' || c.is_whitespace());
+    line.chars().take(140).collect()
+}
+
 fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -1166,23 +1177,29 @@ fn render_live_inline_turn_html(
                         running_step.or(latest_visible_step),
                         |step| step.title.clone(),
                         || {
-                            mux::mux2_lazy(
-                                thinking_active,
+                            let detail_headline = detail.latest_headline.trim();
+                            let generic_model_progress =
+                                detail_headline.starts_with("请求模型推理");
+                            let fallback = mux::mux2_lazy(
+                                detail_headline.is_empty()
+                                    || detail_headline == "继续处理任务中"
+                                    || generic_model_progress,
                                 (),
-                                |_| "思考中".to_string(),
+                                |_| task_status_short_label(task).to_string(),
+                                |_| detail_headline.to_string(),
+                            );
+                            mux::mux2_lazy(
+                                thinking.is_empty(),
+                                (),
                                 |_| {
-                                    let detail_headline = detail.latest_headline.trim();
-                                    let generic_model_progress =
-                                        detail_headline.starts_with("请求模型推理");
                                     mux::mux2_lazy(
-                                        detail_headline.is_empty()
-                                            || detail_headline == "继续处理任务中"
-                                            || generic_model_progress,
+                                        thinking_active,
                                         (),
-                                        |_| task_status_short_label(task).to_string(),
-                                        |_| detail_headline.to_string(),
+                                        |_| "思考中".to_string(),
+                                        |_| fallback,
                                     )
                                 },
+                                |_| latest_thinking_line(thinking),
                             )
                         },
                     )
@@ -1216,46 +1233,38 @@ fn render_live_inline_turn_html(
     let is_open = vm.folds.is_open(&fold_key);
     let chevron = mux::mux2_lazy(is_open, (), |_| "▾", |_| "›");
     let thinking_live = thinking_active || streaming_reasoning;
+    // Collapsed: only the single header line (latest command or latest thinking).
+    // Expanded: full thinking stream, step history, and prose.
     let thinking_html = mux::mux2_lazy(
-        thinking.is_empty(),
+        thinking.is_empty() || !is_open,
         (),
         |_| String::new(),
         |_| render_live_thinking_block(task, thinking, thinking_active, thinking_live, is_open),
     );
-    // Collapsed: compact latest 3 instruction rows keep updating one by one. Expanded
-    // (click header): full history list plus prose, no longer folded.
-    let compact_window = 3usize;
-    let shown_steps: &[&crate::store::LiveJournalStep] = if is_open {
-        visible_steps.as_slice()
-    } else if visible_steps.len() > compact_window {
-        &visible_steps[visible_steps.len() - compact_window..]
-    } else {
-        visible_steps.as_slice()
-    };
-    let body_html = {
-        let mut body = String::new();
-        if !shown_steps.is_empty() {
-            let body_cls = mux::mux2(
-                is_open,
-                "v2-live-stream-body v2-live-stream-tools-live",
-                "v2-live-stream-body v2-live-stream-tools-live is-compact",
-            );
-            body.push_str(&format!(
-                r#"<div class="{body_cls}"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#
-            ));
-            for step in shown_steps {
-                body.push_str(&render_live_turn_step_html(step));
+    let body_html = mux::mux2_lazy(
+        !is_open,
+        (),
+        |_| String::new(),
+        |_| {
+            let mut body = String::new();
+            if !visible_steps.is_empty() {
+                body.push_str(
+                    r#"<div class="v2-live-stream-body v2-live-stream-tools-live"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
+                );
+                for step in &visible_steps {
+                    body.push_str(&render_live_turn_step_html(step));
+                }
+                body.push_str("</div></div>");
             }
-            body.push_str("</div></div>");
-        }
-        if is_open && !prose.is_empty() {
-            body.push_str(&format!(
-                r#"<div class="v2-live-stream-body v2-live-stream-prose-body"><div class="v2-live-stream-prose v2-live-prose md-prose">{}</div></div>"#,
-                render_safe_markdown_html(prose)
-            ));
-        }
-        body
-    };
+            if !prose.is_empty() {
+                body.push_str(&format!(
+                    r#"<div class="v2-live-stream-body v2-live-stream-prose-body"><div class="v2-live-stream-prose v2-live-prose md-prose">{}</div></div>"#,
+                    render_safe_markdown_html(prose)
+                ));
+            }
+            body
+        },
+    );
     format!(
         r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
@@ -3363,12 +3372,9 @@ mod tests {
         assert!(html.contains("v2-live-stream-title is-shimmer"), "{html}");
         assert!(html.contains("执行命令 · cargo test"), "{html}");
         assert!(html.contains("is-spinning"), "{html}");
-        assert!(html.contains("v2-live-thinking-body"), "{html}");
-        assert!(html.contains("第二行思考内容"), "{html}");
-        assert!(html.contains("md-prose"), "{html}");
-        assert!(html.contains("v2-live-stream-tools-live is-compact"), "{html}");
-        assert!(html.contains("v2-live-step-item is-running"), "{html}");
-        assert!(!html.contains("请求模型推理"), "{html}");
+        assert!(!html.contains("v2-live-thinking-body"), "collapsed live run hides thinking body: {html}");
+        assert!(!html.contains("第二行思考内容"), "collapsed live run is minimal: {html}");
+        assert!(!html.contains("v2-live-stream-tools-live"), "collapsed live run hides step list: {html}");
         assert!(html.contains("执行命令 · cargo test"), "{html}");
         assert!(html.contains("data-live-started-at=\"2026-12-25T07:00:00Z\""), "{html}");
         assert!(html.contains("data-live-activity-prefix=\"距上次执行 \""), "{html}");
@@ -3390,6 +3396,8 @@ mod tests {
         assert!(expanded.contains("v2-live-stream-body"), "{expanded}");
         assert!(expanded.contains("v2-live-stream-tools-live"), "{expanded}");
         assert!(!expanded.contains("v2-live-stream-tools-live is-compact"), "{expanded}");
+        assert!(expanded.contains("v2-live-thinking-body"), "{expanded}");
+        assert!(expanded.contains("第二行思考内容"), "{expanded}");
         assert!(expanded.contains("v2-live-step-item is-running"), "{expanded}");
         assert!(expanded.contains("v2-live-step-svg is-spinning"), "{expanded}");
         assert!(expanded.contains("执行命令 · cargo test"), "{expanded}");
@@ -3426,7 +3434,7 @@ mod tests {
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains("执行命令 · git status"), "{html}");
         assert!(!html.contains("请求模型推理（auto）"), "{html}");
-        assert!(html.contains("v2-live-stream-tools-live is-compact"), "{html}");
+        assert!(!html.contains("v2-live-stream-tools-live"), "{html}");
     }
 
     #[test]
@@ -3451,9 +3459,17 @@ mod tests {
             .insert("task-stream".into(), "SSE 实时思考片段".into());
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains("SSE 实时思考片段"), "{html}");
-        assert!(html.contains("v2-live-thinking-body"), "{html}");
-        assert!(html.contains("思考中"), "{html}");
+        assert!(!html.contains("v2-live-thinking-body"), "collapsed live run shows only latest thinking line: {html}");
         assert!(!html.contains("should-not-be-thinking"), "{html}");
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_stream:task-stream".into(),
+            })
+            .unwrap();
+        let expanded = render_borderless_stream_chip(&store).unwrap();
+        assert!(expanded.contains("v2-live-thinking-body"), "{expanded}");
+        assert!(expanded.contains("思考中"), "{expanded}");
+        assert!(expanded.contains("SSE 实时思考片段"), "{expanded}");
     }
 
     #[test]
@@ -3529,11 +3545,17 @@ mod tests {
         assert!(html.contains("v2-live-ask-wrap"), "{html}");
         assert!(html.contains(r#"data-ask-choice="先别动，我要自己看看第一章再决定""#), "{html}");
         assert!(html.contains("等待您的确认"), "{html}");
-        assert!(html.contains("向用户确认未通过"), "failed ask attempt renders as ask card: {html}");
-        assert!(html.contains("缺少必填的结构化要素"), "{html}");
-        assert!(html.contains("执行命令 · sqlite3 core.sqlite3"), "tool steps remain visible: {html}");
         assert!(!html.contains(">ask.user<"), "raw ask.user row must not be rendered: {html}");
         assert!(!html.contains("(ask.user)"), "raw tool id must not appear in visible label: {html}");
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_stream:task-ask-ui".into(),
+            })
+            .unwrap();
+        let expanded = render_borderless_stream_chip(&store).unwrap();
+        assert!(expanded.contains("向用户确认未通过"), "failed ask attempt renders as ask card: {expanded}");
+        assert!(expanded.contains("缺少必填的结构化要素"), "{expanded}");
+        assert!(expanded.contains("执行命令 · sqlite3 core.sqlite3"), "tool steps render when expanded: {expanded}");
     }
 
     #[test]
