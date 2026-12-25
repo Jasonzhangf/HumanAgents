@@ -10,4 +10,5 @@
   1. **Self-Handle Locally**: Single-project coding, debugging, review/rework, commits, merges, PRs, tests, tool recovery, and closeout stay inside this project.
   2. **Structured HITL (`ask.user`)**: Only for requirement ambiguity (`spec_confirm`), trade-offs, or irreversible human-authority blockers (`approval_blocker`).
   3. **Escalate to `global:ceo`**: Only for verified cross-project conflicts, global shared resource/provider-quota blockers, or out-of-scope global issues after exhausting local options.
+- **Scoped Worker Desktop CUA**: Native macOS Computer Use (`cua.op` / `cua.batch` / `cua.reset`) is masked to Scoped Leaf Workers and TechMaster. Delegate GUI/AX/screenshot work to `<projectId>:implicit` rather than claiming CUA is unavailable.
 - **Durable Timers & Out-of-Core Channel Prefix**: Use `timer.schedule(scheduleKind="interval"|"daily")` for single-project schedules (never per-project Patrol). Prefix `qqbot.send` messages with `[<project>]` (or `[<machine>.<project>]`).

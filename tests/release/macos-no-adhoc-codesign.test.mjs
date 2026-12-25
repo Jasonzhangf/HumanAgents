@@ -46,6 +46,18 @@ test('install-mac.sh does not default to ad-hoc and fails fast on HUMANAGENT_MAC
   assert.notEqual(res.status, 0, 'install-mac.sh must reject ad-hoc "-" immediately');
 });
 
+test('build-cua-app.sh rejects --identity - and uses shared helper', () => {
+  const script = path.join(ROOT, 'scripts/build-cua-app.sh');
+  const content = fs.readFileSync(script, 'utf8');
+  assert.equal(
+    content.includes('macos-codesign.sh'),
+    true,
+    'build-cua-app.sh must source scripts/lib/macos-codesign.sh',
+  );
+  const res = spawnSync('bash', [script, '--identity', '-'], { encoding: 'utf8' });
+  assert.notEqual(res.status, 0, 'build-cua-app.sh must reject --identity - immediately');
+});
+
 test('service_install.rs never uses ad-hoc codesign and enforces strict verification', () => {
   const src = fs.readFileSync(
     path.join(ROOT, 'crates/ha-server/src/daemon/service_install.rs'),

@@ -24,12 +24,13 @@ user-invocable: true
 - `checkpoint.tree` / `checkpoint.load(checkpointId, reason, lessonLearned, reclaimChildren)`：探索受阻时切换检查点分支（不自动回滚工作区磁盘文件，需配合 `git diff` 对齐）。
 - `checkpoint.read(checkpointId, includeTrace=true)`：只读回溯历史分支工具轨迹（支持 `.pack.jsonl.idx` 冷归档透明回读）。
 
-## 3. 多机集群与排空热升级（`Cluster & Staged Drain OTA`）
+## 3. 多机集群、排空热升级与桌面感知（`Cluster, Staged Drain OTA & CUA`）
 - `remote.machines()` / `remote.exec(...)`：归属冷工具组 `edge`（`tool.help(group="edge")` + `tool.call(...)`），完整跨机与 `Staged Drain OTA` / `LKG Rollback` 规范按需读取 `multi-machine-ota` Skill。
 - `node.upgrade({ nodeId, onlySilentPlatforms?, force?, restart? })` / `workspace.create(...)`
 - `file.deliver` / `file.hub` / `file.sync`（跨端投递与增量同步，详见 `zterm-file-delivery` Skill）
 - `patrol.create` / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete` / `patrol.trigger`（归属 `global:patrol` `Dual-Track Reconciliation Sentinel` 单例，与串行 `global:memory` 共享低优先后台容量）
 - `browser.nodes()` / `browser.op(...)` / `browser.takeover(...)` / `vault.request_credential(...)`
+- 原生 macOS 桌面 CUA（`cua.op` / `cua.batch` / `cua.reset`）：冷工具组 `edge`，通过 `Invalid Action Masking` 仅向 `Scoped Leaf Worker` 与 `TechMaster` 开放；Coordinator / Orchestrator 需委托 `Worker` 执行 GUI/AX/截图任务。
 
 ## 4. 租约任务、跨项目 SLA Ticket、定时器与结构化 HITL 中断
 - `scope.status()` / `board.read()` / `session.list()` / `task.inspect({ taskId })`（显式停滞探针 `InspectStall`） / `comm.send` / `comm.inbox`
