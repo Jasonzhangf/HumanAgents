@@ -53,7 +53,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
             (kind == DrawerKind::ModelPicker, |_| "Provider 与模型路由选择"),
             (kind == DrawerKind::McpPicker, |_| "按需 MCP 工具选择"),
             (kind == DrawerKind::AllowedPaths, |_| "免审批工作目录管理"),
-            (kind == DrawerKind::ContextLayers, |_| "上下文窗口预算与压缩"),
+            (kind == DrawerKind::ContextLayers, |_| "上下文管理 · 请求与分层解析"),
             (kind == DrawerKind::CeoPulseApprovals, |_| "待审批收件箱"),
             (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
             (kind == DrawerKind::HtmlPreview, |_| "HTML 沙箱预览"),
@@ -89,10 +89,12 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
             (kind == DrawerKind::AllowedPaths, |(_, store)| {
                 Ok(render_allowed_paths_drawer_chip(store))
             }),
-            (
-                kind == DrawerKind::CeoPulseApprovals || kind == DrawerKind::ContextLayers,
-                |(_, store)| render_ceo_pulse_ckpt_chip(store),
-            ),
+            (kind == DrawerKind::ContextLayers, |(_, store)| {
+                Ok(crate::ops::render_context_inspection_drawer(store))
+            }),
+            (kind == DrawerKind::CeoPulseApprovals, |(_, store)| {
+                render_ceo_pulse_ckpt_chip(store)
+            }),
             (kind == DrawerKind::DualLayerSettings, |(_, store)| {
                 render_dual_layer_settings_chip(store)
             }),

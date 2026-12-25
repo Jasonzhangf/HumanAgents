@@ -526,22 +526,18 @@ pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, _agent_key: &str, va
 pub(crate) fn hydrate_debug_context(store: &mut UiV2AppStore, _agent_key: &str, val: &Value) {
     let view = val.get("view").unwrap_or(val);
     on_some(view.get("contextBudget"), |cb| { apply_context_budget_value(store, cb); });
-    let mut layers_out = Vec::new();
-    on_some(val
-        .get("activeRequest")
-        .and_then(|ar| ar.get("data"))
-        .and_then(|d| d.get("layers").or_else(|| d.get("taskLayers")))
-        .or_else(|| view.get("taskLayers"))
-        .and_then(Value::as_array), |tl_arr| { for (idx, l) in tl_arr.iter().enumerate() {
-            let name = str_or(l, "label", "name").unwrap_or("上下文分层");
-            let tok = l
-                .get("tokens")
-                .or_else(|| l.get("estimatedTokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            layers_out.push((format!("L{} · {name}", idx + 1), fmt_tenths_k(tok)));
-        } });
-    store.context_layers = layers_out;
+    store.debug_context = crate::ops::parse_debug_context(val);
+    store.context_layers = store
+        .debug_context
+        .task_layers
+        .iter()
+        .map(|l| {
+            (
+                format!("#{} · {}", l.order, l.layer),
+                fmt_tenths_k(l.bytes / 4),
+            )
+        })
+        .collect();
 
     let mut ckpts = Vec::new();
     on_some(view.get("checkpoints").and_then(Value::as_array), |arr| { for (idx, c) in arr.iter().rev().enumerate() {
@@ -585,8 +581,10 @@ pub(crate) fn apply_context_budget_value(store: &mut UiV2AppStore, cb: &Value) {
             .unwrap_or(0),
     );
     let live_k = fmt_tenths_k(cb.get("liveTurnTokens").and_then(Value::as_u64).unwrap_or(0));
+    let used_k = fmt_tenths_k(cb.get("usedTokens").and_then(Value::as_u64).unwrap_or(0));
+    let win_k = fmt_tenths_k(cb.get("windowTokens").and_then(Value::as_u64).unwrap_or(0));
     store.provider_model.context_layer_summary =
-        format!("系统 {sys_k} · 工具 {tools_k} · Checkpoints {ckpt_k} · 当前轮 {live_k}");
+        format!("总计 {used_k} / {win_k} · 系统 {sys_k} · 工具 {tools_k} · Checkpoints {ckpt_k} · 活跃消息 {live_k}");
 }
 
 pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val: &Value) {

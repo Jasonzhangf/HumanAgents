@@ -2113,3 +2113,15 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 .ctx-load-req-btn{margin-top:6px}
 .ctx-empty-line{padding:8px 10px;border:1px dashed var(--edge);border-radius:8px;font-size:11.5px;color:var(--text-muted)}
 .ctx-compact-row{margin-top:10px;display:flex;justify-content:flex-end}
+.ctx-budget-strip{padding:7px 10px;border:1px solid var(--edge);border-radius:8px;background:var(--surface-raised);font-family:var(--font-mono);font-size:10.5px;color:var(--text-2);line-height:1.55;word-break:break-word}
+.ctx-role-stats{display:flex;flex-wrap:wrap;gap:6px}
+.ctx-role-stat{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--edge);border-radius:999px;background:var(--surface);font-family:var(--font-mono);font-size:10px;color:var(--text-muted)}
+.ctx-role-stat b{color:var(--text);font-weight:600}
+.ctx-live-list{display:flex;flex-direction:column;gap:4px}
+.ctx-live-msg{margin:0}
+.ctx-msg-role.ctx-role-system{color:var(--text-2)}
+.ctx-msg-role.ctx-role-user{color:var(--text)}
+.ctx-msg-role.ctx-role-assistant{color:var(--text-2)}
+.ctx-msg-role.ctx-role-tool{color:var(--text-muted)}
+.ctx-msg-tokens{margin-left:auto;font-family:var(--font-mono);font-size:9.5px;color:var(--text-muted);white-space:nowrap}
+.ctx-msg-preview{max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--text-muted)}

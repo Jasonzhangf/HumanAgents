@@ -1295,8 +1295,13 @@ mod tests {
         let Json(body) = routes::api::get_agent_debug_context(
             State(st.clone()), AxumPath(agent_key.into()), Query(Default::default()),
         ).await;
-        assert_eq!(body["view"]["contextBudget"]["liveTurnTokens"], 300_000);
-        assert_eq!(body["view"]["contextBudget"]["usageSource"], "task_usage_ledger");
+        let cb = &body["view"]["contextBudget"];
+        let fixed = cb["systemPromptTokens"].as_u64().unwrap()
+            + cb["toolsTokens"].as_u64().unwrap()
+            + cb["checkpointsTotalTokens"].as_u64().unwrap();
+        assert_eq!(cb["liveTurnTokens"].as_u64().unwrap(), 300_000u64.saturating_sub(fixed));
+        assert_eq!(cb["isEstimated"], false);
+        assert_eq!(cb["usageSource"], "task_usage_ledger");
         assert!(body["view"]["contextBudget"]["usedPercent"].as_f64().unwrap() > 100.0);
         let projected_tools: Vec<_> = body["view"]["staticSections"]["tools"]
             .as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();

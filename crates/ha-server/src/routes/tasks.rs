@@ -437,6 +437,72 @@ fn select_latest_own_task_for_context(
         .cloned()
 }
 
+fn build_live_context_detail(messages: &[ha_types::ModelMessage]) -> (usize, Value) {
+    use ha_operators::context_op::budget::estimate;
+    use ha_types::MessageRole;
+    let mut total_chars = 0usize;
+    let mut total_est = 0usize;
+    let mut counts = [0usize; 4];
+    let mut chars_by_role = [0usize; 4];
+    let mut est_by_role = [0usize; 4];
+    let role_idx = |role: MessageRole| match role {
+        MessageRole::System => 0usize,
+        MessageRole::User => 1usize,
+        MessageRole::Assistant => 2usize,
+        MessageRole::Tool => 3usize,
+    };
+    let mut rows: Vec<Value> = Vec::with_capacity(messages.len());
+    for (index, msg) in messages.iter().enumerate() {
+        let role = serde_json::to_value(msg.role).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "msg".into());
+        let mut text = msg.content.clone();
+        if !msg.tool_calls.is_empty() {
+            if let Ok(tc) = serde_json::to_string(&msg.tool_calls) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str("[toolCalls] ");
+                text.push_str(&tc);
+            }
+        }
+        let chars = text.chars().count();
+        let est = estimate(&text);
+        let idx = role_idx(msg.role);
+        counts[idx] += 1;
+        chars_by_role[idx] += chars;
+        est_by_role[idx] += est;
+        total_chars += chars;
+        total_est += est;
+        let truncated = chars > 6000;
+        let preview: String = text.chars().take(120).collect::<String>().replace('\n', " ");
+        rows.push(json!({
+            "index": index,
+            "role": role,
+            "chars": chars,
+            "estimatedTokens": est,
+            "truncated": truncated,
+            "preview": preview,
+            "content": truncate_chars(&text, 6000),
+        }));
+    }
+    let role_names = ["system", "user", "assistant", "tool"];
+    let by_role: Vec<Value> = (0..4)
+        .map(|i| json!({
+            "role": role_names[i],
+            "count": counts[i],
+            "chars": chars_by_role[i],
+            "estimatedTokens": est_by_role[i],
+        }))
+        .collect();
+    let detail = json!({
+        "messageCount": messages.len(),
+        "totalChars": total_chars,
+        "estimatedTokens": total_est,
+        "byRole": by_role,
+        "messages": rows,
+    });
+    (total_est, detail)
+}
+
 fn compute_agent_context_budget(
     rt: &ha_runtime::KernelRuntime,
     key: &str,
@@ -444,6 +510,7 @@ fn compute_agent_context_budget(
     has_req_override: bool,
     requested_usage: Option<usize>,
     include_workspace_breakdown: bool,
+    live_messages: Option<&[ha_types::ModelMessage]>,
 ) -> ComputedAgentContextBudget {
     use ha_operators::context_op::budget::{estimate, tool_tokens, usage_observation};
     let proj = rt.debug_context_projection(key, latest);
@@ -466,7 +533,19 @@ fn compute_agent_context_budget(
         .map(|v| v as usize);
     let (usage_source, observed) =
         usage_observation(has_req_override, requested_usage, matching_ledger_usage);
-    let live_turn_tokens = observed.unwrap_or(0);
+    let (live_est_tokens, live_context_detail) = match live_messages {
+        Some(messages) => {
+            let (est, detail) = build_live_context_detail(messages);
+            (est, Some(detail))
+        }
+        None => (0, None),
+    };
+    // Provider inputTokens covers system + tools + checkpoints + active live messages.
+    // The active live-turn slice is the residual, never the whole input token count.
+    let fixed_tokens = sys_tokens + tools_tokens + ckpt_tokens;
+    let live_turn_tokens = observed
+        .map(|used| used.saturating_sub(fixed_tokens))
+        .unwrap_or(live_est_tokens);
     let ws_bd = include_workspace_breakdown
         .then(|| rt.inspect_workspace_instructions(proj.effective_cwd.as_deref()));
     let (agents_md_tokens, skills_tokens) = ws_bd
@@ -475,13 +554,12 @@ fn compute_agent_context_budget(
         .unwrap_or((0, 0));
     let window_tokens = rt.context_window_tokens().max(1);
     // The rendered system prompt already includes role and workspace instructions.
-    let estimate_tokens = sys_tokens
-        + tools_tokens
-        + ckpt_tokens
+    let estimate_tokens = fixed_tokens
+        + live_est_tokens
         + latest.map_or(0, |t| estimate(&t.snapshot.directive));
     let used_tokens = observed.unwrap_or(estimate_tokens);
     let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
-    let context_budget = json!({
+    let mut context_budget = json!({
         "taskId": latest.map(|t| t.snapshot.task_id.as_str()),
         "windowTokens": window_tokens,
         "usedTokens": used_tokens,
@@ -493,10 +571,14 @@ fn compute_agent_context_budget(
         "toolsTokens": tools_tokens,
         "checkpointsTotalTokens": ckpt_tokens,
         "liveTurnTokens": live_turn_tokens,
+        "liveTurnEstimatedTokens": live_est_tokens,
         "usageSource": usage_source,
-        "isEstimated": live_turn_tokens == 0,
+        "isEstimated": observed.is_none(),
         "estimatedTokens": estimate_tokens,
     });
+    if let Some(detail) = live_context_detail {
+        context_budget["liveContext"] = detail;
+    }
     ComputedAgentContextBudget {
         context_budget,
         proj,
@@ -599,7 +681,7 @@ pub async fn get_agent_state(
         };
         let context_budget = {
             let own_latest = select_latest_own_task_for_context(&rt, &key);
-            compute_agent_context_budget(&rt, &key, own_latest.as_ref(), false, None, false)
+            compute_agent_context_budget(&rt, &key, own_latest.as_ref(), false, None, false, None)
                 .context_budget
         };
 
@@ -704,6 +786,9 @@ pub async fn get_agent_debug_context(
         .and_then(|u| u.get("inputTokens"))
         .and_then(|v| v.as_u64())
         .map(|v| v as usize);
+    let live_messages = latest
+        .as_ref()
+        .and_then(|t| st.runtime.inspect_live_turn_messages(&t.snapshot.task_id));
     let computed = compute_agent_context_budget(
         &st.runtime,
         &key,
@@ -711,7 +796,12 @@ pub async fn get_agent_debug_context(
         q.req_index.is_some(),
         requested_usage,
         true,
+        live_messages.as_deref(),
     );
+    let live_context_value = live_messages
+        .as_deref()
+        .map(build_live_context_detail)
+        .map(|(_, detail)| detail);
     let role_prompt = computed.proj.role_prompt;
     let system_prompt = computed.proj.system_prompt;
     let tools = computed.tools;
@@ -811,6 +901,7 @@ pub async fn get_agent_debug_context(
         "prevRequest": prev_request,
         "requests": recent_reqs,
         "taskLayers": task_layers,
+        "liveContext": live_context_value,
         "view": {
             "staticSections": {
                 "systemPrompt": system_prompt,
@@ -957,6 +1048,7 @@ pub async fn get_chat_history(
                 false,
                 None,
                 false,
+                None,
             ))
         } else {
             None

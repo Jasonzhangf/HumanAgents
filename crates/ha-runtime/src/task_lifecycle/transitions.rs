@@ -1150,6 +1150,24 @@ impl KernelRuntime {
         serde_json::from_str::<LiveTurnContext>(&raw).ok()
     }
 
+    /// Read-only snapshot of the active live-turn message history for context inspection.
+    /// Does not consume or mutate the warm cache / disk snapshot.
+    pub fn inspect_live_turn_messages(&self, task_id: &str) -> Option<Vec<ha_types::ModelMessage>> {
+        if let Some(ctx) = self
+            .live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+        {
+            return Some(ctx.messages.clone());
+        }
+        let path = self.live_turn_context_path(task_id);
+        let raw = std::fs::read_to_string(&path).ok()?;
+        serde_json::from_str::<LiveTurnContext>(&raw)
+            .ok()
+            .map(|ctx| ctx.messages)
+    }
+
     /// Clears persisted live turn context (called ONLY when a task ends terminally: Closed/Succeeded/Failed).
     pub(crate) fn clear_live_turn_context(&self, task_id: &str) {
         self.live_turn_contexts
