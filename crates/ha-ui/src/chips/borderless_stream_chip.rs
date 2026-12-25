@@ -827,13 +827,25 @@ fn render_live_thinking_block(
     task: &TaskSnapshot,
     thinking: &str,
     active: bool,
+    active_live: bool,
+    expanded: bool,
 ) -> String {
     let tid = escape_html(&task.task_id);
     let icon = render_live_step_svg(mux::mux2(active, "spinner", "thinking"), active);
     let label = mux::mux2(active, "思考中", "思考");
     let title_cls = mux::mux2(active, "v2-live-thinking-title is-active", "v2-live-thinking-title");
+    let section_cls = mux::mux2(
+        expanded,
+        "v2-live-thinking is-expanded",
+        mux::mux2(active_live, "v2-live-thinking is-live-thinking", "v2-live-thinking"),
+    );
+    let body_cls = mux::mux2(
+        expanded,
+        "v2-live-thinking-body is-expanded",
+        mux::mux2(active_live, "v2-live-thinking-body is-live-thinking", "v2-live-thinking-body"),
+    );
     format!(
-        r#"<section class="v2-live-thinking" data-live-thinking-task="{tid}"><div class="v2-live-thinking-head">{icon}<span class="{title_cls}">{label}</span></div><div class="v2-live-thinking-body md-prose" data-live-autoscroll="1">{}</div></section>"#,
+        r#"<section class="{section_cls}" data-live-thinking-task="{tid}"><div class="v2-live-thinking-head">{icon}<span class="{title_cls}">{label}</span></div><div class="{body_cls} md-prose" data-live-autoscroll="1">{}</div></section>"#,
         render_safe_markdown_html(thinking)
     )
 }
@@ -855,7 +867,14 @@ fn render_live_inline_turn_html(
     let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream_raw);
     let thinking = thinking_merged.trim();
     let steps = &detail.live_steps;
-    let running_step = steps.iter().rev().find(|s| s.status == "running");
+    // Reasoning steps render in the dedicated thinking block; everything else is an
+    // execution/tool action row shown in the collapsible live body.
+    let visible_steps: Vec<&crate::store::LiveJournalStep> = steps
+        .iter()
+        .filter(|s| s.kind != "reasoning")
+        .collect();
+    let running_step = visible_steps.iter().rev().find(|s| s.status == "running").copied();
+    let latest_visible_step = visible_steps.last().copied();
     let last_step = steps.last();
     let transient_err = steps
         .iter()
@@ -900,7 +919,7 @@ fn render_live_inline_turn_html(
         },
         || {
             mux::mux_opt_lazy(
-                running_step,
+                running_step.or(latest_visible_step),
                 |step| step.title.clone(),
                 || {
                     mux::mux2_lazy(
@@ -909,8 +928,11 @@ fn render_live_inline_turn_html(
                         |_| "思考中".to_string(),
                         |_| {
                             let detail_headline = detail.latest_headline.trim();
+                            let generic_model_progress = detail_headline.starts_with("请求模型推理");
                             mux::mux2_lazy(
-                                detail_headline.is_empty() || detail_headline == "继续处理任务中",
+                                detail_headline.is_empty()
+                                    || detail_headline == "继续处理任务中"
+                                    || generic_model_progress,
                                 (),
                                 |_| task_status_short_label(task).to_string(),
                                 |_| detail_headline.to_string(),
@@ -942,23 +964,35 @@ fn render_live_inline_turn_html(
     let fold_key = format!("live_stream:{}", task.task_id);
     let is_open = vm.folds.is_open(&fold_key);
     let chevron = mux::mux2_lazy(is_open, (), |_| "▾", |_| "›");
+    let thinking_live = thinking_active || streaming_reasoning;
     let thinking_html = mux::mux2_lazy(
         thinking.is_empty(),
         (),
         |_| String::new(),
-        |_| render_live_thinking_block(task, thinking, thinking_active),
+        |_| render_live_thinking_block(task, thinking, thinking_active, thinking_live, is_open),
     );
-    // Tool/status steps are always visible in the live stream even while the turn is
-    // collapsed: collapsing only hides the final prose/details, never the execution actions.
-    let visible_steps: Vec<&crate::store::LiveJournalStep> = steps
-        .iter()
-        .filter(|s| s.kind != "reasoning")
-        .collect();
+    // Collapsed: compact latest 3 instruction rows keep updating one by one. Expanded
+    // (click header): full history list plus prose, no longer folded.
+    let compact_window = 3usize;
+    let shown_steps: &[&crate::store::LiveJournalStep] = if is_open {
+        visible_steps.as_slice()
+    } else if visible_steps.len() > compact_window {
+        &visible_steps[visible_steps.len() - compact_window..]
+    } else {
+        visible_steps.as_slice()
+    };
     let body_html = {
         let mut body = String::new();
-        if !visible_steps.is_empty() {
-            body.push_str(r#"<div class="v2-live-stream-body v2-live-stream-tools-live"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#);
-            for step in &visible_steps {
+        if !shown_steps.is_empty() {
+            let body_cls = mux::mux2(
+                is_open,
+                "v2-live-stream-body v2-live-stream-tools-live",
+                "v2-live-stream-body v2-live-stream-tools-live is-compact",
+            );
+            body.push_str(&format!(
+                r#"<div class="{body_cls}"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#
+            ));
+            for step in shown_steps {
                 body.push_str(&render_live_turn_step_html(step));
             }
             body.push_str("</div></div>");
@@ -3060,9 +3094,9 @@ mod tests {
         assert!(html.contains("v2-live-thinking-body"), "{html}");
         assert!(html.contains("第二行思考内容"), "{html}");
         assert!(html.contains("md-prose"), "{html}");
-        assert!(html.contains("v2-live-stream-tools-live"), "{html}");
+        assert!(html.contains("v2-live-stream-tools-live is-compact"), "{html}");
         assert!(html.contains("v2-live-step-item is-running"), "{html}");
-        assert!(html.contains("v2-live-step-svg is-spinning"), "{html}");
+        assert!(!html.contains("请求模型推理"), "{html}");
         assert!(html.contains("执行命令 · cargo test"), "{html}");
 
         store
@@ -3073,9 +3107,44 @@ mod tests {
         let expanded = render_borderless_stream_chip(&store).unwrap();
         assert!(expanded.contains(r#"aria-expanded="true""#), "{expanded}");
         assert!(expanded.contains("v2-live-stream-body"), "{expanded}");
+        assert!(expanded.contains("v2-live-stream-tools-live"), "{expanded}");
+        assert!(!expanded.contains("v2-live-stream-tools-live is-compact"), "{expanded}");
         assert!(expanded.contains("v2-live-step-item is-running"), "{expanded}");
         assert!(expanded.contains("v2-live-step-svg is-spinning"), "{expanded}");
         assert!(expanded.contains("执行命令 · cargo test"), "{expanded}");
+        assert!(!expanded.contains("v2-live-step-item\" data-step-kind=\"reasoning"), "{expanded}");
+    }
+
+    #[test]
+    fn live_turn_replaces_generic_model_request_headline_with_latest_tool_step() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let task = test_live_task("task-tool-head", "工具步骤标题", ha_types::TaskStatus::Running);
+        let _outcome = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_details.insert(
+            "task-tool-head".into(),
+            TaskDetailView {
+                task_id: "task-tool-head".into(),
+                title: "工具步骤标题".into(),
+                status_label: "running".into(),
+                latest_headline: "请求模型推理（auto）".into(),
+                live_steps: vec![crate::store::LiveJournalStep {
+                    id: "step-0".into(),
+                    kind: "tool".into(),
+                    icon_kind: "terminal".into(),
+                    title: "执行命令 · git status".into(),
+                    detail: "git status".into(),
+                    status: "ok".into(),
+                    ts: "00:01".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("执行命令 · git status"), "{html}");
+        assert!(!html.contains("请求模型推理（auto）"), "{html}");
+        assert!(html.contains("v2-live-stream-tools-live is-compact"), "{html}");
     }
 
     #[test]
