@@ -91,6 +91,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub task_runtime_status: &'a std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
     pub task_live_telemetry: &'a std::collections::BTreeMap<String, TaskLiveTelemetry>,
     pub task_details: &'a std::collections::BTreeMap<String, TaskDetailView>,
+    pub task_live_reasoning_stream: &'a std::collections::BTreeMap<String, String>,
 }
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
@@ -425,6 +426,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         task_runtime_status: &store.task_runtime_status,
         task_live_telemetry: &store.task_live_telemetry,
         task_details: &store.task_details,
+        task_live_reasoning_stream: &store.task_live_reasoning_stream,
     })
 }
 
@@ -796,6 +798,46 @@ fn render_live_turn_block_html(
 }
 
 
+fn merge_live_thinking(authoritative: &str, stream: &str) -> String {
+    let auth = authoritative.trim();
+    let live = stream.trim();
+    mux::mux2_lazy(
+        live.is_empty(),
+        (auth, live),
+        |(auth, _)| auth.to_string(),
+        |(auth, live)| {
+            mux::mux2_lazy(
+                auth.is_empty(),
+                live,
+                |live| live.to_string(),
+                |live| {
+                    mux::mux2_lazy(
+                        auth.contains(live),
+                        auth,
+                        |auth| auth.to_string(),
+                        |auth| format!("{auth}\n\n{live}"),
+                    )
+                },
+            )
+        },
+    )
+}
+
+fn render_live_thinking_block(
+    task: &TaskSnapshot,
+    thinking: &str,
+    active: bool,
+) -> String {
+    let tid = escape_html(&task.task_id);
+    let icon = render_live_step_svg(mux::mux2(active, "spinner", "thinking"), active);
+    let label = mux::mux2(active, "思考中", "思考");
+    let title_cls = mux::mux2(active, "v2-live-thinking-title is-active", "v2-live-thinking-title");
+    format!(
+        r#"<section class="v2-live-thinking" data-live-thinking-task="{tid}"><div class="v2-live-thinking-head">{icon}<span class="{title_cls}">{label}</span></div><div class="v2-live-thinking-body md-prose" data-live-autoscroll="1">{}</div></section>"#,
+        render_safe_markdown_html(thinking)
+    )
+}
+
 fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -804,25 +846,86 @@ fn render_live_inline_turn_html(
         return String::new();
     };
     let prose = detail.live_prose.trim();
-    let thinking = detail.live_thinking.trim();
-    let transient_err = detail
-        .live_steps
+    let live_stream_raw = vm
+        .task_live_reasoning_stream
+        .get(&task.task_id)
+        .map(String::as_str)
+        .unwrap_or("");
+    let streaming_reasoning = !live_stream_raw.trim().is_empty();
+    let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream_raw);
+    let thinking = thinking_merged.trim();
+    let steps = &detail.live_steps;
+    let running_step = steps.iter().rev().find(|s| s.status == "running");
+    let last_step = steps.last();
+    let transient_err = steps
         .iter()
         .rev()
         .find(|s| s.status == "transient_error")
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
-    if prose.is_empty() && thinking.is_empty() && transient_err.is_none() {
+    if prose.is_empty() && thinking.is_empty() && steps.is_empty() && transient_err.is_none() {
         return String::new();
     }
     let tid = escape_html(&task.task_id);
+    let is_running = task.status == ha_types::TaskStatus::Running;
     let is_abnormal = matches!(
         task.status,
         ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
     );
-    let dot_cls = mux::mux2(
+    let thinking_active = is_running
+        && (streaming_reasoning
+            || (running_step.is_none()
+                && transient_err.is_none()
+                && last_step.is_some_and(|s| s.kind == "reasoning")));
+    let head_visual = crate::ops::resolve_live_stream_head_visual(
+        transient_err.is_some(),
         is_abnormal,
-        "v2-live-breathe-dot is-alert",
-        "v2-live-breathe-dot",
+        is_running,
+    );
+    let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
+    let headline = mux::mux_opt_lazy(
+        transient_err,
+        |step| {
+            let err_text = mux::mux2(
+                step.detail.trim().is_empty(),
+                step.title.as_str(),
+                step.detail.as_str(),
+            );
+            err_text.trim().to_string()
+        },
+        || {
+            mux::mux_opt_lazy(
+                running_step,
+                |step| step.title.clone(),
+                || {
+                    mux::mux2_lazy(
+                        thinking_active,
+                        (),
+                        |_| "思考中".to_string(),
+                        |_| {
+                            let detail_headline = detail.latest_headline.trim();
+                            mux::mux2_lazy(
+                                detail_headline.is_empty() || detail_headline == "继续处理任务中",
+                                (),
+                                |_| task_status_short_label(task).to_string(),
+                                |_| detail_headline.to_string(),
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    );
+    let dot_cls = mux::mux2_lazy(
+        is_abnormal,
+        (),
+        |_| "v2-live-breathe-dot is-alert",
+        |_| {
+            mux::mux2(
+                is_running,
+                "v2-live-breathe-dot",
+                "v2-live-breathe-dot is-idle",
+            )
+        },
     );
     let title = mux::mux2_lazy(
         task.title.trim().is_empty(),
@@ -830,56 +933,47 @@ fn render_live_inline_turn_html(
         |_| "执行中".to_string(),
         |_| escape_html(task.title.trim()),
     );
+    let fold_key = format!("live_stream:{}", task.task_id);
+    let is_open = vm.folds.is_open(&fold_key);
+    let chevron = mux::mux2_lazy(is_open, (), |_| "▾", |_| "›");
     let thinking_html = mux::mux2_lazy(
         thinking.is_empty(),
-        thinking,
+        (),
         |_| String::new(),
-        |thinking| {
-            let fold_key = format!("live_thinking:{}", task.task_id);
-            let is_open = vm.folds.is_open_or(&fold_key, true);
-            let body = mux::mux2_lazy(
-                is_open,
-                thinking,
-                |thinking| {
-                    format!(
-                        r#"<div class="v2-live-thinking-body md-prose">{}</div>"#,
-                        render_safe_markdown_html(thinking)
-                    )
-                },
-                |_| String::new(),
+        |_| render_live_thinking_block(task, thinking, thinking_active),
+    );
+    let body_html = mux::mux2_lazy(
+        is_open,
+        (),
+        |_| {
+            let mut body = String::from(
+                r#"<div class="v2-live-stream-body"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
             );
-            let chevron = mux::mux2(is_open, "▾", "›");
-            format!(
-                r#"<section class="v2-live-thinking"><button type="button" class="v2-live-thinking-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-thinking-title">思考中</span><span class="v2-live-thinking-chevron" aria-hidden="true">{chevron}</span></button>{body}</section>"#,
-                escape_html(&fold_key),
-            )
+            if steps.is_empty() {
+                body.push_str(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#);
+            } else {
+                for step in steps.as_slice() {
+                    body.push_str(&render_live_turn_step_html(step));
+                }
+            }
+            body.push_str("</div>");
+            if !prose.is_empty() {
+                body.push_str(&format!(
+                    r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
+                    render_safe_markdown_html(prose)
+                ));
+            }
+            body.push_str("</div>");
+            body
         },
-    );
-    let prose_html = mux::mux2_lazy(
-        prose.is_empty(),
-        prose,
         |_| String::new(),
-        |prose| {
-            format!(
-                r#"<div class="md-body v2-live-inline-prose">{}</div>"#,
-                render_safe_markdown_html(prose)
-            )
-        },
-    );
-    let transient_err_html = mux::mux_opt_lazy(
-        transient_err,
-        |step| {
-            let err_text = mux::mux2(step.detail.trim().is_empty(), step.title.as_str(), step.detail.as_str());
-            format!(
-                r#"<div class="v2-live-stream-head is-error"><span class="v2-live-stream-icon" aria-hidden="true">{}</span><span class="v2-live-stream-title is-error">{}</span></div>"#,
-                render_live_step_svg("error", false),
-                escape_html(err_text.trim())
-            )
-        },
-        String::new,
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div>{transient_err_html}{thinking_html}{prose_html}</article>"#
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}"><button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{thinking_html}{body_html}</div></article>"#,
+        head_visual.head_cls,
+        escape_html(&fold_key),
+        head_visual.title_cls,
+        escape_html(&headline),
     )
 }
 
@@ -2280,6 +2374,25 @@ fn session_task_is_working(
     is_task_currently_active(task) && is_task_runtime_actively_working(task, rt)
 }
 
+/// Overview panes only surface tasks that are currently running or waiting:
+/// stopped/succeeded/failed/archived tasks and tasks whose runtime is offline are excluded.
+fn session_task_is_overview_live(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
+) -> bool {
+    let rt = vm.task_runtime_status.get(&task.task_id).copied();
+    task.status.is_live()
+        && !task.archived
+        && !matches!(rt, Some(ha_types::AgentRuntimeStatus::Offline))
+}
+
+fn session_task_is_waiting(
+    vm: &StreamCanvasViewModel<'_>,
+    task: &TaskSnapshot,
+) -> bool {
+    session_task_is_overview_live(vm, task) && !session_task_is_working(vm, task)
+}
+
 fn session_task_dot(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &'static str {
     let rt = vm.task_runtime_status.get(&task.task_id).copied();
     task_effective_dot_css_class(task, rt)
@@ -2299,7 +2412,7 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     let orchestrator_count = vm
         .session_worker_tasks
         .iter()
-        .filter(|t| t.parent_task_id.is_none())
+        .filter(|t| t.parent_task_id.is_none() && session_task_is_overview_live(vm, t))
         .count();
     let rows = [
         ("interactive", "交互 Agent", None::<usize>),
@@ -2365,15 +2478,17 @@ fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot)
 }
 
 fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
-    let tasks = &vm.session_worker_tasks;
+    let all_tasks = &vm.session_worker_tasks;
+    let tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| session_task_is_overview_live(vm, t))
+        .collect();
     let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks
+    let waiting_count = tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let done_count = all_tasks
         .iter()
-        .filter(|t| ui_task_needs_human_attention(t) && !session_task_is_working(vm, t))
-        .count();
-    let done_count = tasks
-        .iter()
-        .filter(|t| matches!(t.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped))
+        .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
     let focus_task = tasks
         .iter()
@@ -2399,7 +2514,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&format!(
         r#"<button type="button" class="{overview_cls}" data-session-subview="workers"><span class="dot live" aria-hidden="true"></span>概览</button>"#
     ));
-    for task in tasks {
+    for task in tasks.iter().copied() {
         let tid = escape_html(&task.task_id);
         let is_focus = focus_task.is_some_and(|f| f.task_id == task.task_id);
         let cls = mux::mux2(is_focus, "session-worker-tab is-active", "session-worker-tab");
@@ -2423,7 +2538,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
                 body.push_str(r#"<div class="session-empty-overview">当前没有派出的 Worker</div>"#);
             } else {
                 body.push_str(r#"<div class="session-overview-list">"#);
-                for task in tasks {
+                for task in tasks.iter().copied() {
                     body.push_str(&render_worker_overview_row(vm, task));
                 }
                 body.push_str("</div>");
@@ -2434,21 +2549,23 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
 }
 
 fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
-    let tasks = &vm.session_worker_tasks;
-    let roots: Vec<&TaskSnapshot> = tasks
+    let all_tasks = &vm.session_worker_tasks;
+    let live_tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| session_task_is_overview_live(vm, t))
+        .collect();
+    let roots: Vec<&TaskSnapshot> = live_tasks
         .iter()
         .copied()
         .filter(|t| t.parent_task_id.is_none())
         .collect();
-    let root_list = if roots.is_empty() { tasks.as_slice() } else { &roots };
-    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks
+    let root_list = if roots.is_empty() { live_tasks.as_slice() } else { &roots };
+    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let done_count = all_tasks
         .iter()
-        .filter(|t| ui_task_needs_human_attention(t) && !session_task_is_working(vm, t))
-        .count();
-    let done_count = tasks
-        .iter()
-        .filter(|t| matches!(t.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped))
+        .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
     let mut body = String::new();
     body.push_str(r#"<div class="session-subview-head"><div><div class="session-subview-title">编排总览</div></div>"#);
@@ -2841,5 +2958,145 @@ mod tests {
         assert!(html.contains("■ 任务已停止 · 已结束"));
         assert!(!html.contains("✓ 任务已完成 · 正式结案"));
         assert!(!html.contains("— ✓ 本轮任务已正式结案 —"));
+    }
+
+    fn test_live_task(tid: &str, title: &str, status: ha_types::TaskStatus) -> TaskSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "taskId": tid,
+            "title": title,
+            "directive": title,
+            "agentKey": "global:ceo",
+            "ownerEpoch": 1,
+            "status": status,
+            "createdAt": "2026-12-24T00:00:00Z",
+            "updatedAt": "2026-12-24T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn live_turn_defaults_collapsed_with_pure_thinking_and_parsed_running_tool_step() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let task = test_live_task("task-thinking", "思考流式渲染", ha_types::TaskStatus::Running);
+        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_details.insert(
+            "task-thinking".into(),
+            TaskDetailView {
+                task_id: "task-thinking".into(),
+                title: "思考流式渲染".into(),
+                status_label: "running".into(),
+                live_thinking: "第一行思考内容\n第二行思考内容".into(),
+                latest_headline: "执行命令 · cargo test".into(),
+                live_steps: vec![
+                    crate::store::LiveJournalStep {
+                        id: "step-0".into(),
+                        kind: "reasoning".into(),
+                        icon_kind: "thinking".into(),
+                        title: "第一行思考内容".into(),
+                        detail: "第一行思考内容\n第二行思考内容".into(),
+                        status: "ok".into(),
+                        ts: "00:00".into(),
+                    },
+                    crate::store::LiveJournalStep {
+                        id: "step-1".into(),
+                        kind: "tool".into(),
+                        icon_kind: "terminal".into(),
+                        title: "执行命令 · cargo test".into(),
+                        detail: "cargo test".into(),
+                        status: "running".into(),
+                        ts: "00:01".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains(r#"data-toggle-fold="live_stream:task-thinking""#), "{html}");
+        assert!(html.contains(r#"aria-expanded="false""#), "{html}");
+        assert!(html.contains("v2-live-stream-title is-shimmer"), "{html}");
+        assert!(html.contains("执行命令 · cargo test"), "{html}");
+        assert!(html.contains("is-spinning"), "{html}");
+        assert!(html.contains("v2-live-thinking-body"), "{html}");
+        assert!(html.contains("第二行思考内容"), "{html}");
+        assert!(html.contains("md-prose"), "{html}");
+        assert!(!html.contains("v2-live-stream-body"), "{html}");
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_stream:task-thinking".into(),
+            })
+            .unwrap();
+        let expanded = render_borderless_stream_chip(&store).unwrap();
+        assert!(expanded.contains(r#"aria-expanded="true""#), "{expanded}");
+        assert!(expanded.contains("v2-live-stream-body"), "{expanded}");
+        assert!(expanded.contains("v2-live-step-item is-running"), "{expanded}");
+        assert!(expanded.contains("v2-live-step-svg is-spinning"), "{expanded}");
+        assert!(expanded.contains("执行命令 · cargo test"), "{expanded}");
+    }
+
+    #[test]
+    fn live_turn_streams_sse_reasoning_as_thinking_only() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let task = test_live_task("task-stream", "流式思考", ha_types::TaskStatus::Running);
+        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_details.insert(
+            "task-stream".into(),
+            TaskDetailView {
+                task_id: "task-stream".into(),
+                title: "流式思考".into(),
+                status_label: "running".into(),
+                latest_headline: "执行命令 · should-not-be-thinking".into(),
+                ..Default::default()
+            },
+        );
+        store
+            .task_live_reasoning_stream
+            .insert("task-stream".into(), "SSE 实时思考片段".into());
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("SSE 实时思考片段"), "{html}");
+        assert!(html.contains("v2-live-thinking-body"), "{html}");
+        assert!(html.contains("思考中"), "{html}");
+        assert!(!html.contains("should-not-be-thinking"), "{html}");
+    }
+
+    #[test]
+    fn overview_counts_only_running_or_waiting_tasks_and_skips_stopped_or_offline() {
+        let mut store = UiV2AppStore::new(1360);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        store.session_subview = "orchestrator".into();
+        for (tid, title, status) in [
+            ("task-run", "运行中任务", ha_types::TaskStatus::Running),
+            ("task-wait", "等待中任务", ha_types::TaskStatus::Running),
+            ("task-stopped", "已停止任务", ha_types::TaskStatus::Stopped),
+            ("task-succeeded", "已完成任务", ha_types::TaskStatus::Succeeded),
+            ("task-offline", "离线任务", ha_types::TaskStatus::Running),
+        ] {
+            let _ = store
+                .sse_store
+                .upsert_task_snapshot(None, test_live_task(tid, title, status));
+        }
+        store
+            .task_runtime_status
+            .insert("task-run".into(), ha_types::AgentRuntimeStatus::Busy);
+        store
+            .task_runtime_status
+            .insert("task-wait".into(), ha_types::AgentRuntimeStatus::Idle);
+        store
+            .task_runtime_status
+            .insert("task-offline".into(), ha_types::AgentRuntimeStatus::Offline);
+
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("编排总览"), "{html}");
+        assert!(html.contains(r#"<span class="session-view-count">2</span>"#), "{html}");
+        assert!(html.contains(r#"data-focus-worker="task-run""#), "{html}");
+        assert!(html.contains(r#"data-focus-worker="task-wait""#), "{html}");
+        assert!(!html.contains(r#"data-focus-worker="task-stopped""#), "{html}");
+        assert!(!html.contains(r#"data-focus-worker="task-succeeded""#), "{html}");
+        assert!(!html.contains(r#"data-focus-worker="task-offline""#), "{html}");
     }
 }

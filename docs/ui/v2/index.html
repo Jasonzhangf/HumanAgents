@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="50fe9f711d37e72a" />
+  <meta name="ha-ui-build-id" content="788fd0ba632fefff" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -667,6 +667,14 @@
       morphNode(curEl, nxtEl);
     }
 
+    function syncLiveAutoscroll() {
+      rootEl.querySelectorAll('[data-live-autoscroll="1"]').forEach((el) => {
+        if (el.scrollHeight > el.clientHeight) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    }
+
     function mountShellHtml(shellHtml, isUserAction = true) {
       if (!shellHtml) return;
       bindRootScrollGuards();
@@ -696,6 +704,7 @@
           setProgrammaticScrollTop(initStream, initStream.scrollHeight, 'stream');
         }
         tickLiveTimers();
+        syncLiveAutoscroll();
         return;
       }
       const prevStream = document.getElementById('ha-stream-scroll');
@@ -913,6 +922,7 @@
       bindStreamScrollListener();
       bindStreamFeedResizeFollower();
       tickLiveTimers();
+      syncLiveAutoscroll();
     }
 
     async function runHttpEffect(effect) {

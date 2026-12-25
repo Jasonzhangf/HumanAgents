@@ -933,6 +933,41 @@ pub fn ingest_sse_event(
             },
         );
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
+        let reasoning_delta = val
+            .get("data")
+            .and_then(|d| str_or(d, "reasoningDelta", "reasoning_delta"));
+        let is_reasoning_delta = kind == "model.text" && reasoning_delta.is_some();
+        when(is_reasoning_delta, || {
+            let ev_tid = str_or(&val, "taskId", "task_id")
+                .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
+            on_some(ev_tid, |tid| {
+                on_some(reasoning_delta, |delta| {
+                    store
+                        .task_live_reasoning_stream
+                        .entry(tid.to_string())
+                        .or_default()
+                        .push_str(delta);
+                });
+            });
+        });
+        let is_terminal_task = !is_reasoning_delta
+            && matches!(
+                kind,
+                "task.succeeded" | "task.failed" | "task.stopped" | "task.completed"
+            );
+        when(is_terminal_task, || {
+            let ev_tid = inline_task_id
+                .clone()
+                .or_else(|| str_or(&val, "taskId", "task_id").map(str::to_string))
+                .or_else(|| {
+                    val.get("data")
+                        .and_then(|d| str_or(d, "taskId", "task_id"))
+                        .map(str::to_string)
+                });
+            on_some(ev_tid, |tid| {
+                store.task_live_reasoning_stream.remove(&tid);
+            });
+        });
         when(kind.starts_with("intake."), || {
             let d = val.get("data").unwrap_or(&val);
             on_some(
@@ -1084,6 +1119,7 @@ pub fn ingest_sse_event(
         });
         let is_activity = !is_snapshot_event
             && !is_intake
+            && !is_reasoning_delta
             && (kind.starts_with("tool.")
                 || kind.starts_with("model.")
                 || kind.starts_with("turn.")

@@ -250,12 +250,14 @@ button.group-item:hover{background:var(--surface-raised)}
 .v2-live-inline-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:color-mix(in srgb, var(--text) 72%, transparent)}
 .v2-live-inline-drill{font-size:11.5px;color:color-mix(in srgb, var(--text) 52%, transparent);padding:2px 6px;border-radius:5px;white-space:nowrap;flex-shrink:0}
 .v2-live-inline-drill:hover{color:var(--text);background:color-mix(in srgb, var(--text) 6%, transparent)}
-.v2-live-thinking{border-left:1.5px solid color-mix(in srgb, var(--text) 14%, transparent);padding:1px 0 1px 11px;margin:0 0 8px}
-.v2-live-thinking-head{display:inline-flex;align-items:center;gap:6px;padding:2px 0;font-size:12.5px;font-weight:500;color:color-mix(in srgb, var(--text) 68%, transparent)}
-.v2-live-thinking-head:hover{color:var(--text)}
-.v2-live-thinking-chevron{font-size:11px;color:color-mix(in srgb, var(--text) 46%, transparent)}
-.v2-live-thinking-body{margin-top:4px;font-size:12.5px;line-height:1.56;color:color-mix(in srgb, var(--text) 62%, transparent)}
+.v2-live-thinking{border-left:1.5px solid color-mix(in srgb, var(--text) 14%, transparent);padding:1px 0 1px 11px;margin:2px 0 0 2px}
+.v2-live-thinking-head{display:flex;align-items:center;gap:6px;padding:2px 0;font-size:12.5px;font-weight:500;line-height:1.4;color:color-mix(in srgb, var(--text) 68%, transparent)}
+.v2-live-thinking-head .v2-live-step-svg{width:14px;height:14px}
+.v2-live-thinking-title.is-active{background:linear-gradient(90deg,color-mix(in srgb,var(--text) 55%,transparent) 0%,var(--text) 50%,color-mix(in srgb,var(--text) 55%,transparent) 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:v2-white-sheen 2.8s linear infinite}
+.v2-live-thinking-body{margin-top:4px;font-size:12.5px;line-height:1.56;color:color-mix(in srgb, var(--text) 62%, transparent);max-height:calc(1.56em * 3 + 8px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-right:4px}
 .v2-live-thinking-body p,.v2-live-thinking-body ul,.v2-live-thinking-body ol{margin:0 0 6px}
+.v2-live-thinking-body p:last-child,.v2-live-thinking-body ul:last-child,.v2-live-thinking-body ol:last-child{margin-bottom:0}
+@media (prefers-reduced-motion: reduce){.v2-live-thinking-title.is-active{animation:none}}
 .v2-live-inline-prose{padding:0}
 .task-conclusion-task{font-size:21px;font-weight:600;line-height:1.35;color:var(--text);margin:10px 0 8px;overflow-wrap:anywhere}
 .task-conclusion-summary{margin-top:8px;font-size:13.5px;line-height:1.6;color:color-mix(in srgb, var(--text) 74%, transparent)}

@@ -365,7 +365,7 @@ impl KernelRuntime {
                                                 Some(&format!("请求模型推理（{}）", endpoint.model)),
                                             );
                                             let call_started = std::time::Instant::now();
-                                            let attempt_res = self.invoke_stream_attempt(&mut codec, req, abort_rx).await;
+                                            let attempt_res = self.invoke_stream_attempt(task_id, &mut codec, req, abort_rx).await;
                                             drop(permit);
                                             let call_latency_ms = call_started.elapsed().as_millis() as u64;
                                             match attempt_res {
@@ -536,6 +536,7 @@ impl KernelRuntime {
 
     async fn invoke_stream_attempt(
         &self,
+        task_id: &str,
         codec: &mut ha_operators::ModelCodecSession,
         r: ModelRequest,
         abort_rx: &mut watch::Receiver<bool>,
@@ -543,11 +544,31 @@ impl KernelRuntime {
         let attempt = async {
             let started = std::time::Instant::now();
             let mut fold = StreamAttemptEventFold::default();
+            let mut pending_reasoning_delta = String::new();
+            let mut last_reasoning_flush = std::time::Instant::now();
             codec
                 .invoke(&self.client, &r, |evt| {
+                    if let ha_types::ModelEvent::ReasoningDelta { delta } = &evt {
+                        pending_reasoning_delta.push_str(delta);
+                        if last_reasoning_flush.elapsed()
+                            >= std::time::Duration::from_millis(120)
+                        {
+                            let chunk = std::mem::take(&mut pending_reasoning_delta);
+                            let mut payload = json!({ "taskId": task_id, "reasoningDelta": chunk });
+                            self.attach_live_activity_fields(task_id, &mut payload);
+                            self.broadcast_update("model.text", payload);
+                            last_reasoning_flush = std::time::Instant::now();
+                        }
+                    }
                     fold.observe(evt, started.elapsed().as_millis() as u64);
                 })
                 .await;
+            if !pending_reasoning_delta.is_empty() {
+                let chunk = std::mem::take(&mut pending_reasoning_delta);
+                let mut payload = json!({ "taskId": task_id, "reasoningDelta": chunk });
+                self.attach_live_activity_fields(task_id, &mut payload);
+                self.broadcast_update("model.text", payload);
+            }
             let duration_ms = started.elapsed().as_millis() as u64;
             match fold.error {
                 Some((code, message, retryable)) => Err(RetryError { code, message, retryable }),
