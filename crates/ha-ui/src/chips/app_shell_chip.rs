@@ -44,6 +44,88 @@ pub struct AssembledShellSlots {
     pub danger_modal_html: String,
 }
 
+pub struct RenderedShellSlots {
+    pub shell_class: String,
+    pub backdrop_hidden: bool,
+    pub danger_html: String,
+    pub left_class: String,
+    pub left_html: Option<String>,
+    pub top_html: String,
+    pub stream_html: String,
+    pub composer_html: String,
+    pub drawer_open: bool,
+    pub drawer_class: String,
+    pub drawer_title: &'static str,
+    pub drawer_head_html: String,
+    pub drawer_body_html: String,
+}
+
+fn shell_mode_class(proj: ShellProjection) -> &'static str {
+    mux::mux2(
+        proj.form_factor == ShellFormFactor::MobileFourCorner,
+        "is-mobile-four-corner",
+        mux::mux2(
+            proj.right_drawer_docked,
+            "is-desktop-docked-split is-three-col",
+            "is-desktop-docked-split is-two-col",
+        ),
+    )
+}
+
+fn shell_drawer_class(proj: ShellProjection) -> &'static str {
+    mux::priority_mux_lazy(
+        proj,
+        [
+            (proj.right_drawer_docked, |_| "debug-pane ha-adaptive-drawer is-right-docked"),
+            (proj.right_drawer_overlay_open, |_| "debug-pane ha-adaptive-drawer is-right-overlay"),
+            (
+                proj.bottom_drawer_fullscreen,
+                |_| "debug-pane ha-adaptive-drawer is-bottom-open is-fullscreen",
+            ),
+            (proj.bottom_drawer_sheet_open, |_| "debug-pane ha-adaptive-drawer is-bottom-open"),
+        ],
+        |_| "debug-pane ha-adaptive-drawer is-closed",
+    )
+}
+
+fn shell_left_classes(proj: ShellProjection) -> (&'static str, &'static str) {
+    let left_open_cls = mux::mux2(
+        proj.left_space_docked || proj.left_sheet_overlay_open,
+        "",
+        " collapsed",
+    );
+    let left_compat_cls = mux::mux2(
+        proj.left_space_docked,
+        " ha-left-column is-docked",
+        " ha-left-column is-sheet-open",
+    );
+    (left_compat_cls, left_open_cls)
+}
+
+fn build_drawer_head_html(proj: ShellProjection, title: &'static str) -> String {
+    let size_btn = mux::mux2_lazy(
+        proj.form_factor == ShellFormFactor::MobileFourCorner,
+        proj.bottom_drawer_fullscreen,
+        |full| {
+            let lbl = mux::mux2(full, "半屏", "全屏");
+            let ic = render_icon_svg(
+                mux::mux2(full, IconId::ActCollapse, IconId::ActExpand),
+                15,
+                DotSemantic::None,
+            );
+            format!(
+                r#"<button type="button" class="subtle-btn icon-only-btn" data-ui-act="toggle-drawer-full" title="{lbl}" aria-label="{lbl}">{ic}</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let close_ic = render_icon_svg(IconId::ActClose, 15, DotSemantic::None);
+    format!(
+        r#"<span>{}</span><span class="group">{size_btn}<button type="button" class="subtle-btn icon-only-btn" data-ui-act="close-overlays" title="关闭" aria-label="关闭">{close_ic}</button></span>"#,
+        escape_html(title),
+    )
+}
+
 fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
     mux::priority_mux_lazy(
         (kind, scene),
@@ -128,6 +210,13 @@ fn render_top_view_tabs_bar(active_tab: &str) -> String {
 }
 
 fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots, String> {
+    step_assemble_slots_opts(plan, false)
+}
+
+fn step_assemble_slots_opts(
+    plan: ShellLayoutPlan<'_>,
+    skip_hidden_left: bool,
+) -> Result<AssembledShellSlots, String> {
     let store = plan.store;
     let proj = plan.projection;
 
@@ -357,7 +446,13 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{header_approval_html}{fresh_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
-    let left_space_html = render_space_index_chip(store)?;
+    let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;
+    let left_space_html = mux::mux2_lazy(
+        skip_hidden_left && !left_visible,
+        (),
+        |_| Ok(String::new()),
+        |_| render_space_index_chip(store),
+    )?;
     let show_center_panel =
         store.active_center_tab != "session" && store.scene != PrimaryScene::ImplicitReadonlyDrill;
     let (center_stream_html, bottom_composer_html) = mux::mux2_lazy(
@@ -404,31 +499,11 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
 
 fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     let proj = slots.projection;
-    let mode_cls = mux::mux2(
-        proj.form_factor == ShellFormFactor::MobileFourCorner,
-        "is-mobile-four-corner",
-        mux::mux2(
-            proj.right_drawer_docked,
-            "is-desktop-docked-split is-three-col",
-            "is-desktop-docked-split is-two-col",
-        ),
-    );
+    let mode_cls = shell_mode_class(proj);
 
     let drawer_open =
         proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
-    let drawer_cls = mux::priority_mux_lazy(
-        proj,
-        [
-            (proj.right_drawer_docked, |_| "debug-pane ha-adaptive-drawer is-right-docked"),
-            (proj.right_drawer_overlay_open, |_| "debug-pane ha-adaptive-drawer is-right-overlay"),
-            (
-                proj.bottom_drawer_fullscreen,
-                |_| "debug-pane ha-adaptive-drawer is-bottom-open is-fullscreen",
-            ),
-            (proj.bottom_drawer_sheet_open, |_| "debug-pane ha-adaptive-drawer is-bottom-open"),
-        ],
-        |_| "debug-pane ha-adaptive-drawer is-closed",
-    );
+    let drawer_cls = shell_drawer_class(proj);
 
     let needs_backdrop = proj.left_sheet_overlay_open
         || proj.right_drawer_overlay_open
@@ -443,26 +518,9 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         drawer_open,
         &slots,
         |slots| {
-            let size_btn = mux::mux2_lazy(
-                proj.form_factor == ShellFormFactor::MobileFourCorner,
-                proj.bottom_drawer_fullscreen,
-                |full| {
-                    let lbl = mux::mux2(full, "半屏", "全屏");
-                    let ic = render_icon_svg(
-                        mux::mux2(full, IconId::ActCollapse, IconId::ActExpand),
-                        15,
-                        DotSemantic::None,
-                    );
-                    format!(
-                        r#"<button type="button" class="subtle-btn icon-only-btn" data-ui-act="toggle-drawer-full" title="{lbl}" aria-label="{lbl}">{ic}</button>"#
-                    )
-                },
-                |_| String::new(),
-            );
-            let close_ic = render_icon_svg(IconId::ActClose, 15, DotSemantic::None);
+            let head_html = build_drawer_head_html(proj, slots.active_drawer_title);
             format!(
-                r#"<aside class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head debug-pane-head"><span>{}</span><span class="group">{size_btn}<button type="button" class="subtle-btn icon-only-btn" data-ui-act="close-overlays" title="关闭" aria-label="关闭">{close_ic}</button></span></div><div class="drawer-scroll-body">{}</div></aside>"#,
-                escape_html(slots.active_drawer_title),
+                r#"<aside class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head debug-pane-head">{head_html}</div><div class="drawer-scroll-body">{}</div></aside>"#,
                 escape_html(slots.active_drawer_title),
                 slots.active_drawer_body_html,
             )
@@ -470,25 +528,8 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         |_| String::new(),
     );
 
-    let left_open_cls = mux::mux2(
-        proj.left_space_docked || proj.left_sheet_overlay_open,
-        "",
-        " collapsed",
-    );
-    let left_compat_cls = mux::mux2(
-        proj.left_space_docked,
-        " ha-left-column is-docked",
-        mux::mux2(
-            proj.left_sheet_overlay_open,
-            " ha-left-column is-sheet-open",
-            " ha-left-column is-sheet-open",
-        ),
-    );
-    let stage_class = mux::mux2(
-        proj.form_factor == ShellFormFactor::MobileFourCorner,
-        "stage",
-        "stage",
-    );
+    let (left_compat_cls, left_open_cls) = shell_left_classes(proj);
+    let stage_class = "stage";
     Ok(format!(
         r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}{}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" data-sidebar-resizer="1" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖拽调整宽度，双击重置"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
         slots.danger_modal_html,
@@ -497,6 +538,52 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         slots.center_stream_html,
         slots.bottom_composer_html,
     ))
+}
+
+/// Renders individual shell slots for incremental FNV-1a diff patching in WASM.
+/// When `skip_hidden_left` is true and the sidebar is collapsed (mobile), `left_html` is `None`
+/// and `render_space_index_chip` is skipped completely.
+pub fn render_app_shell_slots(
+    store: &UiV2AppStore,
+    skip_hidden_left: bool,
+) -> Result<RenderedShellSlots, String> {
+    let plan = step_plan_shell(store)?;
+    let slots = step_assemble_slots_opts(plan, skip_hidden_left)?;
+    let proj = slots.projection;
+    let mode_cls = shell_mode_class(proj);
+    let (left_compat_cls, left_open_cls) = shell_left_classes(proj);
+    let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;
+    let drawer_open =
+        proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
+    let needs_backdrop = proj.left_sheet_overlay_open
+        || proj.right_drawer_overlay_open
+        || proj.bottom_drawer_sheet_open;
+    let drawer_head_html = mux::mux2_lazy(
+        drawer_open,
+        slots.active_drawer_title,
+        |title| build_drawer_head_html(proj, title),
+        |_| String::new(),
+    );
+    Ok(RenderedShellSlots {
+        shell_class: format!("ha-ui-v2-shell v1-replica {mode_cls}"),
+        backdrop_hidden: !needs_backdrop,
+        danger_html: slots.danger_modal_html,
+        left_class: format!("sidebar{left_compat_cls}{left_open_cls}"),
+        left_html: mux::mux2_lazy(
+            skip_hidden_left && !left_visible,
+            (),
+            |_| None,
+            |_| Some(slots.left_space_html),
+        ),
+        top_html: slots.top_chrome_html,
+        stream_html: slots.center_stream_html,
+        composer_html: slots.bottom_composer_html,
+        drawer_open,
+        drawer_class: shell_drawer_class(proj).to_string(),
+        drawer_title: slots.active_drawer_title,
+        drawer_head_html,
+        drawer_body_html: slots.active_drawer_body_html,
+    })
 }
 
 #[derive(Clone, Copy)]

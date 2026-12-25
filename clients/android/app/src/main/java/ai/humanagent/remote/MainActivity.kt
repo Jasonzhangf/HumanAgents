@@ -151,7 +151,7 @@ class MainActivity : AppCompatActivity() {
             settings.allowFileAccess = true
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
-            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.setSupportZoom(false)
             settings.builtInZoomControls = false
@@ -183,8 +183,10 @@ class MainActivity : AppCompatActivity() {
                     obj,
                     floatingSnapshot.copy(endpoint = floatingSnapshot.endpoint.ifEmpty { activeEndpoint }),
                 )
-                floatingSnapshot = updated
-                CeoFloatingService.updateSnapshot(updated)
+                if (updated != floatingSnapshot) {
+                    floatingSnapshot = updated
+                    CeoFloatingService.updateSnapshot(updated)
+                }
             },
             onToggleGlobalFloatingWindow = { enabled ->
                 runOnUiThread {

@@ -10,6 +10,21 @@ use crate::icons::DotSemantic;
 use crate::ops::dom_signal_op::escape_html;
 use pipeline_runtime::operators::mux;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+fn fnv1a_64_md(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+thread_local! {
+    static MD_CACHE: RefCell<HashMap<u64, (String, String)>> = RefCell::new(HashMap::new());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalAssetKind {
@@ -631,6 +646,30 @@ fn parse_standalone_markdown_link(line: &str) -> Option<(&str, &str)> {
 /// inline/standalone images, `.md`/`.html` deliverable cards, file chips, `*italic*`, `**bold**`,
 /// `~~del~~`, and external links).
 pub fn render_safe_markdown_html(markdown: &str) -> String {
+    if markdown.len() >= 16 {
+        let key = fnv1a_64_md(markdown.as_bytes());
+        if let Some(hit) = MD_CACHE.with(|cache| {
+            let map = cache.borrow();
+            map.get(&key)
+                .filter(|(src, _)| src == markdown)
+                .map(|(_, html)| html.clone())
+        }) {
+            return hit;
+        }
+        let html = render_safe_markdown_html_uncached(markdown);
+        MD_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if map.len() >= 256 {
+                map.clear();
+            }
+            map.insert(key, (markdown.to_string(), html.clone()));
+        });
+        return html;
+    }
+    render_safe_markdown_html_uncached(markdown)
+}
+
+fn render_safe_markdown_html_uncached(markdown: &str) -> String {
     let lines: Vec<&str> = markdown.lines().collect();
     let mut html = String::with_capacity(markdown.len() + 256);
     let mut idx = 0usize;

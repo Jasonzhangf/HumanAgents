@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="21d807151cc05388" />
+  <meta name="ha-ui-build-id" content="75d3628bbc2e617d" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -28,8 +28,28 @@
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
     const ENDPOINT_CANDIDATES_KEY = 'ha.daemonCandidates';
-    const SSE_GET_DEBOUNCE_MS = 220;
-    const SSE_CHAT_THROTTLE_MS = 120;
+    const SSE_GET_DEBOUNCE_MS = 300;
+    const SSE_SNAPSHOT_DEBOUNCE_MS = 600;
+    const SSE_JOURNAL_DEBOUNCE_MS = 320;
+    const SSE_CHAT_THROTTLE_MS = 180;
+    const LOW_PRIORITY_BOOT_TAGS = new Set([
+      'bugs', 'memory', 'safety_guard', 'daemon_permissions', 'qqbot_status',
+      'mcp_servers', 'mcp_candidates', 'skills', 'ota_status', 'nodes_metrics',
+    ]);
+    const BOOT_STAGGER_WINDOW_MS = 400;
+    const BOOT_STAGGER_DELAY_MS = 280;
+    let bootStartedAtMs = Date.now();
+    const BACKGROUND_RENDER_MIN_INTERVAL_MS = 48;
+    let bgRenderRafId = 0;
+    let bgRenderTimerId = 0;
+    let bgRenderDirty = false;
+    let lastBgRenderAt = 0;
+    let pendingDeferredDiff = null;
+    let lastSyncedCeoFloatingKey = '';
+    let lastReplacedHistoryUrl = '';
+    let composerMenuWasOpen = false;
+    let lastJumpPillVisible = null;
+    let streamScrollRaf = 0;
     const rootEl = document.getElementById('ha-ui-v2-root');
     const THEME_KEY = 'ha.theme';
     const DEBUG_KEY = 'ha.debug';
@@ -114,6 +134,11 @@
         ) {
           scheduleDeferredShellFlush();
           return;
+        }
+        const pendingDiff = pendingDeferredDiff;
+        if (pendingDiff) {
+          pendingDeferredDiff = null;
+          applyShellDiff(pendingDiff, false);
         }
         const pending = scrollState.deferredShellHtml;
         if (pending) {
@@ -416,6 +441,9 @@
 
     async function probeLiveConnectionNow(forceFailover = false) {
       if (!wasmExports || endpointHealthInFlight) return;
+      if (!forceFailover && activeSse && activeSse.readyState === 1 && endpointHealthFailures === 0) {
+        return;
+      }
       endpointHealthInFlight = true;
       try {
         const recovered = endpointHealthFailures > 0;
@@ -443,7 +471,7 @@
       window.__haLiveWatchdogStarted = true;
       window.setInterval(() => {
         if (document.visibilityState !== 'hidden') void probeLiveConnectionNow(false);
-      }, 8000);
+      }, 20000);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           void refreshKnownEndpointCandidates();
@@ -576,15 +604,17 @@
     }
 
     function tickLiveTimers() {
+      if (document.visibilityState === 'hidden') return;
       const now = Date.now();
       for (const el of document.querySelectorAll('[data-live-started-at]')) {
         const raw = el.getAttribute('data-live-started-at') || '';
         const ms = Date.parse(raw);
         if (!Number.isFinite(ms)) continue;
         const secs = Math.max(0, (now - ms) / 1000);
-        el.textContent = el.getAttribute('data-live-timer-fmt') === 'zh'
+        const next = el.getAttribute('data-live-timer-fmt') === 'zh'
           ? formatElapsedZh(secs)
           : formatElapsedCompact(secs);
+        if (el.textContent !== next) el.textContent = next;
       }
       for (const el of document.querySelectorAll('[data-live-activity-at]')) {
         const raw = el.getAttribute('data-live-activity-at') || '';
@@ -592,7 +622,8 @@
         if (!Number.isFinite(ms)) continue;
         const prefix = el.getAttribute('data-live-activity-prefix') || '最近活动 ';
         const secs = Math.max(0, (now - ms) / 1000);
-        el.textContent = secs < 3 ? `${prefix}刚刚` : `${prefix}${formatElapsedCompact(secs)}前`;
+        const next = secs < 3 ? `${prefix}刚刚` : `${prefix}${formatElapsedCompact(secs)}前`;
+        if (el.textContent !== next) el.textContent = next;
       }
     }
 
@@ -615,10 +646,22 @@
       const curKids = Array.from(curEl.childNodes);
       const nxtKids = Array.from(nxtEl.childNodes);
       const keyed = new Map();
+      const unkeyedByTag = new Map();
       for (const c of curKids) {
+        if (c.nodeType !== 1) continue;
         const k = morphKeyOf(c);
-        if (k && !keyed.has(k)) keyed.set(k, c);
+        if (k) {
+          if (!keyed.has(k)) keyed.set(k, c);
+        } else {
+          let list = unkeyedByTag.get(c.tagName);
+          if (!list) {
+            list = [];
+            unkeyedByTag.set(c.tagName, list);
+          }
+          list.push(c);
+        }
       }
+      const unkeyedCursor = new Map();
       const used = new Set();
       let cursor = curEl.firstChild;
       for (const nk of nxtKids) {
@@ -640,8 +683,16 @@
           match = cursor;
         }
         if (!match) {
-          // Linear search for a same-tag unused node later in the list.
-          match = curKids.find(c => c.nodeType === 1 && c.tagName === nk.tagName && !used.has(c)) || null;
+          const list = unkeyedByTag.get(nk.tagName);
+          if (list) {
+            let idx = unkeyedCursor.get(nk.tagName) || 0;
+            while (idx < list.length && used.has(list[idx])) idx += 1;
+            if (idx < list.length) {
+              match = list[idx];
+              idx += 1;
+            }
+            unkeyedCursor.set(nk.tagName, idx);
+          }
         }
         if (match && match.tagName === nk.tagName) {
           used.add(match);
@@ -657,8 +708,11 @@
           used.add(fresh);
         }
       }
-      for (const c of Array.from(curEl.childNodes)) {
-        if (!used.has(c)) curEl.removeChild(c);
+      let node = curEl.firstChild;
+      while (node) {
+        const next = node.nextSibling;
+        if (!used.has(node)) curEl.removeChild(node);
+        node = next;
       }
     }
     function morphNode(curEl, nxtEl) {
@@ -675,11 +729,28 @@
         if (curEl.parentNode) curEl.parentNode.replaceChild(nxtEl.cloneNode(true), curEl);
         return;
       }
-      for (const a of Array.from(curEl.attributes)) {
-        if (a.name.startsWith('data-scroll-bound') || a.name.startsWith('data-scroll-guards')) continue;
-        if (!nxtEl.hasAttribute(a.name)) curEl.removeAttribute(a.name);
+      const tag = curEl.tagName;
+      if ((tag === 'svg' || tag === 'SVG') && curEl.isEqualNode(nxtEl)) return;
+      if (
+        tag !== 'INPUT'
+        && tag !== 'TEXTAREA'
+        && tag !== 'SELECT'
+        && !curEl.hasAttribute('data-scroll-bound')
+        && !curEl.hasAttribute('data-scroll-guards-bound')
+        && !curEl.querySelector('input,textarea,select')
+        && curEl.isEqualNode(nxtEl)
+      ) {
+        return;
       }
-      for (const a of Array.from(nxtEl.attributes)) {
+      const curAttrs = curEl.attributes;
+      for (let i = curAttrs.length - 1; i >= 0; i -= 1) {
+        const name = curAttrs[i].name;
+        if (name.startsWith('data-scroll-bound') || name.startsWith('data-scroll-guards')) continue;
+        if (!nxtEl.hasAttribute(name)) curEl.removeAttribute(name);
+      }
+      const nxtAttrs = nxtEl.attributes;
+      for (let i = 0; i < nxtAttrs.length; i += 1) {
+        const a = nxtAttrs[i];
         if (curEl.getAttribute(a.name) !== a.value) curEl.setAttribute(a.name, a.value);
       }
       morphChildren(curEl, nxtEl);
@@ -966,6 +1037,331 @@
       syncLiveAutoscroll();
     }
 
+    function mergeDeferredDiff(patch) {
+      if (!patch || typeof patch !== 'object') return;
+      pendingDeferredDiff = Object.assign(pendingDeferredDiff || {}, patch);
+    }
+
+    function applyShellDiff(diff, isUserAction = true) {
+      if (!diff || typeof diff !== 'object') return false;
+      const keys = Object.keys(diff);
+      if (keys.length === 0) return false;
+      bindRootScrollGuards();
+      const existingShell = rootEl.querySelector('.ha-ui-v2-shell');
+      if (!existingShell) {
+        const full = callWasm({ cmd: 'render_shell' });
+        if (full && full.ok && full.payload && full.payload.html) {
+          mountShellHtml(full.payload.html, isUserAction);
+          return true;
+        }
+        return false;
+      }
+
+      const prevStream = document.getElementById('ha-stream-scroll');
+      const prevDrawerBody = document.querySelector('#ha-active-drawer .drawer-scroll-body');
+      const prevLeft = document.getElementById('ha-left-space-slot');
+      const streamTop = prevStream ? prevStream.scrollTop : 0;
+      const inDrillView = Boolean(prevStream && prevStream.querySelector('[data-drill-view]'));
+      const wasAtBottom = forcePinBottomNext || (!inDrillView && streamStickyBottom);
+      forcePinBottomNext = false;
+      const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
+      const leftTop = prevLeft ? prevLeft.scrollTop : 0;
+      const streamScrollTsBefore = scrollState.lastScrollAt.stream || 0;
+      const drawerScrollTsBefore = scrollState.lastScrollAt.drawer || 0;
+      const activeEl = document.activeElement;
+      const activeId = activeEl && activeEl.id ? activeEl.id : '';
+      const skipDrawerSwap = isEditingDrawerInput(activeEl);
+      let deferredAny = false;
+      let composerTouched = false;
+      let domTouched = false;
+
+      if (typeof diff.shellClass === 'string' && existingShell.className !== diff.shellClass) {
+        existingShell.className = diff.shellClass;
+        domTouched = true;
+      }
+
+      if (typeof diff.backdropHidden === 'boolean') {
+        const curBackdrop = existingShell.querySelector('.ha-overlay-backdrop');
+        if (curBackdrop) {
+          if (diff.backdropHidden) curBackdrop.setAttribute('hidden', '');
+          else curBackdrop.removeAttribute('hidden');
+          domTouched = true;
+        }
+      }
+
+      if (typeof diff.dangerHtml === 'string') {
+        const curDanger = existingShell.querySelector('#ha-l3-danger-modal');
+        if (!diff.dangerHtml) {
+          if (curDanger) { curDanger.remove(); domTouched = true; }
+        } else {
+          const tpl = document.createElement('template');
+          tpl.innerHTML = diff.dangerHtml.trim();
+          const nxtDanger = tpl.content.firstElementChild;
+          if (nxtDanger) {
+            if (curDanger) morphInto(curDanger, nxtDanger);
+            else existingShell.insertBefore(nxtDanger, existingShell.querySelector('#ha-left-space-slot'));
+            domTouched = true;
+          }
+        }
+      }
+
+      const curLeft = document.getElementById('ha-left-space-slot');
+      if (curLeft) {
+        if (typeof diff.leftClass === 'string' && curLeft.className !== diff.leftClass) {
+          curLeft.className = diff.leftClass;
+          scrollState.lastHtml.leftClass = diff.leftClass;
+          domTouched = true;
+        }
+        if (typeof diff.leftHtml === 'string') {
+          if (!isUserAction && isContainerActivelyScrolling('left')) {
+            mergeDeferredDiff({ leftHtml: diff.leftHtml });
+            deferredAny = true;
+          } else {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = diff.leftHtml;
+            morphChildren(curLeft, tpl.content);
+            scrollState.lastHtml.leftHtml = diff.leftHtml;
+            if (curLeft.scrollTop !== leftTop) curLeft.scrollTop = leftTop;
+            domTouched = true;
+          }
+        }
+      }
+
+      const curStage = document.getElementById('ha-center-stage');
+      if (curStage) {
+        if (typeof diff.topHtml === 'string') {
+          const curTop = curStage.querySelector('.ha-top-bar-stack, .ha-four-corner-top');
+          if (curTop) {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = diff.topHtml.trim();
+            const nxtTop = tpl.content.firstElementChild;
+            if (nxtTop) morphInto(curTop, nxtTop);
+            scrollState.lastHtml.topHtml = diff.topHtml;
+            domTouched = true;
+          }
+        }
+
+        if (typeof diff.streamHtml === 'string') {
+          const curStream = curStage.querySelector('#ha-stream-region, #ha-stream-scroll');
+          const sessionWrap = curStage.querySelector('#agent-session');
+          if (curStream && sessionWrap) {
+            if (!isUserAction && (isContainerActivelyScrolling('stream') || isEditingStreamInput(activeEl))) {
+              mergeDeferredDiff({ streamHtml: diff.streamHtml });
+              deferredAny = true;
+            } else {
+              const curIsPanelStage = Boolean(curStream.getAttribute('data-center-stage-tab'));
+              const tpl = document.createElement('template');
+              tpl.innerHTML = diff.streamHtml.trim();
+              const nxtStream = tpl.content.firstElementChild;
+              if (nxtStream) {
+                if (curStream.tagName === nxtStream.tagName) {
+                  morphInto(curStream, nxtStream);
+                } else {
+                  curStream.replaceWith(nxtStream);
+                }
+                const mountedRegion = curStage.querySelector('#ha-stream-region, #ha-stream-scroll') || nxtStream;
+                const scrollTarget = mountedRegion.id === 'ha-stream-scroll'
+                  ? mountedRegion
+                  : (mountedRegion.querySelector('#ha-stream-scroll') || mountedRegion);
+                const nextIsPanelStage = Boolean(mountedRegion.getAttribute('data-center-stage-tab'));
+                const nextIsDrill = Boolean(mountedRegion.querySelector('[data-drill-view]'));
+                if (pendingPrependAnchor && !nextIsDrill) {
+                  const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
+                  pendingPrependAnchor = null;
+                  olderChatLoading = false;
+                  const nextTop = prevScrollTop + Math.max(0, scrollTarget.scrollHeight - prevScrollHeight);
+                  setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
+                } else if (nextIsDrill && !inDrillView) {
+                  setProgrammaticScrollTop(scrollTarget, 0, 'stream');
+                } else if (nextIsPanelStage) {
+                  streamStickyBottom = false;
+                  setProgrammaticScrollTop(scrollTarget, 0, 'stream');
+                } else if (curIsPanelStage && !nextIsPanelStage) {
+                  streamStickyBottom = true;
+                  setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                } else if (!nextIsDrill && inDrillView) {
+                  streamStickyBottom = true;
+                  setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                } else if (wasAtBottom && !nextIsDrill) {
+                  setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                } else {
+                  restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
+                }
+                domTouched = true;
+              }
+            }
+          }
+        }
+
+        if (typeof diff.composerHtml === 'string') {
+          const curDock = curStage.querySelector('.ha-composer-zone');
+          const sessionWrap = curStage.querySelector('#agent-session');
+          const trimmedDock = diff.composerHtml.trim();
+          if (!trimmedDock) {
+            if (curDock) { curDock.remove(); domTouched = true; composerTouched = true; }
+          } else {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = trimmedDock;
+            const nxtDock = tpl.content.firstElementChild;
+            if (nxtDock) {
+              if (!curDock && sessionWrap) {
+                sessionWrap.appendChild(nxtDock);
+                resizeComposerInput(nxtDock.querySelector('#ha-composer-input'));
+                composerTouched = true;
+                domTouched = true;
+              } else if (curDock && activeId !== 'ha-composer-input') {
+                morphInto(curDock, nxtDock);
+                const curInp = curDock.querySelector('#ha-composer-input');
+                const nxtInp = nxtDock.querySelector('#ha-composer-input');
+                if (curInp && nxtInp && document.activeElement !== curInp && curInp.value !== nxtInp.value) {
+                  curInp.value = nxtInp.value;
+                }
+                resizeComposerInput(curInp);
+                composerTouched = true;
+                domTouched = true;
+              } else if (curDock && activeId === 'ha-composer-input') {
+                const curPopup = curDock.querySelector('.slash-popup');
+                const nxtPopup = nxtDock.querySelector('.slash-popup');
+                if (!curPopup && nxtPopup) {
+                  curDock.insertBefore(nxtPopup, curDock.firstChild);
+                  domTouched = true;
+                } else if (curPopup && !nxtPopup) {
+                  curPopup.remove();
+                  domTouched = true;
+                } else if (curPopup && nxtPopup && curPopup.innerHTML !== nxtPopup.innerHTML) {
+                  morphInto(curPopup, nxtPopup);
+                  domTouched = true;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const drawerOpenNext = typeof diff.drawerOpen === 'boolean'
+        ? diff.drawerOpen
+        : !scrollState.lastHtml.drawerHidden;
+      const drawerClassNext = typeof diff.drawerClass === 'string'
+        ? diff.drawerClass
+        : scrollState.lastHtml.drawerClass;
+      const curDrawer = document.getElementById('ha-active-drawer');
+      if (!skipDrawerSwap) {
+        if (!drawerOpenNext) {
+          if (curDrawer) { curDrawer.remove(); domTouched = true; }
+          scrollState.lastHtml.drawerHidden = true;
+          scrollState.lastHtml.drawerClass = drawerClassNext;
+          scrollState.lastHtml.drawerHeadHtml = '';
+          scrollState.lastHtml.drawerBodyHtml = '';
+        } else {
+          const titleNext = typeof diff.drawerTitle === 'string' ? diff.drawerTitle : (scrollState.lastHtml.drawerTitle || '');
+          const headNext = typeof diff.drawerHeadHtml === 'string' ? diff.drawerHeadHtml : (scrollState.lastHtml.drawerHeadHtml || '');
+          const bodyNext = typeof diff.drawerBodyHtml === 'string' ? diff.drawerBodyHtml : (scrollState.lastHtml.drawerBodyHtml || '');
+          if (!curDrawer) {
+            const mountHost = document.getElementById('workspace-split') || curStage;
+            if (mountHost) {
+              const aside = document.createElement('aside');
+              aside.id = 'ha-active-drawer';
+              aside.className = drawerClassNext || 'debug-pane ha-adaptive-drawer is-bottom-open';
+              aside.setAttribute('aria-label', titleNext);
+              const headDiv = document.createElement('div');
+              headDiv.className = 'drawer-grabber-head debug-pane-head';
+              headDiv.innerHTML = headNext;
+              const bodyDiv = document.createElement('div');
+              bodyDiv.className = 'drawer-scroll-body';
+              bodyDiv.innerHTML = bodyNext;
+              aside.appendChild(headDiv);
+              aside.appendChild(bodyDiv);
+              mountHost.appendChild(aside);
+              domTouched = true;
+            }
+          } else {
+            if (curDrawer.className !== drawerClassNext) curDrawer.className = drawerClassNext;
+            curDrawer.removeAttribute('hidden');
+            if (typeof diff.drawerTitle === 'string') curDrawer.setAttribute('aria-label', diff.drawerTitle);
+            if (typeof diff.drawerHeadHtml === 'string') {
+              const curHead = curDrawer.querySelector('.drawer-grabber-head');
+              if (curHead) {
+                const tpl = document.createElement('template');
+                tpl.innerHTML = diff.drawerHeadHtml;
+                morphChildren(curHead, tpl.content);
+                domTouched = true;
+              }
+            }
+            if (typeof diff.drawerBodyHtml === 'string') {
+              if (!isUserAction && isContainerActivelyScrolling('drawer')) {
+                mergeDeferredDiff({ drawerBodyHtml: diff.drawerBodyHtml });
+                deferredAny = true;
+              } else {
+                const curBody = curDrawer.querySelector('.drawer-scroll-body');
+                if (curBody) {
+                  const tpl = document.createElement('template');
+                  tpl.innerHTML = diff.drawerBodyHtml;
+                  morphChildren(curBody, tpl.content);
+                  if (typeof diff.drawerTitle !== 'string' || diff.drawerTitle === scrollState.lastHtml.drawerTitle) {
+                    restoreScrollTopAfterSwap(curBody, drawerTop, 'drawer', drawerScrollTsBefore);
+                  }
+                  domTouched = true;
+                }
+              }
+            }
+          }
+          scrollState.lastHtml.drawerHidden = false;
+          scrollState.lastHtml.drawerClass = drawerClassNext;
+          if (typeof diff.drawerTitle === 'string') scrollState.lastHtml.drawerTitle = diff.drawerTitle;
+          if (typeof diff.drawerHeadHtml === 'string') scrollState.lastHtml.drawerHeadHtml = diff.drawerHeadHtml;
+          if (typeof diff.drawerBodyHtml === 'string') scrollState.lastHtml.drawerBodyHtml = diff.drawerBodyHtml;
+        }
+      }
+
+      if (deferredAny) scheduleDeferredShellFlush();
+      if (composerTouched) ensureTechMasterToggle();
+      if (domTouched) {
+        bindStreamScrollListener();
+        bindStreamFeedResizeFollower();
+        tickLiveTimers();
+        syncLiveAutoscroll();
+      }
+      return domTouched;
+    }
+
+    function flushBackgroundShellDiff() {
+      bgRenderRafId = 0;
+      bgRenderTimerId = 0;
+      if (!bgRenderDirty || !wasmExports) return;
+      bgRenderDirty = false;
+      lastBgRenderAt = performance.now();
+      const res = callWasm({ cmd: 'render_shell_diff' });
+      if (res && res.ok && res.payload) {
+        processWasmResponse(res, true, false);
+      }
+    }
+
+    function scheduleShellDiffRender(isUserAction = false) {
+      if (isUserAction) {
+        bgRenderDirty = false;
+        if (bgRenderRafId) { cancelAnimationFrame(bgRenderRafId); bgRenderRafId = 0; }
+        if (bgRenderTimerId) { clearTimeout(bgRenderTimerId); bgRenderTimerId = 0; }
+        const res = callWasm({ cmd: 'render_shell_diff' });
+        if (res && res.ok && res.payload) processWasmResponse(res, false, true);
+        return;
+      }
+      bgRenderDirty = true;
+      if (bgRenderRafId || bgRenderTimerId) return;
+      const elapsed = performance.now() - lastBgRenderAt;
+      const raf = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame
+        : (fn) => setTimeout(fn, 16);
+      if (elapsed >= BACKGROUND_RENDER_MIN_INTERVAL_MS) {
+        bgRenderRafId = raf(flushBackgroundShellDiff);
+      } else {
+        const waitMs = Math.max(8, Math.ceil(BACKGROUND_RENDER_MIN_INTERVAL_MS - elapsed));
+        bgRenderTimerId = setTimeout(() => {
+          bgRenderTimerId = 0;
+          bgRenderRafId = raf(flushBackgroundShellDiff);
+        }, waitMs);
+      }
+    }
+
     async function runHttpEffect(effect) {
       if (!effect || !effect.request) return;
       const req = effect.request;
@@ -1034,7 +1430,16 @@
       if (!effect || !effect.request) return;
       const method = String(effect.request.method || 'GET').toUpperCase();
       const tag = String(effect.tag || '');
-      if (method !== 'GET' || !throttleGet || !tag) {
+      const windowMs = (tag.startsWith('chat:') || tag.startsWith('chat_queue:'))
+        ? SSE_CHAT_THROTTLE_MS
+        : (tag === 'state_snapshot' || tag === 'runtime_status')
+          ? SSE_SNAPSHOT_DEBOUNCE_MS
+          : tag.startsWith('live_journal:')
+            ? SSE_JOURNAL_DEBOUNCE_MS
+            : SSE_GET_DEBOUNCE_MS;
+      const isLowPriorityBoot = (Date.now() - bootStartedAtMs) < BOOT_STAGGER_WINDOW_MS
+        && LOW_PRIORITY_BOOT_TAGS.has(tag);
+      if (method !== 'GET' || (!throttleGet && !isLowPriorityBoot) || !tag) {
         if (tag && sseGetTimers.has(tag)) {
           clearTimeout(sseGetTimers.get(tag));
           sseGetTimers.delete(tag);
@@ -1046,9 +1451,22 @@
         void runHttpEffect(effect);
         return;
       }
-      const windowMs = (tag.startsWith('chat:') || tag.startsWith('chat_queue:'))
-        ? SSE_CHAT_THROTTLE_MS
-        : SSE_GET_DEBOUNCE_MS;
+      if (isLowPriorityBoot && !throttleGet) {
+        sseGetPendingEffects.set(tag, effect);
+        if (!sseGetTimers.has(tag)) {
+          const timerId = setTimeout(() => {
+            sseGetTimers.delete(tag);
+            const latest = sseGetPendingEffects.get(tag);
+            sseGetPendingEffects.delete(tag);
+            if (latest) {
+              sseGetLastDispatchedAt.set(tag, Date.now());
+              void runHttpEffect(latest);
+            }
+          }, BOOT_STAGGER_DELAY_MS);
+          sseGetTimers.set(tag, timerId);
+        }
+        return;
+      }
       const now = Date.now();
       const last = sseGetLastDispatchedAt.get(tag) || 0;
       const elapsed = now - last;
@@ -1193,11 +1611,19 @@
     function resizeComposerInput(el) {
       const ta = el && el.id === 'ha-composer-input' ? el : document.getElementById('ha-composer-input');
       if (!ta) return;
+      const valueKey = ta.value;
+      if (
+        ta.dataset.singleLine === '1'
+        && valueKey.length < 24
+        && valueKey.indexOf('\n') === -1
+        && ta.style.height
+      ) {
+        return;
+      }
       const cs = getComputedStyle(ta);
       const minH = parseFloat(cs.minHeight) || 56;
       const maxH = parseFloat(cs.maxHeight) || 196;
       const widthKey = String(ta.clientWidth);
-      const valueKey = ta.value;
       if (ta.dataset.haSizedValue === valueKey && ta.dataset.haSizedWidth === widthKey && ta.style.height) return;
       const borderY = Math.max(0, ta.offsetHeight - ta.clientHeight);
       const prevTop = ta.scrollTop;
@@ -1206,6 +1632,7 @@
       const contentH = ta.scrollHeight + borderY;
       const nextH = Math.max(minH, Math.min(maxH, contentH));
       ta.style.height = `${nextH}px`;
+      ta.dataset.singleLine = nextH <= minH + 1 ? '1' : '0';
       const maxScroll = Math.max(0, ta.scrollHeight - ta.clientHeight);
       if (maxScroll > 0) {
         ta.scrollTop = prevDistBottom <= 8 ? maxScroll : Math.min(prevTop, maxScroll);
@@ -1218,23 +1645,40 @@
 
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
-      if (res.payload.shellHtml) mountShellHtml(res.payload.shellHtml, isUserAction);
+      let uiUpdated = false;
+      if (res.payload.shellHtml) {
+        mountShellHtml(res.payload.shellHtml, isUserAction);
+        uiUpdated = true;
+      } else if (res.payload.shellDiff) {
+        uiUpdated = applyShellDiff(res.payload.shellDiff, isUserAction);
+      }
       if (res.payload.patches) applyDomPatches(res.payload.patches);
       if (Array.isArray(res.payload.bridgeCommands)) {
         for (const cmd of res.payload.bridgeCommands) postNativeBridge(cmd);
       }
       if (res.payload.ceoPulseDot) {
         const stateId = res.payload.ceoPulseDot === 'abnormal' ? 'problem' : 'running';
-        postNativeBridge({
-          action: 'syncCeoFloatingState',
-          stateId,
-          badgeCount: Number(res.payload.pendingApprovals || 0),
-        });
+        const badgeCount = Number(res.payload.pendingApprovals || 0);
+        const floatingKey = `${stateId}:${badgeCount}`;
+        if (floatingKey !== lastSyncedCeoFloatingKey) {
+          lastSyncedCeoFloatingKey = floatingKey;
+          postNativeBridge({
+            action: 'syncCeoFloatingState',
+            stateId,
+            badgeCount,
+          });
+        }
       }
+      let agentChanged = false;
       if (typeof res.payload?.activeAgentKey === 'string' && res.payload.activeAgentKey) {
-        currentActiveAgentKey = res.payload.activeAgentKey;
+        if (currentActiveAgentKey !== res.payload.activeAgentKey) {
+          currentActiveAgentKey = res.payload.activeAgentKey;
+          agentChanged = true;
+        }
       }
-      ensureTechMasterToggle();
+      if (uiUpdated || agentChanged) {
+        ensureTechMasterToggle();
+      }
       if (typeof window.history?.replaceState === 'function' && typeof res.payload.activeAgentKey === 'string' && res.payload.activeAgentKey) {
         const ak = res.payload.activeAgentKey;
         const pid = (res.scene === 'ceo_origin_home' || ak === 'global:ceo' || !res.payload.activeProjectId)
@@ -1243,7 +1687,14 @@
         const urlObj = new URL(window.location.href);
         urlObj.searchParams.set('project', pid);
         urlObj.searchParams.set('agent', ak);
-        window.history.replaceState(null, '', `${urlObj.pathname}?${urlObj.searchParams.toString()}${urlObj.hash || ''}`);
+        const nextUrl = `${urlObj.pathname}?${urlObj.searchParams.toString()}${urlObj.hash || ''}`;
+        const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
+        if (nextUrl !== lastReplacedHistoryUrl && nextUrl !== curUrl) {
+          lastReplacedHistoryUrl = nextUrl;
+          window.history.replaceState(null, '', nextUrl);
+        } else {
+          lastReplacedHistoryUrl = curUrl;
+        }
       }
       if (res.payload.sseUrl) ensureSseConnected(res.payload.sseUrl);
       if (Array.isArray(res.payload.httpEffects)) {
@@ -1251,7 +1702,7 @@
           scheduleHttpEffect(ef, debounceGets);
         }
       }
-      resizeComposerInput();
+      if (uiUpdated) resizeComposerInput();
       return res;
     }
 
@@ -1323,10 +1774,25 @@
       }
       const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
       const isBackgroundAction = Boolean(
-        action && (action.act === 'ingest_sse_event' || action.act === 'ingest_http_response'),
+        action && (
+          action.act === 'ingest_sse_event'
+          || action.act === 'ingest_http_response'
+          || action.act === 'note_live_connection'
+        ),
       );
-      const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
-      return processWasmResponse(res, isBackgroundSse, !isBackgroundAction);
+      if (isBackgroundAction) {
+        const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: false, include_shell_diff: false });
+        const out = processWasmResponse(res, isBackgroundSse, false);
+        if (includeShell) scheduleShellDiffRender(false);
+        return out;
+      }
+      const res = callWasm({
+        cmd: 'dispatch_action',
+        action,
+        include_shell_html: false,
+        include_shell_diff: Boolean(includeShell),
+      });
+      return processWasmResponse(res, false, true);
     }
 
     function attachImageFile(file) {
@@ -1373,38 +1839,56 @@
       if (!streamEl || streamEl.dataset.scrollBound === '1') return;
       streamEl.dataset.scrollBound = '1';
       streamEl.addEventListener('scroll', () => {
-        const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
-        const now = Date.now();
-        const programmatic = now < (scrollState.programmaticScrollUntil.stream || 0);
-        const userDriven = now - lastUserScrollInputAt < 180;
-        if (!programmatic || userDriven || dist <= 48) {
-          streamStickyBottom = dist <= 48;
-        }
-        if (programmatic && !userDriven) return;
-        const res = callWasm({
-          cmd: 'dispatch_action',
-          action: {
-            act: 'user_scroll',
-            scroll_top: Math.round(streamEl.scrollTop),
-            client_height: Math.round(streamEl.clientHeight),
-            scroll_height: Math.round(streamEl.scrollHeight),
-          },
-          include_shell_html: false,
+        if (streamScrollRaf) return;
+        const raf = typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame
+          : (fn) => setTimeout(fn, 16);
+        streamScrollRaf = raf(() => {
+          streamScrollRaf = 0;
+          const el = document.getElementById('ha-stream-scroll');
+          if (!el) return;
+          const sh = el.scrollHeight;
+          const st = el.scrollTop;
+          const ch = el.clientHeight;
+          const dist = sh - st - ch;
+          const now = Date.now();
+          const programmatic = now < (scrollState.programmaticScrollUntil.stream || 0);
+          const userDriven = now - lastUserScrollInputAt < 180;
+          if (!programmatic || userDriven || dist <= 48) {
+            streamStickyBottom = dist <= 48;
+          }
+          if (programmatic && !userDriven) return;
+          const wantJumpPill = !streamStickyBottom && dist > 160;
+          const pill = document.getElementById('ha-scroll-jump-pill');
+          if (pill) pill.classList.toggle('is-visible', wantJumpPill);
+          if (wantJumpPill !== lastJumpPillVisible) {
+            lastJumpPillVisible = wantJumpPill;
+            const res = callWasm({
+              cmd: 'dispatch_action',
+              action: {
+                act: 'user_scroll',
+                scroll_top: Math.round(st),
+                client_height: Math.round(ch),
+                scroll_height: Math.round(sh),
+              },
+              include_shell_html: false,
+            });
+            processWasmResponse(res, false, true);
+          }
+          if (
+            !streamStickyBottom
+            && st <= 120
+            && !olderChatLoading
+            && el.querySelector('button[data-ui-act="load-older-chat"]')
+          ) {
+            olderChatLoading = true;
+            pendingPrependAnchor = {
+              prevScrollHeight: sh,
+              prevScrollTop: st,
+            };
+            dispatchAction({ act: 'load_older_chat' }, true);
+          }
         });
-        processWasmResponse(res, false);
-        if (
-          !streamStickyBottom
-          && streamEl.scrollTop <= 120
-          && !olderChatLoading
-          && streamEl.querySelector('button[data-ui-act="load-older-chat"]')
-        ) {
-          olderChatLoading = true;
-          pendingPrependAnchor = {
-            prevScrollHeight: streamEl.scrollHeight,
-            prevScrollTop: streamEl.scrollTop,
-          };
-          dispatchAction({ act: 'load_older_chat' }, true);
-        }
       }, { passive: true });
     }
 
@@ -2379,14 +2863,28 @@
 
     rootEl.addEventListener('input', (ev) => {
       if (ev.target && ev.target.id === 'ha-composer-input') {
+        const val = ev.target.value;
         resizeComposerInput(ev.target);
+        const trimmed = val.trimStart();
+        const parts = val.split(/\s/);
+        const trailing = parts[parts.length - 1] || '';
+        const menuActive = (
+          trimmed.startsWith('/')
+          && !/\s/.test(trimmed)
+          && !trimmed.slice(1).includes('/')
+        ) || (
+          trailing.startsWith('$')
+          && !trailing.slice(1).includes('/')
+        );
+        const needUi = menuActive || composerMenuWasOpen;
+        composerMenuWasOpen = menuActive;
         const res = callWasm({
           cmd: 'dispatch_action',
-          action: { act: 'composer_input', text: ev.target.value },
-          include_shell_html: true,
+          action: { act: 'composer_input', text: val },
+          include_shell_html: false,
+          include_shell_diff: needUi,
         });
-        processWasmResponse(res, false);
-        resizeComposerInput(ev.target);
+        processWasmResponse(res, false, true);
         return;
       }
       const filterInp = ev.target && ev.target.closest ? ev.target.closest('[data-session-filter-input]') : null;
@@ -2395,9 +2893,10 @@
         const res = callWasm({
           cmd: 'dispatch_action',
           action: { act: 'set_session_filter', query: filterInp.value },
-          include_shell_html: true,
+          include_shell_html: false,
+          include_shell_diff: true,
         });
-        processWasmResponse(res, false);
+        processWasmResponse(res, false, true);
         const restored = rootEl.querySelector('[data-session-filter-input]');
         if (restored) {
           restored.focus();
@@ -2739,7 +3238,14 @@
       activeUiBuildId = embedded || latest || urlBuild;
       if (isHttpUi && activeUiBuildId) {
         const styleLink = document.querySelector('link[rel="stylesheet"]');
-        if (styleLink) styleLink.href = `./styles.css?v=${encodeURIComponent(activeUiBuildId)}`;
+        if (styleLink) {
+          const curHref = String(styleLink.getAttribute('href') || '');
+          const desired = `./styles.css?v=${encodeURIComponent(activeUiBuildId)}`;
+          const sameEmbedded = Boolean(embedded && embedded === activeUiBuildId);
+          if (!sameEmbedded && curHref !== desired) {
+            styleLink.href = desired;
+          }
+        }
       }
       const checkWhenVisible = () => {
         if (document.visibilityState === 'visible') void checkUiBuildUpdate();
@@ -2748,7 +3254,7 @@
       window.addEventListener('pageshow', checkWhenVisible);
       window.addEventListener('focus', checkWhenVisible);
       window.addEventListener('online', checkWhenVisible);
-      window.setInterval(checkWhenVisible, 15000);
+      window.setInterval(checkWhenVisible, 60000);
     };
     let lastOtaStatusPollKey = '';
     let otaStatusWatcherStarted = false;
@@ -2790,7 +3296,7 @@
       document.addEventListener('visibilitychange', pollWhenVisible);
       window.addEventListener('focus', pollWhenVisible);
       window.addEventListener('online', pollWhenVisible);
-      window.setInterval(pollWhenVisible, 10000);
+      window.setInterval(pollWhenVisible, 60000);
       void pollOtaStatusOnce(true);
     }
     async function bootUiV2() {
@@ -2828,6 +3334,7 @@
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });
       processWasmResponse(bootRes, false);
+      callWasm({ cmd: 'render_shell_diff' });
       if (initialDebug) {
         dispatchAction({ act: 'set_debug_mode', on: true }, true);
       }

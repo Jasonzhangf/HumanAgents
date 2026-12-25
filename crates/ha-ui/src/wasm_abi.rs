@@ -8,9 +8,9 @@
 //! never bloat the WASM binary.
 
 use crate::chips::{
-    render_app_shell_chip, render_borderless_stream_chip, render_ceo_pulse_ckpt_chip,
-    render_composer_dock_chip, render_composer_inject_drawer_chip, render_dual_layer_settings_chip,
-    render_project_global_panels_chip, render_space_index_chip,
+    render_app_shell_chip, render_app_shell_slots, render_borderless_stream_chip,
+    render_ceo_pulse_ckpt_chip, render_composer_dock_chip, render_composer_inject_drawer_chip,
+    render_dual_layer_settings_chip, render_project_global_panels_chip, render_space_index_chip,
 };
 use crate::icons::{lookup_icon_by_key, lookup_icon_glyph, render_icon_svg, DotSemantic, IconId};
 use crate::live_sync::{enable_live_sync_and_queue_hydration, parse_client_bootstrap_value};
@@ -38,6 +38,7 @@ pub struct WasmUiPayload {
     pub bridge_commands: Vec<BridgeCommand>,
     pub sse_url: Option<String>,
     pub shell_html: Option<String>,
+    pub shell_diff_json: Option<String>,
     pub surface: Option<String>,
     pub html: Option<String>,
     pub normalized_url: Option<String>,
@@ -293,6 +294,11 @@ impl WasmUiResponse {
                 push_json_str(&mut out, val);
             }
         }
+        if let Some(ref diff_json) = p.shell_diff_json {
+            comma(&mut out);
+            out.push_str("\"shellDiff\":");
+            out.push_str(diff_json);
+        }
         if !p.patches.is_empty() {
             comma(&mut out);
             out.push_str("\"patches\":[");
@@ -365,9 +371,97 @@ impl WasmUiResponse {
     }
 }
 
+fn fnv1a_64_slot(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[derive(Default)]
+struct SlotHashCache {
+    shell_class: Option<u64>,
+    backdrop_hidden: Option<bool>,
+    danger: Option<u64>,
+    left_class: Option<u64>,
+    left: Option<u64>,
+    top: Option<u64>,
+    stream: Option<u64>,
+    composer: Option<u64>,
+    drawer_open: Option<bool>,
+    drawer_class: Option<u64>,
+    drawer_title: Option<u64>,
+    drawer_head: Option<u64>,
+    drawer_body: Option<u64>,
+}
+
+fn compute_shell_diff_json(store: &UiV2AppStore, cache: &mut SlotHashCache) -> Result<String, String> {
+    let slots = render_app_shell_slots(store, true)?;
+    let mut out = String::with_capacity(256);
+    out.push('{');
+    let mut sep = false;
+    let mut comma = |buf: &mut String| {
+        if sep {
+            buf.push(',');
+        }
+        sep = true;
+    };
+
+    macro_rules! diff_str_slot {
+        ($field:ident, $wire:literal, $val:expr) => {{
+            let v: &str = $val;
+            let h = fnv1a_64_slot(v.as_bytes());
+            if cache.$field != Some(h) {
+                cache.$field = Some(h);
+                comma(&mut out);
+                out.push_str($wire);
+                push_json_str(&mut out, v);
+            }
+        }};
+    }
+
+    diff_str_slot!(shell_class, "\"shellClass\":", &slots.shell_class);
+    if cache.backdrop_hidden != Some(slots.backdrop_hidden) {
+        cache.backdrop_hidden = Some(slots.backdrop_hidden);
+        comma(&mut out);
+        out.push_str(if slots.backdrop_hidden {
+            "\"backdropHidden\":true"
+        } else {
+            "\"backdropHidden\":false"
+        });
+    }
+    diff_str_slot!(danger, "\"dangerHtml\":", &slots.danger_html);
+    diff_str_slot!(left_class, "\"leftClass\":", &slots.left_class);
+    if let Some(ref lh) = slots.left_html {
+        diff_str_slot!(left, "\"leftHtml\":", lh.as_str());
+    }
+    diff_str_slot!(top, "\"topHtml\":", &slots.top_html);
+    diff_str_slot!(stream, "\"streamHtml\":", &slots.stream_html);
+    diff_str_slot!(composer, "\"composerHtml\":", &slots.composer_html);
+    if cache.drawer_open != Some(slots.drawer_open) {
+        cache.drawer_open = Some(slots.drawer_open);
+        comma(&mut out);
+        out.push_str(if slots.drawer_open {
+            "\"drawerOpen\":true"
+        } else {
+            "\"drawerOpen\":false"
+        });
+    }
+    diff_str_slot!(drawer_class, "\"drawerClass\":", &slots.drawer_class);
+    diff_str_slot!(drawer_title, "\"drawerTitle\":", slots.drawer_title);
+    diff_str_slot!(drawer_head, "\"drawerHeadHtml\":", &slots.drawer_head_html);
+    diff_str_slot!(drawer_body, "\"drawerBodyHtml\":", &slots.drawer_body_html);
+
+    out.push('}');
+    Ok(out)
+}
+
 struct WasmRuntimeCell {
     store: UiV2AppStore,
     last_output: Vec<u8>,
+    slot_hashes: SlotHashCache,
 }
 
 impl Default for WasmRuntimeCell {
@@ -375,6 +469,7 @@ impl Default for WasmRuntimeCell {
         Self {
             store: UiV2AppStore::new(392),
             last_output: Vec::new(),
+            slot_hashes: SlotHashCache::default(),
         }
     }
 }
@@ -440,6 +535,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     .and_then(|n| u32::try_from(n).ok())
                     .unwrap_or(392);
                 rt.store = UiV2AppStore::new(width);
+                rt.slot_hashes = SlotHashCache::default();
                 let live_sync = val
                     .get("live_sync")
                     .and_then(Value::as_bool)
@@ -525,11 +621,21 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     .get("include_shell_html")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let include_diff = val
+                    .get("include_shell_diff")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 match rt.store.apply_action(action) {
                     Ok(patches) => {
                         let proj = rt.store.drawer.project();
                         let shell_html = if include_shell {
                             render_app_shell_chip(&rt.store).ok()
+                        } else {
+                            None
+                        };
+                        let rt_ref = &mut *rt;
+                        let shell_diff_json = if include_diff {
+                            compute_shell_diff_json(&rt_ref.store, &mut rt_ref.slot_hashes).ok()
                         } else {
                             None
                         };
@@ -549,6 +655,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                                 bridge_commands,
                                 sse_url,
                                 shell_html,
+                                shell_diff_json,
                                 ..WasmUiPayload::default()
                             },
                             error: None,
@@ -557,6 +664,30 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     Err(err) => err_response(&rt.store, err),
                 }
             }
+            "render_shell_diff" => {
+                let rt_ref = &mut *rt;
+                match compute_shell_diff_json(&rt_ref.store, &mut rt_ref.slot_hashes) {
+                Ok(diff_json) => {
+                    let proj = rt_ref.store.drawer.project();
+                    WasmUiResponse {
+                        ok: true,
+                        scene: rt_ref.store.scene,
+                        form_factor: form_factor_name(proj),
+                        payload: WasmUiPayload {
+                            projection: Some(proj),
+                            ceo_pulse_dot: Some(rt_ref.store.ceo_pulse_dot()),
+                            pending_approvals: Some(rt_ref.store.ceo_pending_approval_count()),
+                            active_agent_key: Some(rt_ref.store.active_agent_key.clone()),
+                            active_project_id: Some(rt_ref.store.active_project_id.clone()),
+                            shell_diff_json: Some(diff_json),
+                            ..WasmUiPayload::default()
+                        },
+                        error: None,
+                    }
+                }
+                Err(err) => err_response(&rt_ref.store, err),
+                }
+            },
             "render_shell" => match render_app_shell_chip(&rt.store) {
                 Ok(html) => {
                     let proj = rt.store.drawer.project();
@@ -776,5 +907,53 @@ mod tests {
         let ic_v: Value = serde_json::from_str(&ic).unwrap();
         assert_eq!(ic_v["payload"]["label"], "命令执行");
         assert!(ic_v["payload"]["svg"].as_str().unwrap().contains("var(--status-success)"));
+    }
+
+    #[test]
+    fn render_shell_diff_skips_hidden_mobile_left_and_emits_only_changed_slots() {
+        let boot = dispatch_ui_command_json(
+            r#"{"cmd":"boot","viewport_width_px":392,"live_sync":false}"#,
+        );
+        assert!(serde_json::from_str::<Value>(&boot).unwrap()["ok"] == true);
+
+        let d1: Value =
+            serde_json::from_str(&dispatch_ui_command_json(r#"{"cmd":"render_shell_diff"}"#))
+                .unwrap();
+        assert_eq!(d1["ok"], true);
+        let obj1 = d1["payload"]["shellDiff"].as_object().unwrap();
+        assert!(obj1.contains_key("topHtml"));
+        assert!(obj1.contains_key("streamHtml"));
+        assert!(obj1.contains_key("composerHtml"));
+        assert!(
+            !obj1.contains_key("leftHtml"),
+            "collapsed mobile sidebar must skip rendering leftHtml"
+        );
+
+        let d2: Value =
+            serde_json::from_str(&dispatch_ui_command_json(r#"{"cmd":"render_shell_diff"}"#))
+                .unwrap();
+        let obj2 = d2["payload"]["shellDiff"].as_object().unwrap();
+        assert!(obj2.is_empty(), "unchanged shellDiff must be empty");
+
+        let open_left: Value = serde_json::from_str(&dispatch_ui_command_json(
+            r#"{"cmd":"dispatch_action","action":{"act":"route","action_key":"nav.left_spaces"},"include_shell_diff":true}"#,
+        ))
+        .unwrap();
+        let obj3 = open_left["payload"]["shellDiff"].as_object().unwrap();
+        assert!(
+            obj3.contains_key("leftHtml"),
+            "opening mobile sidebar must populate leftHtml"
+        );
+        assert!(!obj3.contains_key("streamHtml"));
+        assert!(!obj3.contains_key("topHtml"));
+
+        let draft: Value = serde_json::from_str(&dispatch_ui_command_json(
+            r#"{"cmd":"dispatch_action","action":{"act":"composer_input","text":"hello perf"},"include_shell_diff":true}"#,
+        ))
+        .unwrap();
+        let obj4 = draft["payload"]["shellDiff"].as_object().unwrap();
+        assert!(!obj4.contains_key("streamHtml"));
+        assert!(!obj4.contains_key("topHtml"));
+        assert!(!obj4.contains_key("drawerBodyHtml"));
     }
 }
