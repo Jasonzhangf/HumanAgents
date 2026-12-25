@@ -124,6 +124,7 @@ pub struct DispatchPurpose {
     pub reconcile_scope: Option<ReconcileScope>,
 }
 
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRole {

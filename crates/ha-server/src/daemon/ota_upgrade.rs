@@ -624,12 +624,28 @@ pub fn sync_ui_root_from_dir(ui_root: &Path, src_ui: &Path) -> Result<bool, Stri
         ));
     }
     if v2_ui {
-        let wasm = src_ui.join("v2/ha_ui.wasm");
-        let wasm_len = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
-        if wasm_len < 50_000 {
-            return Err(format!(
-                "UI bundle {} has an invalid or missing v2/ha_ui.wasm ({wasm_len} bytes)",
+        let manifest_path = src_ui.join("v2/ui-version.json");
+        let manifest = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .ok_or_else(|| {
+                format!(
+                    "UI bundle {} is missing a valid v2/ui-version.json",
+                    src_ui.display()
+                )
+            })?;
+        let assets = crate::ui_bundle::bundle_assets_from_manifest(&manifest).map_err(|err| {
+            format!(
+                "UI bundle {} has an invalid v2/ui-version.json: {err}",
                 src_ui.display()
+            )
+        })?;
+        let problems = crate::ui_bundle::audit_bundle_assets(&src_ui.join("v2"), &assets);
+        if !problems.is_empty() {
+            return Err(format!(
+                "UI bundle {} is invalid: {}",
+                src_ui.display(),
+                problems.join(", ")
             ));
         }
     }

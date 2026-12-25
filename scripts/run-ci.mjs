@@ -234,14 +234,17 @@ export const FILE_RULES = [
   { when: { file: 'scripts/tools/compile_gate_mutation_check.py' }, plan: ['mutation'] },
   ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
     when: { root: 'crates', module: name },
-    plan: ['gates', ...crates, ...(name === 'ha-ui' ? ['uiDesign', 'uiV2E2E'] : []), ...(['ha-operators', 'ha-runtime', 'ha-server'].includes(name) ? ['verifySelfProof'] : [])],
+    plan: ['gates', ...crates, ...(name === 'ha-ui' ? ['uiDesign', 'uiV2E2E'] : []), ...(name === 'ha-types' ? ['contract'] : []), ...(['ha-operators', 'ha-runtime', 'ha-server'].includes(name) ? ['verifySelfProof'] : [])],
   })),
   { when: { root: 'crates' }, plan: ['rust', 'gates'] },
   { when: { directory: 'docs/ui' }, plan: ['ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'gates'] },
   { when: { file: 'docs/chip-netlist.md' }, plan: ['gates'] },
   { when: { file: 'docs/chip-diagrams.md' }, plan: ['gates'] },
   { when: { directory: 'scripts/tools' }, plan: ['gates', 'tableAudit'] },
-  { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'uiBehavior', 'gates'] },
+  { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'uiBehavior', 'contract', 'gates'] },
+  { when: { subdir: 'clients/harmony/tests' }, plan: ['contract'] },
+  { when: { root: 'web' }, plan: ['contract'] },
+  { when: { file: 'scripts/ts-contract-export.mjs' }, plan: ['contract'] },
   { when: { directory: 'tests/ui' }, plan: ['ui', 'uiBehavior'] },
   { when: { directory: 'tests/release' }, plan: ['gates'] },
   { when: { root: '.appsdk' }, plan: ['gates', 'appsdkVerify'] },
@@ -266,7 +269,7 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'verifySelfProof', 'mutation'];
+const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'contract', 'uiV2E2E', 'verifySelfProof', 'mutation'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -277,7 +280,7 @@ const STEPS = [
   { when: { full: false, gates: true }, plan: ['quality', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate'] },
   { when: { full: true, platform: 'linux' }, plan: ['quality', 'clippy'] },
   { when: { full: true, platform: 'all' }, plan: ['quality', 'clippy'] },
-  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'verifySelfProof', 'uiV2E2E', 'mutation', 'macos', 'android'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
+  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'verifySelfProof', 'uiV2E2E', 'mutation', 'macos', 'android', 'contract'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
   { when: { full: false }, plan: [] },
 ];
@@ -303,6 +306,7 @@ function planCi(changedFiles, opts) {
     rust: flags.has('rust'), packages: crates.length > 0,
     gates: flags.has('gates'), appsdkVerify: flags.has('appsdkVerify'), 
     ui: flags.has('ui'), uiBehavior: flags.has('uiBehavior'), uiDesign: flags.has('uiDesign'),
+    contract: flags.has('contract'),
     verifySelfProof: flags.has('verifySelfProof'), uiV2E2E: flags.has('uiV2E2E'), mutation: flags.has('mutation'),
     macos: flags.has('macos'), android: flags.has('android'),
   };
@@ -320,6 +324,7 @@ function planCi(changedFiles, opts) {
     ui: () => pnpm('test:ui:syntax'),
     uiBehavior: () => pnpm('test:ui:behavior'),
     uiDesign: () => pnpm('test:ui:design'),
+    contract: () => pnpm('verify:contract'),
     uiV2E2E: () => pnpm('e2e:ui:v2'),
     macos: () => buildMacosStep(opts.projectRoot, full),
     android: () => buildAndroidStep(opts.projectRoot),
