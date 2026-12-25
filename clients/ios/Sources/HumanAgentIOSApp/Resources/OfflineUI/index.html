@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="75d3628bbc2e617d" />
+  <meta name="ha-ui-build-id" content="dd84819fdc472315" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -74,6 +74,7 @@
     let activeSse = null;
     let activeSseUrl = '';
     let activeSseBaseUrl = '';
+    let activeServerBootId = '';
     let lastSseSeq = 0;
     let sseReconnectTimer = 0;
     let liveConnectionReported = null;
@@ -1498,7 +1499,7 @@
 
     function stripSinceSeqParam(rawUrl) {
       return String(rawUrl || '')
-        .replace(/([?&])sinceSeq=[^&]*&?/g, (_m, sep) => (sep === '?' ? '?' : '&'))
+        .replace(/([?&])(sinceSeq|bootId)=[^&]*&?/g, (_m, sep) => (sep === '?' ? '?' : '&'))
         .replace(/[?&]+$/, '')
         .replace('?&', '?');
     }
@@ -1512,6 +1513,7 @@
         : cleanBase;
       if (activeSseBaseUrl !== baseUrl) {
         activeSseBaseUrl = baseUrl;
+        activeServerBootId = '';
         lastSseSeq = 0;
       }
       if (activeSse && activeSse.readyState !== 2 && activeSseBaseUrl === baseUrl) return;
@@ -1519,8 +1521,15 @@
         try { activeSse.close(); } catch {}
         activeSse = null;
       }
-      const fullUrl = lastSseSeq > 0
-        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}sinceSeq=${encodeURIComponent(String(lastSseSeq))}`
+      const params = [];
+      if (lastSseSeq > 0) {
+        params.push(`sinceSeq=${encodeURIComponent(String(lastSseSeq))}`);
+        if (activeServerBootId) {
+          params.push(`bootId=${encodeURIComponent(activeServerBootId)}`);
+        }
+      }
+      const fullUrl = params.length > 0
+        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${params.join('&')}`
         : baseUrl;
       activeSseUrl = fullUrl;
       try {
@@ -1537,18 +1546,27 @@
             reportLiveConnection(true);
           }
           const seqNum = ev.lastEventId ? Number(ev.lastEventId) : null;
-          if (seqNum !== null) advanceV2SseSeq(seqNum);
           let parsed = null;
           if (ev && ev.data) {
             try { parsed = JSON.parse(ev.data); } catch {}
           }
+          const incomingBootId = typeof parsed?.bootId === 'string' ? parsed.bootId.trim() : '';
+          const bootChanged = Boolean(incomingBootId && activeServerBootId && incomingBootId !== activeServerBootId);
+          const rawFrameSeq = parsed?.latestSeq ?? parsed?.seq;
+          const frameSeq = rawFrameSeq !== undefined && rawFrameSeq !== null ? Number(rawFrameSeq) : NaN;
+          const seqRegressed = (eventName === 'snapshot' || parsed?.kind === 'stream.caught_up')
+            && Number.isFinite(frameSeq)
+            && frameSeq < lastSseSeq;
+          if (incomingBootId) activeServerBootId = incomingBootId;
+          if (bootChanged || seqRegressed || (eventName === 'snapshot' && (parsed?.resync || parsed?.lagged))) {
+            lastSseSeq = Number.isFinite(frameSeq) ? frameSeq : 0;
+            dispatchAction({ act: 'refresh_live_state' }, true);
+            return;
+          }
+          if (seqNum !== null) advanceV2SseSeq(seqNum);
           if (parsed) {
             advanceV2SseSeq(parsed.latestSeq ?? parsed.seq);
             if (parsed.kind === 'stream.caught_up') return;
-            if (eventName === 'snapshot' && (parsed.resync || parsed.lagged)) {
-              dispatchAction({ act: 'refresh_live_state' }, true);
-              return;
-            }
           }
           const effectiveSeq = Number.isFinite(seqNum)
             ? seqNum

@@ -22,6 +22,8 @@ use tokio_stream::wrappers::BroadcastStream;
 pub struct SseEventsQuery {
     #[serde(rename = "sinceSeq")]
     since_seq: Option<u64>,
+    #[serde(rename = "bootId")]
+    boot_id: Option<String>,
 }
 
 fn sse_data_chunks(event: &str, id: Option<u64>, data: Bytes) -> Vec<Bytes> {
@@ -53,15 +55,28 @@ pub async fn sse_events(
     Query(q): Query<SseEventsQuery>,
 ) -> Response {
     let tasks_version = st.runtime.tasks_version();
+    let server_boot_id = st.runtime.boot_id();
     let since = resolve_since_seq(&q, &headers);
+    let boot_mismatch = q
+        .boot_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|client_boot| client_boot != server_boot_id);
     let resume = st.runtime.resume_sse_frames(since);
     let mut head_chunks: Vec<Bytes> = Vec::new();
-    if let Some(gap) = resume.gap {
+    if boot_mismatch || resume.gap.is_some() {
+        let lagged = resume
+            .gap
+            .as_ref()
+            .map(|gap| gap.latest_seq.saturating_sub(gap.requested_since).max(1))
+            .unwrap_or_else(|| resume.latest_seq.max(1));
         let snap = json!({
             "tasksVersion": tasks_version,
-            "lagged": gap.latest_seq.saturating_sub(gap.requested_since),
-            "latestSeq": gap.latest_seq,
+            "lagged": lagged,
+            "latestSeq": resume.latest_seq,
             "resync": true,
+            "bootId": server_boot_id,
         });
         head_chunks.extend(sse_data_chunks(
             "snapshot",
@@ -70,7 +85,11 @@ pub async fn sse_events(
         ));
     } else {
         if since.is_none() {
-            let snap = json!({ "tasksVersion": tasks_version, "seq": resume.latest_seq });
+            let snap = json!({
+                "tasksVersion": tasks_version,
+                "seq": resume.latest_seq,
+                "bootId": server_boot_id,
+            });
             head_chunks.extend(sse_data_chunks(
                 "snapshot",
                 None,
@@ -89,6 +108,7 @@ pub async fn sse_events(
                 "kind": "stream.caught_up",
                 "seq": resume.latest_seq,
                 "replayed": resume.replay.len(),
+                "bootId": server_boot_id,
             });
             head_chunks.extend(sse_data_chunks(
                 "update",

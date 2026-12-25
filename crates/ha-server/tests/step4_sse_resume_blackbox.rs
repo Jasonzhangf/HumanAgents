@@ -84,7 +84,9 @@ async fn api_events_resume_by_since_seq_and_last_event_id() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("sse restart test server error: {err}");
+        }
     });
     let client = reqwest::Client::new();
     let base = format!("http://{addr}");
@@ -144,7 +146,9 @@ async fn api_events_resyncs_when_client_lags_past_replay_ring() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("sse restart test server error: {err}");
+        }
     });
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -169,5 +173,74 @@ async fn api_events_resyncs_when_client_lags_past_replay_ring() {
     assert!(collected.contains("event: snapshot"), "gap must emit snapshot: {collected}");
     assert!(collected.contains("\"resync\":true"), "gap snapshot must request resync: {collected}");
     assert!(!collected.contains("stream.caught_up"), "gap must not claim caught_up: {collected}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn api_events_resyncs_on_seq_regression_and_boot_id_mismatch() {
+    let root = TestRoot(std::env::temp_dir().join(format!(
+        "ha-step4-sse-restart-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        model: Some("fixture".into()),
+        ..Default::default()
+    }));
+    let rt = Arc::new(KernelRuntime::new(cfg, true));
+    let expected_boot = rt.boot_id().to_string();
+    let app = ha_server::build_router_with_options(
+        Arc::clone(&rt),
+        None,
+        Arc::new(ha_server::auth::AllowAllPolicy),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("sse restart test server error: {err}");
+        }
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    for path in [
+        "/api/events?sinceSeq=999",
+        "/api/events?sinceSeq=0&bootId=stale-boot",
+    ] {
+        let resp = client
+            .get(format!("http://{addr}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let mut stream = resp.bytes_stream();
+        let mut collected = String::new();
+        for _ in 0..10 {
+            if let Ok(Some(Ok(chunk))) =
+                tokio::time::timeout(Duration::from_secs(2), stream.next()).await
+            {
+                collected.push_str(&String::from_utf8_lossy(&chunk));
+                if collected.contains("\"resync\":true") {
+                    break;
+                }
+            }
+        }
+        assert!(collected.contains("event: snapshot"), "{path}: {collected}");
+        assert!(collected.contains("\"resync\":true"), "{path}: {collected}");
+        assert!(
+            collected.contains(&format!("\"bootId\":\"{expected_boot}\"")),
+            "{path}: missing bootId {expected_boot}: {collected}"
+        );
+        assert!(
+            !collected.contains("stream.caught_up"),
+            "{path}: must not claim caught_up: {collected}"
+        );
+    }
+
     server.abort();
 }

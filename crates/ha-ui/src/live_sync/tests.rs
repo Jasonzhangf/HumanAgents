@@ -212,7 +212,8 @@
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].conclusion_outcome, None);
         assert_eq!(turns[1].conclusion_outcome.as_deref(), Some("stopped"));
-    
+    }
+
     #[test]
     fn reasoning_delta_sse_appends_stream_buffer_without_journal_refetch_and_final_reasoning_supersedes() {
         let mut store = UiV2AppStore::demo(1360);
@@ -306,4 +307,34 @@
             "ask.user must not fall through generic tool parsing"
         );
     }
-}
+
+    #[test]
+    fn refresh_live_state_resets_sse_cursor_so_post_restart_escalation_refreshes_approvals() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_restart"), None);
+        store.pending_http_effects.clear();
+        ingest_sse_event(
+            &mut store,
+            "update",
+            Some(5000),
+            r#"{"seq":5000,"kind":"task.updated","data":{"taskId":"task-old"}}"#,
+        );
+        store
+            .apply_action(crate::store::UiV2Action::RefreshLiveState)
+            .unwrap();
+        store.pending_http_effects.clear();
+        ingest_sse_event(
+            &mut store,
+            "update",
+            Some(2),
+            r#"{"seq":2,"kind":"task.escalation","data":{"taskId":"task-new","currentApprover":"human"}}"#,
+        );
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|eff| eff.tag == "approvals" && eff.request.url.contains("api/approvals/inbox")),
+            "post-restart low-seq task.escalation must refresh approvals inbox: {:?}",
+            store.pending_http_effects.iter().map(|e| (&e.tag, &e.request.url)).collect::<Vec<_>>()
+        );
+    }

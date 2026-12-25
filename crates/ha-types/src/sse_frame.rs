@@ -135,13 +135,24 @@ impl SseReplayRing {
     }
 
     /// Frames strictly newer than `since_seq` if the ring still covers the gap.
+    ///
+    /// A `since_seq > latest_seq` request indicates the server restarted (or stream cursor reset)
+    /// while a client kept a higher sequence number from a previous process lifetime; treat it as
+    /// a `Gap` so reconnecting clients trigger a full resync instead of silently freezing.
     pub fn replay_since(&self, since_seq: u64) -> SseReplayOutcome {
         let latest_seq = self.latest_seq();
-        if since_seq >= latest_seq {
+        if since_seq == latest_seq {
             return SseReplayOutcome::Replay {
                 frames: Vec::new(),
                 latest_seq,
             };
+        }
+        if since_seq > latest_seq {
+            return SseReplayOutcome::Gap(SseReplayGap {
+                requested_since: since_seq,
+                oldest_retained: self.frames.front().map(|f| f.seq).unwrap_or(latest_seq),
+                latest_seq,
+            });
         }
         let oldest_retained = self.frames.front().map(|f| f.seq);
         let covered = oldest_retained.is_none_or(|oldest| since_seq.saturating_add(1) >= oldest);
@@ -210,6 +221,29 @@ mod tests {
         match ring.replay_since(3) {
             SseReplayOutcome::Replay { frames, .. } => assert!(frames.is_empty()),
             other => panic!("expected empty replay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ring_reports_gap_when_since_seq_exceeds_latest_seq_after_restart() {
+        let mut ring = SseReplayRing::new(8);
+        match ring.replay_since(50) {
+            SseReplayOutcome::Gap(gap) => {
+                assert_eq!(gap.requested_since, 50);
+                assert_eq!(gap.oldest_retained, 0);
+                assert_eq!(gap.latest_seq, 0);
+            }
+            other => panic!("expected gap on fresh ring, got {other:?}"),
+        }
+        frame(&mut ring, "a", json!({"n": 1}));
+        frame(&mut ring, "b", json!({"n": 2}));
+        match ring.replay_since(99) {
+            SseReplayOutcome::Gap(gap) => {
+                assert_eq!(gap.requested_since, 99);
+                assert_eq!(gap.oldest_retained, 1);
+                assert_eq!(gap.latest_seq, 2);
+            }
+            other => panic!("expected gap when since_seq > latest_seq, got {other:?}"),
         }
     }
 

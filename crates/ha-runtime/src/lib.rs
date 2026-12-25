@@ -359,6 +359,7 @@ pub struct KernelRuntime {
     pub(crate) projection_caches: ProjectionCaches,
     pub(crate) relay_handles: RelayHandles,
     pub(crate) counters: RuntimeCounters,
+    pub(crate) boot_id: String,
     // Cross-module ledger caches & edge/control fields (flat `pub(crate)` for zero-breakage)
     pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
     pub(crate) live_turn_cache_cap: usize,
@@ -573,6 +574,7 @@ impl KernelRuntime {
                 successful_requests: std::sync::atomic::AtomicU64::new(0),
                 tasks_version: std::sync::atomic::AtomicU64::new(1),
             },
+            boot_id: format!("boot-{}", uuid::Uuid::new_v4().simple()),
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
             live_turn_cache_cap,
             task_live_stats: RwLock::new(HashMap::new()),
