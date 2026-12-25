@@ -1331,12 +1331,6 @@ fn render_pending_submission_row(vm: &StreamCanvasViewModel<'_>) -> String {
 }
 
 fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
-    let active_tasks: &[&TaskSnapshot] = mux::mux2(
-        vm.scene == PrimaryScene::CeoOriginHome,
-        vm.ceo_global_active_tasks.as_slice(),
-        vm.project_active_tasks.as_slice(),
-    );
-    let _ = active_tasks;
     let has_content = vm.pending_submission.is_some()
         || !vm.session_active_intakes.is_empty();
     mux::mux2_lazy(has_content, (), |_| {
