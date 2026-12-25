@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="86f6920be76375d0" />
+  <meta name="ha-ui-build-id" content="a2ba2f2025f8426f" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2150,6 +2150,19 @@
         if (ds.uiAct === 'open-paths-modal') {
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'route', action_key: 'nav.drawer.paths' });
+        }
+        if (ds.uiAct === 'debug-pick-req') {
+          const idx = Number(ds.reqIndex);
+          if (Number.isFinite(idx) && idx >= 0) {
+            blurDrawerInputOnUserCommit();
+            return void dispatchAction({ act: 'select_debug_request', req_index: idx });
+          }
+          return;
+        }
+        if (ds.uiAct === 'ctx-collapse-all') {
+          const root = document.querySelector('.ctx-inspect');
+          if (root) root.querySelectorAll('details').forEach((d) => { d.open = false; });
+          return;
         }
         if (ds.uiAct === 'toggle-voice') {
           blurDrawerInputOnUserCommit();

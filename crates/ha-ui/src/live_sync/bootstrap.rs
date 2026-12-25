@@ -294,6 +294,28 @@ pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
     queue_mcp_hydration(store);
 }
 
+pub fn on_context_drawer_opened(store: &mut UiV2AppStore) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let selected = store.debug_context.selected_index;
+    refresh_debug_context(store, selected);
+}
+
+pub fn on_debug_request_selected(store: &mut UiV2AppStore, index: usize) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    refresh_debug_context(store, Some(index));
+}
+
+fn refresh_debug_context(store: &mut UiV2AppStore, req_index: Option<usize>) {
+    let ak = store.active_agent_key.clone();
+    let enc = urlencode_component(ak.trim());
+    let url = mux_opt_lazy(
+        req_index,
+        |idx| format!("api/agents/{enc}/debug-context?reqIndex={idx}"),
+        || format!("api/agents/{enc}/debug-context"),
+    );
+    push_get_effect(store, &format!("debug_ctx:{ak}"), &url);
+}
+
 pub(crate) fn write_json_value_no_float(v: &Value, out: &mut String) {
     when(v.is_null(), || out.push_str("null"));
     when(v.is_boolean(), || {
@@ -531,7 +553,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
     push_get_effect(store, "workspaces", "api/workspaces");
-    push_get_effect(store, "agent_sessions", "agent/sessions?limit=30");
+    push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
     push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
     push_get_effect(
