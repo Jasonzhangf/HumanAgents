@@ -230,6 +230,20 @@ pub struct DebugContextLiveContext {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugContextBudget {
+    pub used_tokens: u64,
+    pub window_tokens: u64,
+    pub system_prompt_tokens: u64,
+    pub role_prompt_tokens: u64,
+    pub tools_tokens: u64,
+    pub checkpoints_total_tokens: u64,
+    pub live_turn_tokens: u64,
+    pub live_turn_estimated_tokens: u64,
+    pub usage_source: String,
+    pub is_estimated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DebugContextSnapshot {
     pub task_layers: Vec<DebugContextLayerRow>,
     pub request_index: Vec<DebugRequestIndexRow>,
@@ -238,6 +252,7 @@ pub struct DebugContextSnapshot {
     pub active_request: Option<DebugContextRequestView>,
     pub total_requests: usize,
     pub live_context: Option<DebugContextLiveContext>,
+    pub budget: Option<DebugContextBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

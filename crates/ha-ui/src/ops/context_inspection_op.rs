@@ -5,10 +5,11 @@
 
 use crate::ops::escape_html;
 use crate::store::{
-    DebugContextLayerRow, DebugContextLiveContext, DebugContextLiveMessageRow,
+    DebugContextBudget, DebugContextLayerRow, DebugContextLiveContext, DebugContextLiveMessageRow,
     DebugContextLiveRoleStat, DebugContextMessageRow, DebugContextRequestView,
     DebugContextSnapshot, DebugRequestIndexRow, UiV2AppStore,
 };
+use pipeline_runtime::operators::mux;
 use serde_json::Value;
 
 fn truncate_text(raw: &str, max_chars: usize) -> String {
@@ -252,6 +253,32 @@ fn parse_live_context(val: Option<&Value>) -> Option<DebugContextLiveContext> {
     })
 }
 
+fn parse_context_budget(val: Option<&Value>) -> Option<DebugContextBudget> {
+    let cb = val?;
+    cb.is_object().then(|| DebugContextBudget {
+        used_tokens: cb.get("usedTokens").and_then(Value::as_u64).unwrap_or(0),
+        window_tokens: cb.get("windowTokens").and_then(Value::as_u64).unwrap_or(0),
+        system_prompt_tokens: cb.get("systemPromptTokens").and_then(Value::as_u64).unwrap_or(0),
+        role_prompt_tokens: cb.get("rolePromptTokens").and_then(Value::as_u64).unwrap_or(0),
+        tools_tokens: cb.get("toolsTokens").and_then(Value::as_u64).unwrap_or(0),
+        checkpoints_total_tokens: cb
+            .get("checkpointsTotalTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        live_turn_tokens: cb.get("liveTurnTokens").and_then(Value::as_u64).unwrap_or(0),
+        live_turn_estimated_tokens: cb
+            .get("liveTurnEstimatedTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        usage_source: cb
+            .get("usageSource")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        is_estimated: cb.get("isEstimated").and_then(Value::as_bool).unwrap_or(true),
+    })
+}
+
 pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
     let view = val.get("view").unwrap_or(val);
     let task_layers = val
@@ -319,6 +346,10 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
             .or_else(|| view.get("liveContext"))
             .or_else(|| view.get("contextBudget").and_then(|cb| cb.get("liveContext"))),
     );
+    let budget = parse_context_budget(
+        val.get("contextBudget")
+            .or_else(|| view.get("contextBudget")),
+    );
     DebugContextSnapshot {
         task_layers,
         request_index,
@@ -327,32 +358,119 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
         active_request,
         total_requests,
         live_context,
+        budget,
     }
 }
 
-fn render_layer_nodes(layers: &[DebugContextLayerRow]) -> String {
-    let mut out = String::new();
-    for layer in layers {
-        let order = layer.order;
-        let title = escape_html(&layer.layer);
-        let role = escape_html(&layer.role);
-        let summary = escape_html(&layer.summary);
-        let content = escape_html(&layer.content);
-        let size = if layer.bytes > 0 {
-            format!("{} B", layer.bytes)
-        } else {
-            String::new()
-        };
-        out.push_str(&format!(
-            r#"<details class="ctx-layer-node" data-ctx-layer="{order}" data-morph-key="ctx-layer-{order}"><summary class="ctx-layer-head"><span class="ctx-layer-order">#{order}</span><span class="ctx-layer-name">{title}</span><span class="ctx-layer-role">{role}</span><span class="ctx-layer-bytes">{size}</span></summary><div class="ctx-layer-body">{summary_html}<pre class="ctx-layer-content">{content}</pre></div></details>"#,
-            summary_html = if summary.is_empty() {
-                String::new()
-            } else {
-                format!(r#"<div class="ctx-layer-summary">{summary}</div>"#)
-            },
-        ));
+fn layer_scope(role: &str) -> (&'static str, &'static str) {
+    match role {
+        "system" | "tools" | "persona" => ("lifetime", "LIFETIME"),
+        "directive" | "memory" => ("task", "TASK"),
+        "checkpoints" | "pointer" => ("history", "HISTORY"),
+        "live" => ("turn", "TURN"),
+        _ => ("other", "OTHER"),
     }
+}
+
+fn group_meta(key: &str) -> (&'static str, &'static str, &'static str) {
+    match key {
+        "lifetime" => ("LIFETIME", "会话固定前缀", "会话期间固定 · 跨请求复用 / Prompt Cache 前缀"),
+        "task" => ("TASK", "任务上下文", "任务生命周期内稳定，任务变更时更新"),
+        "history" => ("HISTORY", "持久化历史", "append-only Checkpoints 与尾部指针"),
+        "turn" => ("TURN", "当前轮动态", "每轮请求重建，不属于固定缓存前缀"),
+        _ => ("OTHER", "其他分层", ""),
+    }
+}
+
+fn render_layer_node(layer: &DebugContextLayerRow) -> String {
+    let order = layer.order;
+    let title = escape_html(&layer.layer);
+    let summary = escape_html(&layer.summary);
+    let content = escape_html(&layer.content);
+    let (group, badge) = layer_scope(&layer.role);
+    let est_tokens = layer.bytes / 4;
+    let size = mux::mux2_lazy(
+        layer.bytes == 0,
+        (),
+        |_| "未加载".to_string(),
+        |_| format!("~{} tok", format_tokens_k(est_tokens)),
+    );
+    let summary_html = mux::mux2_lazy(
+        summary.is_empty(),
+        summary,
+        |_| String::new(),
+        |s| format!(r#"<div class="ctx-layer-summary">{s}</div>"#),
+    );
+    format!(
+        r#"<details class="ctx-layer-node" data-ctx-layer="{order}" data-morph-key="ctx-layer-{order}"><summary class="ctx-layer-head"><span class="ctx-layer-order">#{order}</span><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-layer-name">{title}</span><span class="ctx-layer-bytes">{size}</span></summary><div class="ctx-layer-body">{summary_html}<pre class="ctx-layer-content">{content}</pre></div></details>"#,
+        group = group,
+        badge = badge,
+    )
+}
+
+fn render_layer_nodes(layers: &[DebugContextLayerRow]) -> String {
+    layers.iter().map(render_layer_node).collect::<String>()
+}
+
+fn render_layer_group(key: &str, layers: &[&DebugContextLayerRow]) -> String {
+    let (badge, title, meta) = group_meta(key);
+    let mut out = format!(
+        r#"<div class="ctx-layer-group" data-ctx-group="{key}"><div class="ctx-group-head"><span class="ctx-life-badge is-{key}">{badge}</span><span class="ctx-group-title">{title}</span><span class="ctx-group-meta">{meta}</span></div><div class="ctx-group-body">"#,
+        key = key,
+        badge = badge,
+        title = title,
+        meta = meta,
+    );
+    for layer in layers {
+        out.push_str(&render_layer_node(layer));
+    }
+    out.push_str("</div></div>");
     out
+}
+
+fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> String {
+    let b = ctx.budget.as_ref();
+    let used = b
+        .map(|x| x.used_tokens)
+        .filter(|v| *v > 0)
+        .unwrap_or(u64::from(store.provider_model.context_used_tokens));
+    let window = b
+        .map(|x| x.window_tokens)
+        .filter(|v| *v > 0)
+        .unwrap_or(u64::from(store.provider_model.context_limit_tokens));
+    let pct = if window > 0 {
+        ((used as f64 / window as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let system = b.map(|x| x.system_prompt_tokens).unwrap_or(0);
+    let tools = b.map(|x| x.tools_tokens).unwrap_or(0);
+    let ckpt = b.map(|x| x.checkpoints_total_tokens).unwrap_or(0);
+    let live = b.map(|x| x.live_turn_tokens).unwrap_or(0);
+    let live_est = b.map(|x| x.live_turn_estimated_tokens).unwrap_or(0);
+    let source = b
+        .map(|x| if x.is_estimated { "字符估算" } else { "最近请求观测" })
+        .unwrap_or("估算");
+    let lifetime = system.saturating_add(tools);
+    let live_note = if live_est > 0 && live > 0 && live_est.abs_diff(live) > live / 5 {
+        format!("按最近请求观测切片；消息字符估算 {} tok", format_tokens_k(live_est))
+    } else {
+        "按最近一次请求输入中的活跃消息切片".to_string()
+    };
+    format!(
+        r#"<div class="ctx-budget-card" data-ctx-budget="1"><div class="ctx-budget-top"><span class="ctx-budget-title">窗口占用</span><b class="ctx-budget-used">{used_k} / {win_k}</b><span class="ctx-budget-pct">{pct:.1}%</span><span class="ctx-budget-source">{source}</span></div><div class="ctx-budget-bar"><i style="width:{bar_pct:.1}%"></i></div><div class="ctx-budget-segs"><div class="ctx-budget-seg is-lifetime"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-lifetime">LIFETIME</span><span class="ctx-budget-seg-name">固定前缀</span><span class="ctx-budget-seg-val">{life_k} tok</span></div><div class="ctx-budget-seg-note">系统提示 {sys_k}（含角色/规则） · 工具清单 {tools_k}</div></div><div class="ctx-budget-seg is-history"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-history">HISTORY</span><span class="ctx-budget-seg-name">检查点</span><span class="ctx-budget-seg-val">{ckpt_k} tok</span></div><div class="ctx-budget-seg-note">append-only 历史摘要</div></div><div class="ctx-budget-seg is-turn"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-turn">TURN</span><span class="ctx-budget-seg-name">当前轮消息</span><span class="ctx-budget-seg-val">{live_k} tok</span></div><div class="ctx-budget-seg-note">{live_note}</div></div></div></div>"#,
+        used_k = format_tokens_k(used),
+        win_k = format_tokens_k(window),
+        pct = pct,
+        bar_pct = pct.clamp(0.0, 100.0),
+        source = source,
+        life_k = format_tokens_k(lifetime),
+        sys_k = format_tokens_k(system),
+        tools_k = format_tokens_k(tools),
+        ckpt_k = format_tokens_k(ckpt),
+        live_k = format_tokens_k(live),
+        live_note = escape_html(&live_note),
+    )
 }
 
 fn render_request_view_body(req: &DebugContextRequestView) -> String {
@@ -421,10 +539,35 @@ fn format_chars(n: u64) -> String {
     }
 }
 
+fn role_label(role: &str) -> &'static str {
+    match role.to_ascii_lowercase().as_str() {
+        "system" => "系统",
+        "user" => "用户",
+        "assistant" => "助手",
+        "tool" => "工具",
+        _ => "其他",
+    }
+}
+
+fn friendly_preview(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    let without_tag = if trimmed.starts_with('<') {
+        match trimmed.find('>') {
+            Some(pos) => trimmed[pos + 1..].trim(),
+            None => trimmed,
+        }
+    } else {
+        trimmed
+    };
+    let text = if without_tag.is_empty() { trimmed } else { without_tag };
+    text.chars().take(180).collect()
+}
+
 fn render_live_context(ctx: &DebugContextLiveContext) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">当前活跃上下文消息</span><span class="ctx-inspect-meta">{} 条 · 约 {} tokens · {} 字符</span></div>"#,
+        r#"<div class="ctx-live-context" data-ctx-live-context="1"><div class="ctx-inspect-head"><span class="ctx-inspect-title">本轮活跃消息</span><span class="ctx-inspect-meta">{} 条 · 字符估算 {} tok · {} 字符</span></div>"#,
         ctx.message_count,
         format_tokens_k(ctx.estimated_tokens),
         format_chars(ctx.total_chars)
@@ -436,8 +579,8 @@ fn render_live_context(ctx: &DebugContextLiveContext) -> String {
                 continue;
             }
             out.push_str(&format!(
-                r#"<span class="ctx-role-stat"><b>{}</b> · {} 条 · 约 {} tokens</span>"#,
-                escape_html(&stat.role),
+                r#"<span class="ctx-role-stat"><b>{}</b> {} 条 · 约 {} tok</span>"#,
+                role_label(&stat.role),
                 stat.count,
                 format_tokens_k(stat.estimated_tokens)
             ));
@@ -445,7 +588,8 @@ fn render_live_context(ctx: &DebugContextLiveContext) -> String {
         out.push_str("</div>");
     }
     if ctx.messages.is_empty() {
-        out.push_str(r#"<div class="ctx-empty-line">当前没有活跃 live 消息</div>"#);
+        out.push_str(r#"<div class="ctx-empty-line">当前没有活跃消息</div>"#);
+        out.push_str("</div>");
         return out;
     }
     out.push_str(r#"<div class="ctx-live-list">"#);
@@ -458,14 +602,19 @@ fn render_live_context(ctx: &DebugContextLiveContext) -> String {
             "tool" => "ctx-role-tool",
             _ => "ctx-role-msg",
         };
-        let preview = escape_html(&msg.preview);
+        let raw_preview = if msg.preview.trim().is_empty() {
+            msg.content.as_str()
+        } else {
+            msg.preview.as_str()
+        };
+        let preview = escape_html(&friendly_preview(raw_preview));
         let content = escape_html(&msg.content);
         let trunc_mark = if msg.truncated { " · 已截断" } else { "" };
         out.push_str(&format!(
-            r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head"><span class="ctx-msg-index">#{num}</span><span class="ctx-msg-role {role_cls}">{role}</span><span class="ctx-msg-tokens">约 {tok} tokens · {chars} 字符{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
+            r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head ctx-live-msg-head"><span class="ctx-msg-index">#{num}</span><span class="ctx-msg-role {role_cls}">{role_label}</span><span class="ctx-msg-tokens">~{tok} tok · {chars} 字{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
             idx = msg.index,
             num = msg.index + 1,
-            role = escape_html(&msg.role),
+            role_label = role_label(&msg.role),
             role_cls = role_cls,
             tok = format_tokens_k(msg.estimated_tokens),
             chars = format_chars(msg.chars),
@@ -474,41 +623,55 @@ fn render_live_context(ctx: &DebugContextLiveContext) -> String {
             content = content,
         ));
     }
-    out.push_str("</div>");
+    out.push_str("</div></div>");
     out
 }
 
 pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     let ctx = &store.debug_context;
-    let mut out = String::with_capacity(8000);
+    let mut out = String::with_capacity(10000);
     out.push_str(r#"<div class="ctx-inspect" data-ctx-inspect="1">"#);
-    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">当前上下文分层</span><span class="ctx-inspect-meta">"#);
+    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">上下文分层与占用</span><span class="ctx-inspect-meta">"#);
+    let (used, window) = ctx
+        .budget
+        .as_ref()
+        .map(|b| (b.used_tokens, b.window_tokens))
+        .filter(|(_, w)| *w > 0)
+        .unwrap_or((
+            u64::from(store.provider_model.context_used_tokens),
+            u64::from(store.provider_model.context_limit_tokens),
+        ));
     out.push_str(&format!(
-        "{} 层 · 窗口 {}/{} tokens",
-        ctx.task_layers.len(),
-        format_tokens_k(u64::from(store.provider_model.context_used_tokens)),
-        format_tokens_k(u64::from(store.provider_model.context_limit_tokens))
+        "窗口 {}/{} tokens",
+        format_tokens_k(used),
+        format_tokens_k(window)
     ));
     out.push_str(r#"</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>"#);
-    if !store.provider_model.context_layer_summary.is_empty() {
-        out.push_str(&format!(
-            r#"<div class="ctx-budget-strip" data-ctx-budget="1">{}</div>"#,
-            escape_html(&store.provider_model.context_layer_summary)
-        ));
+    out.push_str(&render_context_budget(ctx, store));
+
+    let group_order = ["lifetime", "task", "history", "turn", "other"];
+    let mut rendered_any = false;
+    for key in group_order {
+        let grouped: Vec<&DebugContextLayerRow> = ctx
+            .task_layers
+            .iter()
+            .filter(|l| layer_scope(&l.role).0 == key)
+            .collect();
+        let has_live = key == "turn" && ctx.live_context.is_some();
+        if grouped.is_empty() && !has_live {
+            continue;
+        }
+        rendered_any = true;
+        out.push_str(&render_layer_group(key, &grouped));
+        if let Some(live) = ctx.live_context.as_ref().filter(|_| key == "turn") {
+            out.push_str(&render_live_context(live));
+        }
     }
-    if ctx.task_layers.is_empty() {
+    if !rendered_any {
         out.push_str(r#"<div class="ctx-empty-line">当前会话暂无上下文分层记录</div>"#);
-    } else {
-        out.push_str(r#"<div class="ctx-layer-list">"#);
-        out.push_str(&render_layer_nodes(&ctx.task_layers));
-        out.push_str("</div>");
     }
 
-    if let Some(live) = ctx.live_context.as_ref() {
-        out.push_str(&render_live_context(live));
-    }
-
-    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">请求上下文（最新优先）</span><span class="ctx-inspect-meta">"#);
+    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">历史请求（最新优先）</span><span class="ctx-inspect-meta">"#);
     out.push_str(&format!("{} 个请求", ctx.total_requests));
     out.push_str(r#"</span></div>"#);
     if ctx.request_index.is_empty() && ctx.active_request.is_none() {
@@ -655,8 +818,11 @@ mod tests {
         assert!(html.contains("final answer"));
         assert!(html.contains("查看这一轮上下文"));
         assert!(html.contains("role body"));
-        assert!(html.contains("总计 1.2K / 262.1K"));
-        assert!(html.contains("当前活跃上下文消息"));
+        assert!(html.contains("LIFETIME"));
+        assert!(html.contains("会话固定前缀"));
+        assert!(html.contains("窗口占用"));
+        assert!(html.contains("1.2K / 262.1K"));
+        assert!(html.contains("本轮活跃消息"));
         assert!(html.contains("user live body"));
         assert!(html.contains("tool live body"));
         assert!(html.contains("data-ctx-live-msg=\"0\""));
