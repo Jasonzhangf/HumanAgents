@@ -600,16 +600,20 @@ mod ui_bundle_fetch_tests {
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         );
-                        let _ = socket.write_all(header.as_bytes()).await;
-                        let _ = socket.write_all(body).await;
+                        socket
+                            .write_all(header.as_bytes())
+                            .await
+                            .expect("write bundle response header");
+                        socket.write_all(body).await.expect("write bundle response body");
                     }
                     None => {
-                        let _ = socket
+                        socket
                             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                            .await;
+                            .await
+                            .expect("write 404 response");
                     }
                 }
-                let _ = socket.shutdown().await;
+                socket.shutdown().await.expect("shutdown test socket");
             }
         })
     }
@@ -650,7 +654,9 @@ mod ui_bundle_fetch_tests {
         );
         assert!(dest.join("v2/ui-version.json").is_file());
 
-        let _ = std::fs::remove_dir_all(&dest);
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest).expect("cleanup temp ui dir");
+        }
         server.abort();
     }
 
@@ -676,7 +682,9 @@ mod ui_bundle_fetch_tests {
         assert!(!dest.join("escape.js").exists());
         assert!(!dest.join("v2/escape.js").exists());
 
-        let _ = std::fs::remove_dir_all(&dest);
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest).expect("cleanup temp ui dir");
+        }
         server.abort();
     }
 }

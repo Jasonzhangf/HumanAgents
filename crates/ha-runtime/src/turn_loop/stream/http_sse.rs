@@ -278,9 +278,18 @@ impl KernelRuntime {
                                 &compaction_pressure_state,
                             ) == ha_operators::fsm::CompactionPressureDisposition::PauseAutoSummary;
                             match self.prepare_step_context_budget_with_force_rotate(
-                                task_id, snap, layout, &mut req, reminder.as_ref(),
-                                pending_rotation.as_ref().map_or(self.config.compact_keep_recent_steps, |r| r.retained_steps),
-                                force_rotate,
+                                task_id,
+                                snap,
+                                layout,
+                                &mut req,
+                                reminder.as_ref(),
+                                ha_operators::subjects::s5_turn_context_plan::StepContextBudgetRequest {
+                                    checkpoint_interval_steps: self.config.checkpoint_interval_steps,
+                                    keep_recent_steps: pending_rotation
+                                        .as_ref()
+                                        .map_or(self.config.compact_keep_recent_steps, |r| r.retained_steps),
+                                    force_rotate,
+                                },
                             )? {
                                 super::super::context::StepBudgetPlan::Normal { folded } => {
                                     if folded || req.messages.len() != messages.len() {
@@ -1013,8 +1022,18 @@ impl KernelRuntime {
             CheckpointRotationAction::CommitSummary => {
                 let rot = pending_rotation.take().expect("pending_rotation verified Some");
                 match self.commit_rotated_checkpoint_and_rebuild_context(
-                    task_id, snap, holder, role, endpoint, &tool_policy.tools,
-                    turn_file_changes, rot, text, prompt.as_ref(),
+                    super::super::context::RotatedCheckpointCommitParams {
+                        task_id,
+                        snap,
+                        holder,
+                        role,
+                        endpoint,
+                        tools: &tool_policy.tools,
+                        turn_file_changes,
+                        rot,
+                        summary_text: text,
+                        prompt: prompt.as_ref(),
+                    },
                 ) {
                     Ok(outcome) => {
                         use super::super::context::RotationResult;

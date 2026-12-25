@@ -49,7 +49,7 @@ pub async fn post_daemon_upgrade(
             Ok(true) => ui_bundle_ready = true,
             Ok(false) => {}
             Err(err) => {
-                let _ = std::fs::remove_dir_all(&ui_temp);
+                super::cleanup_ui_temp(&ui_temp, "remote_mgmt");
                 return crate::routes::api_error(
                     StatusCode::BAD_GATEWAY,
                     format!("failed to fetch matching UI bundle: {err}"),
@@ -123,7 +123,7 @@ pub async fn post_daemon_upgrade(
         match crate::daemon::sync_ui_root_from_dir(&ui_root, &ui_temp) {
             Ok(v) => ui_synced = v,
             Err(err) => {
-                let _ = std::fs::remove_dir_all(&ui_temp);
+                super::cleanup_ui_temp(&ui_temp, "remote_mgmt");
                 return crate::routes::api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to activate UI bundle: {err}"),
@@ -131,7 +131,7 @@ pub async fn post_daemon_upgrade(
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&ui_temp);
+    super::cleanup_ui_temp(&ui_temp, "remote_mgmt");
     match staged {
         Ok(val) => {
             let auto_perm = if body.auto_permissions {

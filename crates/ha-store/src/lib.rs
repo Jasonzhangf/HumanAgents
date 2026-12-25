@@ -12,8 +12,9 @@ pub use checkpoint::CheckpointTail;
 pub use state_table::TypedStateTable;
 
 pub use document::{
-    cleanup_stale_atomic_tmp_files, file_stamp, mutate_json_document, read_json_document,
-    write_file_atomic, write_json_document, IncrementalJsonlFoldCache, StampedFileCache,
+    cleanup_stale_atomic_tmp_files, ensure_dir_exists, file_stamp, mutate_json_document,
+    read_json_document, remove_dir_all_if_exists, remove_file_if_exists, write_file_atomic,
+    write_json_document, IncrementalJsonlFoldCache, StampedFileCache,
 };
 pub use snapshot::snapshot_after_checkpoint;
 

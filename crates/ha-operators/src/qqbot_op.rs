@@ -464,7 +464,10 @@ pub fn normalize_qq_target_scope(raw: Option<&str>) -> &'static str {
     match pipeline_runtime::lut::lookup_unique(QQ_TARGET_SCOPE_TABLE, |(key, _)| *key == raw) {
         Ok((_, scope)) => scope,
         Err("TABLE_NO_MATCH") => "c2c",
-        Err(error) => panic!("QQ_TARGET_SCOPE_TABLE raw values must be unique: {error}"),
+        Err(error) => {
+            eprintln!("[qqbot_op] QQ_TARGET_SCOPE_TABLE duplicate keys: {error}");
+            "c2c"
+        }
     }
 }
 
@@ -473,7 +476,10 @@ pub fn build_qq_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> 
         match pipeline_runtime::lut::lookup_unique(QQ_SCOPE_ENDPOINT_SPEC_TABLE, |(key, _)| *key == scope) {
             Ok((_, bucket)) => bucket,
             Err("TABLE_NO_MATCH") => "users",
-            Err(error) => panic!("QQ_SCOPE_ENDPOINT_SPEC_TABLE must have unique scopes: {error}"),
+            Err(error) => {
+                eprintln!("[qqbot_op] QQ_SCOPE_ENDPOINT_SPEC_TABLE duplicate scopes: {error}");
+                "users"
+            }
         };
     format!("/v2/{bucket}/{target_id}/{resource}")
 }

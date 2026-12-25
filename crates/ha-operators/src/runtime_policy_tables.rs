@@ -775,7 +775,10 @@ pub fn parse_cluster_ticket_report_op(raw: &str) -> Option<CrossMachineTicketOp>
     }) {
         Ok((_, op)) => Some(*op),
         Err("TABLE_NO_MATCH") => None,
-        Err(error) => panic!("CLUSTER_TICKET_REPORT_STATUS_TABLE aliases must be unique: {error}"),
+        Err(error) => {
+            eprintln!("[runtime_policy_tables] CLUSTER_TICKET_REPORT_STATUS_TABLE duplicate aliases: {error}");
+            None
+        }
     }
 }
 
@@ -837,7 +840,10 @@ pub fn parse_delegated_review_verdict_token(raw: &str) -> Option<&'static str> {
     }) {
         Ok((_, verdict)) => Some(*verdict),
         Err("TABLE_NO_MATCH") => None,
-        Err(error) => panic!("REVIEW_VERDICT_TOKEN_TABLE tokens must be unique: {error}"),
+        Err(error) => {
+            eprintln!("[runtime_policy_tables] REVIEW_VERDICT_TOKEN_TABLE duplicate tokens: {error}");
+            None
+        }
     }
 }
 
@@ -953,7 +959,10 @@ pub fn parse_prompt_override_mode(raw: &str) -> Option<PromptOverrideMode> {
     }) {
         Ok((_, mode)) => Some(*mode),
         Err("TABLE_NO_MATCH") => None,
-        Err(error) => panic!("PROMPT_OVERRIDE_MODE_TABLE aliases must be unique: {error}"),
+        Err(error) => {
+            eprintln!("[runtime_policy_tables] PROMPT_OVERRIDE_MODE_TABLE duplicate aliases: {error}");
+            None
+        }
     }
 }
 

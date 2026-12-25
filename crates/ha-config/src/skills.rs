@@ -179,9 +179,10 @@ pub fn render_audit_prompt(template: &str, params: &[(&str, &str)]) -> String {
     let mut rendered = parts.next().expect("template prefix").to_owned();
     for part in parts {
         let (key, tail) = part.split_once("}}").expect("unterminated audit prompt token");
-        let (_, value) = appsdk_table_engine::find_rule(params, |(name, _)| *name == key)
-            .expect("duplicate audit prompt binding")
-            .unwrap_or_else(|| panic!("missing audit prompt binding: {key}"));
+        let selected = appsdk_table_engine::find_rule(params, |(name, _)| *name == key)
+            .expect("duplicate audit prompt binding");
+        let missing = format!("missing audit prompt binding: {key}");
+        let (_, value) = selected.expect(&missing);
         rendered.push_str(value);
         rendered.push_str(tail);
     }

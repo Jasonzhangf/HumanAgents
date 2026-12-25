@@ -51,10 +51,8 @@ pub(crate) fn consume_planned_restart_marker(data_root: &Path, max_age_secs: i64
             None
         }
     };
-    if let Err(err) = std::fs::remove_file(&path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("[ha-runtime][pause_control] remove_file failed: {err}");
-        }
+    if let Err(err) = ha_store::remove_file_if_exists(&path) {
+        eprintln!("[ha-runtime][pause_control] remove_file failed: {err}");
     }
     match parsed {
         Some(m) => {
@@ -113,13 +111,11 @@ pub(crate) fn load_inference_pause_state(data_root: &Path) -> InferencePauseStat
                 }
             }
         }
-        if let Err(err) = std::fs::remove_file(&legacy_path) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[ha-runtime][pause_control] remove legacy {} failed: {err}",
-                    legacy_path.display()
-                );
-            }
+        if let Err(err) = ha_store::remove_file_if_exists(&legacy_path) {
+            eprintln!(
+                "[ha-runtime][pause_control] remove legacy {} failed: {err}",
+                legacy_path.display()
+            );
         }
         dirty = true;
     }

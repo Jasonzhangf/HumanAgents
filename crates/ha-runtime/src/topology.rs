@@ -167,12 +167,14 @@ impl KernelRuntime {
             let (inbox_auto_completed, inbox_requeued_orphan_claims, dirty) =
                 crate::inbox::rehydrate_boot_inbox_items(
                     &mut st.agent_inbox,
-                    &terminal_task_ids,
-                    &terminal_ticket_ids,
-                    &active_ticket_ids,
-                    &live_or_resuming_task_ids,
-                    resuming_task_ids,
-                    &paused_ids,
+                    crate::inbox::InboxReconcileSets {
+                        terminal_task_ids: &terminal_task_ids,
+                        terminal_ticket_ids: &terminal_ticket_ids,
+                        active_ticket_ids: &active_ticket_ids,
+                        live_or_resuming_task_ids: &live_or_resuming_task_ids,
+                        resuming_task_ids,
+                        paused_ids: &paused_ids,
+                    },
                     &now,
                 );
 

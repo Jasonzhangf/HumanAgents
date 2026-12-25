@@ -375,6 +375,20 @@ pub struct AgentDebugContextProjection {
     pub effective_cwd: Option<String>,
 }
 
+/// Inputs for committing a rotated checkpoint and rebuilding the next turn context.
+pub(crate) struct RotatedCheckpointCommitParams<'a> {
+    pub(crate) task_id: &'a str,
+    pub(crate) snap: &'a TaskSnapshot,
+    pub(crate) holder: &'a String,
+    pub(crate) role: ConsoleAgentRole,
+    pub(crate) endpoint: &'a ha_types::ModelEndpointConfig,
+    pub(crate) tools: &'a [ToolDefinition],
+    pub(crate) turn_file_changes: &'a [FileChangeRecord],
+    pub(crate) rot: PendingCheckpointRotation,
+    pub(crate) summary_text: &'a str,
+    pub(crate) prompt: Option<&'a ha_operators::context_op::layers::TransientPrompt>,
+}
+
 impl KernelRuntime {
     pub(super) fn confirm_turn_resume(&self, task_id: &str, layout: &mut TurnLayout) -> Result<(), String> {
         if let Some(id) = layout.take_pending_resume_checkpoint_id() {
@@ -1054,11 +1068,19 @@ impl KernelRuntime {
         keep: usize,
     ) -> Result<StepBudgetPlan, RetryError> {
         self.prepare_step_context_budget_with_force_rotate(
-            task_id, snap, layout, request, prompt, keep, false,
+            task_id,
+            snap,
+            layout,
+            request,
+            prompt,
+            StepContextBudgetRequest {
+                checkpoint_interval_steps: self.config.checkpoint_interval_steps,
+                keep_recent_steps: keep,
+                force_rotate: false,
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_step_context_budget_with_force_rotate(
         &self,
         task_id: &str,
@@ -1066,8 +1088,7 @@ impl KernelRuntime {
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
         prompt: Option<&ModelMessage>,
-        keep: usize,
-        force_rotate: bool,
+        budget_request: StepContextBudgetRequest,
     ) -> Result<StepBudgetPlan, RetryError> {
         let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
@@ -1091,14 +1112,7 @@ impl KernelRuntime {
                     tail_last_seq,
         };
         let outcome = s5_step_context_budget_plan()
-            .run(
-                &step_ctx,
-                StepContextBudgetRequest {
-                    checkpoint_interval_steps: self.config.checkpoint_interval_steps,
-                    keep_recent_steps: keep,
-                    force_rotate,
-                },
-            )
+            .run(&step_ctx, budget_request)
             .map_err(|err| context_error("context.budget", err))?;
 
         match outcome {
@@ -1129,20 +1143,22 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_rotated_checkpoint_and_rebuild_context(
         &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &String,
-        role: ConsoleAgentRole,
-        endpoint: &ha_types::ModelEndpointConfig,
-        tools: &[ToolDefinition],
-        turn_file_changes: &[FileChangeRecord],
-        mut rot: PendingCheckpointRotation,
-        summary_text: &str,
-        prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
+        params: RotatedCheckpointCommitParams<'_>,
     ) -> Result<RotationResult, RetryError> {
+        let RotatedCheckpointCommitParams {
+            task_id,
+            snap,
+            holder,
+            role,
+            endpoint,
+            tools,
+            turn_file_changes,
+            mut rot,
+            summary_text,
+            prompt,
+        } = params;
         let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
             self.config.compact_threshold_percent,

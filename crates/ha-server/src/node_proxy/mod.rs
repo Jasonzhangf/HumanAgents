@@ -6,6 +6,15 @@ pub(crate) fn new_short_request_id(prefix: &str) -> String {
     format!("{prefix}-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
 }
 
+/// Removes a temporary UI staging directory, logging failures other than an already-absent path.
+pub(super) fn cleanup_ui_temp(path: &std::path::Path, tag: &str) {
+    if let Err(err) = std::fs::remove_dir_all(path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][{tag}] cleanup ui temp {} failed: {err}", path.display());
+        }
+    }
+}
+
 pub use http_proxy::{get_nodes, get_nodes_metrics, get_ui_bundle};
 pub use remote_mgmt::{post_daemon_upgrade, post_node_upgrade};
 pub use sse_proxy::{
