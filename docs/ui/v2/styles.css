@@ -2293,6 +2293,7 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 .ctx-live-step-empty{padding:8px;font-size:11px;color:var(--text-muted)}
 
 /* One-request context outer frame */
-.ctx-request-frame{display:flex;flex-direction:column;gap:9px;padding:10px;border:1px solid var(--edge-strong);border-radius:12px;background:color-mix(in srgb,var(--text) 2.5%,var(--surface));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 4%,transparent)}
-.ctx-request-frame>.ctx-inspect-head{margin-bottom:0;padding-bottom:7px;border-bottom:1px solid var(--edge)}
+.ctx-request-frame{display:flex;flex-direction:column;gap:9px;padding:11px;border:1px solid color-mix(in srgb,var(--text) 42%,var(--edge-strong));border-radius:12px;background:color-mix(in srgb,var(--text) 7%,var(--surface));box-shadow:inset 3px 0 0 color-mix(in srgb,var(--text) 30%,transparent),0 0 0 1px color-mix(in srgb,var(--text) 14%,transparent)}
+.ctx-request-frame>.ctx-inspect-head{margin-bottom:0;padding-bottom:7px;border-bottom:1px solid color-mix(in srgb,var(--text) 24%,var(--edge))}
+.ctx-request-frame>.ctx-inspect-head .ctx-inspect-title{font-weight:700;color:var(--text)}
 .ctx-request-frame .ctx-inspect-head{margin-top:2px}
