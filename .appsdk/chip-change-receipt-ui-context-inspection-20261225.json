@@ -1,0 +1,57 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-context-inspect-20261225",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0168",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s3_cluster_ticket_sync.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/skills.rs",
+    "crates/ha-server/src/lib.rs",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/hydrate_extras.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "node -e \"const {execFileSync}=require('child_process');const d=JSON.parse(execFileSync(process.env.HOME+'/.local/bin/chip-netlist',['build','--root','.'],{encoding:'utf8',maxBuffer:64*1024*1024}));process.exit(d.zero_branch_errors.length?1:0)\"",
+    "exit_code": 1,
+    "stdout_tail": "zero_branch_errors: 33",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T05:58:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node scripts/chip-freeze-gate.mjs --files crates/ha-ui/src/chips/space_index_chip.rs",
+    "exit_code": 1,
+    "stdout_tail": "zero_branch_errors: 33",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T05:58:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib context_inspection",
+    "exit_code": 0,
+    "stdout_tail": "test result: ok",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T07:44:05Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-ui --test v1_parity_layout_decision_media_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "test result: ok",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T07:44:05Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 553,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "zero_branch_errors": 0
+  },
+  "updated_at": "2026-12-25T07:44:05Z"
+}
