@@ -42,6 +42,119 @@ pub(crate) struct ToolBatchOutcome {
 
 pub(crate) use ha_operators::fsm::{detect_runaway_tool_spin, TurnToolPolicy};
 
+/// Deterministic row describing a high-risk external side-effect tool protected by WAL
+/// `tool.side_effect_committed` idempotency deduplication (ADR §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HighRiskIdempotentToolRule {
+    pub tool_name: &'static str,
+    pub required_action: Option<&'static str>,
+    pub side_effect_domain: &'static str,
+}
+
+/// Authoritative allowlist of high-risk external side-effect tools guarded by `tool_call_id`
+/// WAL deduplication. Ordinary local shell commands (`exec.op(action="run")` / `exec_command`)
+/// are intentionally EXCLUDED.
+pub(crate) const HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS: &[HighRiskIdempotentToolRule] = &[
+    HighRiskIdempotentToolRule {
+        tool_name: "qqbot.send",
+        required_action: None,
+        side_effect_domain: "qqbot_channel",
+    },
+    HighRiskIdempotentToolRule {
+        tool_name: "exec.op",
+        required_action: Some("remote_run"),
+        side_effect_domain: "zterm_remote_exec",
+    },
+    HighRiskIdempotentToolRule {
+        tool_name: "remote.exec",
+        required_action: None,
+        side_effect_domain: "zterm_remote_exec",
+    },
+    HighRiskIdempotentToolRule {
+        tool_name: "mcp.call",
+        required_action: None,
+        side_effect_domain: "mcp_external",
+    },
+];
+
+pub(crate) fn match_high_risk_idempotent_external_tool(
+    call: &ToolCall,
+) -> Option<&'static HighRiskIdempotentToolRule> {
+    let action = call
+        .arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    appsdk_table_engine::find_rule(HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS, |rule| {
+        rule.tool_name == call.name.as_str()
+            && rule
+                .required_action
+                .is_none_or(|req| action.as_deref() == Some(req))
+    })
+    .expect("HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS must be conflict-free")
+}
+
+pub(crate) fn build_external_tool_idempotency_key(
+    task_id: &str,
+    call: &ToolCall,
+    rule: &HighRiskIdempotentToolRule,
+) -> String {
+    format!(
+        "{}:{}:{}",
+        rule.side_effect_domain,
+        task_id.trim(),
+        call.call_id.trim()
+    )
+}
+
+/// Checks the task WAL for an already-committed `tool.side_effect_committed` entry before
+/// running a high-risk external side-effect tool; appends a durable fsynced marker on completion.
+/// Returns `(result, was_deduplicated)`.
+#[cfg(test)]
+pub(crate) async fn execute_with_external_side_effect_idempotency<F, Fut>(
+    store: &ha_store::JsonlStore,
+    task_id: &str,
+    call: &ToolCall,
+    wire_exec: F,
+) -> Result<(ha_types::ToolResult, bool), ha_types::KernelError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ha_types::ToolResult>,
+{
+    let Some(rule) = match_high_risk_idempotent_external_tool(call) else {
+        return Ok((wire_exec().await, false));
+    };
+    let call_id = call.call_id.trim();
+    if call_id.is_empty() {
+        return Ok((wire_exec().await, false));
+    }
+    let idempotency_key = build_external_tool_idempotency_key(task_id, call, rule);
+    if let Some(cached) = store.find_committed_side_effect(task_id, call_id, &idempotency_key) {
+        return Ok((
+            ha_types::ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: cached.ok,
+                output: cached.output,
+                semantic: None,
+            },
+            true,
+        ));
+    }
+    let tr = wire_exec().await;
+    let rec = ha_types::ToolSideEffectCommitRecord {
+        tool_call_id: call_id.to_string(),
+        idempotency_key,
+        tool_name: call.name.clone(),
+        side_effect_domain: rule.side_effect_domain.to_string(),
+        ok: tr.ok,
+        output: tr.output.clone(),
+        committed_at: chrono::Utc::now().to_rfc3339(),
+    };
+    store.record_committed_side_effect(task_id, &rec)?;
+    Ok((tr, false))
+}
+
 /// Pure reduction of a single tool result into trace/journal payloads and failure streak tracking.
 pub(crate) struct ReducedToolRecord {
     pub display_tool_name: String,
@@ -703,7 +816,24 @@ impl KernelRuntime {
                 let args_json = serde_json::to_value(&call.arguments).unwrap_or(Value::Null);
                 let mut used_kernel_tool = false;
                 let mut used_hot_tool = false;
-                let tr = if let Some(hot_res) = self.try_execute_hot_tool_override(
+                let cached_idempotent = match_high_risk_idempotent_external_tool(call)
+                    .filter(|_| !call.call_id.trim().is_empty())
+                    .and_then(|rule| {
+                        let idem_key = build_external_tool_idempotency_key(task_id, call, rule);
+                        self.store
+                            .find_committed_side_effect(task_id, call.call_id.trim(), &idem_key)
+                            .map(|cached| ha_types::ToolResult {
+                                call_id: call.call_id.clone(),
+                                name: call.name.clone(),
+                                ok: cached.ok,
+                                output: cached.output,
+                                semantic: None,
+                            })
+                    });
+                let tr = if let Some(cached_tr) = cached_idempotent {
+                    used_kernel_tool = true;
+                    cached_tr
+                } else if let Some(hot_res) = self.try_execute_hot_tool_override(
                     &call.name,
                     &args_json,
                     task_id,
@@ -739,6 +869,30 @@ impl KernelRuntime {
                     .await
                 {
                     used_kernel_tool = true;
+                    if let Some(rule) = match_high_risk_idempotent_external_tool(call)
+                        .filter(|_| !call.call_id.trim().is_empty())
+                    {
+                        let rec = ha_types::ToolSideEffectCommitRecord {
+                            tool_call_id: call.call_id.trim().to_string(),
+                            idempotency_key: build_external_tool_idempotency_key(
+                                task_id, call, rule,
+                            ),
+                            tool_name: call.name.clone(),
+                            side_effect_domain: rule.side_effect_domain.to_string(),
+                            ok: kernel_tr.ok,
+                            output: kernel_tr.output.clone(),
+                            committed_at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        if let Err(err) = self.store.record_committed_side_effect(task_id, &rec) {
+                            return self.stop_tool_batch(
+                                snap,
+                                ToolJournalFailure::Result,
+                                err,
+                                &tool_calls[idx..],
+                                state,
+                            );
+                        }
+                    }
                     let target_is_self = call
                         .arguments
                         .get("taskId")
@@ -1256,5 +1410,213 @@ pub(crate) fn plan_tool_sandbox_execution_with_canonical_repo(
         call,
     );
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
+}
+
+#[cfg(test)]
+mod idempotency_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn make_store(label: &str) -> (std::path::PathBuf, ha_store::JsonlStore) {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("tool-idem-{label}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp store dir");
+        let store = ha_store::JsonlStore::new(&dir);
+        (dir, store)
+    }
+
+    fn make_call(call_id: &str, name: &str, args: serde_json::Value) -> ToolCall {
+        let arguments = args
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        ToolCall {
+            call_id: call_id.to_string(),
+            name: name.to_string(),
+            arguments,
+        }
+    }
+
+    #[tokio::test]
+    async fn high_risk_external_tools_execute_at_most_once_per_tool_call_id() {
+        let (dir, store) = make_store("high-risk");
+        let task_id = "task-idem-1";
+        let cases = [
+            (
+                "call-qq-1",
+                "qqbot.send",
+                json!({ "text": "[proj] hello" }),
+                "qqbot-sent-ok",
+            ),
+            (
+                "call-remote-1",
+                "exec.op",
+                json!({ "action": "remote_run", "device": "coder2", "command": "uptime" }),
+                "remote-exec-ok",
+            ),
+            (
+                "call-mcp-1",
+                "mcp.call",
+                json!({ "server": "crm", "tool": "create_issue", "arguments": { "title": "x" } }),
+                "mcp-write-ok",
+            ),
+        ];
+
+        for (call_id, name, args, expected_out) in cases {
+            let call = make_call(call_id, name, args);
+            let wire_hits = Arc::new(AtomicUsize::new(0));
+
+            let hits1 = Arc::clone(&wire_hits);
+            let (r1, dedup1) =
+                execute_with_external_side_effect_idempotency(&store, task_id, &call, || async move {
+                    hits1.fetch_add(1, Ordering::SeqCst);
+                    ha_types::ToolResult {
+                        call_id: call_id.to_string(),
+                        name: name.to_string(),
+                        ok: true,
+                        output: expected_out.to_string(),
+                        semantic: None,
+                    }
+                })
+                .await
+                .expect("first execution succeeds");
+            assert!(!dedup1);
+            assert!(r1.ok);
+            assert_eq!(r1.output, expected_out);
+            assert_eq!(wire_hits.load(Ordering::SeqCst), 1);
+
+            // Replay exact same tool_call_id: must skip wire execution and return cached output.
+            let hits2 = Arc::clone(&wire_hits);
+            let (r2, dedup2) =
+                execute_with_external_side_effect_idempotency(&store, task_id, &call, || async move {
+                    hits2.fetch_add(1, Ordering::SeqCst);
+                    ha_types::ToolResult {
+                        call_id: call_id.to_string(),
+                        name: name.to_string(),
+                        ok: false,
+                        output: "MUST_NOT_RUN".to_string(),
+                        semantic: None,
+                    }
+                })
+                .await
+                .expect("replayed execution deduplicates cleanly");
+            assert!(dedup2);
+            assert!(r2.ok);
+            assert_eq!(r2.output, expected_out);
+            assert_eq!(wire_hits.load(Ordering::SeqCst), 1);
+        }
+
+        // Cross-representation check: unwrapped `remote.exec` with same call_id as `exec.op(remote_run)`.
+        let unwrapped_remote = make_call(
+            "call-remote-1",
+            "remote.exec",
+            json!({ "device": "coder2", "command": "uptime" }),
+        );
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let (r3, dedup3) = execute_with_external_side_effect_idempotency(
+            &store,
+            task_id,
+            &unwrapped_remote,
+            || async move {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                ha_types::ToolResult {
+                    call_id: "call-remote-1".into(),
+                    name: "remote.exec".into(),
+                    ok: false,
+                    output: "MUST_NOT_RUN".into(),
+                    semantic: None,
+                }
+            },
+        )
+        .await
+        .expect("unwrapped remote.exec shares idempotency key");
+        assert!(dedup3);
+        assert_eq!(r3.output, "remote-exec-ok");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let entries = store.replay(&store.journal_path(task_id));
+        let committed_count = entries
+            .iter()
+            .filter(|e| e.kind == "tool.side_effect_committed")
+            .count();
+        assert_eq!(committed_count, 3);
+
+        // Distinct tool_call_id executes independently.
+        let second_qq = make_call("call-qq-2", "qqbot.send", json!({ "text": "second" }));
+        let (r4, dedup4) =
+            execute_with_external_side_effect_idempotency(&store, task_id, &second_qq, || async {
+                ha_types::ToolResult {
+                    call_id: "call-qq-2".into(),
+                    name: "qqbot.send".into(),
+                    ok: true,
+                    output: "qqbot-second-ok".into(),
+                    semantic: None,
+                }
+            })
+            .await
+            .expect("new call_id runs wire executor");
+        assert!(!dedup4);
+        assert_eq!(r4.output, "qqbot-second-ok");
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn ordinary_local_shell_commands_are_not_intercepted() {
+        let (dir, store) = make_store("local-shell");
+        let task_id = "task-local-1";
+        let local_calls = [
+            make_call(
+                "call-local-1",
+                "exec.op",
+                json!({ "action": "run", "command": "echo hi" }),
+            ),
+            make_call(
+                "call-local-2",
+                "exec_command",
+                json!({ "command": "cargo check" }),
+            ),
+        ];
+
+        for call in local_calls {
+            assert!(
+                match_high_risk_idempotent_external_tool(&call).is_none(),
+                "local shell `{}` must be excluded from HIGH_RISK_IDEMPOTENT_EXTERNAL_TOOLS",
+                call.name
+            );
+            let wire_hits = Arc::new(AtomicUsize::new(0));
+            for attempt in 1..=2 {
+                let hits = Arc::clone(&wire_hits);
+                let cname = call.name.clone();
+                let cid = call.call_id.clone();
+                let (res, dedup) =
+                    execute_with_external_side_effect_idempotency(&store, task_id, &call, || async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        ha_types::ToolResult {
+                            call_id: cid,
+                            name: cname,
+                            ok: true,
+                            output: format!("run-{attempt}"),
+                            semantic: None,
+                        }
+                    })
+                    .await
+                    .expect("local shell runs unintercepted");
+                assert!(!dedup);
+                assert_eq!(res.output, format!("run-{attempt}"));
+            }
+            assert_eq!(wire_hits.load(Ordering::SeqCst), 2);
+        }
+
+        let entries = store.replay(&store.journal_path(task_id));
+        assert!(
+            entries.iter().all(|e| e.kind != "tool.side_effect_committed"),
+            "ordinary local shell must not emit tool.side_effect_committed WAL markers"
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
 }
 

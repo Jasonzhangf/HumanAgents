@@ -1128,6 +1128,39 @@ impl TaskSnapshot {
     }
 }
 
+/// Consecutive crash-interrupted boot strikes before a task is quarantined as a poison pill (ADR §5.2).
+pub const POISON_PILL_CRASH_THRESHOLD: usize = 3;
+
+/// Retry count threshold before a task is quarantined as a poison pill (ADR §5.2).
+pub const POISON_PILL_RETRY_THRESHOLD: u64 = 10;
+
+/// Durable dead-letter record persisted as `"task.quarantined"` in a task's WAL (ADR §5.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskQuarantineRecord {
+    pub task_id: String,
+    pub reason: String,
+    pub crash_strikes: usize,
+    pub retry_count: u64,
+    pub previous_status: String,
+    pub evidence: String,
+    pub quarantined_at: String,
+}
+
+/// Durable WAL marker proving a high-risk external side-effect tool call already completed
+/// on the wire so crash-window replays deduplicate instead of re-executing (ADR §5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolSideEffectCommitRecord {
+    pub tool_call_id: String,
+    pub idempotency_key: String,
+    pub tool_name: String,
+    pub side_effect_domain: String,
+    pub ok: bool,
+    pub output: String,
+    pub committed_at: String,
+}
+
 pub type TaskSnapshotBuilder<'a> =
     Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + 'a>;
 

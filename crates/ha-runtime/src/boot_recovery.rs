@@ -6,6 +6,33 @@ use super::*;
 pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 pub(crate) const STARTUP_STORM_THRESHOLD: usize = 10; // >= 10 starts within 5 minutes -> single global gate
 
+/// Deterministic per-task poison-pill evaluation outcome (ADR §5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PoisonPillDecision {
+    Healthy,
+    AlreadyQuarantined,
+    QuarantineCrashLoop { strikes: usize },
+    QuarantineRetryExhausted { retry_count: u64 },
+}
+
+pub(crate) fn evaluate_poison_pill_quarantine(
+    already_quarantined: bool,
+    consecutive_crash_strikes: usize,
+    retry_count: u64,
+) -> PoisonPillDecision {
+    if already_quarantined {
+        PoisonPillDecision::AlreadyQuarantined
+    } else if consecutive_crash_strikes >= ha_types::POISON_PILL_CRASH_THRESHOLD {
+        PoisonPillDecision::QuarantineCrashLoop {
+            strikes: consecutive_crash_strikes,
+        }
+    } else if retry_count >= ha_types::POISON_PILL_RETRY_THRESHOLD {
+        PoisonPillDecision::QuarantineRetryExhausted { retry_count }
+    } else {
+        PoisonPillDecision::Healthy
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingWakeupItem {
@@ -334,6 +361,16 @@ impl KernelRuntime {
         let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
 
         for mut item in loaded_tasks {
+            if !skip_recovery && self.store.has_task_quarantine(&item.tid).is_some() {
+                hydrated_batch.push((
+                    item.tid,
+                    item.snap,
+                    item.last_patrol_wakeup,
+                    item.last_review_wakeup,
+                    false,
+                ));
+                continue;
+            }
             let is_unsettled_review = !skip_recovery
                 && !item.snap.archived
                 && item.snap.stage != Some(TaskStage::Closed)
@@ -373,34 +410,7 @@ impl KernelRuntime {
                     }
                 }
             }
-            if !skip_recovery {
-                if !item.snap.archived
-                    && item.snap.stage != Some(TaskStage::Closed)
-                    && !item.snap.status.is_terminal()
-                {
-                    if let Some(ckpt) = crate::turn_loop::context::active_resumed_checkpoint(&item.snap) {
-                        if let ha_types::CheckpointVersionCompat::Mismatch {
-                            checkpoint_policy,
-                            current_policy,
-                            checkpoint_tool_schema,
-                            current_tool_schema,
-                            ..
-                        } = ha_types::CheckpointVersionCompat::evaluate(ckpt)
-                        {
-                            eprintln!(
-                                "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
-                                item.tid,
-                                ckpt.checkpoint_id,
-                                checkpoint_policy.as_deref().unwrap_or("legacy"),
-                                current_policy,
-                                checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
-                                current_tool_schema,
-                            );
-                        }
-                    }
-                }
-                pre_stop_snapshots.push(item.snap.clone());
-            }
+            let prev_status_snapshot = item.snap.clone();
             let was_interrupted = !skip_recovery
                 && !item.snap.archived
                 && item.snap.stage != Some(TaskStage::Closed)
@@ -429,6 +439,108 @@ impl KernelRuntime {
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
                 Self::normalize_boot_interrupted_task_snapshot(&mut item.snap);
+            }
+            if !skip_recovery {
+                if !prev_status_snapshot.archived
+                    && prev_status_snapshot.stage != Some(TaskStage::Closed)
+                    && !prev_status_snapshot.status.is_terminal()
+                {
+                    let consecutive_strikes =
+                        self.store.count_consecutive_task_crash_strikes(&item.tid);
+                    let decision = evaluate_poison_pill_quarantine(
+                        false,
+                        consecutive_strikes,
+                        prev_status_snapshot.retry_count,
+                    );
+                    if let Some(reason) = match decision {
+                        PoisonPillDecision::QuarantineCrashLoop { strikes } => Some(format!(
+                            "poison_pill_crash_loop: {strikes} consecutive crash-interrupted boots (threshold {})",
+                            ha_types::POISON_PILL_CRASH_THRESHOLD
+                        )),
+                        PoisonPillDecision::QuarantineRetryExhausted { retry_count } => {
+                            Some(format!(
+                                "poison_pill_retry_exhausted: retry_count={retry_count} (threshold {})",
+                                ha_types::POISON_PILL_RETRY_THRESHOLD
+                            ))
+                        }
+                        PoisonPillDecision::Healthy | PoisonPillDecision::AlreadyQuarantined => None,
+                    } {
+                        let record = ha_types::TaskQuarantineRecord {
+                            task_id: item.tid.clone(),
+                            reason: reason.clone(),
+                            crash_strikes: consecutive_strikes,
+                            retry_count: prev_status_snapshot.retry_count,
+                            previous_status: format!("{:?}", prev_status_snapshot.status),
+                            evidence: format!(
+                                "taskId={} project={} title={} owner={} strikes={} retryCount={} turnCount={}",
+                                item.tid,
+                                prev_status_snapshot.project_id.as_deref().unwrap_or("none"),
+                                prev_status_snapshot.title,
+                                prev_status_snapshot.current_owner.as_deref().unwrap_or("none"),
+                                consecutive_strikes,
+                                prev_status_snapshot.retry_count,
+                                prev_status_snapshot.turn_count,
+                            ),
+                            quarantined_at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        if let Err(err) = self.store.append_task_quarantine(&item.tid, &record) {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] failed to persist task.quarantined for {}: {err}",
+                                item.tid
+                            );
+                        } else {
+                            item.snap.status = TaskStatus::Failed;
+                            item.snap.error = Some(ha_types::TaskErrorInfo {
+                                code: "poison_pill_quarantined".into(),
+                                message: reason.clone(),
+                                retryable: false,
+                            });
+                            shared_main_with_unfinished_turn.remove(&item.tid);
+                            self.broadcast_update(
+                                "task.state_anomaly",
+                                json!({
+                                    "taskId": item.tid,
+                                    "reason": "poison_pill_quarantined",
+                                    "message": reason,
+                                    "quarantine": record,
+                                }),
+                            );
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] quarantined poison-pill task={} reason={reason}",
+                                item.tid
+                            );
+                            hydrated_batch.push((
+                                item.tid,
+                                item.snap,
+                                item.last_patrol_wakeup,
+                                item.last_review_wakeup,
+                                false,
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(ckpt) = crate::turn_loop::context::active_resumed_checkpoint(&item.snap) {
+                        if let ha_types::CheckpointVersionCompat::Mismatch {
+                            checkpoint_policy,
+                            current_policy,
+                            checkpoint_tool_schema,
+                            current_tool_schema,
+                            ..
+                        } = ha_types::CheckpointVersionCompat::evaluate(ckpt)
+                        {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
+                                item.tid,
+                                ckpt.checkpoint_id,
+                                checkpoint_policy.as_deref().unwrap_or("legacy"),
+                                current_policy,
+                                checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
+                                current_tool_schema,
+                            );
+                        }
+                    }
+                }
+                pre_stop_snapshots.push(prev_status_snapshot);
             }
             hydrated_batch.push((
                 item.tid,
@@ -781,6 +893,11 @@ impl KernelRuntime {
             for (idx, item) in wh.items.iter().enumerate() {
                 let (ref_task_id, ref_ticket_id) =
                     ha_operators::fsm::extract_inbox_ref_ids_from_dedupe_key(Some(&item.dedupe_key));
+                if let Some(ref_tid) = ref_task_id {
+                    if self.store.has_task_quarantine(ref_tid).is_some() {
+                        continue;
+                    }
+                }
                 if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                     target_agent_key: wh.holder.clone(),
                     project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
@@ -846,6 +963,9 @@ impl KernelRuntime {
                 handle.spawn(async move {
                     let mut enqueued_any = false;
                     for tid in pending_ids {
+                        if rt.store.has_task_quarantine(&tid).is_some() {
+                            continue;
+                        }
                         match rt.enqueue_without_drain(&tid) {
                             Ok(true) => enqueued_any = true,
                             Ok(false) => {}
@@ -867,6 +987,9 @@ impl KernelRuntime {
             } else {
                 let mut enqueued_any = false;
                 for tid in pending_ids {
+                    if self.store.has_task_quarantine(&tid).is_some() {
+                        continue;
+                    }
                     match self.enqueue_without_drain(&tid) {
                         Ok(true) => enqueued_any = true,
                         Ok(false) => {}
@@ -888,6 +1011,258 @@ impl KernelRuntime {
         let updated = self.get_startup_inference_gate();
         self.broadcast_update("runtime.startup_gate_updated", json!(updated));
         updated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cfg(label: &str) -> (std::path::PathBuf, ha_config::KernelRuntimeConfig) {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("boot-quarantine-{label}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create test temp dir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (dir, cfg)
+    }
+
+    #[test]
+    fn evaluate_poison_pill_decision_thresholds_and_streak_reset() {
+        assert_eq!(
+            evaluate_poison_pill_quarantine(false, 2, 0),
+            PoisonPillDecision::Healthy
+        );
+        assert_eq!(
+            evaluate_poison_pill_quarantine(false, 3, 0),
+            PoisonPillDecision::QuarantineCrashLoop { strikes: 3 }
+        );
+        assert_eq!(
+            evaluate_poison_pill_quarantine(false, 0, 10),
+            PoisonPillDecision::QuarantineRetryExhausted { retry_count: 10 }
+        );
+        assert_eq!(
+            evaluate_poison_pill_quarantine(true, 5, 12),
+            PoisonPillDecision::AlreadyQuarantined
+        );
+    }
+
+    #[tokio::test]
+    async fn single_crashing_task_quarantines_while_healthy_sibling_continues() {
+        let (dir, cfg) = test_cfg("sibling");
+        let rt_seed = KernelRuntime::new(cfg.clone(), true);
+
+        let poison = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Poison task".into(),
+                    directive: "Crash on boot".into(),
+                    project_id: Some("proj-iso".into()),
+                    agent_key: Some("proj-iso:worker-poison".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create poison task");
+        let healthy = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Healthy sibling".into(),
+                    directive: "Complete normally".into(),
+                    project_id: Some("proj-iso".into()),
+                    agent_key: Some("proj-iso:worker-healthy".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create healthy sibling");
+
+        let p_journal = rt_seed.store.journal_path(&poison.snapshot.task_id);
+        let h_journal = rt_seed.store.journal_path(&healthy.snapshot.task_id);
+
+        rt_seed
+            .store
+            .append(&p_journal, "task.started", BTreeMap::new())
+            .unwrap();
+        for _ in 0..2 {
+            rt_seed
+                .store
+                .append(&p_journal, "task.startup_self_check", BTreeMap::new())
+                .unwrap();
+        }
+        rt_seed
+            .store
+            .append(&h_journal, "task.started", BTreeMap::new())
+            .unwrap();
+
+        // Boot 3 triggers quarantine on poison task, while healthy sibling is recovered & queued.
+        let rt_boot = KernelRuntime::new(cfg, false);
+
+        let q_rec = rt_boot
+            .store
+            .has_task_quarantine(&poison.snapshot.task_id)
+            .expect("poison task must have active task.quarantined record");
+        assert_eq!(q_rec.task_id, poison.snapshot.task_id);
+        assert_eq!(q_rec.crash_strikes, ha_types::POISON_PILL_CRASH_THRESHOLD);
+        assert!(q_rec.reason.contains("poison_pill_crash_loop"));
+        assert!(q_rec.evidence.contains(&poison.snapshot.task_id));
+
+        let poison_after = rt_boot
+            .get_task(&poison.snapshot.task_id)
+            .expect("poison task remains inspectable");
+        assert_eq!(poison_after.snapshot.status, TaskStatus::Failed);
+        assert_eq!(
+            poison_after.snapshot.error.as_ref().map(|e| e.code.as_str()),
+            Some("poison_pill_quarantined")
+        );
+        assert!(
+            !rt_boot
+                .store
+                .has_task_quarantine(&healthy.snapshot.task_id)
+                .is_some(),
+            "healthy sibling must NOT be quarantined"
+        );
+        let healthy_after = rt_boot
+            .get_task(&healthy.snapshot.task_id)
+            .expect("healthy sibling exists");
+        assert_ne!(healthy_after.snapshot.status, TaskStatus::Failed);
+        assert!(
+            !rt_boot.get_startup_inference_gate().paused,
+            "single poison pill must not trip global startup inference gate"
+        );
+
+        let p_entries = rt_boot.store.replay(&p_journal);
+        let quarantined_count = p_entries
+            .iter()
+            .filter(|e| e.kind == "task.quarantined")
+            .count();
+        assert_eq!(quarantined_count, 1);
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn single_poison_pill_never_trips_global_startup_gate() {
+        let (dir, cfg) = test_cfg("no-global-gate");
+        let rt_seed = KernelRuntime::new(cfg.clone(), true);
+        let poison = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Solo poison".into(),
+                    directive: "Repeatedly crash".into(),
+                    project_id: Some("proj-solo".into()),
+                    agent_key: Some("proj-solo:worker".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create solo poison task");
+        let p_journal = rt_seed.store.journal_path(&poison.snapshot.task_id);
+        rt_seed
+            .store
+            .append(&p_journal, "task.started", BTreeMap::new())
+            .unwrap();
+        for _ in 0..2 {
+            rt_seed
+                .store
+                .append(&p_journal, "task.startup_self_check", BTreeMap::new())
+                .unwrap();
+        }
+        // Seed 12 recent startups inside the 5-minute window to simulate a restart storm.
+        let now = chrono::Utc::now().timestamp();
+        let history: Vec<i64> = (0..12).map(|i| now - i).collect();
+        ha_store::write_json_document(&dir.join("startup-history.json"), &history).unwrap();
+
+        let rt_boot = KernelRuntime::new(cfg, false);
+        assert!(rt_boot.store.has_task_quarantine(&poison.snapshot.task_id).is_some());
+        assert!(
+            !rt_boot.get_startup_inference_gate().paused,
+            "quarantining the sole poison pill clears boot work so global gate stays open"
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn retry_exhaustion_quarantines_task_and_clean_turn_resets_strikes() {
+        let (dir, cfg) = test_cfg("retry-and-reset");
+        let rt_seed = KernelRuntime::new(cfg.clone(), true);
+
+        let exhausted = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Retry exhausted".into(),
+                    directive: "Keep failing".into(),
+                    project_id: Some("proj-retry".into()),
+                    agent_key: Some("proj-retry:worker".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create exhausted task");
+        let e_journal = rt_seed.store.journal_path(&exhausted.snapshot.task_id);
+        for _ in 0..ha_types::POISON_PILL_RETRY_THRESHOLD {
+            rt_seed
+                .store
+                .append(&e_journal, "task.retry", BTreeMap::new())
+                .unwrap();
+        }
+
+        let recovered = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: "Recovered after turn".into(),
+                    directive: "Succeeds between restarts".into(),
+                    project_id: Some("proj-retry".into()),
+                    agent_key: Some("proj-retry:worker-ok".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create recovered task");
+        let r_journal = rt_seed.store.journal_path(&recovered.snapshot.task_id);
+        for _ in 0..2 {
+            rt_seed
+                .store
+                .append(&r_journal, "task.startup_self_check", BTreeMap::new())
+                .unwrap();
+        }
+        rt_seed
+            .store
+            .append(&r_journal, "turn.end", BTreeMap::new())
+            .unwrap();
+        rt_seed
+            .store
+            .append(&r_journal, "task.started", BTreeMap::new())
+            .unwrap();
+
+        let rt_boot = KernelRuntime::new(cfg, false);
+        let q = rt_boot
+            .store
+            .has_task_quarantine(&exhausted.snapshot.task_id)
+            .expect("retry-exhausted task must be quarantined");
+        assert!(q.reason.contains("poison_pill_retry_exhausted"));
+        assert!(
+            rt_boot
+                .store
+                .has_task_quarantine(&recovered.snapshot.task_id)
+                .is_none(),
+            "turn.end must reset consecutive crash strikes"
+        );
+        assert_eq!(
+            rt_boot
+                .store
+                .count_consecutive_task_crash_strikes(&recovered.snapshot.task_id),
+            1
+        );
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
 
