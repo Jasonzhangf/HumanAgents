@@ -207,3 +207,14 @@ URL 决策：不更换对外稳定路径，继续保留 `/v2/`（代表产品代
 - 移除 `/v3/` 预览路由与旧 WASM 兼容分支。
 - 删除第 4 节中 7 个退役 WASM 测试文件。
 - 退出标准：`cargo build --release --bin humanagent-rs` 在无 Node 环境独立编译通过；全量 CI、双层门禁与 `appsdk verify .` 全绿；`AGENTS.md` 与 Skill 文档同步更新完毕。
+
+## 8. 实施修订（2026-12-24）：新旧共存与动态切换
+
+经用户确认，将原 Phase 1–4 的切流方式调整为「新旧双版本共存 + 用户验收后再退役旧版」，其余决策不变：
+
+- **双版本同时服务**：只要 `docs/ui/v3/index.html` 存在，release 构建的守护进程也同时提供 `/v2/`（旧 WASM）与 `/v3/`（React）两套界面，共用同一 daemon 与同一套 API/数据；不再把 `/v3/` 限制在 debug 构建。OTA UI bundle 与 `verify_ui_bundle` 仍只打包/校验 `v2/`（`docs/ui/v3` 不进 OTA）。
+- **动态切换 API**：新增 `GET/PUT /api/ui/mode`（`{"mode":"legacy"|"next"}`），返回 `{ok, mode, active, available:{legacy,next}}`；选择持久化到 `<data_root>/ui-mode.json`（tmp+rename 原子写）。非法 mode 返回 400；`mode=next` 但未安装 `/v3/` 返回 400。`/` 按所选 mode 302 跳转到 `/v3/` 或 `/v2/`，所选 bundle 缺失时自动回退到另一个已安装 bundle。路由权限在 `route_permission_table` 中登记为 `allow`（`http_client/http_gateway`）。
+- **旧版切换入口**：当 `/v3/` 可用时，服务端对 `/v2/index.html` 响应注入右下角悬浮按钮「切换到新版 UI」（`<script id="ha-ui-variant-switcher-script">` 创建 `<button id="ha-ui-variant-switcher">`，幂等注入，`no-store`；仅对 `Accept` 含 `text/html` 的浏览器导航注入，OTA UI bundle 同步等非 HTML 客户端拿到与 `ui-version.json` 字节一致的原始资源），点击后 `PUT /api/ui/mode {mode:"next"}` 并跳转 `/v3/`；`/v3/` 页面不注入。新版在设置页提供「切回旧版 UI（/v2/）」与新旧状态卡。
+- **React 新版范围（预览）**：`web/`（Vite + React 19 + TypeScript + Tailwind v4 + zustand）构建到 `docs/ui/v3/`，`web/scripts/gen-tokens.mjs` 从 `crates/ha-ui/tokens/ui-semantic-table.json` 生成 `tokens.generated.css` 保证语义 token 1:1 一致；`web/scripts/build.mjs` 生成 16 位 hex `buildId`、替换 `index.html` 的 `__HA_UI_BUILD_ID__` 并写 `ui-version.json`（`uiVersion: 2.1.0-react`、`apiVersion: 1.1.0`、`compatibleApiRange: >=1.0.0 <2.0.0`、`variant: next`、`bundleAssets`）。首屏产物 JS 111.2 KB gzip + CSS 7.4 KB gzip ≈ 118.6 KB gzip，满足 ≤150 KB 预算。已覆盖：Agent 会话流（SSE 实时 + 任务结论卡片 + live 轨迹）、消息发送、任务板与泳道筛选、任务详情抽屉、审批中心（批准/拒绝）、设置（版本切换/主题/守护进程信息）；其余高级模块仍在旧版 UI 操作。
+- **验证**：`cargo test -p ha-server --lib` 相关 14 项通过（含 `ui_mode_switch_coexists_between_legacy_v2_and_react_v3` 全链路 router 往返）；新增 Playwright E2E `tests/e2e/v3-ui-coexist-switch.mjs` 7 项断言（`/`→`/v2/` 注入按钮 → 点击切 `/v3/` → 发消息得结论 → 任务板/审批/设置渲染 → 主题切换 → 设置页切回 `/v2/` → 非法 mode 400）。
+- **后续退役（待用户验收后）**：确认新版无问题后，按第 5 节清单删除 `crates/ha-ui`、`docs/ui/v2`、`/v2/` 兼容分支及注入逻辑，`/` 固定跳转 `/v3/`，并移除 `/api/ui/mode` 切换 API（保留固定版本 manifest）。
