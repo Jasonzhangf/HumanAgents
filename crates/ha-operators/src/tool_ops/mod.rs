@@ -53,6 +53,71 @@ pub struct ToolContext<'a> {
     pub logs_root: Option<&'a Path>,
     pub sandbox: &'a SandboxConfig,
     pub is_runtime_data_root: bool,
+    pub android_storage_policy: Option<(&'a Path, &'a crate::android_storage_policy_op::AndroidStoragePolicyConfig)>,
+}
+
+/// Loads `<data_root>/android-storage-policy.json` on Android or whenever the file exists.
+/// On Android, a missing file activates the Fail-Closed default policy (external storage
+/// read-only, `/Android/data` & `/Android/obb` denied). On non-Android hosts without the
+/// file, returns `Ok(None)` so desktop workflows stay unchanged.
+pub fn load_android_storage_policy_if_active(
+    data_root: &Path,
+) -> Result<Option<crate::android_storage_policy_op::AndroidStoragePolicyConfig>, String> {
+    let path = data_root.join(crate::android_storage_policy_op::ANDROID_STORAGE_POLICY_FILENAME);
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| format!("failed to parse {}: {e}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if cfg!(target_os = "android") {
+                Ok(Some(
+                    crate::android_storage_policy_op::AndroidStoragePolicyConfig::default(),
+                ))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(err) => Err(format!("failed to read {}: {err}", path.display())),
+    }
+}
+
+pub(super) fn check_android_storage_access(
+    ctx: &ToolContext<'_>,
+    call: &ToolCall,
+    raw_path: &Path,
+    resolved_path: &Path,
+    access: crate::android_storage_policy_op::StorageAccessKind,
+) -> Result<(), ToolResult> {
+    let Some((data_root, policy)) = ctx.android_storage_policy else {
+        return Ok(());
+    };
+    let canonical = fs_sandbox::canonicalize_or_normalize(resolved_path);
+    let requested = if raw_path.is_absolute()
+        || raw_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        raw_path
+    } else {
+        resolved_path
+    };
+    match crate::android_storage_policy_op::evaluate_android_storage_access(
+        data_root,
+        policy,
+        requested,
+        Some(&canonical),
+        access,
+    ) {
+        crate::android_storage_policy_op::StorageDecision::Allow => Ok(()),
+        crate::android_storage_policy_op::StorageDecision::Deny { reason } => Err(denied_result(
+            call,
+            &format!(
+                "android storage policy denied {:?} access to {}: {reason}",
+                access,
+                resolved_path.display()
+            ),
+        )),
+    }
 }
 
 pub(super) fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
@@ -207,6 +272,18 @@ pub async fn execute_admitted_tool_operator_with_cancel(
     let mut file_changes: Vec<FileChangeRecord> = Vec::new();
     let result: Result<String, String> = match action {
         AdmittedToolAction::ReadFile { resolved_path } => {
+            let raw_path = arg_str(call, "path")
+                .map(Path::new)
+                .unwrap_or(resolved_path.as_path());
+            if let Err(denied) = check_android_storage_access(
+                ctx,
+                call,
+                raw_path,
+                &resolved_path,
+                crate::android_storage_policy_op::StorageAccessKind::Read,
+            ) {
+                return denied;
+            }
             match fs::read_to_string(&resolved_path) {
                 Ok(text) => Ok(text),
                 Err(e) => return io_failure(call, &format!("read {}", resolved_path.display()), e),
@@ -217,6 +294,15 @@ pub async fn execute_admitted_tool_operator_with_cancel(
             resolved_path,
             content,
         } => {
+            if let Err(denied) = check_android_storage_access(
+                ctx,
+                call,
+                Path::new(&raw_path),
+                &resolved_path,
+                crate::android_storage_policy_op::StorageAccessKind::Write,
+            ) {
+                return denied;
+            }
             let before = match fs::read(&resolved_path) {
                 Ok(text) => Some(text),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -249,28 +335,39 @@ pub async fn execute_admitted_tool_operator_with_cancel(
             resolved_path,
             old_text,
             new_text,
-        } => match fs::read_to_string(&resolved_path) {
-            Ok(orig) => {
-                if !orig.contains(&old_text) {
-                    Err(format!("oldText not found in {}", resolved_path.display()))
-                } else {
-                    let updated = orig.replacen(&old_text, &new_text, 1);
-                    let fc = build_line_diff(&raw_path, &orig, &updated);
-                    if let Err(e) = fs::write(&resolved_path, &updated) {
-                        return io_failure(call, &format!("edit {}", resolved_path.display()), e);
-                    }
-                    let message = format!(
-                        "edited {} (+{} -{})",
-                        resolved_path.display(),
-                        fc.added,
-                        fc.removed
-                    );
-                    file_changes.push(fc);
-                    Ok(message)
-                }
+        } => {
+            if let Err(denied) = check_android_storage_access(
+                ctx,
+                call,
+                Path::new(&raw_path),
+                &resolved_path,
+                crate::android_storage_policy_op::StorageAccessKind::Write,
+            ) {
+                return denied;
             }
-            Err(e) => return io_failure(call, &format!("read {}", resolved_path.display()), e),
-        },
+            match fs::read_to_string(&resolved_path) {
+                Ok(orig) => {
+                    if !orig.contains(&old_text) {
+                        Err(format!("oldText not found in {}", resolved_path.display()))
+                    } else {
+                        let updated = orig.replacen(&old_text, &new_text, 1);
+                        let fc = build_line_diff(&raw_path, &orig, &updated);
+                        if let Err(e) = fs::write(&resolved_path, &updated) {
+                            return io_failure(call, &format!("edit {}", resolved_path.display()), e);
+                        }
+                        let message = format!(
+                            "edited {} (+{} -{})",
+                            resolved_path.display(),
+                            fc.added,
+                            fc.removed
+                        );
+                        file_changes.push(fc);
+                        Ok(message)
+                    }
+                }
+                Err(e) => return io_failure(call, &format!("read {}", resolved_path.display()), e),
+            }
+        }
         AdmittedToolAction::ExecReadonlyPlan { plan, timeout_ms } => {
             readonly_plan::run_readonly_plan(
                 &plan,
@@ -449,5 +546,201 @@ fn io_failure(call: &ToolCall, action: &str, error: std::io::Error) -> ToolResul
     match error.kind() {
         std::io::ErrorKind::PermissionDenied => denied_result(call, &message),
         _ => fail_result(call, &message),
+    }
+}
+
+#[cfg(test)]
+mod android_storage_enforcement_tests {
+    use super::*;
+    use crate::android_storage_policy_op::{
+        AndroidStoragePolicyConfig, StorageAccessKind, ANDROID_STORAGE_POLICY_FILENAME,
+    };
+    use ha_types::{SandboxConfig, SandboxMode};
+    use std::collections::BTreeMap;
+
+    fn make_call(name: &str, path: &str) -> ToolCall {
+        let mut args = BTreeMap::new();
+        args.insert("path".to_string(), serde_json::Value::String(path.to_string()));
+        ToolCall {
+            call_id: "c1".to_string(),
+            name: name.to_string(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn load_policy_if_active_handles_missing_present_and_corrupt() {
+        let dir = std::env::temp_dir().join(format!("ha-ast-load-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let res_missing = load_android_storage_policy_if_active(&dir).unwrap();
+        if cfg!(target_os = "android") {
+            assert_eq!(res_missing, Some(AndroidStoragePolicyConfig::default()));
+        } else {
+            assert_eq!(res_missing, None);
+        }
+
+        let policy_path = dir.join(ANDROID_STORAGE_POLICY_FILENAME);
+        fs::write(
+            &policy_path,
+            r#"{"readOnlyByDefault":true,"rootEnabled":false,"writableAllowlist":["/storage/emulated/0/Download"]}"#,
+        )
+        .unwrap();
+        let loaded = load_android_storage_policy_if_active(&dir).unwrap().unwrap();
+        assert!(loaded.external_read_only_by_default);
+        assert_eq!(loaded.writable_allowlist, vec!["/storage/emulated/0/Download"]);
+
+        fs::write(&policy_path, "{not-valid-json").unwrap();
+        assert!(load_android_storage_policy_if_active(&dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_android_storage_access_blocks_external_write_and_allows_workspace() {
+        let data_root = Path::new("/data/user/0/ai.humanagent.remote/files/humanagent");
+        let policy = AndroidStoragePolicyConfig::default();
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::Unrestricted,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t1",
+            agent_key: None,
+            workspace_root: data_root,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: true,
+            android_storage_policy: Some((data_root, &policy)),
+        };
+
+        let deny = check_android_storage_access(
+            &ctx,
+            &make_call("write_file", "/storage/emulated/0/Download/out.txt"),
+            Path::new("/storage/emulated/0/Download/out.txt"),
+            Path::new("/storage/emulated/0/Download/out.txt"),
+            StorageAccessKind::Write,
+        )
+        .expect_err("unauthorized Download write must be denied");
+        assert!(!deny.ok);
+        assert!(
+            deny.output.contains("external_storage_read_only"),
+            "unexpected denial: {}",
+            deny.output
+        );
+
+        let deny_data = check_android_storage_access(
+            &ctx,
+            &make_call("read_file", "/storage/emulated/0/Android/data/com.bank/db"),
+            Path::new("/storage/emulated/0/Android/data/com.bank/db"),
+            Path::new("/storage/emulated/0/Android/data/com.bank/db"),
+            StorageAccessKind::Read,
+        )
+        .expect_err("Android/data read must be denied without root");
+        assert!(deny_data.output.contains("restricted_android_data_denied"));
+
+        let deny_trav = check_android_storage_access(
+            &ctx,
+            &make_call("write_file", "../escape.txt"),
+            Path::new("../escape.txt"),
+            &data_root.join("../escape.txt"),
+            StorageAccessKind::Write,
+        )
+        .expect_err("traversal must be denied");
+        assert!(deny_trav.output.contains("path_traversal_denied"));
+
+        assert!(check_android_storage_access(
+            &ctx,
+            &make_call("write_file", "notes.txt"),
+            Path::new("notes.txt"),
+            &data_root.join("notes.txt"),
+            StorageAccessKind::Write,
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn execute_admitted_write_and_edit_enforce_android_storage_policy() {
+        let data_root = Path::new("/data/user/0/ai.humanagent.remote/files/humanagent");
+        let policy = AndroidStoragePolicyConfig::default();
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::Unrestricted,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t2",
+            agent_key: None,
+            workspace_root: data_root,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: true,
+            android_storage_policy: Some((data_root, &policy)),
+        };
+        let call = make_call("write_file", "/storage/emulated/0/Download/blocked.txt");
+        let semantic_meta = crate::subjects::s5_tool_sandbox::AdmittedToolSemanticMeta {
+            category: "write".to_string(),
+            title: "write".to_string(),
+            action: Some("write_file".to_string()),
+            parsed_shell: None,
+        };
+        let res = execute_admitted_tool_operator_with_cancel(
+            &ctx,
+            &call,
+            AdmittedToolExecution::Execute {
+                action: AdmittedToolAction::WriteFile {
+                    raw_path: "/storage/emulated/0/Download/blocked.txt".to_string(),
+                    resolved_path: std::path::PathBuf::from("/storage/emulated/0/Download/blocked.txt"),
+                    content: "should not write".to_string(),
+                },
+                semantic_meta,
+            },
+            None,
+        )
+        .await;
+        assert!(!res.ok);
+        assert!(res.output.contains("external_storage_read_only"));
+        assert!(
+            res.semantic.as_ref().is_some_and(|s| s.permission_blocked),
+            "expected permission_blocked=true"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_out_of_workspace_is_denied_on_canonical_path() {
+        let root = std::env::temp_dir().join(format!("ha-ast-sym-{}", uuid::Uuid::new_v4().simple()));
+        let ws = root.join("ws");
+        let outside = root.join("outside");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "top-secret").unwrap();
+        let link = ws.join("escape_link");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+
+        let policy = AndroidStoragePolicyConfig::default();
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::Unrestricted,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t3",
+            agent_key: None,
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: true,
+            android_storage_policy: Some((&ws, &policy)),
+        };
+        let deny = check_android_storage_access(
+            &ctx,
+            &make_call("read_file", &link.to_string_lossy()),
+            &link,
+            &link,
+            StorageAccessKind::Read,
+        )
+        .expect_err("symlink escape must be denied");
+        assert!(deny.output.contains("symlink_escape_denied"), "got: {}", deny.output);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

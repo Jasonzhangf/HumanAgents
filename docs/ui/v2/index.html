@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="9f27ca80d8d1be56" />
+  <meta name="ha-ui-build-id" content="26f4ac58a7475445" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1708,6 +1708,34 @@
           const u = valOf('input-browser-url');
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'browser', target_id: 'local', op: 'open', arg1: u, arg2: '', arg3: '' });
+        }
+        if (f === 'android-storage-allowlist-add') {
+          const dir = valOf('input-android-allowlist-dir');
+          if (!dir) return;
+          clearEl('input-android-allowlist-dir');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'android', target_id: 'local', op: 'add_storage_allowlist', arg1: dir, arg2: '', arg3: '' });
+        }
+        if (f === 'zterm-login') {
+          const relay = valOf('input-zterm-relay-url');
+          const user = valOf('input-zterm-username');
+          const pw = valOf('input-zterm-password');
+          if (!user || !pw) return;
+          clearEl('input-zterm-password');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'zterm', target_id: 'local', op: 'login', arg1: relay, arg2: user, arg3: pw });
+        }
+        if (f === 'zterm-exec') {
+          const cmd = valOf('input-zterm-exec-cmd');
+          if (!cmd) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'zterm', target_id: 'local', op: 'run_exec', arg1: cmd, arg2: '', arg3: '' });
+        }
+        if (f === 'sandbox-exec') {
+          const cmd = valOf('input-sandbox-exec-cmd');
+          if (!cmd) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'sandbox', target_id: 'local', op: 'run_exec', arg1: cmd, arg2: '', arg3: '' });
         }
         if (f === 'mcp-upsert') {
           const name = valOf('input-mcp-name');

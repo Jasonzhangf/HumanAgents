@@ -11,17 +11,20 @@ use crate::micro_chips::{
 use crate::ops::{
     build_query_get_request, build_raw_delete_request, build_raw_post_request,
     build_raw_put_request, build_sse_events_url, classify_http_response_issue,
-    is_bridge_command_supported, normalize_daemon_endpoint, BootstrapEndpointEntry, BridgeCommand,
-    ClientBootstrap, ClientCapabilities, ClientPlatform, ConnProfileKind, HostHttpEffect,
-    CLIENT_BRIDGE_PROTOCOL_VERSION,
+    is_bridge_command_supported, is_storage_bridge_client, normalize_daemon_endpoint,
+    BootstrapEndpointEntry, BridgeCommand, ClientBootstrap, ClientCapabilities, ClientPlatform,
+    ConnProfileKind, HostHttpEffect, CLIENT_BRIDGE_PROTOCOL_VERSION,
 };
 use crate::store::{
-    ActiveIntakeEntry, AgentSessionEntry, ApprovalInboxItem, AskUserCard, BrowserLiveState,
+    ActiveIntakeEntry, AgentSessionEntry, AndroidStoragePolicyState, ApprovalInboxItem,
+    AskUserCard, BrowserLiveState,
     BugLedgerItem, CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow,
     DesignSessionRow, LiveAskUser, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
     ProviderPoolOption, QueuedPromptEntry, RoleRoutingSlot, TargetTaskRef, TaskDetailView,
     TaskLiveTelemetry, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
-    WorkspaceEntryRow, WorkspaceProjectEntry,
+    WorkspaceEntryRow, WorkspaceProjectEntry, MobileDeviceSecurityMode, PRootSandboxBindMountState,
+    PRootSandboxExecResultState, PRootSandboxState, VScreenDisplayEntry,
+    VScreenStatusState, ZTermAuthMode, ZTermExecResultState, ZTermMachineEntry, ZTermRemoteState,
 };
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
 use serde_json::Value;

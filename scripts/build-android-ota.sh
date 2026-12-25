@@ -36,6 +36,12 @@ fi
 mkdir -p "$OUT_DIR"
 APK_OUT="$OUT_DIR/humanagent-${VERSION_NAME}.apk"
 
+KERNEL_SO="$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libhumanagent_kernel.so"
+if [ "${HA_SKIP_KERNEL_BUILD:-0}" != "1" ] || [ ! -f "$KERNEL_SO" ]; then
+  echo "==> Building ARM64 Android Rust kernel (libhumanagent_kernel.so)"
+  bash "$ROOT_DIR/scripts/build-android-kernel.sh"
+fi
+
 echo "==> Building Android v${VERSION_NAME} (versionCode=${VERSION_CODE}) with $GRADLE_BIN"
 (cd "$ANDROID_DIR" && "$GRADLE_BIN" assembleDebug --no-daemon)
 

@@ -328,6 +328,210 @@ pub async fn put_safety_guard(
     }
 }
 
+fn android_storage_policy_path(data_root: &std::path::Path) -> std::path::PathBuf {
+    data_root.join(ha_operators::android_storage_policy_op::ANDROID_STORAGE_POLICY_FILENAME)
+}
+
+fn serialize_android_storage_policy_view(
+    cfg: &ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig,
+) -> Value {
+    json!({
+        "externalReadOnlyByDefault": cfg.external_read_only_by_default,
+        "readOnlyByDefault": cfg.external_read_only_by_default,
+        "rootEnabled": cfg.root_enabled,
+        "writableAllowlist": cfg.writable_allowlist,
+    })
+}
+
+pub async fn get_android_storage_policy(State(st): State<AppState>) -> Response {
+    let path = android_storage_policy_path(st.runtime.data_root());
+    let config = match std::fs::read_to_string(&path) {
+        Ok(raw) => match serde_json::from_str::<
+            ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig,
+        >(&raw)
+        {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to parse {}: {err}", path.display()),
+                );
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default()
+        }
+        Err(err) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read {}: {err}", path.display()),
+            );
+        }
+    };
+    let defaults = ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default();
+    Json(json!({
+        "ok": true,
+        "policyPath": path.display().to_string(),
+        "config": serialize_android_storage_policy_view(&config),
+        "defaults": serialize_android_storage_policy_view(&defaults),
+    }))
+    .into_response()
+}
+
+pub async fn put_android_storage_policy(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig>,
+) -> Response {
+    let validated = match ha_operators::android_storage_policy_op::validate_android_storage_policy_config(&cfg) {
+        Ok(v) => v,
+        Err(err) => return api_error(StatusCode::BAD_REQUEST, err),
+    };
+    let path = android_storage_policy_path(st.runtime.data_root());
+    let body = match serde_json::to_string_pretty(&validated) {
+        Ok(b) => b,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    if let Err(err) = ha_types::atomic_write_str(&path, &body) {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to write {}: {err}", path.display()),
+        );
+    }
+    let config_view = serialize_android_storage_policy_view(&validated);
+    st.runtime.broadcast_update(
+        "android.storage_policy.updated",
+        json!({ "config": config_view }),
+    );
+    Json(json!({
+        "ok": true,
+        "policyPath": path.display().to_string(),
+        "config": config_view,
+    }))
+    .into_response()
+}
+
+pub async fn get_mobile_device_security(State(st): State<AppState>) -> Response {
+    match st.runtime.get_mobile_device_security() {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+pub async fn put_mobile_device_security(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_operators::mobile_device_op::MobileDeviceSecurityConfig>,
+) -> Response {
+    match st.runtime.put_mobile_device_security(cfg) {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxToggleBody {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxExecBody {
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub write_paths: Vec<String>,
+    #[serde(default)]
+    pub require_proot: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+pub async fn get_android_sandbox_status(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    match st.runtime.proot_sandbox_status() {
+        Ok(status) => {
+            let mut val = json!(status);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("authMethod".into(), json!(auth_method));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+pub async fn post_android_sandbox_toggle(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidSandboxToggleBody>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    match st.runtime.proot_sandbox_toggle(body.enabled) {
+        Ok(status) => {
+            let mut val = json!(status);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("authMethod".into(), json!(auth_method));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn post_android_sandbox_exec(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidSandboxExecBody>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    let (status_code, mut val) = st
+        .runtime
+        .proot_sandbox_exec(
+            &body.command,
+            body.cwd.as_deref(),
+            &body.write_paths,
+            body.require_proot,
+            body.timeout_secs,
+        )
+        .await;
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("authMethod".to_string())
+            .or_insert_with(|| json!(auth_method));
+    }
+    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(val)).into_response()
+}
+
 pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_system_metrics_report().await)
 }

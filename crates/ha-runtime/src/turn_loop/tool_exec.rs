@@ -539,6 +539,18 @@ impl KernelRuntime {
             ws_canon == data_canon
         };
 
+        let android_storage_policy_owned =
+            match ha_operators::tool_ops::load_android_storage_policy_if_active(
+                &self.config.data_root,
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][tool_exec] android storage policy load failed; enforcing Fail-Closed default: {err}"
+                    );
+                    Some(ha_operators::android_storage_policy_op::AndroidStoragePolicyConfig::default())
+                }
+            };
         let tctx = ToolContext {
             task_id,
             agent_key: snap.agent_key.as_deref(),
@@ -550,6 +562,9 @@ impl KernelRuntime {
             },
             sandbox: &effective_sandbox,
             is_runtime_data_root,
+            android_storage_policy: android_storage_policy_owned
+                .as_ref()
+                .map(|p| (self.config.data_root.as_path(), p)),
         };
         self.note_task_live_tool_calls(task_id, tool_calls.len() as u64);
         if let Some(first_tool) = tool_calls.first() {
@@ -627,6 +642,8 @@ impl KernelRuntime {
                             None
                         };
                         let sb_owned = effective_sandbox.clone();
+                        let data_root_owned = self.config.data_root.clone();
+                        let android_policy_owned = android_storage_policy_owned.clone();
                         set.spawn(async move {
                             let t0 = std::time::Instant::now();
                             let ctx = ToolContext {
@@ -636,6 +653,9 @@ impl KernelRuntime {
                                 logs_root: logs_owned.as_deref(),
                                 sandbox: &sb_owned,
                                 is_runtime_data_root,
+                                android_storage_policy: android_policy_owned
+                                    .as_ref()
+                                    .map(|p| (data_root_owned.as_path(), p)),
                             };
                             let res =
                                 ha_operators::tool_ops::execute_fs_native_batch_tool(&ctx, &call);
@@ -682,6 +702,8 @@ impl KernelRuntime {
                         None
                     };
                     let sb_owned = effective_sandbox.clone();
+                    let data_root_owned = self.config.data_root.clone();
+                    let android_policy_owned = android_storage_policy_owned.clone();
                     let batch_abort_rx = abort_rx.clone();
                     set.spawn(async move {
                         let t0 = std::time::Instant::now();
@@ -692,6 +714,9 @@ impl KernelRuntime {
                             logs_root: logs_owned.as_deref(),
                             sandbox: &sb_owned,
                             is_runtime_data_root,
+                            android_storage_policy: android_policy_owned
+                                .as_ref()
+                                .map(|p| (data_root_owned.as_path(), p)),
                         };
                         let res = ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
                             &ctx,

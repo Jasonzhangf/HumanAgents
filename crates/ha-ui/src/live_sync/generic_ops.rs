@@ -114,6 +114,43 @@ fn serialize_mcp_server_config(srv: &McpServerRow) -> String {
     body
 }
 
+fn serialize_android_storage_policy(store: &UiV2AppStore) -> String {
+    let p = &store.android_storage_policy;
+    let dirs_json = p
+        .writable_allowlist
+        .iter()
+        .map(|d| q(d))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"readOnlyByDefault\":{},\"rootEnabled\":{},\"writableAllowlist\":[{dirs_json}]}}",
+        mux2_lazy(p.read_only_by_default, || "true", || "false"),
+        mux2_lazy(p.root_enabled, || "true", || "false"),
+    )
+}
+
+fn push_android_bridge_cmd(store: &mut UiV2AppStore, cmd: BridgeCommand, notice: &str) {
+    let supported = is_bridge_command_supported(&store.bootstrap, &cmd);
+    when(supported, || {
+        store.pending_bridge_commands.push(cmd);
+    });
+    store.remote_flags.status_notice = Some(notice.to_string());
+}
+
+fn push_android_storage_policy_put(store: &mut UiV2AppStore, notice: &str) {
+    store.remote_flags.status_notice = Some(notice.to_string());
+    when(store.live_sync_enabled, || {
+        let body = serialize_android_storage_policy(store);
+        push_put_raw(
+            store,
+            "put:android_storage_policy",
+            "api/android/storage-policy",
+            "android.storage_policy.put",
+            body,
+        );
+    });
+}
+
 /// Unified table-aligned dispatcher for V1 parity domain operations across all panels and settings.
 pub fn on_generic_backend_op(
     store: &mut UiV2AppStore,
@@ -128,6 +165,170 @@ pub fn on_generic_backend_op(
         let msg = arg1.trim();
         when(!msg.is_empty(), || {
             store.remote_flags.status_notice = Some(msg.to_string());
+        });
+    });
+    when(resource == "android" && op == "restart_daemon", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::RestartLocalDaemon,
+            "正在重启本机 Android 内核服务...",
+        );
+    });
+    when(resource == "android" && op == "get_kernel_status", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::GetLocalKernelStatus,
+            "正在查询本机 Android 内核状态...",
+        );
+    });
+    when(resource == "android" && op == "request_storage_permission", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::RequestStoragePermission,
+            "正在请求外部存储所有文件访问权限...",
+        );
+    });
+    when(resource == "android" && op == "get_storage_status", || {
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::GetStorageStatus,
+            "正在刷新 Android 存储权限状态...",
+        );
+    });
+    when(resource == "android" && op == "refresh_storage_policy", || {
+        when(store.live_sync_enabled, || {
+            push_get_effect(store, "android_storage_policy", "api/android/storage-policy");
+        });
+        push_android_bridge_cmd(
+            store,
+            BridgeCommand::GetStorageStatus,
+            "正在同步存储读写策略...",
+        );
+    });
+    when(resource == "android" && op == "toggle_storage_ro", || {
+        let next = !store.android_storage_policy.read_only_by_default;
+        store.android_storage_policy.read_only_by_default = next;
+        let msg = mux2_lazy(
+            next,
+            || "已开启外部存储默认只读保护",
+            || "已关闭外部存储默认只读（仍受 allowlist 与系统目录硬拒约束）",
+        );
+        push_android_storage_policy_put(store, msg);
+    });
+    when(resource == "android" && op == "add_storage_allowlist", || {
+        let dir = arg1.trim();
+        when(!dir.is_empty(), || {
+            let exists = store
+                .android_storage_policy
+                .writable_allowlist
+                .iter()
+                .any(|d| d == dir);
+            when(!exists, || {
+                store
+                    .android_storage_policy
+                    .writable_allowlist
+                    .push(dir.to_string());
+            });
+            push_android_storage_policy_put(
+                store,
+                &format!("已授权可写目录：{dir}"),
+            );
+        });
+    });
+    when(resource == "android" && op == "remove_storage_allowlist", || {
+        let dir = mux2_lazy(arg1.trim().is_empty(), || target_id.trim(), || arg1.trim());
+        when(!dir.is_empty(), || {
+            store
+                .android_storage_policy
+                .writable_allowlist
+                .retain(|d| d != dir);
+            push_android_storage_policy_put(
+                store,
+                &format!("已移除可写目录授权：{dir}"),
+            );
+        });
+    });
+    when(resource == "android" && op == "save_storage_allowlist", || {
+        let dirs: Vec<String> = arg1
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        store.android_storage_policy.writable_allowlist = dirs;
+        push_android_storage_policy_put(store, "已保存可写目录白名单");
+    });
+    when(resource == "sandbox", || {
+        when(op == "refresh_status", || {
+            when(store.live_sync_enabled, || {
+                push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
+            });
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::GetSandboxStatus,
+                "正在刷新 PRoot Alpine 沙箱状态...",
+            );
+        });
+        when(op == "install", || {
+            store.sandbox_state.last_error.clear();
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::InstallSandbox,
+                "正在下载并校验 Alpine Linux 沙箱...",
+            );
+        });
+        when(op == "toggle", || {
+            let next_enabled = !store.sandbox_state.enabled;
+            store.sandbox_state.enabled = next_enabled;
+            let notice = mux2_lazy(
+                next_enabled,
+                || "正在启用 PRoot Alpine 沙箱...",
+                || "正在停用 PRoot Alpine 沙箱（切回 system_sh）...",
+            );
+            when(store.live_sync_enabled, || {
+                let body = format!(
+                    "{{\"enabled\":{}}}",
+                    mux2_lazy(next_enabled, || "true", || "false")
+                );
+                push_post_raw(
+                    store,
+                    "op:sandbox.toggle",
+                    "api/android/sandbox/toggle",
+                    "android.sandbox.toggle",
+                    body,
+                );
+            });
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::ToggleSandbox { enabled: next_enabled },
+                notice,
+            );
+        });
+        when(op == "uninstall", || {
+            store.sandbox_state.enabled = false;
+            push_android_bridge_cmd(
+                store,
+                BridgeCommand::UninstallSandbox,
+                "正在卸载 PRoot 沙箱（保留工作区数据）...",
+            );
+        });
+        when(op == "run_exec", || {
+            let cmd = arg1.trim();
+            when(!cmd.is_empty(), || {
+                store.sandbox_state.last_command = cmd.to_string();
+                store.sandbox_state.exec_in_flight = true;
+                store.remote_flags.status_notice = Some(format!("正在沙箱执行：{cmd}"));
+                when(store.live_sync_enabled, || {
+                    let body = format!("{{\"command\":{}}}", q(cmd));
+                    push_post_raw(
+                        store,
+                        "op:sandbox.exec",
+                        "api/android/sandbox/exec",
+                        "android.sandbox.exec",
+                        body,
+                    );
+                });
+            });
         });
     });
     when(resource == "task" && op == "approve", || {
@@ -281,6 +482,318 @@ pub fn on_generic_backend_op(
                 "deliver",
                 &format!("\"path\":{}", q(p)),
             );
+        });
+    });
+    when(resource == "zterm" && op == "refresh", || {
+        store.remote_flags.status_notice = Some("正在刷新 ZTerm 状态与在线机器列表...".to_string());
+        queue_zterm_hydration(store);
+    });
+    when(resource == "zterm" && op == "login", || {
+        let relay = arg1.trim();
+        let username = arg2.trim();
+        let password = arg3;
+        let missing = username.is_empty() || password.is_empty();
+        when(missing, || {
+            store.zterm_state.auth_error = "请输入 ZTerm 用户名与密码".to_string();
+        });
+        when(!missing, || {
+            store.zterm_state.auth_error.clear();
+            when(!relay.is_empty(), || {
+                store.zterm_state.relay_base_url = relay.to_string();
+            });
+            store.zterm_state.username = username.to_string();
+            store.remote_flags.status_notice = Some("正在登录 ZTerm Relay...".to_string());
+            when(store.live_sync_enabled, || {
+                let mut body = String::from("{");
+                when(!relay.is_empty(), || {
+                    body.push_str(&format!("\"relayBaseUrl\":{},", q(relay)));
+                });
+                body.push_str(&format!(
+                    "\"username\":{},\"password\":{}}}",
+                    q(username),
+                    q(password)
+                ));
+                push_post_raw(
+                    store,
+                    "op:zterm.login",
+                    "api/zterm/login",
+                    "zterm.login",
+                    body,
+                );
+            });
+        });
+    });
+    when(resource == "zterm" && op == "logout", || {
+        store.remote_flags.status_notice = Some("正在退出 ZTerm...".to_string());
+        when(store.live_sync_enabled, || {
+            push_post_raw(
+                store,
+                "op:zterm.logout",
+                "api/zterm/logout",
+                "zterm.logout",
+                "{}".to_string(),
+            );
+        });
+        when(!store.live_sync_enabled, || {
+            store.zterm_state.logged_in = false;
+            store.zterm_state.username.clear();
+            store.zterm_state.auth_mode = ZTermAuthMode::LoggedOut;
+            store.zterm_state.machines.clear();
+            store.zterm_state.selected_device_id.clear();
+            store.zterm_state.selected_device_name.clear();
+            store.zterm_state.last_exec = None;
+        });
+    });
+    when(resource == "zterm" && op == "select_target", || {
+        let desired = mux2_lazy(
+            target_id.trim().is_empty() || target_id.trim() == "local",
+            || arg1.trim(),
+            || target_id.trim(),
+        );
+        when(!desired.is_empty(), || {
+            let matched = store
+                .zterm_state
+                .machines
+                .iter()
+                .find(|m| m.device_id == desired)
+                .map(|m| (m.device_id.clone(), m.device_name.clone()));
+            let (dev_id, dev_name) =
+                matched.unwrap_or_else(|| (desired.to_string(), desired.to_string()));
+            store.zterm_state.selected_device_id = dev_id.clone();
+            store.zterm_state.selected_device_name = dev_name.clone();
+            store.remote_flags.status_notice =
+                Some(format!("已选择 ZTerm 目标机器：{dev_name} ({dev_id})"));
+        });
+    });
+    when(resource == "zterm" && op == "run_exec", || {
+        let device = mux2_lazy(
+            target_id.trim().is_empty() || target_id.trim() == "local",
+            || store.zterm_state.selected_device_id.trim().to_string(),
+            || target_id.trim().to_string(),
+        );
+        let cmd = arg1.trim();
+        let timeout_secs = arg2.trim().parse::<u64>().ok().filter(|n| *n > 0);
+        let invalid = device.is_empty() || cmd.is_empty();
+        when(invalid, || {
+            store.remote_flags.status_notice =
+                Some("请先选择目标机器并输入待执行命令".to_string());
+        });
+        when(!invalid, || {
+            store.zterm_state.last_command = cmd.to_string();
+            store.zterm_state.exec_in_flight = true;
+            store.remote_flags.status_notice = Some(format!("正在 `{device}` 执行命令..."));
+            when(store.live_sync_enabled, || {
+                let mut body = format!(
+                    "{{\"device\":{},\"command\":{}",
+                    q(&device),
+                    q(cmd)
+                );
+                on_some(timeout_secs, |ts| {
+                    body.push_str(&format!(",\"timeoutSecs\":{ts}"));
+                });
+                body.push('}');
+                push_post_raw(
+                    store,
+                    "op:zterm.exec",
+                    "api/zterm/exec",
+                    "zterm.exec",
+                    body,
+                );
+            });
+        });
+    });
+    when(resource == "vscreen", || {
+        let append_target = |body: &mut String, vs_target: &str| {
+            when(!vs_target.is_empty(), || {
+                body.push_str(&format!(",\"targetDevice\":{}", q(vs_target)));
+            });
+        };
+        let security_mode_str = |mode: MobileDeviceSecurityMode| {
+            mux2_lazy(
+                mode == MobileDeviceSecurityMode::SpareUnattended,
+                || "spare_unattended",
+                || "daily_driver",
+            )
+        };
+        when(op == "refresh_status", || {
+            store.remote_flags.status_notice = Some("正在刷新移动设备安全策略与虚拟屏状态...".to_string());
+            queue_vscreen_hydration(store);
+        });
+        when(op == "toggle_security_mode", || {
+            let next_mode = mux2_lazy(
+                store.vscreen_state.security_mode == MobileDeviceSecurityMode::DailyDriver,
+                || MobileDeviceSecurityMode::SpareUnattended,
+                || MobileDeviceSecurityMode::DailyDriver,
+            );
+            store.vscreen_state.security_mode = next_mode;
+            let mode_str = security_mode_str(next_mode);
+            let mode_label = mux2_lazy(
+                next_mode == MobileDeviceSecurityMode::SpareUnattended,
+                || "备用机无人值守托管",
+                || "主力机分级确认",
+            );
+            store.remote_flags.status_notice = Some(format!("已切换设备安全模式：{mode_label}"));
+            when(store.live_sync_enabled, || {
+                let pkgs_json = store
+                    .vscreen_state
+                    .extra_blocked_packages
+                    .iter()
+                    .map(|p| q(p))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let allow_remote = mux2_lazy(
+                    store.vscreen_state.allow_remote_control,
+                    || "true",
+                    || "false",
+                );
+                let body = format!(
+                    "{{\"securityMode\":{},\"allowRemoteControl\":{allow_remote},\"preferredChannel\":{},\"extraBlockedPackages\":[{pkgs_json}]}}",
+                    q(mode_str),
+                    q(&store.vscreen_state.preferred_channel),
+                );
+                push_put_raw(
+                    store,
+                    "put:vscreen_security",
+                    "api/android/device-security",
+                    "android.device_security.put",
+                    body,
+                );
+            });
+        });
+        when(op == "select_target", || {
+            let raw = target_id.trim();
+            let next_target = mux2_lazy(
+                raw.is_empty() || raw == "local",
+                String::new,
+                || raw.to_string(),
+            );
+            store.vscreen_state.target_device = next_target.clone();
+            store.vscreen_state.last_screenshot_jpeg_base64 = None;
+            store.vscreen_state.active_display_id = None;
+            store.vscreen_state.active_displays.clear();
+            let lbl = mux2_lazy(
+                next_target.is_empty(),
+                || "本机 (Local)".to_string(),
+                || next_target.clone(),
+            );
+            store.remote_flags.status_notice = Some(format!("已切换虚拟屏控制目标：{lbl}"));
+            queue_vscreen_hydration(store);
+        });
+        when(op == "toggle_takeover", || {
+            let next_takeover = !store.vscreen_state.takeover_active;
+            store.vscreen_state.takeover_active = next_takeover;
+            let notice = mux2_lazy(
+                next_takeover,
+                || "已进入人工接管模式（暂停 Agent 虚拟屏操作）",
+                || "已退出接管，恢复虚拟屏托管",
+            );
+            store.remote_flags.status_notice = Some(notice.to_string());
+        });
+        when(op == "create", || {
+            store.vscreen_state.in_flight = true;
+            store.vscreen_state.last_error.clear();
+            store.remote_flags.status_notice = Some("正在创建 VirtualDisplay...".to_string());
+            when(store.live_sync_enabled, || {
+                let target = store.vscreen_state.target_device.trim().to_string();
+                let mut body = String::from("{\"width\":720,\"height\":1280,\"dpi\":320,\"name\":\"ha_vscreen\"");
+                append_target(&mut body, &target);
+                body.push('}');
+                push_post_raw(store, "op:vscreen.create", "api/vscreen/create", "vscreen.create", body);
+            });
+        });
+        when(op == "destroy", || {
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id);
+            on_some(did, |display_id| {
+                store.vscreen_state.in_flight = true;
+                store.remote_flags.status_notice = Some(format!("正在销毁虚拟屏 #{display_id}..."));
+                when(store.live_sync_enabled, || {
+                    let target = store.vscreen_state.target_device.trim().to_string();
+                    let mut body = format!("{{\"displayId\":{display_id}");
+                    append_target(&mut body, &target);
+                    body.push('}');
+                    push_post_raw(store, "op:vscreen.destroy", "api/vscreen/destroy", "vscreen.destroy", body);
+                });
+            });
+        });
+        when(op == "launch_app", || {
+            let pkg = arg1.trim();
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id)
+                .unwrap_or(0);
+            when(!pkg.is_empty(), || {
+                store.vscreen_state.in_flight = true;
+                store.remote_flags.status_notice = Some(format!("正在虚拟屏 #{did} 启动 {pkg}..."));
+                when(store.live_sync_enabled, || {
+                    let target = store.vscreen_state.target_device.trim().to_string();
+                    let activity = arg2.trim();
+                    let takeover = store.vscreen_state.takeover_active;
+                    let mut body = format!("{{\"displayId\":{did},\"packageName\":{}", q(pkg));
+                    when(!activity.is_empty(), || {
+                        body.push_str(&format!(",\"activity\":{}", q(activity)));
+                    });
+                    when(takeover, || {
+                        body.push_str(",\"userTakeoverActive\":true");
+                    });
+                    append_target(&mut body, &target);
+                    body.push('}');
+                    push_post_raw(store, "op:vscreen.launch_app", "api/vscreen/launch", "vscreen.launch", body);
+                });
+            });
+        });
+        when(op == "observe", || {
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id)
+                .unwrap_or(0);
+            store.vscreen_state.in_flight = true;
+            store.remote_flags.status_notice = Some(format!("正在抓取虚拟屏 #{did} 画面与节点树..."));
+            when(store.live_sync_enabled, || {
+                let target = store.vscreen_state.target_device.trim().to_string();
+                let mut body = format!(
+                    "{{\"displayId\":{did},\"includeScreenshot\":true,\"includeTree\":true,\"maxWidth\":540,\"quality\":70"
+                );
+                append_target(&mut body, &target);
+                body.push('}');
+                push_post_raw(store, "op:vscreen.observe", "api/vscreen/observe", "vscreen.observe", body);
+            });
+        });
+        when(op == "tap", || {
+            let did = target_id
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .or(store.vscreen_state.active_display_id)
+                .unwrap_or(0);
+            let x = arg1.trim().parse::<u32>().unwrap_or(0);
+            let y = arg2.trim().parse::<u32>().unwrap_or(0);
+            store.vscreen_state.in_flight = true;
+            store.remote_flags.status_notice = Some(format!("正在虚拟屏 #{did} 点击 ({x}, {y})..."));
+            when(store.live_sync_enabled, || {
+                let target = store.vscreen_state.target_device.trim().to_string();
+                let pkg = arg3.trim();
+                let takeover = store.vscreen_state.takeover_active;
+                let mut body = format!(
+                    "{{\"displayId\":{did},\"action\":\"tap\",\"args\":{{\"x\":{x},\"y\":{y}}}"
+                );
+                when(!pkg.is_empty(), || {
+                    body.push_str(&format!(",\"packageName\":{}", q(pkg)));
+                });
+                when(takeover, || {
+                    body.push_str(",\"userTakeoverActive\":true");
+                });
+                append_target(&mut body, &target);
+                body.push('}');
+                push_post_raw(store, "op:vscreen.tap", "api/vscreen/act", "vscreen.act", body);
+            });
         });
     });
     when(resource == "mcp" && op == "toggle_select", || {

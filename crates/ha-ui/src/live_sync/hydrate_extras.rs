@@ -411,6 +411,501 @@ pub(crate) fn hydrate_safety_guard(store: &mut UiV2AppStore, val: &Value) {
             .and_then(Value::as_bool), |en| { store.remote_flags.sandbox_fence_on = en; }); });
 }
 
+pub(crate) fn hydrate_android_storage_policy(store: &mut UiV2AppStore, val: &Value) {
+    let cfg = val.get("policy").or_else(|| val.get("config")).unwrap_or(val);
+    store.android_storage_policy.loaded = true;
+    on_some(
+        cfg.get("readOnlyByDefault")
+            .or_else(|| cfg.get("externalReadOnly"))
+            .and_then(Value::as_bool),
+        |ro| { store.android_storage_policy.read_only_by_default = ro; },
+    );
+    on_some(cfg.get("rootEnabled").and_then(Value::as_bool), |root| {
+        store.android_storage_policy.root_enabled = root;
+    });
+    on_some(
+        cfg.get("permissionGranted")
+            .or_else(|| val.get("permissionGranted"))
+            .or_else(|| cfg.get("hasAllFilesAccess"))
+            .or_else(|| val.get("allFilesAccess"))
+            .and_then(Value::as_bool),
+        |granted| { store.android_storage_policy.permission_granted = granted; },
+    );
+    on_some(
+        cfg.get("downloadReadable")
+            .or_else(|| val.get("downloadReadable"))
+            .and_then(Value::as_bool),
+        |readable| { store.android_storage_policy.download_readable = readable; },
+    );
+    on_some(
+        cfg.get("writableAllowlist")
+            .or_else(|| cfg.get("writableDirs"))
+            .and_then(Value::as_array),
+        |arr| {
+            let dirs: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            store.android_storage_policy.writable_allowlist = dirs;
+        },
+    );
+}
+
+fn infer_zterm_auth_mode(
+    raw_mode: Option<&str>,
+    daemon_available: bool,
+    logged_in: bool,
+) -> ZTermAuthMode {
+    let mode_lc = raw_mode.unwrap_or("").trim().to_ascii_lowercase();
+    let is_explicit_relay =
+        matches!(mode_lc.as_str(), "standalone_relay" | "standalonerelay" | "relay");
+    let is_explicit_daemon = matches!(mode_lc.as_str(), "daemon" | "local_daemon" | "localdaemon");
+    let is_explicit_out = matches!(mode_lc.as_str(), "logged_out" | "loggedout" | "none");
+    pipeline_runtime::operators::mux::mux2(
+        is_explicit_out || !logged_in,
+        ZTermAuthMode::LoggedOut,
+        pipeline_runtime::operators::mux::mux2(
+            is_explicit_relay,
+            ZTermAuthMode::StandaloneRelay,
+            pipeline_runtime::operators::mux::mux2(
+                is_explicit_daemon || daemon_available,
+                ZTermAuthMode::Daemon,
+                ZTermAuthMode::StandaloneRelay,
+            ),
+        ),
+    )
+}
+
+pub(crate) fn sync_zterm_selected_target(state: &mut ZTermRemoteState) {
+    let current = state.selected_device_id.trim().to_string();
+    let existing = state
+        .machines
+        .iter()
+        .find(|m| !current.is_empty() && m.device_id == current)
+        .cloned();
+    let chosen = existing
+        .or_else(|| state.machines.iter().find(|m| m.online && !m.is_local).cloned())
+        .or_else(|| state.machines.iter().find(|m| m.online).cloned())
+        .or_else(|| state.machines.first().cloned());
+    on_some(chosen.as_ref(), |m| {
+        state.selected_device_id = m.device_id.clone();
+        state.selected_device_name = m.device_name.clone();
+    });
+    when(chosen.is_none(), || {
+        state.selected_device_id.clear();
+        state.selected_device_name.clear();
+    });
+}
+
+pub(crate) fn hydrate_zterm_status(store: &mut UiV2AppStore, val: &Value) {
+    let zt = &mut store.zterm_state;
+    let auth_obj = val.get("auth");
+    let user_obj = auth_obj
+        .and_then(|a| a.get("user"))
+        .or_else(|| val.get("user"));
+    zt.loaded = true;
+    on_some(val.get("daemonAvailable").and_then(Value::as_bool), |da| {
+        zt.daemon_available = da;
+    });
+    let logged_in = val
+        .get("loggedIn")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            auth_obj
+                .and_then(|a| a.get("loggedIn"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    zt.logged_in = logged_in;
+    on_some(
+        str_or(val, "relayBaseUrl", "relayUrl")
+            .or_else(|| auth_obj.and_then(|a| str_or(a, "relayBaseUrl", "relayUrl"))),
+        |url| {
+            zt.relay_base_url = url.trim().to_string();
+        },
+    );
+    on_some(
+        str_or(val, "username", "account")
+            .or_else(|| auth_obj.and_then(|a| str_or(a, "username", "account")))
+            .or_else(|| user_obj.and_then(|u| str_or(u, "username", "email"))),
+        |user| {
+            zt.username = user.trim().to_string();
+        },
+    );
+    on_some(str_or(val, "deviceId", "localDeviceId"), |did| {
+        zt.local_device_id = did.trim().to_string();
+    });
+    zt.auth_mode = infer_zterm_auth_mode(
+        str_or(val, "authMode", "mode"),
+        zt.daemon_available,
+        zt.logged_in,
+    );
+    when(zt.logged_in, || {
+        zt.auth_error.clear();
+    });
+}
+
+pub(crate) fn hydrate_zterm_machines(store: &mut UiV2AppStore, val: &Value) {
+    let zt = &mut store.zterm_state;
+    zt.loaded = true;
+    on_some(val.get("daemonAvailable").and_then(Value::as_bool), |da| {
+        zt.daemon_available = da;
+    });
+    on_some(val.get("loggedIn").and_then(Value::as_bool), |li| {
+        zt.logged_in = li;
+    });
+    on_some(str_or(val, "localDeviceId", "deviceId"), |did| {
+        zt.local_device_id = did.trim().to_string();
+    });
+    on_some(val.get("relayBaseUrl").and_then(Value::as_str), |url| {
+        when(!url.trim().is_empty(), || {
+            zt.relay_base_url = url.trim().to_string();
+        });
+    });
+    on_some(val.get("machines").and_then(Value::as_array), |arr| {
+        let mut parsed = Vec::with_capacity(arr.len());
+        for dev in arr {
+            let Some(device_id) = str_or(dev, "deviceId", "id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let device_name = str_or(dev, "deviceName", "name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(device_id)
+                .to_string();
+            let shell_kind = str_or(dev, "shellKind", "shell")
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let platform = str_or(dev, "platform", "os")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| shell_kind.clone());
+            let online = dev.get("online").and_then(Value::as_bool).unwrap_or(false);
+            let is_local = dev.get("isLocal").and_then(Value::as_bool).unwrap_or(false);
+            let endpoint_url = str_or(dev, "tailscaleUrl", "endpointUrl")
+                .or_else(|| str_or(dev, "lanUrl", "url"))
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            parsed.push(ZTermMachineEntry {
+                device_id: device_id.to_string(),
+                device_name,
+                platform,
+                shell_kind,
+                online,
+                is_local,
+                endpoint_url,
+            });
+        }
+        zt.machines = parsed;
+        sync_zterm_selected_target(zt);
+    });
+    zt.auth_mode = infer_zterm_auth_mode(
+        str_or(val, "authMode", "mode"),
+        zt.daemon_available,
+        zt.logged_in,
+    );
+}
+
+pub(crate) fn hydrate_zterm_auth_result(store: &mut UiV2AppStore, val: &Value, is_logout: bool) {
+    when(is_logout, || {
+        let zt = &mut store.zterm_state;
+        zt.logged_in = false;
+        zt.username.clear();
+        zt.auth_mode = ZTermAuthMode::LoggedOut;
+        zt.auth_error.clear();
+        zt.machines.clear();
+        zt.selected_device_id.clear();
+        zt.selected_device_name.clear();
+        zt.last_exec = None;
+        zt.exec_in_flight = false;
+        store.remote_flags.status_notice = Some("已退出 ZTerm 账号".to_string());
+    });
+    when(!is_logout, || {
+        let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+        let zt = &mut store.zterm_state;
+        zt.logged_in = ok;
+        when(ok, || {
+            zt.auth_error.clear();
+            on_some(str_or(val, "relayBaseUrl", "relayUrl"), |url| {
+                zt.relay_base_url = url.trim().to_string();
+            });
+            on_some(
+                str_or(val, "username", "account").or_else(|| {
+                    val.get("user")
+                        .and_then(|u| str_or(u, "username", "email"))
+                }),
+                |u| {
+                    zt.username = u.trim().to_string();
+                },
+            );
+            zt.auth_mode = infer_zterm_auth_mode(
+                str_or(val, "authMode", "mode"),
+                zt.daemon_available,
+                true,
+            );
+            store.remote_flags.status_notice = Some("ZTerm 登录成功，正在刷新机器列表...".to_string());
+        });
+        when(!ok, || {
+            zt.auth_error = str_or(val, "error", "message")
+                .unwrap_or("ZTerm 登录失败")
+                .to_string();
+        });
+    });
+    queue_zterm_hydration(store);
+}
+
+pub(crate) fn hydrate_zterm_exec_result(store: &mut UiV2AppStore, val: &Value) {
+    let fallback_device = store.zterm_state.selected_device_id.clone();
+    let command = store.zterm_state.last_command.clone();
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let device = str_or(val, "device", "deviceId")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback_device)
+        .to_string();
+    let stdout = val
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let stderr = val
+        .get("stderr")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let exit_code = val
+        .get("exitCode")
+        .and_then(Value::as_i64)
+        .and_then(|c| i32::try_from(c).ok());
+    let route_used = str_or(val, "routeUsed", "execMode")
+        .or_else(|| val.get("route").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let duration_ms = val.get("durationMs").and_then(Value::as_u64);
+    let timed_out = val.get("timedOut").and_then(Value::as_bool).unwrap_or(false);
+    let message = str_or(val, "message", "error").unwrap_or("").to_string();
+    store.zterm_state.exec_in_flight = false;
+    store.zterm_state.last_exec = Some(ZTermExecResultState {
+        ok,
+        device: device.clone(),
+        command,
+        stdout,
+        stderr,
+        exit_code,
+        route_used,
+        duration_ms,
+        timed_out,
+        message,
+    });
+    let code_lbl = mux_opt_lazy(exit_code, |c| format!("exit {c}"), || "exit ?".to_string());
+    store.remote_flags.status_notice = Some(format!("远端命令已完成（{device} · {code_lbl}）"));
+}
+
+fn parse_mobile_security_mode(raw: &str) -> MobileDeviceSecurityMode {
+    let lc = raw.trim().to_ascii_lowercase();
+    let is_spare = matches!(lc.as_str(), "spare_unattended" | "spareunattended" | "unattended");
+    pipeline_runtime::operators::mux::mux2(
+        is_spare,
+        MobileDeviceSecurityMode::SpareUnattended,
+        MobileDeviceSecurityMode::DailyDriver,
+    )
+}
+
+fn normalize_vscreen_channel(raw: &str) -> String {
+    let lc = raw.trim().to_ascii_lowercase();
+    let known = ["root", "shizuku_adb", "accessibility", "inactive"];
+    known
+        .iter()
+        .find(|k| **k == lc.as_str())
+        .copied()
+        .unwrap_or("inactive")
+        .to_string()
+}
+
+fn strip_jpeg_data_url_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .find(";base64,")
+        .map_or_else(|| trimmed.to_string(), |idx| trimmed[idx + 8..].trim().to_string())
+}
+
+pub(crate) fn hydrate_vscreen_security(store: &mut UiV2AppStore, val: &Value) {
+    let cfg = val.get("config").unwrap_or(val);
+    let vs = &mut store.vscreen_state;
+    vs.loaded = true;
+    on_some(cfg.get("securityMode").and_then(Value::as_str), |m| {
+        vs.security_mode = parse_mobile_security_mode(m);
+    });
+    on_some(cfg.get("allowRemoteControl").and_then(Value::as_bool), |allow| {
+        vs.allow_remote_control = allow;
+    });
+    on_some(cfg.get("preferredChannel").and_then(Value::as_str), |ch| {
+        let trimmed = ch.trim();
+        when(!trimmed.is_empty(), || {
+            vs.preferred_channel = trimmed.to_string();
+        });
+    });
+    on_some(cfg.get("extraBlockedPackages").and_then(Value::as_array), |arr| {
+        vs.extra_blocked_packages = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    });
+    vs.last_error.clear();
+}
+
+pub(crate) fn hydrate_vscreen_status(store: &mut UiV2AppStore, val: &Value) {
+    let vs = &mut store.vscreen_state;
+    vs.loaded = true;
+    on_some(val.get("channel").and_then(Value::as_str), |ch| {
+        vs.channel = normalize_vscreen_channel(ch);
+    });
+    on_some(val.get("securityMode").and_then(Value::as_str), |m| {
+        vs.security_mode = parse_mobile_security_mode(m);
+    });
+    on_some(val.get("display0Package").and_then(Value::as_str), |pkg| {
+        vs.display0_package = pkg.trim().to_string();
+    });
+    on_some(val.get("conflictPaused").and_then(Value::as_bool), |paused| {
+        vs.conflict_paused = paused;
+    });
+    on_some(str_or(val, "blockedReason", "reason"), |reason| {
+        vs.blocked_reason = reason.trim().to_string();
+    });
+    when(val.get("blockedReason").is_some_and(Value::is_null), || {
+        vs.blocked_reason.clear();
+    });
+    on_some(val.get("error").and_then(Value::as_str), |err| {
+        vs.last_error = err.trim().to_string();
+    });
+    when(val.get("ok").and_then(Value::as_bool).unwrap_or(false) && val.get("error").is_none(), || {
+        vs.last_error.clear();
+    });
+    on_some(val.get("displays").and_then(Value::as_array), |arr| {
+        let mut parsed = Vec::with_capacity(arr.len());
+        for d in arr {
+            let Some(display_id) = d.get("displayId").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else {
+                continue;
+            };
+            parsed.push(VScreenDisplayEntry {
+                display_id,
+                width: d.get("width").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                height: d.get("height").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                dpi: d.get("dpi").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+                name: d.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                package_name: d.get("packageName").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            });
+        }
+        let still_exists = vs
+            .active_display_id
+            .is_some_and(|id| parsed.iter().any(|d| d.display_id == id));
+        when(!still_exists, || {
+            vs.active_display_id = parsed.first().map(|d| d.display_id);
+        });
+        vs.active_displays = parsed;
+    });
+}
+
+pub(crate) fn hydrate_vscreen_op_result(store: &mut UiV2AppStore, tag: &str, val: &Value) {
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let decision = val.get("decision").and_then(Value::as_str).unwrap_or("").trim();
+    let is_destroyed = tag == "op:vscreen.destroy" && ok;
+    let vs = &mut store.vscreen_state;
+    vs.in_flight = false;
+    on_some(
+        val.get("displayId")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        |did| {
+            when(!is_destroyed, || {
+                vs.active_display_id = Some(did);
+            });
+            when(is_destroyed && vs.active_display_id == Some(did), || {
+                vs.active_display_id = None;
+                vs.last_screenshot_jpeg_base64 = None;
+                vs.last_package_name.clear();
+                vs.last_ui_tree.clear();
+            });
+        },
+    );
+    when(is_destroyed && val.get("displayId").is_none(), || {
+        vs.active_display_id = None;
+        vs.last_screenshot_jpeg_base64 = None;
+        vs.last_package_name.clear();
+        vs.last_ui_tree.clear();
+    });
+    on_some(val.get("packageName").and_then(Value::as_str), |pkg| {
+        vs.last_package_name = pkg.trim().to_string();
+    });
+    on_some(val.get("display0Package").and_then(Value::as_str), |pkg| {
+        vs.display0_package = pkg.trim().to_string();
+    });
+    let conflict_paused = val.get("conflictPaused").and_then(Value::as_bool).unwrap_or(false);
+    vs.conflict_paused = conflict_paused;
+    let req_human = val.get("requiresHuman").and_then(Value::as_bool).unwrap_or(false)
+        || decision == "pause_hitl";
+    vs.requires_human = req_human;
+    let blocked = str_or(val, "blockedReason", "reason")
+        .or_else(|| {
+            matches!(decision, "deny" | "pause_hitl" | "pause_notify")
+                .then_some(decision)
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    vs.blocked_reason = blocked.clone();
+    on_some(val.get("error").and_then(Value::as_str), |err| {
+        vs.last_error = err.trim().to_string();
+    });
+    when(ok && !conflict_paused && val.get("error").is_none(), || {
+        vs.last_error.clear();
+    });
+    on_some(val.get("screenshotJpegBase64").and_then(Value::as_str), |raw_b64| {
+        let clean = strip_jpeg_data_url_prefix(raw_b64);
+        when(!clean.is_empty(), || {
+            vs.last_screenshot_jpeg_base64 = Some(clean);
+        });
+    });
+    on_some(val.get("uiTree").and_then(Value::as_str), |tree| {
+        vs.last_ui_tree = tree.to_string();
+    });
+    let notice = pipeline_runtime::operators::mux::mux2_lazy(
+        conflict_paused,
+        (),
+        |_| "虚拟屏与主屏 Display 0 应用冲突，已自动暂停".to_string(),
+        |_| {
+            pipeline_runtime::operators::mux::mux2_lazy(
+                !blocked.is_empty(),
+                (),
+                |_| format!("虚拟屏策略提示：{blocked}"),
+                |_| {
+                    pipeline_runtime::operators::mux::mux2_owned(
+                        ok,
+                        format!("虚拟屏操作已完成（{tag}）"),
+                        format!("虚拟屏操作未成功（{tag}）"),
+                    )
+                },
+            )
+        },
+    );
+    store.remote_flags.status_notice = Some(notice);
+    when(matches!(tag, "op:vscreen.create" | "op:vscreen.destroy") && ok, || {
+        queue_vscreen_hydration(store);
+    });
+}
+
 pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
     store.daemon_permissions_any_needs_restart = val
         .get("anyNeedsRestart")
@@ -608,4 +1103,94 @@ pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val:
         } });
     store.queued_prompts = queued_texts;
     store.queued_prompt_items = queued_entries;
+}
+
+pub(crate) fn hydrate_sandbox_status(store: &mut UiV2AppStore, val: &Value) {
+    let sb = &mut store.sandbox_state;
+    sb.loaded = true;
+    on_some(val.get("installed").and_then(Value::as_bool), |v| {
+        sb.installed = v;
+    });
+    on_some(val.get("enabled").and_then(Value::as_bool), |v| {
+        sb.enabled = v;
+    });
+    on_some(val.get("alpineVersion").and_then(Value::as_str), |v| {
+        sb.alpine_version = v.trim().to_string();
+    });
+    on_some(val.get("shellMode").and_then(Value::as_str), |v| {
+        let m = v.trim();
+        when(!m.is_empty(), || {
+            sb.shell_mode = m.to_string();
+        });
+    });
+    on_some(val.get("wrapperPath").and_then(Value::as_str), |v| {
+        sb.wrapper_path = v.trim().to_string();
+    });
+    on_some(val.get("rootfsPath").and_then(Value::as_str), |v| {
+        sb.rootfs_path = v.trim().to_string();
+    });
+    on_some(val.get("prootAvailable").and_then(Value::as_bool), |v| {
+        sb.proot_available = v;
+    });
+    on_some(val.get("executionMode").and_then(Value::as_str), |v| {
+        sb.execution_mode = v.trim().to_string();
+    });
+    on_some(val.get("roEnforcement").and_then(Value::as_str), |v| {
+        sb.ro_enforcement = v.trim().to_string();
+    });
+    on_some(val.get("lastError").and_then(Value::as_str), |v| {
+        sb.last_error = v.trim().to_string();
+    });
+    on_some(val.get("bindMounts").and_then(Value::as_array), |arr| {
+        let mut mounts = Vec::with_capacity(arr.len());
+        for m in arr {
+            let host = m.get("hostPath").and_then(Value::as_str).unwrap_or("").trim();
+            let guest = m.get("guestPath").and_then(Value::as_str).unwrap_or("").trim();
+            if host.is_empty() || guest.is_empty() {
+                continue;
+            }
+            mounts.push(PRootSandboxBindMountState {
+                host_path: host.to_string(),
+                guest_path: guest.to_string(),
+                read_only: m.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
+                reason: m.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            });
+        }
+        sb.bind_mounts = mounts;
+    });
+}
+
+pub(crate) fn hydrate_sandbox_exec_result(store: &mut UiV2AppStore, val: &Value) {
+    let sb = &mut store.sandbox_state;
+    sb.exec_in_flight = false;
+    let shell_mode = val
+        .get("shellMode")
+        .and_then(Value::as_str)
+        .unwrap_or(sb.shell_mode.as_str())
+        .trim()
+        .to_string();
+    let res = PRootSandboxExecResultState {
+        ok: val.get("ok").and_then(Value::as_bool).unwrap_or(false),
+        shell_mode,
+        fallback: val.get("fallback").and_then(Value::as_bool).unwrap_or(false),
+        command: val
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or(sb.last_command.as_str())
+            .to_string(),
+        stdout: val.get("stdout").and_then(Value::as_str).unwrap_or("").to_string(),
+        stderr: val.get("stderr").and_then(Value::as_str).unwrap_or("").to_string(),
+        exit_code: val
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .and_then(|c| i32::try_from(c).ok()),
+        duration_ms: val.get("durationMs").and_then(Value::as_u64),
+        blocked_reason: val
+            .get("blockedReason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        error: val.get("error").and_then(Value::as_str).unwrap_or("").to_string(),
+    };
+    sb.last_exec = Some(res);
 }

@@ -1,0 +1,933 @@
+//! Single-owner `KernelRuntime` orchestration for Mobile Device Controlled Security Mode,
+//! local `vscreen-server` loopback dispatch (`127.0.0.1:10087`), and remote peer forwarding.
+//!
+//! Every local and remote call evaluates `MOBILE_CONTROLLED_SECURITY_TABLE` and
+//! `VSCREEN_CONFLICT_POLICY_TABLE` from `ha_operators::mobile_device_op` BEFORE touching
+//! port 10087 or forwarding to a peer.
+
+use crate::KernelRuntime;
+use ha_operators::mobile_device_op::{
+    classify_sensitive_package, detect_vscreen_conflict_state, evaluate_mobile_security,
+    evaluate_vscreen_conflict, validate_mobile_device_security_config, vscreen_request_json,
+    MobileActionClass, MobileDeviceSecurityConfig, MobilePolicyDecision, MobileSecurityVerdict,
+    VScreenConflictVerdict, VScreenHttpRequest, MOBILE_DEVICE_SECURITY_FILENAME,
+    VSCREEN_DEFAULT_LOOPBACK_URL, VSCREEN_DEFAULT_TIMEOUT_MS, VSCREEN_HEADER_CLUSTER_SECRET,
+    VSCREEN_TOKEN_FILENAME,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn device_security_path(data_root: &std::path::Path) -> PathBuf {
+    data_root.join(MOBILE_DEVICE_SECURITY_FILENAME)
+}
+
+fn vscreen_token_path(data_root: &std::path::Path) -> PathBuf {
+    data_root.join(VSCREEN_TOKEN_FILENAME)
+}
+
+fn normalize_target_device<'a>(
+    raw: Option<&'a str>,
+    local_node_id: &str,
+) -> Option<&'a str> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.eq_ignore_ascii_case("local")
+        || trimmed.eq_ignore_ascii_case("self")
+        || trimmed == local_node_id
+    {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn verdict_to_blocked_response(
+    sec: &MobileSecurityVerdict,
+    conflict: Option<&VScreenConflictVerdict>,
+    display_id: Option<u64>,
+    package_name: Option<&str>,
+    display0_package: Option<&str>,
+) -> (u16, Value) {
+    if !sec.allowed {
+        let status = if sec.decision == MobilePolicyDecision::Deny {
+            403
+        } else {
+            200
+        };
+        let mut payload = json!({
+            "ok": false,
+            "decision": sec.decision.as_str(),
+            "reason": sec.reason,
+            "blockedReason": sec.reason,
+            "requiresHuman": sec.requires_human,
+            "pipIndicator": sec.pip_indicator,
+            "packageClass": sec.package_class.as_str(),
+            "conflictPaused": false,
+            "error": sec.reason,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(id) = display_id {
+                obj.insert("displayId".into(), json!(id));
+            }
+            if let Some(pkg) = package_name.filter(|s| !s.is_empty()) {
+                obj.insert("packageName".into(), json!(pkg));
+            }
+            if let Some(d0) = display0_package.filter(|s| !s.is_empty()) {
+                obj.insert("display0Package".into(), json!(d0));
+            }
+        }
+        return (status, payload);
+    }
+
+    let c = conflict.expect("conflict verdict required when sec.allowed is true");
+    let mut payload = json!({
+        "ok": false,
+        "decision": c.decision.as_str(),
+        "reason": c.reason,
+        "blockedReason": c.reason,
+        "conflictPaused": c.conflict_paused,
+        "requiresHuman": false,
+        "notifyUser": c.notify_user,
+        "pipIndicator": sec.pip_indicator,
+        "error": c.reason,
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(id) = display_id {
+            obj.insert("displayId".into(), json!(id));
+        }
+        if let Some(pkg) = package_name.filter(|s| !s.is_empty()) {
+            obj.insert("packageName".into(), json!(pkg));
+        }
+        if let Some(d0) = display0_package.filter(|s| !s.is_empty()) {
+            obj.insert("display0Package".into(), json!(d0));
+        }
+    }
+    (200, payload)
+}
+
+fn enrich_vscreen_ok_payload(
+    mut val: Value,
+    sec: &MobileSecurityVerdict,
+    target_device: Option<&str>,
+) -> Value {
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("decision".to_string())
+            .or_insert_with(|| json!(sec.decision.as_str()));
+        obj.entry("pipIndicator".to_string())
+            .or_insert_with(|| json!(sec.pip_indicator));
+        obj.entry("requiresHuman".to_string())
+            .or_insert_with(|| json!(sec.requires_human));
+        if obj.get("conflictPaused").and_then(Value::as_bool) == Some(true) {
+            obj.insert("ok".into(), json!(false));
+            let fallback_reason = obj
+                .get("error")
+                .cloned()
+                .unwrap_or_else(|| json!("display0_same_package_conflict"));
+            obj.entry("blockedReason".to_string())
+                .or_insert(fallback_reason);
+            obj.insert(
+                "decision".into(),
+                json!(MobilePolicyDecision::PauseNotify.as_str()),
+            );
+        }
+        if let Some(target) = target_device {
+            obj.insert("targetDevice".into(), json!(target));
+        }
+    }
+    val
+}
+
+fn strip_target_device_field(mut body: Value) -> Value {
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove("targetDevice");
+    }
+    body
+}
+
+fn extract_display_package_from_health(
+    health: &Value,
+    display_id: Option<u64>,
+) -> (Option<String>, Option<String>) {
+    let display0 = health
+        .get("display0Package")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let target_pkg = display_id.and_then(|id| {
+        health
+            .get("displays")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|item| {
+                    item.get("displayId").and_then(Value::as_u64) == Some(id)
+                })
+            })
+            .and_then(|item| item.get("packageName").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+    (display0, target_pkg)
+}
+
+impl KernelRuntime {
+    pub fn load_mobile_device_security_config(&self) -> Result<MobileDeviceSecurityConfig, String> {
+        let path = device_security_path(&self.config.data_root);
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<MobileDeviceSecurityConfig>(&raw)
+                .map_err(|e| format!("failed to parse {}: {e}", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(MobileDeviceSecurityConfig::default())
+            }
+            Err(err) => Err(format!("failed to read {}: {err}", path.display())),
+        }
+    }
+
+    pub fn get_mobile_device_security(&self) -> Result<Value, String> {
+        let path = device_security_path(&self.config.data_root);
+        let config = self.load_mobile_device_security_config()?;
+        let defaults = MobileDeviceSecurityConfig::default();
+        Ok(json!({
+            "ok": true,
+            "policyPath": path.display().to_string(),
+            "config": config,
+            "defaults": defaults,
+        }))
+    }
+
+    pub fn put_mobile_device_security(
+        &self,
+        cfg: MobileDeviceSecurityConfig,
+    ) -> Result<Value, String> {
+        let validated = validate_mobile_device_security_config(&cfg)?;
+        let path = device_security_path(&self.config.data_root);
+        let body = serde_json::to_string_pretty(&validated)
+            .map_err(|e| format!("failed to serialize mobile device security config: {e}"))?;
+        ha_types::atomic_write_str(&path, &body)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        self.broadcast_update(
+            "android.device_security.updated",
+            json!({ "config": validated }),
+        );
+        Ok(json!({
+            "ok": true,
+            "policyPath": path.display().to_string(),
+            "config": validated,
+        }))
+    }
+
+    pub(crate) fn read_vscreen_token(&self) -> Option<String> {
+        let path = vscreen_token_path(&self.config.data_root);
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+    }
+
+    async fn fetch_local_vscreen_health(&self, loopback_base: &str) -> Result<(u16, Value), String> {
+        vscreen_request_json(
+            &self.client,
+            &VScreenHttpRequest {
+                base_url: loopback_base,
+                method: reqwest::Method::GET,
+                path: "/vscreen/health",
+                token: None,
+                cluster_secret: None,
+                bearer_token: None,
+                source_node_id: None,
+                body: None,
+                timeout_ms: 4_000,
+            },
+        )
+        .await
+    }
+
+    async fn forward_vscreen_to_remote_peer(
+        self: &Arc<Self>,
+        target_device: &str,
+        method: reqwest::Method,
+        api_path: &str,
+        query: Option<&str>,
+        body: Option<&Value>,
+    ) -> (u16, Value) {
+        let cluster_secret = self.resolve_cluster_secret();
+        let standalone_bearer = self.load_standalone_zterm_auth().map(|a| a.access_token);
+        let local_node_id = self.local_node_id();
+
+        if target_device.starts_with("http://") || target_device.starts_with("https://") {
+            let full_path = match query.filter(|q| !q.is_empty()) {
+                Some(q) => format!("{api_path}?{q}"),
+                None => api_path.to_string(),
+            };
+            let cleaned_body = body.cloned().map(strip_target_device_field);
+            return match vscreen_request_json(
+                &self.client,
+                &VScreenHttpRequest {
+                    base_url: target_device,
+                    method,
+                    path: &full_path,
+                    token: None,
+                    cluster_secret: cluster_secret.as_deref(),
+                    bearer_token: standalone_bearer.as_deref(),
+                    source_node_id: Some(&local_node_id),
+                    body: cleaned_body.as_ref(),
+                    timeout_ms: VSCREEN_DEFAULT_TIMEOUT_MS,
+                },
+            )
+            .await
+            {
+                Ok((status, val)) => (status, val),
+                Err(err) => (
+                    502,
+                    json!({
+                        "ok": false,
+                        "targetDevice": target_device,
+                        "error": err,
+                    }),
+                ),
+            };
+        }
+
+        let mut headers = BTreeMap::new();
+        headers.insert("content-type".to_string(), "application/json".to_string());
+        headers.insert("x-ha-node-id".to_string(), local_node_id);
+        if let Some(bearer) = standalone_bearer {
+            headers.insert("authorization".to_string(), format!("Bearer {bearer}"));
+        }
+        if let Some(secret) = cluster_secret {
+            headers.insert(VSCREEN_HEADER_CLUSTER_SECRET.to_ascii_lowercase(), secret);
+        }
+        let body_bytes = match body.cloned().map(strip_target_device_field) {
+            Some(v) => match serde_json::to_vec(&v) {
+                Ok(b) => b,
+                Err(e) => {
+                    return (
+                        400,
+                        json!({ "ok": false, "error": format!("invalid vscreen body: {e}") }),
+                    );
+                }
+            },
+            None => Vec::new(),
+        };
+        match self
+            .execute_routed_node_http(
+                target_device,
+                method.as_str(),
+                api_path,
+                query,
+                &headers,
+                &body_bytes,
+                0,
+            )
+            .await
+        {
+            Ok(routed) => {
+                let text = String::from_utf8_lossy(&routed.body);
+                let val = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+                    json!({
+                        "ok": (200..300).contains(&routed.status),
+                        "error": text.trim(),
+                    })
+                });
+                (routed.status, val)
+            }
+            Err(err) => (
+                502,
+                json!({
+                    "ok": false,
+                    "targetDevice": target_device,
+                    "error": err,
+                }),
+            ),
+        }
+    }
+
+    fn evaluate_security_for_action(
+        &self,
+        action: MobileActionClass,
+        package_name: Option<&str>,
+        activity: Option<&str>,
+        is_remote_caller: bool,
+        human_confirmed: bool,
+    ) -> Result<(MobileDeviceSecurityConfig, MobileSecurityVerdict), (u16, Value)> {
+        let cfg = self.load_mobile_device_security_config().map_err(|e| {
+            (
+                500,
+                json!({
+                    "ok": false,
+                    "decision": MobilePolicyDecision::Deny.as_str(),
+                    "error": e,
+                }),
+            )
+        })?;
+        let pkg_class =
+            classify_sensitive_package(package_name, activity, &cfg.extra_blocked_packages);
+        let verdict = evaluate_mobile_security(
+            cfg.security_mode,
+            action,
+            pkg_class,
+            is_remote_caller,
+            cfg.allow_remote_control,
+            human_confirmed,
+        );
+        Ok((cfg, verdict))
+    }
+
+    pub async fn vscreen_status(
+        self: &Arc<Self>,
+        target_device: Option<&str>,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        self.vscreen_status_with_base(
+            VSCREEN_DEFAULT_LOOPBACK_URL,
+            target_device,
+            is_remote_caller,
+        )
+        .await
+    }
+
+    pub(crate) async fn vscreen_status_with_base(
+        self: &Arc<Self>,
+        loopback_base: &str,
+        target_device: Option<&str>,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        let local_node_id = self.local_node_id();
+        let remote_target = normalize_target_device(target_device, &local_node_id);
+        let (cfg, sec) = match self.evaluate_security_for_action(
+            MobileActionClass::ReadStatus,
+            None,
+            None,
+            remote_target.is_none() && is_remote_caller,
+            false,
+        ) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+        if !sec.allowed {
+            return verdict_to_blocked_response(&sec, None, None, None, None);
+        }
+
+        if let Some(target) = remote_target {
+            let (status, mut val) = self
+                .forward_vscreen_to_remote_peer(
+                    target,
+                    reqwest::Method::GET,
+                    "/api/vscreen/status",
+                    None,
+                    None,
+                )
+                .await;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("targetDevice".into(), json!(target));
+            }
+            return (status, val);
+        }
+
+        match self.fetch_local_vscreen_health(loopback_base).await {
+            Ok((status, health)) if (200..300).contains(&status) => {
+                let channel = health
+                    .get("mode")
+                    .or_else(|| health.get("channel"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("shizuku_adb");
+                let displays = health
+                    .get("displays")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let display0 = health
+                    .get("display0Package")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                (
+                    200,
+                    json!({
+                        "ok": health.get("ok").and_then(Value::as_bool).unwrap_or(true),
+                        "channel": channel,
+                        "pid": health.get("pid").cloned().unwrap_or(Value::Null),
+                        "uid": health.get("uid").cloned().unwrap_or(Value::Null),
+                        "displays": displays,
+                        "display0Package": display0,
+                        "conflictPaused": false,
+                        "securityMode": cfg.security_mode.as_str(),
+                        "allowRemoteControl": cfg.allow_remote_control,
+                        "preferredChannel": cfg.preferred_channel,
+                        "tokenConfigured": self.read_vscreen_token().is_some(),
+                    }),
+                )
+            }
+            Ok((status, body)) => (
+                200,
+                json!({
+                    "ok": false,
+                    "channel": "inactive",
+                    "displays": [],
+                    "securityMode": cfg.security_mode.as_str(),
+                    "allowRemoteControl": cfg.allow_remote_control,
+                    "preferredChannel": cfg.preferred_channel,
+                    "tokenConfigured": self.read_vscreen_token().is_some(),
+                    "error": body.get("error").and_then(Value::as_str).unwrap_or("vscreen health returned non-2xx"),
+                    "upstreamStatus": status,
+                }),
+            ),
+            Err(err) => (
+                200,
+                json!({
+                    "ok": false,
+                    "channel": "inactive",
+                    "displays": [],
+                    "securityMode": cfg.security_mode.as_str(),
+                    "allowRemoteControl": cfg.allow_remote_control,
+                    "preferredChannel": cfg.preferred_channel,
+                    "tokenConfigured": self.read_vscreen_token().is_some(),
+                    "error": err,
+                }),
+            ),
+        }
+    }
+
+    pub async fn vscreen_create(
+        self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        self.vscreen_dispatch_mut_or_observe(
+            VSCREEN_DEFAULT_LOOPBACK_URL,
+            MobileActionClass::VScreenCreate,
+            "/api/vscreen/create",
+            "/vscreen/create",
+            body,
+            is_remote_caller,
+        )
+        .await
+    }
+
+    pub async fn vscreen_destroy(
+        self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        self.vscreen_dispatch_mut_or_observe(
+            VSCREEN_DEFAULT_LOOPBACK_URL,
+            MobileActionClass::VScreenDestroy,
+            "/api/vscreen/destroy",
+            "/vscreen/destroy",
+            body,
+            is_remote_caller,
+        )
+        .await
+    }
+
+    pub async fn vscreen_launch_app(
+        self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        self.vscreen_dispatch_mut_or_observe(
+            VSCREEN_DEFAULT_LOOPBACK_URL,
+            MobileActionClass::VScreenLaunch,
+            "/api/vscreen/launch",
+            "/vscreen/launch_app",
+            body,
+            is_remote_caller,
+        )
+        .await
+    }
+
+    pub async fn vscreen_observe(
+        self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        let include_screenshot = body
+            .get("includeScreenshot")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let action = if include_screenshot {
+            MobileActionClass::ObserveScreenshot
+        } else {
+            MobileActionClass::ObserveTree
+        };
+        self.vscreen_dispatch_mut_or_observe(
+            VSCREEN_DEFAULT_LOOPBACK_URL,
+            action,
+            "/api/vscreen/observe",
+            "/vscreen/observe",
+            body,
+            is_remote_caller,
+        )
+        .await
+    }
+
+    pub async fn vscreen_act(
+        self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        self.vscreen_dispatch_mut_or_observe(
+            VSCREEN_DEFAULT_LOOPBACK_URL,
+            MobileActionClass::VScreenAct,
+            "/api/vscreen/act",
+            "/vscreen/act",
+            body,
+            is_remote_caller,
+        )
+        .await
+    }
+
+    pub(crate) async fn vscreen_dispatch_mut_or_observe(
+        self: &Arc<Self>,
+        loopback_base: &str,
+        action: MobileActionClass,
+        peer_api_path: &str,
+        loopback_path: &str,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        let local_node_id = self.local_node_id();
+        let target_raw = body.get("targetDevice").and_then(Value::as_str);
+        let remote_target = normalize_target_device(target_raw, &local_node_id).map(ToString::to_string);
+        let display_id = body.get("displayId").and_then(Value::as_u64);
+        let mut package_name = body
+            .get("packageName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let activity = body
+            .get("activity")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let human_confirmed = body
+            .get("humanConfirmed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let user_takeover_active = body
+            .get("userTakeoverActive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut display0_package = body
+            .get("display0Package")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        // Local preflight: fetch live Display 0 & target display package before PDP + conflict checks.
+        if remote_target.is_none()
+            && matches!(
+                action,
+                MobileActionClass::VScreenLaunch
+                    | MobileActionClass::VScreenAct
+                    | MobileActionClass::ObserveTree
+                    | MobileActionClass::ObserveScreenshot
+            )
+            && (display0_package.is_none() || package_name.is_none())
+        {
+            if let Ok((st, health)) = self.fetch_local_vscreen_health(loopback_base).await {
+                if (200..300).contains(&st) {
+                    let (d0, target_pkg) = extract_display_package_from_health(&health, display_id);
+                    if display0_package.is_none() {
+                        display0_package = d0;
+                    }
+                    if package_name.is_none() {
+                        package_name = target_pkg;
+                    }
+                }
+            }
+        }
+
+        // Step 1: PDP security table (always runs BEFORE any loopback or remote network call).
+        let (_cfg, sec) = match self.evaluate_security_for_action(
+            action,
+            package_name.as_deref(),
+            activity.as_deref(),
+            remote_target.is_none() && is_remote_caller,
+            human_confirmed,
+        ) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+        if !sec.allowed {
+            return verdict_to_blocked_response(
+                &sec,
+                None,
+                display_id,
+                package_name.as_deref(),
+                display0_package.as_deref(),
+            );
+        }
+
+        // Step 2: Conflict policy table (pauses mutating ops on Display 0 same-package or takeover).
+        let conflict_state = detect_vscreen_conflict_state(
+            display0_package.as_deref(),
+            package_name.as_deref(),
+            user_takeover_active,
+        );
+        let conflict = evaluate_vscreen_conflict(conflict_state, action);
+        if !conflict.should_proceed {
+            return verdict_to_blocked_response(
+                &sec,
+                Some(&conflict),
+                display_id,
+                package_name.as_deref(),
+                display0_package.as_deref(),
+            );
+        }
+
+        // Step 3: Remote peer forwarding (when targetDevice is a non-local peer URL or nodeId).
+        if let Some(target) = remote_target {
+            let (status, val) = self
+                .forward_vscreen_to_remote_peer(
+                    &target,
+                    reqwest::Method::POST,
+                    peer_api_path,
+                    None,
+                    Some(&body),
+                )
+                .await;
+            return (status, enrich_vscreen_ok_payload(val, &sec, Some(&target)));
+        }
+
+        // Step 4: Local loopback call to vscreen-server (127.0.0.1:10087) with X-HA-VScreen-Token.
+        let Some(token) = self.read_vscreen_token() else {
+            return (
+                503,
+                json!({
+                    "ok": false,
+                    "blockedReason": "vscreen_token_missing",
+                    "error": format!(
+                        "missing local vscreen token at {}",
+                        vscreen_token_path(&self.config.data_root).display()
+                    ),
+                }),
+            );
+        };
+        let forward_body = strip_target_device_field(body);
+        match vscreen_request_json(
+            &self.client,
+            &VScreenHttpRequest {
+                base_url: loopback_base,
+                method: reqwest::Method::POST,
+                path: loopback_path,
+                token: Some(&token),
+                cluster_secret: None,
+                bearer_token: None,
+                source_node_id: None,
+                body: Some(&forward_body),
+                timeout_ms: VSCREEN_DEFAULT_TIMEOUT_MS,
+            },
+        )
+        .await
+        {
+            Ok((status, val)) => (status, enrich_vscreen_ok_payload(val, &sec, None)),
+            Err(err) => (502, json!({ "ok": false, "error": err })),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::mobile_device_op::MobileSecurityMode;
+
+    fn make_test_runtime(name: &str) -> (Arc<KernelRuntime>, PathBuf) {
+        let dir = PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/ha-mobile-pdp-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        (rt, dir)
+    }
+
+    #[tokio::test]
+    async fn device_security_config_round_trip_and_pdp_blocks_before_http() {
+        let (rt, dir) = make_test_runtime("roundtrip");
+        let got = rt.get_mobile_device_security().expect("get defaults");
+        assert_eq!(got["config"]["securityMode"], "daily_driver");
+
+        let saved = rt
+            .put_mobile_device_security(MobileDeviceSecurityConfig {
+                security_mode: MobileSecurityMode::SpareUnattended,
+                allow_remote_control: false,
+                preferred_channel: ha_operators::mobile_device_op::VScreenChannelPreference::ShizukuAdb,
+                extra_blocked_packages: vec!["com.example.secretpay".into()],
+            })
+            .expect("put config");
+        assert_eq!(saved["config"]["securityMode"], "spare_unattended");
+        assert_eq!(saved["config"]["allowRemoteControl"], false);
+
+        // Hard-deny payment package in SpareUnattended BEFORE hitting loopback server
+        let (status, resp) = rt
+            .vscreen_dispatch_mut_or_observe(
+                "http://127.0.0.1:1",
+                MobileActionClass::VScreenLaunch,
+                "/api/vscreen/launch",
+                "/vscreen/launch_app",
+                json!({
+                    "displayId": 2,
+                    "packageName": "com.eg.android.AlipayGphone"
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["decision"], "deny");
+
+        // Remote caller denied when allowRemoteControl == false
+        let (status_remote, resp_remote) = rt
+            .vscreen_dispatch_mut_or_observe(
+                "http://127.0.0.1:1",
+                MobileActionClass::VScreenCreate,
+                "/api/vscreen/create",
+                "/vscreen/create",
+                json!({ "width": 720, "height": 1280 }),
+                true,
+            )
+            .await;
+        assert_eq!(status_remote, 403);
+        assert_eq!(resp_remote["reason"], "remote_control_disabled");
+
+        // Re-enable remote control and test Display 0 conflict pause BEFORE hitting loopback
+        rt.put_mobile_device_security(MobileDeviceSecurityConfig {
+            security_mode: MobileSecurityMode::DailyDriver,
+            allow_remote_control: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let (status_conflict, resp_conflict) = rt
+            .vscreen_dispatch_mut_or_observe(
+                "http://127.0.0.1:1",
+                MobileActionClass::VScreenAct,
+                "/api/vscreen/act",
+                "/vscreen/act",
+                json!({
+                    "displayId": 2,
+                    "packageName": "com.android.chrome",
+                    "display0Package": "com.android.chrome",
+                    "action": "tap",
+                    "args": { "x": 10, "y": 20 }
+                }),
+                true,
+            )
+            .await;
+        assert_eq!(status_conflict, 200);
+        assert_eq!(resp_conflict["ok"], false);
+        assert_eq!(resp_conflict["conflictPaused"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn loopback_dispatch_uses_token_and_maps_launch_app_and_preflight_conflict() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (rt, dir) = make_test_runtime("loopback");
+        std::fs::write(dir.join(VSCREEN_TOKEN_FILENAME), "abcdef0123456789\n").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let first_line = raw.lines().next().unwrap_or("");
+                let (status_line, body) = if first_line.starts_with("GET /vscreen/health ") {
+                    (
+                        "200 OK",
+                        json!({
+                            "ok": true,
+                            "pid": 1234,
+                            "uid": 2000,
+                            "mode": "shizuku_adb",
+                            "displays": [
+                                { "displayId": 2, "width": 720, "height": 1280, "dpi": 320, "name": "ha", "packageName": "com.eg.android.AlipayGphone" }
+                            ],
+                            "display0Package": "com.android.launcher"
+                        })
+                        .to_string(),
+                    )
+                } else if first_line.starts_with("POST /vscreen/launch_app ") {
+                    let raw_lower = raw.to_ascii_lowercase();
+                    if raw_lower.contains("x-ha-vscreen-token: abcdef0123456789") {
+                        (
+                            "200 OK",
+                            json!({
+                                "ok": true,
+                                "displayId": 2,
+                                "packageName": "com.android.chrome",
+                                "display0Package": "com.android.launcher",
+                                "conflictPaused": false
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        ("401 Unauthorized", json!({ "ok": false, "error": "unauthorized" }).to_string())
+                    }
+                } else {
+                    ("404 Not Found", json!({ "ok": false, "error": "not_found" }).to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let (st_health, health_val) = rt.vscreen_status_with_base(&base_url, None, false).await;
+        assert_eq!(st_health, 200);
+        assert_eq!(health_val["ok"], true);
+        assert_eq!(health_val["channel"], "shizuku_adb");
+        assert_eq!(health_val["tokenConfigured"], true);
+
+        // Standard launch reaches /vscreen/launch_app with X-HA-VScreen-Token and DailyDriver PiP indicator
+        let (st_launch, launch_val) = rt
+            .vscreen_dispatch_mut_or_observe(
+                &base_url,
+                MobileActionClass::VScreenLaunch,
+                "/api/vscreen/launch",
+                "/vscreen/launch_app",
+                json!({ "displayId": 2, "packageName": "com.android.chrome" }),
+                false,
+            )
+            .await;
+        assert_eq!(st_launch, 200);
+        assert_eq!(launch_val["ok"], true);
+        assert_eq!(launch_val["decision"], "allow_with_pip");
+        assert_eq!(launch_val["pipIndicator"], true);
+
+        // vscreen.act WITHOUT packageName discovers Alipay on displayId 2 via preflight health and hard-denies!
+        let (st_act, act_val) = rt
+            .vscreen_dispatch_mut_or_observe(
+                &base_url,
+                MobileActionClass::VScreenAct,
+                "/api/vscreen/act",
+                "/vscreen/act",
+                json!({ "displayId": 2, "action": "tap", "args": { "x": 100, "y": 200 } }),
+                false,
+            )
+            .await;
+        assert_eq!(st_act, 403);
+        assert_eq!(act_val["decision"], "deny");
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

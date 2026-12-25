@@ -575,3 +575,56 @@ pub(super) fn op_cua_reset(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         }
     })
 }
+
+fn finish_vscreen_tool_result(status: u16, val: Value) -> Result<String, String> {
+    let ok = (200..300).contains(&status)
+        && val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let text = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+    if ok {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+fn call_args_value(ctx: &KernelToolCtx<'_>) -> Value {
+    serde_json::to_value(&ctx.call.arguments).unwrap_or_else(|_| json!({}))
+}
+
+pub(super) fn op_vscreen_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx.rt.vscreen_create(call_args_value(&ctx), false).await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_vscreen_destroy(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx.rt.vscreen_destroy(call_args_value(&ctx), false).await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_vscreen_launch_app(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx
+            .rt
+            .vscreen_launch_app(call_args_value(&ctx), false)
+            .await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_vscreen_observe(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx.rt.vscreen_observe(call_args_value(&ctx), false).await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_vscreen_act(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx.rt.vscreen_act(call_args_value(&ctx), false).await;
+        finish_vscreen_tool_result(status, val)
+    })
+}

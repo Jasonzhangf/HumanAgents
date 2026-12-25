@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">HumanAgent</string>
+    <string name="vscreen_accessibility_description">用于在无 Root / 无 Shizuku 时提供 HumanAgent 主屏受控兜底感知与状态读取。</string>
 </resources>

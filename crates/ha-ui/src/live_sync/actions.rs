@@ -583,7 +583,17 @@ pub fn ingest_http_response(
     content_type: &str,
     body: &str,
 ) {
-    let issue = classify_http_response_issue(status_code, Some(content_type), body);
+    let is_vscreen_pdp_deny = tag.starts_with("op:vscreen.")
+        && status_code == 403
+        && serde_json::from_str::<Value>(body).ok().is_some_and(|v| {
+            v.get("decision").is_some() || v.get("blockedReason").is_some()
+        });
+    let issue = pipeline_runtime::operators::mux::mux2_lazy(
+        is_vscreen_pdp_deny,
+        (),
+        |_| None,
+        |_| classify_http_response_issue(status_code, Some(content_type), body),
+    );
     let has_issue = issue.is_some();
     on_some(issue, |issue| {
         // Tactical fetch timeouts/network blips on mobile WebViews must not pin the shell to
@@ -599,12 +609,96 @@ pub fn ingest_http_response(
         when(tag == "put:safety_guard", || {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
         });
+        when(tag == "put:vscreen_security", || {
+            store.vscreen_state.security_mode = pipeline_runtime::operators::mux::mux2(
+                store.vscreen_state.security_mode == MobileDeviceSecurityMode::DailyDriver,
+                MobileDeviceSecurityMode::SpareUnattended,
+                MobileDeviceSecurityMode::DailyDriver,
+            );
+        });
+        when(tag == "op:sandbox.toggle", || {
+            store.sandbox_state.enabled = !store.sandbox_state.enabled;
+            let err_msg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            store.sandbox_state.last_error = err_msg;
+        });
+        when(tag == "op:sandbox.exec", || {
+            let parsed = serde_json::from_str::<Value>(body).ok();
+            let err_msg = parsed
+                .as_ref()
+                .and_then(|v| str_or(v, "error", "blockedReason"))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            let blocked = parsed
+                .as_ref()
+                .and_then(|v| v.get("blockedReason").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
+            store.sandbox_state.exec_in_flight = false;
+            store.sandbox_state.last_exec = Some(PRootSandboxExecResultState {
+                ok: false,
+                shell_mode: store.sandbox_state.shell_mode.clone(),
+                fallback: false,
+                command: store.sandbox_state.last_command.clone(),
+                stdout: String::new(),
+                stderr: err_msg.clone(),
+                exit_code: None,
+                duration_ms: None,
+                blocked_reason: blocked,
+                error: err_msg,
+            });
+        });
+        when(tag.starts_with("op:vscreen."), || {
+            let parsed = serde_json::from_str::<Value>(body).ok();
+            let vs = &mut store.vscreen_state;
+            vs.in_flight = false;
+            on_some(parsed.as_ref(), |v| {
+                on_some(str_or(v, "blockedReason", "reason"), |r| {
+                    vs.blocked_reason = r.trim().to_string();
+                });
+                vs.conflict_paused = v.get("conflictPaused").and_then(Value::as_bool).unwrap_or(false);
+                vs.requires_human = v.get("requiresHuman").and_then(Value::as_bool).unwrap_or(false);
+                when(v.get("decision").and_then(Value::as_str) == Some("deny") && vs.blocked_reason.is_empty(), || {
+                    vs.blocked_reason = "deny".to_string();
+                });
+            });
+            let err_msg = parsed
+                .as_ref()
+                .and_then(|v| str_or(v, "error", "reason").or_else(|| v.get("blockedReason").and_then(Value::as_str)))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            store.vscreen_state.last_error = err_msg;
+        });
         when(tag == "chat_send", || {
             store.pending_submission = None;
         });
         let detail = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
+        when(tag == "op:zterm.login", || {
+            store.zterm_state.auth_error = detail
+                .clone()
+                .unwrap_or_else(|| format!("ZTerm 登录失败 (HTTP {status_code})"));
+        });
+        when(tag == "op:zterm.exec", || {
+            store.zterm_state.exec_in_flight = false;
+            store.zterm_state.last_exec = Some(ZTermExecResultState {
+                ok: false,
+                device: store.zterm_state.selected_device_id.clone(),
+                command: store.zterm_state.last_command.clone(),
+                stdout: String::new(),
+                stderr: detail
+                    .clone()
+                    .unwrap_or_else(|| format!("HTTP {status_code}")),
+                exit_code: None,
+                route_used: String::new(),
+                duration_ms: None,
+                timed_out: false,
+                message: format!("请求失败 (HTTP {status_code})"),
+            });
+        });
         store.remote_flags.status_notice = Some(mux_opt_lazy(
             detail,
             |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
@@ -660,6 +754,26 @@ pub fn ingest_http_response(
         hydrate_safety_guard(store, &val);
         push_get_effect(store, "safety_guard", "api/safety-guard");
     });
+    when(
+        tag == "android_storage_policy" || tag == "put:android_storage_policy",
+        || hydrate_android_storage_policy(store, &val),
+    );
+    when(
+        tag == "sandbox_status" || tag == "op:sandbox.toggle",
+        || hydrate_sandbox_status(store, &val),
+    );
+    when(tag == "op:sandbox.exec", || hydrate_sandbox_exec_result(store, &val));
+    when(tag == "zterm_status", || hydrate_zterm_status(store, &val));
+    when(tag == "zterm_machines", || hydrate_zterm_machines(store, &val));
+    when(tag == "op:zterm.login", || hydrate_zterm_auth_result(store, &val, false));
+    when(tag == "op:zterm.logout", || hydrate_zterm_auth_result(store, &val, true));
+    when(tag == "op:zterm.exec", || hydrate_zterm_exec_result(store, &val));
+    when(
+        tag == "vscreen_security" || tag == "put:vscreen_security",
+        || hydrate_vscreen_security(store, &val),
+    );
+    when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
+    when(tag.starts_with("op:vscreen."), || hydrate_vscreen_op_result(store, tag, &val));
     when(tag == "daemon_permissions", || {
         hydrate_daemon_permissions(store, &val)
     });
@@ -967,6 +1081,9 @@ pub fn ingest_sse_event(
             on_some(ev_tid, |tid| {
                 store.task_live_reasoning_stream.remove(&tid);
             });
+        });
+        when(kind == "zterm.auth_changed", || {
+            queue_zterm_hydration(store);
         });
         when(kind.starts_with("intake."), || {
             let d = val.get("data").unwrap_or(&val);

@@ -151,6 +151,7 @@ async fn real_host_nn_browser_doctor_succeeds_inside_humanagent_tool_operator_sa
         logs_root: None,
         sandbox: &sandbox,
         is_runtime_data_root: false,
+        android_storage_policy: None,
     };
 
     let res = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &call, None, None).await;

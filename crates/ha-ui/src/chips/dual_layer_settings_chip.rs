@@ -14,15 +14,18 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_chip_btn, render_endpoint_account_chip, render_mcp_picker_chip, render_pill_tab_strip,
-    render_planar_group_box, render_sec_label, render_two_tier_switcher, ChipBtn, PlanarGroupRow,
-    TabOption,
+    render_chip_btn, render_endpoint_account_chip_with_bootstrap, render_mcp_picker_chip,
+    render_pill_tab_strip, render_planar_group_box, render_sec_label, render_two_tier_switcher,
+    ChipBtn, PlanarGroupRow, TabOption,
 };
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
-    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_storage_bridge_client, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use crate::store::{ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore};
+use crate::store::{
+    MobileDeviceSecurityMode, ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore,
+    ZTermAuthMode,
+};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::mux;
@@ -1297,7 +1300,7 @@ fn render_routing_tab(store: &UiV2AppStore) -> String {
 
 fn render_pool_tab(store: &UiV2AppStore) -> String {
     let mut out = String::from(
-        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">全部探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加</button></div></div>"#,
+        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">刷新 / 探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加 BYOM</button></div></div><div class="context-notice-pill" style="margin-bottom:8px;font-size:11.5px;color:var(--text-2);">双源模型：支持添加自定义 OpenAI 兼容 BYOM（离线本机直连），连接远端节点时自动复用 RCC 路由。</div>"#,
     );
 
     let mut pool_rows = String::new();
@@ -1417,27 +1420,33 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
                 |_| store.provider_pool.iter().find(|p| p.id == *edit_id),
                 |_| None,
             );
-            let (id_val, lbl_val, base_val, model_val, maxtok_val) = mux::mux_opt_lazy(
-                existing,
-                |p| {
-                    (
-                        escape_html(&p.id),
-                        escape_html(&p.label),
-                        escape_html(&p.base_url),
-                        escape_html(p.models.first().map(String::as_str).unwrap_or("")),
-                        p.max_tokens.max(1024),
-                    )
-                },
-                || {
-                    (
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        32768,
-                    )
-                },
-            );
+            let (id_val, lbl_val, kind_val, proto_val, base_val, model_val, maxtok_val) =
+                mux::mux_opt_lazy(
+                    existing,
+                    |p| {
+                        (
+                            escape_html(&p.id),
+                            escape_html(&p.label),
+                            p.kind.as_str(),
+                            p.protocol.as_str(),
+                            escape_html(&p.base_url),
+                            escape_html(p.models.first().map(String::as_str).unwrap_or("")),
+                            p.max_tokens.max(1024),
+                        )
+                    },
+                    || {
+                        (
+                            String::new(),
+                            String::new(),
+                            "http",
+                            "chat-completions",
+                            String::new(),
+                            String::new(),
+                            32768,
+                        )
+                    },
+                );
+            let sel = |cur: &str, v: &str| mux::mux2(cur == v, " selected", "");
             let adv_lbl = mux::mux2(
                 store.provider_ui_show_advanced,
                 "▾ 收起高级选项",
@@ -1446,19 +1455,26 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
             let adv_html = mux::mux2_owned(
                 store.provider_ui_show_advanced,
                 format!(
-                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID（如 gpt-4o-mini / qwen3）" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
                 ),
                 format!(
                     r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
                 ),
             );
             format!(
-                r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY</option><option value="pi">Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="Base URL" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（可选）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
+                r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID（如 byom-openai）" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="chat-completions"{}>chat-completions (OpenAI 兼容)</option><option value="responses"{}>responses</option><option value="anthropic-messages"{}>anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="OpenAI 兼容 Base URL（如 https://api.openai.com/v1）" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机加密存储）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
                 mux::mux2_owned(
                     existing.is_some(),
                     format!("编辑 {id_val}"),
-                    "添加 Provider".to_string()
-                )
+                    "添加 Provider / BYOM".to_string()
+                ),
+                sel(kind_val, "http"),
+                sel(kind_val, "codex-oauth"),
+                sel(kind_val, "agy"),
+                sel(kind_val, "pi"),
+                sel(proto_val, "chat-completions"),
+                sel(proto_val, "responses"),
+                sel(proto_val, "anthropic-messages"),
             )
         },
         String::new,
@@ -1765,8 +1781,585 @@ fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {
     )
 }
 
+fn render_android_storage_policy_section(store: &UiV2AppStore) -> String {
+    let pol = &store.android_storage_policy;
+    let perm_dot = mux::mux2(pol.permission_granted, DotSemantic::Normal, DotSemantic::Abnormal);
+    let perm_txt = mux::mux2(
+        pol.permission_granted,
+        "已授权所有文件访问",
+        "未授权 · 点击申请",
+    );
+    let ro_dot = mux::mux2(pol.read_only_by_default, DotSemantic::Normal, DotSemantic::Abnormal);
+    let ro_txt = mux::mux2(
+        pol.read_only_by_default,
+        "默认只读（开启）",
+        "已允许外部写入",
+    );
+    let rows = vec![
+        PlanarGroupRow {
+            leading_icon: Some((IconId::ToolGuard, perm_dot)),
+            title: "外部存储权限 (/storage/emulated/0)".into(),
+            subtitle: Some(
+                mux::mux2(
+                    pol.download_readable,
+                    "Download 目录可读 · Android/data 受 PDP 保护",
+                    "需授予 MANAGE_EXTERNAL_STORAGE 以桥接共享目录",
+                )
+                .into(),
+            ),
+            trailing_text: Some(perm_txt.into()),
+            trailing_dot: perm_dot,
+            action_attr: Some((
+                "data-bop".into(),
+                "android:local:request_storage_permission".into(),
+            )),
+            highlighted: !pol.permission_granted,
+        },
+        PlanarGroupRow {
+            leading_icon: Some((IconId::ToolGuard, ro_dot)),
+            title: "外部存储默认只读保护".into(),
+            subtitle: Some("仅白名单目录允许写入；路径穿越与 /Android/data 默认拒绝".into()),
+            trailing_text: Some(ro_txt.into()),
+            trailing_dot: ro_dot,
+            action_attr: Some(("data-bop".into(), "android:local:toggle_storage_ro".into())),
+            highlighted: false,
+        },
+    ];
+    let mut allowlist_html = String::new();
+    for dir in &pol.writable_allowlist {
+        let dir_esc = escape_html(dir);
+        allowlist_html.push_str(&format!(
+            r#"<button type="button" class="group-item" data-bop="android:local:remove_storage_allowlist" data-bop-arg1="{dir_esc}"><div style="min-width:0;"><div style="font-weight:550;font-family:var(--mono);font-size:12px;">{dir_esc}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">已授权可写目录</div></div><span style="font-size:12px;color:var(--text);flex-shrink:0;">移除 ×</span></button>"#
+        ));
+    }
+    let mut out = render_sec_label(
+        &format!(
+            "Android 存储读写策略（allowlist {} 项）",
+            pol.writable_allowlist.len()
+        ),
+        "PDP",
+    );
+    out.push_str(&render_planar_group_box(&rows));
+    out.push_str(&mux::mux2_owned(
+        allowlist_html.is_empty(),
+        String::new(),
+        format!(r#"<div class="group-box" style="margin-top:6px;">{allowlist_html}</div>"#),
+    ));
+    out.push_str(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>添加可写白名单目录（如 /storage/emulated/0/Download）</span><button type="button" class="text-link-mini" data-bop="android:local:refresh_storage_policy">刷新策略</button></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-android-allowlist-dir" class="mono-input" style="margin-top:0;flex:1;" placeholder="/storage/emulated/0/Documents" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="android-storage-allowlist-add" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">授权目录</button></div></div></div>"#,
+    );
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SandboxStatusBadgeRule {
+    installed: bool,
+    enabled: bool,
+    label: &'static str,
+    dot_cls: &'static str,
+    toggle_label: &'static str,
+}
+
+// @table:decisions object=UiV2SandboxStatusBadge kind=sandbox_status_badge module=dual_layer_settings_chip
+const SANDBOX_STATUS_BADGE_TABLE: &[SandboxStatusBadgeRule] = &[
+    SandboxStatusBadgeRule {
+        installed: false,
+        enabled: false,
+        label: "Not Installed",
+        dot_cls: "status-dot is-muted",
+        toggle_label: "启用",
+    },
+    SandboxStatusBadgeRule {
+        installed: false,
+        enabled: true,
+        label: "Not Installed",
+        dot_cls: "status-dot is-muted",
+        toggle_label: "启用",
+    },
+    SandboxStatusBadgeRule {
+        installed: true,
+        enabled: false,
+        label: "Ready (Disabled)",
+        dot_cls: "status-dot is-warn",
+        toggle_label: "启用",
+    },
+    SandboxStatusBadgeRule {
+        installed: true,
+        enabled: true,
+        label: "Active (PRoot Alpine)",
+        dot_cls: "status-dot is-ok",
+        toggle_label: "停用",
+    },
+];
+
+fn sandbox_status_badge(installed: bool, enabled: bool) -> &'static SandboxStatusBadgeRule {
+    appsdk_table_engine::find_rule(SANDBOX_STATUS_BADGE_TABLE, |r| {
+        r.installed == installed && r.enabled == enabled
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&SANDBOX_STATUS_BADGE_TABLE[0])
+}
+
+fn render_proot_sandbox_card(store: &UiV2AppStore) -> String {
+    let sb = &store.sandbox_state;
+    let badge = sandbox_status_badge(sb.installed, sb.enabled);
+    let alpine_lbl = mux::mux2_lazy(
+        !sb.alpine_version.is_empty(),
+        (),
+        |_| format!("Alpine {}", escape_html(&sb.alpine_version)),
+        |_| "Alpine aarch64".to_string(),
+    );
+    let shell_mode_esc = escape_html(&sb.shell_mode);
+    let ro_esc = escape_html(&sb.ro_enforcement);
+    let exec_mode_esc = escape_html(&sb.execution_mode);
+
+    let mut mounts_html = String::new();
+    for m in &sb.bind_mounts {
+        let mode_tag = mux::mux2(m.read_only, "RO", "RW");
+        mounts_html.push_str(&format!(
+            r#"<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} → {} [{mode_tag}]</div>"#,
+            escape_html(&m.host_path),
+            escape_html(&m.guest_path),
+        ));
+    }
+    let mounts_summary = mux::mux2_lazy(
+        mounts_html.is_empty(),
+        (),
+        |_| r#"<div style="font-size:11px;color:var(--text-3);margin-top:4px;">默认挂载：/workspace [RW] · /mnt/sdcard [RO]</div>"#.to_string(),
+        |_| mounts_html,
+    );
+
+    let err_html = mux::mux2_lazy(
+        !sb.last_error.is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(248,113,113,0.12);color:#fca5a5;font-family:var(--mono);font-size:10.5px;word-break:break-word;">{}</div>"#,
+                escape_html(&sb.last_error)
+            )
+        },
+        |_| String::new(),
+    );
+
+    let toggle_btn = mux::mux2_lazy(
+        sb.installed,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="mini-pill-action" data-bop="sandbox:local:toggle">{}</button><button type="button" class="mini-pill-action" data-bop="sandbox:local:uninstall">卸载</button>"#,
+                badge.toggle_label
+            )
+        },
+        |_| String::new(),
+    );
+    let install_lbl = mux::mux2(sb.installed, "重装 Alpine", "安装 Alpine");
+    let cmd_esc = escape_html(&sb.last_command);
+    let run_lbl = mux::mux2(sb.exec_in_flight, "执行中...", "运行");
+
+    let exec_output_html = sb.last_exec.as_ref().map_or_else(String::new, |ex| {
+        let code_txt = ex
+            .exit_code
+            .map_or_else(|| "?".to_string(), |c| c.to_string());
+        let dur_txt = ex
+            .duration_ms
+            .map_or_else(String::new, |ms| format!(" · {ms}ms"));
+        let status_color = mux::mux2(ex.ok, "#4ade80", "#f87171");
+        let fb_tag = mux::mux2(ex.fallback, " (fallback)", "");
+        let stdout_html = mux::mux2_lazy(
+            !ex.stdout.is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(0,0,0,0.28);font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto;">{}</pre>"#,
+                    escape_html(&ex.stdout)
+                )
+            },
+            |_| String::new(),
+        );
+        let stderr_html = mux::mux2_lazy(
+            !ex.stderr.is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(248,113,113,0.12);color:#fca5a5;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:100px;overflow:auto;">{}</pre>"#,
+                    escape_html(&ex.stderr)
+                )
+            },
+            |_| String::new(),
+        );
+        format!(
+            r#"<div style="margin-top:8px;padding-top:6px;border-top:1px solid var(--border);"><div style="font-family:var(--mono);font-size:11px;color:{status_color};">shell={}{fb_tag} · exit={code_txt}{dur_txt}</div>{stdout_html}{stderr_html}</div>"#,
+            escape_html(&ex.shell_mode)
+        )
+    });
+
+    let mut out = render_sec_label("Local Linux Sandbox (PRoot Alpine)", badge.label);
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">{alpine_lbl}</span></span><button type="button" class="text-link-mini" data-bop="sandbox:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-family:var(--mono);font-size:10.5px;color:var(--text-3);">shellMode={shell_mode_esc} · exec={exec_mode_esc} · ro={ro_esc}</div>{mounts_summary}{err_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="sandbox:local:install">{install_lbl}</button>{toggle_btn}</div></div></div>"#,
+        badge.dot_cls,
+        badge.label,
+    ));
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">沙箱命令自检（POST /api/android/sandbox/exec）</div><div style="display:flex;gap:6px;"><input type="text" id="input-sandbox-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="sandbox-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></div>"#
+    ));
+    out
+}
+
+fn zterm_mode_badge(mode: ZTermAuthMode) -> (&'static str, DotSemantic) {
+    let is_relay = mode == ZTermAuthMode::StandaloneRelay;
+    let is_daemon = mode == ZTermAuthMode::Daemon;
+    let label = mux::mux2(
+        is_relay,
+        "ZTerm Relay",
+        mux::mux2(is_daemon, "Local Daemon", "Logged Out"),
+    );
+    let dot = mux::mux2(
+        is_relay || is_daemon,
+        DotSemantic::Normal,
+        DotSemantic::Abnormal,
+    );
+    (label, dot)
+}
+
+fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
+    let zt = &store.zterm_state;
+    let (badge_label, badge_dot) = zterm_mode_badge(zt.auth_mode);
+    let badge_cls = mux::mux2(
+        badge_dot == DotSemantic::Normal,
+        "status-dot is-ok",
+        "status-dot is-warn",
+    );
+    let mut out = render_sec_label("Remote Machines / ZTerm Exec", badge_label);
+    let auth_err_html = mux::mux2_lazy(
+        !zt.auth_error.is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div style="font-size:11.5px;color:#f87171;margin-top:6px;">{}</div>"#,
+                escape_html(&zt.auth_error)
+            )
+        },
+        |_| String::new(),
+    );
+    let logged_out_body = || {
+        let relay_esc = escape_html(&zt.relay_base_url);
+        let user_esc = escape_html(&zt.username);
+        format!(
+            r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{badge_cls}"></span><span>{badge_label} · 独立中继登录</span></span><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新</button></div><input type="text" id="input-zterm-relay-url" class="mono-input" value="{relay_esc}" placeholder="Relay URL（可选，默认官方中继）" autocomplete="off" /><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-zterm-username" class="mono-input" style="margin-top:0;flex:1;" value="{user_esc}" placeholder="ZTerm 用户名" autocomplete="username" /><input type="password" id="input-zterm-password" class="mono-input" style="margin-top:0;flex:1;" placeholder="密码" autocomplete="current-password" /></div>{auth_err_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="zterm-login" style="background:var(--text);color:var(--bg);font-weight:650;">登录 ZTerm</button></div></div></div>"#
+        )
+    };
+    let logged_in_body = || {
+        let user_lbl = mux::mux2_lazy(
+            !zt.username.is_empty(),
+            (),
+            |_| escape_html(&zt.username),
+            |_| "已登录".to_string(),
+        );
+        let source_lbl = mux::mux2_lazy(
+            zt.auth_mode == ZTermAuthMode::StandaloneRelay && !zt.relay_base_url.is_empty(),
+            (),
+            |_| escape_html(&zt.relay_base_url),
+            |_| badge_label.to_string(),
+        );
+        let header_html = format!(
+            r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{badge_cls}"></span><strong style="font-size:12px;">{badge_label}</strong><span style="color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{user_lbl} · {source_lbl}</span></span><span style="display:inline-flex;gap:8px;flex-shrink:0;"><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新</button><button type="button" class="text-link-mini" data-bop="zterm:local:logout">退出</button></span></div></div></div>"#
+        );
+        let online_count = zt.machines.iter().filter(|m| m.online).count();
+        let machine_rows: String = zt
+            .machines
+            .iter()
+            .map(|m| {
+                let is_sel = !zt.selected_device_id.is_empty()
+                    && zt.selected_device_id == m.device_id;
+                let dot_cls = mux::mux2(m.online, "status-dot is-ok", "status-dot is-muted");
+                let sel_style = mux::mux2(
+                    is_sel,
+                    "border:1px solid var(--text);background:rgba(255,255,255,0.06);",
+                    "",
+                );
+                let id_esc = escape_html(&m.device_id);
+                let name_esc = escape_html(&m.device_name);
+                let plat_lbl = mux::mux2_lazy(
+                    !m.platform.is_empty(),
+                    (),
+                    |_| escape_html(&m.platform),
+                    |_| escape_html(&m.shell_kind),
+                );
+                let ep_lbl = mux::mux2_lazy(
+                    !m.endpoint_url.is_empty(),
+                    (),
+                    |_| format!(" · {}", escape_html(&m.endpoint_url)),
+                    |_| String::new(),
+                );
+                let tag_txt = mux::mux2(is_sel, "已选", mux::mux2(m.online, "在线", "离线"));
+                format!(
+                    r#"<button type="button" class="group-item" style="{sel_style}" data-bop="zterm:{id_esc}:select_target"><div style="min-width:0;text-align:left;"><div style="display:flex;align-items:center;gap:6px;font-weight:550;font-size:12px;"><span class="{dot_cls}"></span><span>{name_esc}</span><span style="font-family:var(--mono);font-size:11px;color:var(--text-3);">{id_esc}</span></div><div style="font-size:11px;color:var(--text-3);margin-top:2px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{plat_lbl}{ep_lbl}</div></div><span style="font-size:11.5px;color:var(--text-2);flex-shrink:0;">{tag_txt}</span></button>"#
+                )
+            })
+            .collect();
+        let machines_box = mux::mux2_lazy(
+            machine_rows.is_empty(),
+            (),
+            |_| {
+                r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row" style="font-size:11.5px;color:var(--text-3);">暂无可用远端机器，点击「刷新」重试</div></div>"#
+                    .to_string()
+            },
+            |_| {
+                format!(
+                    r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row" style="font-size:11px;color:var(--text-3);padding-bottom:2px;">目标机器（在线 {online_count} / {}）</div>{machine_rows}</div>"#,
+                    zt.machines.len()
+                )
+            },
+        );
+        let cmd_esc = escape_html(&zt.last_command);
+        let sel_lbl = mux::mux2_lazy(
+            !zt.selected_device_id.is_empty(),
+            (),
+            |_| escape_html(&zt.selected_device_id),
+            |_| "未选择目标".to_string(),
+        );
+        let run_lbl = mux::mux2(zt.exec_in_flight, "执行中...", "执行");
+        let exec_output_html = zt.last_exec.as_ref().map_or_else(String::new, |ex| {
+            let code_txt = ex
+                .exit_code
+                .map_or_else(|| "?".to_string(), |c| c.to_string());
+            let route_txt = mux::mux2_lazy(
+                !ex.route_used.is_empty(),
+                (),
+                |_| format!(" · route={}", escape_html(&ex.route_used)),
+                |_| String::new(),
+            );
+            let dur_txt = ex
+                .duration_ms
+                .map_or_else(String::new, |ms| format!(" · {ms}ms"));
+            let status_color = mux::mux2(ex.ok, "#4ade80", "#f87171");
+            let stdout_html = mux::mux2_lazy(
+                !ex.stdout.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(0,0,0,0.28);font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto;">{}</pre>"#,
+                        escape_html(&ex.stdout)
+                    )
+                },
+                |_| String::new(),
+            );
+            let stderr_html = mux::mux2_lazy(
+                !ex.stderr.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<pre style="margin:6px 0 0;padding:6px 8px;border-radius:6px;background:rgba(248,113,113,0.12);color:#fca5a5;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto;">{}</pre>"#,
+                        escape_html(&ex.stderr)
+                    )
+                },
+                |_| String::new(),
+            );
+            let msg_html = mux::mux2_lazy(
+                !ex.message.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<div style="margin-top:4px;font-size:11px;color:var(--text-3);">{}</div>"#,
+                        escape_html(&ex.message)
+                    )
+                },
+                |_| String::new(),
+            );
+            format!(
+                r#"<div style="margin-top:8px;padding-top:6px;border-top:1px solid var(--border);"><div style="font-family:var(--mono);font-size:11px;color:{status_color};">{} · exit={code_txt}{route_txt}{dur_txt}</div>{stdout_html}{stderr_html}{msg_html}</div>"#,
+                escape_html(&ex.device)
+            )
+        });
+        let exec_box = format!(
+            r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">单次远端执行 · 目标：<span style="font-family:var(--mono);color:var(--text-2);">{sel_lbl}</span></div><div style="display:flex;gap:6px;"><input type="text" id="input-zterm-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="zterm-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></div>"#
+        );
+        format!("{header_html}{machines_box}{exec_box}")
+    };
+    out.push_str(&mux::mux2_lazy(
+        zt.logged_in,
+        (),
+        |_| logged_in_body(),
+        |_| logged_out_body(),
+    ));
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VScreenChannelBadgeRule {
+    key: &'static str,
+    label: &'static str,
+    css_cls: &'static str,
+}
+
+// @table:decisions object=UiV2VScreenChannelBadge kind=vscreen_channel_badge module=dual_layer_settings_chip
+const VSCREEN_CHANNEL_BADGE_TABLE: &[VScreenChannelBadgeRule] = &[
+    VScreenChannelBadgeRule { key: "root", label: "Root", css_cls: "status-dot is-ok" },
+    VScreenChannelBadgeRule { key: "shizuku_adb", label: "Shizuku+ADB", css_cls: "status-dot is-ok" },
+    VScreenChannelBadgeRule { key: "accessibility", label: "Accessibility", css_cls: "status-dot is-warn" },
+    VScreenChannelBadgeRule { key: "inactive", label: "Inactive", css_cls: "status-dot is-muted" },
+];
+
+fn vscreen_channel_badge(channel: &str) -> &'static VScreenChannelBadgeRule {
+    let ch = channel.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(VSCREEN_CHANNEL_BADGE_TABLE, |r| r.key == ch.as_str())
+        .ok()
+        .flatten()
+        .unwrap_or(&VSCREEN_CHANNEL_BADGE_TABLE[3])
+}
+
+fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
+    let vs = &store.vscreen_state;
+    let badge = vscreen_channel_badge(&vs.channel);
+    let is_spare = vs.security_mode == MobileDeviceSecurityMode::SpareUnattended;
+    let mode_title = mux::mux2(
+        is_spare,
+        "备用机无人值守托管",
+        "主力机分级确认",
+    );
+    let mode_sub = mux::mux2(
+        is_spare,
+        "SpareUnattended · 标准应用可后台托管，支付/锁屏/重置仍硬拒绝",
+        "DailyDriver · 敏感操作需人工确认，虚拟屏运行时显示提示",
+    );
+    let mode_badge = mux::mux2(is_spare, "SpareUnattended", "DailyDriver");
+    let mode_dot = mux::mux2(is_spare, DotSemantic::Normal, DotSemantic::None);
+
+    let d0_lbl = mux::mux2_lazy(
+        !vs.display0_package.is_empty(),
+        (),
+        |_| escape_html(&vs.display0_package),
+        |_| "未知 / 桌面".to_string(),
+    );
+    let active_did_txt = vs
+        .active_display_id
+        .map_or_else(|| "无".to_string(), |id| format!("#{id}"));
+    let rows = [
+        PlanarGroupRow {
+            leading_icon: Some((IconId::ToolGuard, mode_dot)),
+            title: mode_title.into(),
+            subtitle: Some(mode_sub.into()),
+            trailing_text: Some(mode_badge.into()),
+            trailing_dot: mode_dot,
+            action_attr: Some(("data-bop".into(), "vscreen:local:toggle_security_mode".into())),
+            highlighted: false,
+        },
+    ];
+
+    let mut out = render_sec_label("Mobile Device Security & VirtualDisplay", badge.label);
+    out.push_str(&render_planar_group_box(&rows));
+
+    let status_header = format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">displays={} · active={active_did_txt}</span></span><button type="button" class="text-link-mini" data-bop="vscreen:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-size:11px;color:var(--text-3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Display 0: {d0_lbl}</div></div></div>"#,
+        badge.css_cls,
+        badge.label,
+        vs.active_displays.len(),
+    );
+    out.push_str(&status_header);
+
+    let local_sel = vs.target_device.trim().is_empty();
+    let local_style = mux::mux2(
+        local_sel,
+        "border:1px solid var(--text);background:rgba(255,255,255,0.08);",
+        "",
+    );
+    let mut target_pills = format!(
+        r#"<button type="button" class="mini-pill-action" style="{local_style}" data-bop="vscreen:local:select_target">本机 (Local)</button>"#
+    );
+    for m in store.zterm_state.machines.iter().filter(|m| m.online && !m.is_local) {
+        let is_sel = vs.target_device == m.device_id;
+        let sel_style = mux::mux2(
+            is_sel,
+            "border:1px solid var(--text);background:rgba(255,255,255,0.08);",
+            "",
+        );
+        let id_esc = escape_html(&m.device_id);
+        let name_esc = escape_html(&m.device_name);
+        target_pills.push_str(&format!(
+            r#"<button type="button" class="mini-pill-action" style="{sel_style}" data-bop="vscreen:{id_esc}:select_target">{name_esc}</button>"#
+        ));
+    }
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">控制目标</div><div style="display:flex;flex-wrap:wrap;gap:6px;">{target_pills}</div></div></div>"#
+    ));
+
+    let has_banner = vs.conflict_paused || !vs.blocked_reason.is_empty() || !vs.last_error.is_empty();
+    out.push_str(&mux::mux2_lazy(
+        has_banner,
+        (),
+        |_| {
+            let is_conflict = vs.conflict_paused;
+            let banner_color = mux::mux2(is_conflict, "#fbbf24", "#f87171");
+            let banner_bg = mux::mux2(
+                is_conflict,
+                "rgba(251,191,36,0.12)",
+                "rgba(248,113,113,0.12)",
+            );
+            let title = mux::mux2(
+                is_conflict,
+                "冲突暂停：Display 0 正在使用目标应用",
+                mux::mux2(vs.requires_human, "PDP 暂停：等待人工确认", "PDP / 虚拟屏阻断"),
+            );
+            let detail = mux::mux2_lazy(
+                !vs.blocked_reason.is_empty(),
+                (),
+                |_| escape_html(&vs.blocked_reason),
+                |_| escape_html(&vs.last_error),
+            );
+            format!(
+                r#"<div class="group-box" style="margin-top:6px;background:{banner_bg};border:1px solid {banner_color};"><div class="mono-field-row" style="font-size:11.5px;color:{banner_color};"><strong>{title}</strong><div style="margin-top:2px;font-family:var(--mono);font-size:11px;word-break:break-word;">{detail}</div></div></div>"#
+            )
+        },
+        |_| String::new(),
+    ));
+
+    let preview_html = mux::mux_opt_lazy(
+        vs.last_screenshot_jpeg_base64.as_deref().filter(|s| !s.is_empty()),
+        |b64| {
+            let b64_esc = escape_html(b64);
+            let pkg_hint = mux::mux2_lazy(
+                !vs.last_package_name.is_empty(),
+                (),
+                |_| format!(r#"<div style="font-size:10.5px;color:var(--text-3);font-family:var(--mono);margin-bottom:4px;">{}</div>"#, escape_html(&vs.last_package_name)),
+                |_| String::new(),
+            );
+            format!(
+                r#"{pkg_hint}<img src="data:image/jpeg;base64,{b64_esc}" alt="VirtualDisplay preview" style="display:block;width:100%;max-height:220px;object-fit:contain;border-radius:6px;background:rgba(0,0,0,0.32);" />"#
+            )
+        },
+        || r#"<div style="font-size:11.5px;color:var(--text-3);text-align:center;padding:12px 0;">暂无虚拟屏实时预览，点击「观察」抓取画面</div>"#.to_string(),
+    );
+    let active_id_arg = vs
+        .active_display_id
+        .map_or_else(|| "local".to_string(), |id| id.to_string());
+    let takeover_lbl = mux::mux2(vs.takeover_active, "恢复托管", "接管");
+    let busy_lbl = mux::mux2(vs.in_flight, " · 执行中...", "");
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:6px;">VirtualDisplay 实时预览{busy_lbl}</div>{preview_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="vscreen:local:create">创建</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:observe">观察</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:destroy">销毁</button><button type="button" class="mini-pill-action" data-bop="vscreen:local:toggle_takeover">{takeover_lbl}</button></div></div></div>"#
+    ));
+    out
+}
+
 fn render_settings_client(store: &UiV2AppStore) -> String {
-    let mut out = render_endpoint_account_chip(&store.conn, &store.hosts, store.auth_issue);
+    let mut out = render_endpoint_account_chip_with_bootstrap(
+        &store.conn,
+        &store.hosts,
+        store.auth_issue,
+        Some(&store.bootstrap),
+    );
+    out.push_str(&render_zterm_remote_card(store));
+    out.push_str(&render_vscreen_security_card(store));
+    out.push_str(&mux::mux2_lazy(
+        is_storage_bridge_client(&store.bootstrap),
+        (),
+        |_| {
+            let mut s = render_android_storage_policy_section(store);
+            s.push_str(&render_proot_sandbox_card(store));
+            s
+        },
+        |_| String::new(),
+    ));
     out.push_str(
         r#"<div class="group-box" style="margin-top:12px;"><button type="button" class="group-item" id="ha-debug-toggle" data-ui-act="toggle-debug" aria-pressed="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>调试模式</span><span class="debug-only">ON</span></button></div>"#,
     );
@@ -1924,5 +2517,527 @@ mod tests {
             }
             assert!(!sub_html.contains("3b82f6"));
         }
+    }
+
+    #[test]
+    fn renders_android_storage_policy_only_when_storage_bridge_enabled_and_supports_byom_hints() {
+        use crate::ops::{ClientBootstrap, ClientCapabilities, ClientPlatform};
+
+        let mut store = UiV2AppStore::new(392);
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+        let desktop_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(!desktop_html.contains("Android 存储读写策略"));
+
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+        };
+        store.android_storage_policy.permission_granted = true;
+        store.android_storage_policy.writable_allowlist =
+            vec!["/storage/emulated/0/Download".to_string()];
+        let android_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(android_html.contains("This Phone (Local)"));
+        assert!(android_html.contains("Android 存储读写策略"));
+        assert!(android_html.contains("已授权所有文件访问"));
+        assert!(android_html.contains("/storage/emulated/0/Download"));
+        assert!(android_html.contains(
+            r#"data-bop="android:local:remove_storage_allowlist" data-bop-arg1="/storage/emulated/0/Download""#
+        ));
+        assert!(android_html.contains("data-bop-form=\"android-storage-allowlist-add\""));
+
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "android_storage_policy"
+                && e.request.url.contains("api/android/storage-policy")));
+        store.pending_http_effects.clear();
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "android_storage_policy",
+            200,
+            "application/json",
+            r#"{"readOnlyByDefault":true,"rootEnabled":false,"permissionGranted":false,"downloadReadable":true,"writableAllowlist":["/storage/emulated/0/Documents"]}"#,
+        );
+        assert!(store.android_storage_policy.loaded);
+        assert!(!store.android_storage_policy.permission_granted);
+        assert!(store.android_storage_policy.download_readable);
+        assert_eq!(
+            store.android_storage_policy.writable_allowlist,
+            vec!["/storage/emulated/0/Documents".to_string()]
+        );
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "android",
+            "local",
+            "add_storage_allowlist",
+            "/storage/emulated/0/Download",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "put:android_storage_policy"
+                && e.request.url.contains("api/android/storage-policy")));
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "android",
+            "local",
+            "restart_daemon",
+            "",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_bridge_commands
+            .contains(&crate::ops::BridgeCommand::RestartLocalDaemon));
+
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::RemoteServerAndProviders,
+            })
+            .unwrap();
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool", "set_tab", "", "", "");
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool_add", "open_cell", "", "", "");
+        let byom_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(byom_html.contains("BYOM"));
+        assert!(byom_html.contains("RCC"));
+        assert!(byom_html.contains("chat-completions"));
+    }
+
+    #[test]
+    fn zterm_standalone_login_target_selection_and_exec_output_projection() {
+        let mut store = UiV2AppStore::new(392);
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+
+        let logged_out_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(logged_out_html.contains("Remote Machines / ZTerm Exec"));
+        assert!(logged_out_html.contains("Logged Out"));
+        assert!(logged_out_html.contains("data-bop-form=\"zterm-login\""));
+        assert!(logged_out_html.contains("id=\"input-zterm-relay-url\""));
+        assert!(logged_out_html.contains("id=\"input-zterm-username\""));
+        assert!(logged_out_html.contains("id=\"input-zterm-password\""));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "zterm_status" && e.request.url.ends_with("/api/zterm/status")));
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "zterm_machines" && e.request.url.ends_with("/api/zterm/machines")));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "zterm",
+            "local",
+            "login",
+            "https://relay.example.com",
+            "alice",
+            "s3cr3t",
+        );
+        let login_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:zterm.login")
+            .expect("login effect");
+        assert!(login_eff.request.url.ends_with("/api/zterm/login"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:zterm.login",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"standalone_relay","loggedIn":true,"relayBaseUrl":"https://relay.example.com","user":{"username":"alice"}}"#,
+        );
+        assert_eq!(store.zterm_state.auth_mode, ZTermAuthMode::StandaloneRelay);
+        assert!(store.zterm_state.logged_in);
+        assert_eq!(store.zterm_state.username, "alice");
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "zterm_machines",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"standalone_relay","daemonAvailable":false,"loggedIn":true,"localDeviceId":"android-1","machines":[{"deviceId":"android-1","deviceName":"Phone","platform":"android","shellKind":"sh","online":true,"isLocal":true},{"deviceId":"mac-studio","deviceName":"Mac Studio","platform":"darwin","shellKind":"zsh","online":true,"isLocal":false,"tailscaleUrl":"http://100.88.1.2:10086"},{"deviceId":"linux-box","deviceName":"Linux Box","platform":"linux","shellKind":"bash","online":true,"isLocal":false,"lanUrl":"http://192.168.1.9:10086"}]}"#,
+        );
+        assert_eq!(store.zterm_state.selected_device_id, "mac-studio");
+        assert_eq!(store.zterm_state.selected_device_name, "Mac Studio");
+
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "zterm",
+            "linux-box",
+            "select_target",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.zterm_state.selected_device_id, "linux-box");
+        assert_eq!(store.zterm_state.selected_device_name, "Linux Box");
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "zterm",
+            "",
+            "run_exec",
+            "uname -a",
+            "30",
+            "",
+        );
+        assert!(store.zterm_state.exec_in_flight);
+        let exec_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:zterm.exec")
+            .expect("exec effect");
+        assert!(exec_eff.request.url.ends_with("/api/zterm/exec"));
+        let exec_body = exec_eff.request.body_json.as_deref().unwrap_or("");
+        assert!(exec_body.contains("\"device\":\"linux-box\""));
+        assert!(exec_body.contains("\"command\":\"uname -a\""));
+        assert!(exec_body.contains("\"timeoutSecs\":30"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:zterm.exec",
+            200,
+            "application/json",
+            r#"{"ok":true,"device":"linux-box","exitCode":0,"timedOut":false,"durationMs":42,"stdout":"Linux box 6.8","stderr":"warn line","routeUsed":"direct_peer_http"}"#,
+        );
+        assert!(!store.zterm_state.exec_in_flight);
+        let last = store.zterm_state.last_exec.as_ref().expect("last_exec");
+        assert!(last.ok);
+        assert_eq!(last.exit_code, Some(0));
+        assert_eq!(last.route_used, "direct_peer_http");
+        assert_eq!(last.stdout, "Linux box 6.8");
+        assert_eq!(last.stderr, "warn line");
+
+        let logged_in_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(logged_in_html.contains("ZTerm Relay"));
+        assert!(logged_in_html.contains("alice"));
+        assert!(logged_in_html.contains("Mac Studio"));
+        assert!(logged_in_html.contains("Linux Box"));
+        assert!(logged_in_html.contains("http://100.88.1.2:10086"));
+        assert!(logged_in_html.contains("Linux box 6.8"));
+        assert!(logged_in_html.contains("warn line"));
+        assert!(logged_in_html.contains("exit=0"));
+        assert!(logged_in_html.contains("route=direct_peer_http"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "zterm_status",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"daemon","daemonAvailable":true,"loggedIn":true,"username":"bob"}"#,
+        );
+        let daemon_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(daemon_html.contains("Local Daemon"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:zterm.logout",
+            200,
+            "application/json",
+            r#"{"ok":true,"authMode":"logged_out","loggedIn":false}"#,
+        );
+        assert!(!store.zterm_state.logged_in);
+        assert_eq!(store.zterm_state.auth_mode, ZTermAuthMode::LoggedOut);
+        assert!(store.zterm_state.machines.is_empty());
+        assert!(store.zterm_state.last_exec.is_none());
+    }
+
+    #[test]
+    fn vscreen_security_mode_toggle_conflict_banner_and_preview_state() {
+        let mut store = UiV2AppStore::new(392);
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+
+        let init_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(init_html.contains("Mobile Device Security &amp; VirtualDisplay"));
+        assert!(init_html.contains("主力机分级确认"));
+        assert!(init_html.contains("Inactive"));
+        assert!(init_html.contains("data-bop=\"vscreen:local:toggle_security_mode\""));
+        assert!(init_html.contains("data-bop=\"vscreen:local:create\""));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "vscreen_security" && e.request.url.ends_with("/api/android/device-security")));
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "vscreen_status" && e.request.url.ends_with("/api/vscreen/status")));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "vscreen",
+            "local",
+            "toggle_security_mode",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(
+            store.vscreen_state.security_mode,
+            MobileDeviceSecurityMode::SpareUnattended
+        );
+        let put_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "put:vscreen_security")
+            .expect("put security effect");
+        assert!(put_eff.request.url.ends_with("/api/android/device-security"));
+        assert!(put_eff
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("\"securityMode\":\"spare_unattended\""));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "put:vscreen_security",
+            200,
+            "application/json",
+            r#"{"ok":true,"config":{"securityMode":"spare_unattended","allowRemoteControl":true,"preferredChannel":"auto","extraBlockedPackages":["com.example.bank"]}}"#,
+        );
+        assert_eq!(
+            store.vscreen_state.security_mode,
+            MobileDeviceSecurityMode::SpareUnattended
+        );
+        assert!(store.vscreen_state.allow_remote_control);
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "vscreen_status",
+            200,
+            "application/json",
+            r#"{"ok":true,"channel":"shizuku_adb","display0Package":"com.android.launcher3","conflictPaused":false,"displays":[{"displayId":7,"width":720,"height":1280,"dpi":320,"name":"ha_vscreen","packageName":"com.example.app"}]}"#,
+        );
+        assert_eq!(store.vscreen_state.channel, "shizuku_adb");
+        assert_eq!(store.vscreen_state.active_display_id, Some(7));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(&mut store, "vscreen", "7", "observe", "", "", "");
+        let obs_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:vscreen.observe")
+            .expect("observe effect");
+        assert!(obs_eff.request.url.ends_with("/api/vscreen/observe"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.observe",
+            200,
+            "application/json",
+            r#"{"ok":true,"displayId":7,"packageName":"com.example.app","display0Package":"com.android.launcher3","screenshotJpegBase64":"data:image/jpeg;base64,/9j/4AAQSkZJRg==","uiTree":"<node/>"}"#,
+        );
+        assert_eq!(
+            store.vscreen_state.last_screenshot_jpeg_base64.as_deref(),
+            Some("/9j/4AAQSkZJRg==")
+        );
+        let preview_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(preview_html.contains("备用机无人值守托管"));
+        assert!(preview_html.contains("Shizuku+ADB"));
+        assert!(preview_html.contains(r#"<img src="data:image/jpeg;base64,/9j/4AAQSkZJRg==""#));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.launch_app",
+            200,
+            "application/json",
+            r#"{"ok":false,"displayId":7,"packageName":"com.example.app","display0Package":"com.example.app","conflictPaused":true,"decision":"pause_notify","blockedReason":"display0_conflict"}"#,
+        );
+        let conflict_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(conflict_html.contains("冲突暂停：Display 0 正在使用目标应用"));
+        assert!(conflict_html.contains("display0_conflict"));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "vscreen",
+            "7",
+            "tap",
+            "120",
+            "340",
+            "com.example.app",
+        );
+        let tap_eff = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:vscreen.tap")
+            .expect("tap effect");
+        assert!(tap_eff.request.url.ends_with("/api/vscreen/act"));
+        let tap_body = tap_eff.request.body_json.as_deref().unwrap_or("");
+        assert!(tap_body.contains("\"action\":\"tap\""));
+        assert!(tap_body.contains("\"x\":120"));
+        assert!(tap_body.contains("\"y\":340"));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.tap",
+            403,
+            "application/json",
+            r#"{"ok":false,"decision":"deny","blockedReason":"payment_package_hard_deny"}"#,
+        );
+        let deny_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(deny_html.contains("PDP / 虚拟屏阻断"));
+        assert!(deny_html.contains("payment_package_hard_deny"));
+
+        crate::live_sync::on_generic_backend_op(&mut store, "vscreen", "peer-phone-2", "select_target", "", "", "");
+        assert_eq!(store.vscreen_state.target_device, "peer-phone-2");
+        assert!(store.pending_http_effects.iter().any(|e| {
+            e.tag == "vscreen_status" && e.request.url.contains("targetDevice=peer-phone-2")
+        }));
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:vscreen.destroy",
+            200,
+            "application/json",
+            r#"{"ok":true,"displayId":7}"#,
+        );
+        assert!(store.vscreen_state.active_display_id.is_none());
+        assert!(store.vscreen_state.last_screenshot_jpeg_base64.is_none());
+    }
+
+    #[test]
+    fn proot_sandbox_status_projection_toggle_and_exec_runner() {
+        use crate::ops::{ClientBootstrap, ClientCapabilities, ClientPlatform};
+
+        let mut store = UiV2AppStore::new(392);
+        store
+            .apply_action(UiV2Action::SetSettingsLayer {
+                layer: SettingsLayer::ClientConnectionAndAccount,
+            })
+            .unwrap();
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+        };
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".to_string();
+
+        let initial_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(initial_html.contains("Local Linux Sandbox (PRoot Alpine)"));
+        assert!(initial_html.contains("Not Installed"));
+        assert!(initial_html.contains("data-bop=\"sandbox:local:install\""));
+        assert!(initial_html.contains("data-bop-form=\"sandbox-exec\""));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_settings_opened(&mut store);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "sandbox_status"
+                && e.request.url.ends_with("/api/android/sandbox/status")));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "sandbox_status",
+            200,
+            "application/json",
+            r#"{"ok":true,"installed":true,"enabled":false,"alpineVersion":"3.21.3","shellMode":"system_sh","executionMode":"native_lib","roEnforcement":"pdp_policy_wrapper","bindMounts":[{"hostPath":"/data/user/0/ai.humanagent.remote/files/humanagent","guestPath":"/workspace","readOnly":false,"reason":"private_workspace_rw"},{"hostPath":"/storage/emulated/0","guestPath":"/mnt/sdcard","readOnly":true,"reason":"external_storage_default_ro"}]}"#,
+        );
+        let ready_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(ready_html.contains("Ready (Disabled)"));
+        assert!(ready_html.contains("/mnt/sdcard [RO]"));
+        assert!(ready_html.contains("data-bop=\"sandbox:local:toggle\""));
+
+        store.pending_http_effects.clear();
+        store.pending_bridge_commands.clear();
+        crate::live_sync::on_generic_backend_op(&mut store, "sandbox", "local", "toggle", "", "", "");
+        assert!(store.sandbox_state.enabled);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "op:sandbox.toggle"
+                && e.request.url.ends_with("/api/android/sandbox/toggle")));
+        assert!(store
+            .pending_bridge_commands
+            .contains(&crate::ops::BridgeCommand::ToggleSandbox { enabled: true }));
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:sandbox.toggle",
+            200,
+            "application/json",
+            r#"{"ok":true,"installed":true,"enabled":true,"alpineVersion":"3.21.3","shellMode":"proot","executionMode":"native_lib","roEnforcement":"pdp_policy_wrapper","bindMounts":[]}"#,
+        );
+        let active_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(active_html.contains("Active (PRoot Alpine)"));
+        assert!(active_html.contains("shellMode=proot"));
+
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "sandbox",
+            "local",
+            "run_exec",
+            "uname -a",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "op:sandbox.exec"
+                && e.request.url.ends_with("/api/android/sandbox/exec")));
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "op:sandbox.exec",
+            200,
+            "application/json",
+            r#"{"ok":true,"shellMode":"proot","fallback":false,"command":"uname -a","exitCode":0,"durationMs":12,"stdout":"Linux alpine aarch64","stderr":""}"#,
+        );
+        let exec_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(exec_html.contains("Linux alpine aarch64"));
+        assert!(exec_html.contains("shell=proot"));
     }
 }

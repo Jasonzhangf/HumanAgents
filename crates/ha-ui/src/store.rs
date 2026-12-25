@@ -419,6 +419,209 @@ pub struct DaemonPermissionRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidStoragePolicyState {
+    pub loaded: bool,
+    pub permission_granted: bool,
+    pub download_readable: bool,
+    pub root_enabled: bool,
+    pub read_only_by_default: bool,
+    pub writable_allowlist: Vec<String>,
+}
+
+impl Default for AndroidStoragePolicyState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            permission_granted: false,
+            download_readable: false,
+            root_enabled: false,
+            read_only_by_default: true,
+            writable_allowlist: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZTermAuthMode {
+    #[default]
+    LoggedOut,
+    Daemon,
+    StandaloneRelay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZTermMachineEntry {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub shell_kind: String,
+    pub online: bool,
+    pub is_local: bool,
+    pub endpoint_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZTermExecResultState {
+    pub ok: bool,
+    pub device: String,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub route_used: String,
+    pub duration_ms: Option<u64>,
+    pub timed_out: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZTermRemoteState {
+    pub loaded: bool,
+    pub auth_mode: ZTermAuthMode,
+    pub daemon_available: bool,
+    pub logged_in: bool,
+    pub username: String,
+    pub relay_base_url: String,
+    pub local_device_id: String,
+    pub selected_device_id: String,
+    pub selected_device_name: String,
+    pub last_command: String,
+    pub exec_in_flight: bool,
+    pub auth_error: String,
+    pub machines: Vec<ZTermMachineEntry>,
+    pub last_exec: Option<ZTermExecResultState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PRootSandboxBindMountState {
+    pub host_path: String,
+    pub guest_path: String,
+    pub read_only: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PRootSandboxExecResultState {
+    pub ok: bool,
+    pub shell_mode: String,
+    pub fallback: bool,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub blocked_reason: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PRootSandboxState {
+    pub loaded: bool,
+    pub installed: bool,
+    pub enabled: bool,
+    pub alpine_version: String,
+    pub shell_mode: String,
+    pub wrapper_path: String,
+    pub rootfs_path: String,
+    pub proot_available: bool,
+    pub execution_mode: String,
+    pub ro_enforcement: String,
+    pub last_error: String,
+    pub bind_mounts: Vec<PRootSandboxBindMountState>,
+    pub last_command: String,
+    pub exec_in_flight: bool,
+    pub last_exec: Option<PRootSandboxExecResultState>,
+}
+
+impl Default for PRootSandboxState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            installed: false,
+            enabled: false,
+            alpine_version: String::new(),
+            shell_mode: "system_sh".to_string(),
+            wrapper_path: String::new(),
+            rootfs_path: String::new(),
+            proot_available: false,
+            execution_mode: "unavailable".to_string(),
+            ro_enforcement: "pdp_policy_wrapper".to_string(),
+            last_error: String::new(),
+            bind_mounts: Vec::new(),
+            last_command: String::new(),
+            exec_in_flight: false,
+            last_exec: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MobileDeviceSecurityMode {
+    #[default]
+    DailyDriver,
+    SpareUnattended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VScreenDisplayEntry {
+    pub display_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    pub name: String,
+    pub package_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VScreenStatusState {
+    pub loaded: bool,
+    pub security_mode: MobileDeviceSecurityMode,
+    pub allow_remote_control: bool,
+    pub preferred_channel: String,
+    pub extra_blocked_packages: Vec<String>,
+    pub channel: String,
+    pub active_displays: Vec<VScreenDisplayEntry>,
+    pub active_display_id: Option<u32>,
+    pub display0_package: String,
+    pub conflict_paused: bool,
+    pub blocked_reason: String,
+    pub requires_human: bool,
+    pub last_screenshot_jpeg_base64: Option<String>,
+    pub last_ui_tree: String,
+    pub last_package_name: String,
+    pub target_device: String,
+    pub in_flight: bool,
+    pub takeover_active: bool,
+    pub last_error: String,
+}
+
+impl Default for VScreenStatusState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            security_mode: MobileDeviceSecurityMode::DailyDriver,
+            allow_remote_control: false,
+            preferred_channel: "auto".to_string(),
+            extra_blocked_packages: Vec::new(),
+            channel: "inactive".to_string(),
+            active_displays: Vec::new(),
+            active_display_id: None,
+            display0_package: String::new(),
+            conflict_paused: false,
+            blocked_reason: String::new(),
+            requires_human: false,
+            last_screenshot_jpeg_base64: None,
+            last_ui_tree: String::new(),
+            last_package_name: String::new(),
+            target_device: String::new(),
+            in_flight: false,
+            takeover_active: false,
+            last_error: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserLiveState {
     pub device: String,
     pub session_id: String,
@@ -1136,6 +1339,10 @@ pub struct UiV2AppStore {
     pub daemon_permissions: Vec<DaemonPermissionRow>,
     pub daemon_permissions_any_needs_restart: bool,
     pub safety_guard_raw_config: Option<serde_json::Value>,
+    pub android_storage_policy: AndroidStoragePolicyState,
+    pub sandbox_state: PRootSandboxState,
+    pub zterm_state: ZTermRemoteState,
+    pub vscreen_state: VScreenStatusState,
     pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
     pub live_sync_enabled: bool,
@@ -1272,6 +1479,10 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            android_storage_policy: AndroidStoragePolicyState::default(),
+            sandbox_state: PRootSandboxState::default(),
+            zterm_state: ZTermRemoteState::default(),
+            vscreen_state: VScreenStatusState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1704,6 +1915,10 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            android_storage_policy: AndroidStoragePolicyState::default(),
+            sandbox_state: PRootSandboxState::default(),
+            zterm_state: ZTermRemoteState::default(),
+            vscreen_state: VScreenStatusState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,

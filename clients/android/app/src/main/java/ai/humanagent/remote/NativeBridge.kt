@@ -1,6 +1,7 @@
 package ai.humanagent.remote
 
 import android.webkit.JavascriptInterface
+import org.json.JSONArray
 import org.json.JSONObject
 
 class NativeBridge(
@@ -12,32 +13,65 @@ class NativeBridge(
     private val onInstallDownloadedUpdate: () -> Unit = {},
     private val onSyncCeoFloatingState: (obj: JSONObject) -> Unit = {},
     private val onToggleGlobalFloatingWindow: (enabled: Boolean) -> Unit = {},
+    private val onRestartLocalDaemon: () -> Unit = {},
+    private val onRequestStoragePermission: () -> Unit = {},
+    private val onGetLocalKernelStatus: () -> String = { "{}" },
+    private val onGetStorageStatus: () -> String = { "{}" },
+    private val onGetVScreenStatus: () -> String = { "{}" },
+    private val onStartVScreen: () -> Unit = {},
+    private val onStopVScreen: () -> Unit = {},
+    private val onToggleVScreenPreview: (enabled: Boolean?) -> Unit = {},
+    private val onGetSandboxStatus: () -> String = { "{}" },
+    private val onInstallSandbox: (obj: JSONObject) -> Unit = {},
+    private val onToggleSandbox: (enabled: Boolean) -> Unit = {},
+    private val onUninstallSandbox: () -> Unit = {},
 ) {
     companion object {
         /**
-         * Injects `window.__HA_CLIENT_BOOTSTRAP__` matching `docs/ui/api/bridge.js` protocol v1.
-         * Android is strictly a remote-UI client (`remoteUiOnly: true`, `canHostLocalDaemon: false`).
+         * Builds the `window.__HA_CLIENT_BOOTSTRAP__` JSON payload matching protocol v1.
+         * Dual-mode Android hosts the local Rust kernel (`local-host-and-ui`) while retaining
+         * full remote endpoint switching and storage bridge support.
          */
-        fun bootstrapJs(activeEndpoint: String): String {
-            val escaped = JSONObject.quote(activeEndpoint)
-            return """
-                window.__HA_CLIENT_BOOTSTRAP__ = {
-                  protocolVersion: 1,
-                  platform: "android",
-                  mode: "remote-ui-only",
-                  capabilities: {
-                    remoteUiOnly: true,
-                    canHostLocalDaemon: false,
-                    supportsNativeNotifications: true,
-                    supportsClipboardImages: true,
-                    supportsEndpointSwitcher: true,
-                    supportsExternalLinks: true,
-                    supportsGlobalFloatingWindow: true
-                  },
-                  activeEndpoint: $escaped,
-                  endpoints: []
-                };
-            """.trimIndent()
+        fun buildBootstrapObject(
+            activeEndpoint: String,
+            endpoints: List<BootstrapEndpoint> = EndpointStore.buildBootstrapEndpoints(emptyList(), activeEndpoint),
+        ): JSONObject {
+            val capabilities = JSONObject().apply {
+                put("remoteUiOnly", false)
+                put("canHostLocalDaemon", true)
+                put("supportsStorageBridge", true)
+                put("supportsNativeNotifications", true)
+                put("supportsClipboardImages", true)
+                put("supportsEndpointSwitcher", true)
+                put("supportsExternalLinks", true)
+                put("supportsGlobalFloatingWindow", true)
+            }
+            val endpointsArray = JSONArray()
+            for (entry in endpoints) {
+                endpointsArray.put(
+                    JSONObject().apply {
+                        put("id", entry.id)
+                        put("label", entry.label)
+                        put("baseUrl", entry.baseUrl)
+                        put("isDefault", entry.isDefault)
+                    },
+                )
+            }
+            return JSONObject().apply {
+                put("protocolVersion", 1)
+                put("platform", "android")
+                put("mode", "local-host-and-ui")
+                put("capabilities", capabilities)
+                put("activeEndpoint", activeEndpoint)
+                put("endpoints", endpointsArray)
+            }
+        }
+
+        fun bootstrapJs(
+            activeEndpoint: String,
+            endpoints: List<BootstrapEndpoint> = EndpointStore.buildBootstrapEndpoints(emptyList(), activeEndpoint),
+        ): String {
+            return "window.__HA_CLIENT_BOOTSTRAP__ = ${buildBootstrapObject(activeEndpoint, endpoints).toString(2)};"
         }
     }
 
@@ -64,6 +98,33 @@ class NativeBridge(
             "installDownloadedUpdate" -> onInstallDownloadedUpdate()
             "syncCeoFloatingState" -> onSyncCeoFloatingState(obj)
             "toggleGlobalFloatingWindow" -> onToggleGlobalFloatingWindow(obj.optBoolean("enabled", true))
+            "restartLocalDaemon" -> onRestartLocalDaemon()
+            "requestStoragePermission" -> onRequestStoragePermission()
+            "getLocalKernelStatus" -> onGetLocalKernelStatus()
+            "getStorageStatus" -> onGetStorageStatus()
+            "getVScreenStatus" -> onGetVScreenStatus()
+            "startVScreen" -> onStartVScreen()
+            "stopVScreen" -> onStopVScreen()
+            "toggleVScreenPreview" -> {
+                val explicit = if (obj.has("enabled")) obj.optBoolean("enabled") else null
+                onToggleVScreenPreview(explicit)
+            }
+            "getSandboxStatus" -> onGetSandboxStatus()
+            "installSandbox" -> onInstallSandbox(obj)
+            "toggleSandbox" -> onToggleSandbox(obj.optBoolean("enabled", false))
+            "uninstallSandbox" -> onUninstallSandbox()
         }
     }
+
+    @JavascriptInterface
+    fun getLocalKernelStatus(): String = onGetLocalKernelStatus()
+
+    @JavascriptInterface
+    fun getStorageStatus(): String = onGetStorageStatus()
+
+    @JavascriptInterface
+    fun getVScreenStatus(): String = onGetVScreenStatus()
+
+    @JavascriptInterface
+    fun getSandboxStatus(): String = onGetSandboxStatus()
 }

@@ -958,12 +958,12 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 79,
+      "events": 81,
       "httpUiOps": 122,
-      "modelTools": 118,
-      "operations": 236,
-      "permissions": 179,
-      "toolDisplay": 120
+      "modelTools": 123,
+      "operations": 241,
+      "permissions": 197,
+      "toolDisplay": 125
     },
     "events": [
       {
@@ -1620,6 +1620,32 @@
         "bumpsTasksVersion": false,
         "coalesce": "none",
         "consumer": "WebUI",
+        "event": "android.device_security.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "MobileDeviceSecurity",
+        "source": "crates/ha-runtime/src/mobile_device.rs",
+        "targetOp": "RefreshSettings",
+        "uiDeltaAction": null,
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "android.storage_policy.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "AndroidStoragePolicy",
+        "source": "crates/ha-server/src/routes/system.rs",
+        "targetOp": "RefreshSettings",
+        "uiDeltaAction": null,
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
         "event": "settings.updated",
         "mode": "sse",
         "onFailure": "sse_reconnect",
@@ -2158,6 +2184,74 @@
       {
         "guard": "human_only_law",
         "path": "/api/safety-guard"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/android/storage-policy"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/android/device-security"
+      },
+      {
+        "guard": "sandbox_peer_auth_gate",
+        "path": "/api/android/sandbox/status"
+      },
+      {
+        "guard": "sandbox_peer_auth_gate",
+        "path": "/api/android/sandbox/toggle"
+      },
+      {
+        "guard": "sandbox_peer_auth_gate",
+        "path": "/api/android/sandbox/exec"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/vscreen/status"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/vscreen/create"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/vscreen/destroy"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/vscreen/launch"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/vscreen/observe"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/vscreen/act"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/zterm/status"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/zterm/login"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/zterm/logout"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/zterm/machines"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/zterm/exec"
+      },
+      {
+        "guard": "zterm_peer_exec_auth_gate",
+        "path": "/api/zterm/peer-exec"
       },
       {
         "guard": "auth_middleware_readonly",
@@ -12158,6 +12252,291 @@
       {
         "acp": [],
         "aliases": [],
+        "httpUi": [],
+        "id": "vscreen.act",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Send tap/swipe/text/keyevent action to an Android VirtualDisplay (conflict-guarded & PDP-gated).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Input action kind",
+                "enum": [
+                  "tap",
+                  "swipe",
+                  "text",
+                  "keyevent"
+                ],
+                "type": "string"
+              },
+              "activity": {
+                "description": "Optional target activity name for PDP",
+                "type": "string"
+              },
+              "args": {
+                "description": "Action arguments ({x,y,x2,y2,durationMs,text,keycode})",
+                "type": "object"
+              },
+              "displayId": {
+                "description": "Target VirtualDisplay ID",
+                "type": "integer"
+              },
+              "humanConfirmed": {
+                "description": "True only after explicit human confirmation",
+                "type": "boolean"
+              },
+              "packageName": {
+                "description": "Optional target package name for PDP & conflict check",
+                "type": "string"
+              },
+              "targetDevice": {
+                "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              },
+              "userTakeoverActive": {
+                "description": "Set true if user is actively taking over",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "displayId",
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "vscreen.create",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Create an offscreen Android VirtualDisplay on local or remote peer device.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "dpi": {
+                "description": "VirtualDisplay DPI",
+                "type": "integer"
+              },
+              "height": {
+                "description": "VirtualDisplay height px",
+                "type": "integer"
+              },
+              "humanConfirmed": {
+                "description": "True only after explicit human confirmation",
+                "type": "boolean"
+              },
+              "name": {
+                "description": "Display label",
+                "type": "string"
+              },
+              "targetDevice": {
+                "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              },
+              "width": {
+                "description": "VirtualDisplay width px",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "vscreen.destroy",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Destroy an Android VirtualDisplay by displayId.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "displayId": {
+                "description": "Target VirtualDisplay ID",
+                "type": "integer"
+              },
+              "targetDevice": {
+                "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "displayId"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "vscreen.launch_app",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Launch an Android app on a VirtualDisplay (gated by sensitive-package PDP and Display 0 conflict guard).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "activity": {
+                "description": "Optional activity name",
+                "type": "string"
+              },
+              "displayId": {
+                "description": "Target VirtualDisplay ID",
+                "type": "integer"
+              },
+              "humanConfirmed": {
+                "description": "True only after explicit human confirmation",
+                "type": "boolean"
+              },
+              "packageName": {
+                "description": "Android package name",
+                "type": "string"
+              },
+              "targetDevice": {
+                "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              },
+              "userTakeoverActive": {
+                "description": "Set true if user is actively taking over",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "displayId",
+              "packageName"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "vscreen.observe",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Observe an Android VirtualDisplay UI tree and/or JPEG screenshot.",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "displayId": {
+                "description": "Target VirtualDisplay ID",
+                "type": "integer"
+              },
+              "humanConfirmed": {
+                "description": "True only after explicit human confirmation",
+                "type": "boolean"
+              },
+              "includeScreenshot": {
+                "description": "Include base64 JPEG screenshot",
+                "type": "boolean"
+              },
+              "includeTree": {
+                "description": "Include accessibility/UI node tree",
+                "type": "boolean"
+              },
+              "maxWidth": {
+                "description": "Optional max screenshot width px",
+                "type": "integer"
+              },
+              "packageName": {
+                "description": "Optional known package hint for PDP",
+                "type": "string"
+              },
+              "quality": {
+                "description": "Optional JPEG quality (1-100)",
+                "type": "integer"
+              },
+              "targetDevice": {
+                "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "displayId"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
         "httpUi": [
           {
             "guard": "cwd_required",
@@ -13133,6 +13512,13 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "vscreen.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "workspace.*"
       },
       {
@@ -13421,6 +13807,125 @@
         "effect": "allow",
         "guard": "human_only_law",
         "target": "/api/safety-guard"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/android/storage-policy"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/android/device-security"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "sandbox_peer_auth_gate",
+        "target": "/api/android/sandbox/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "sandbox_peer_auth_gate",
+        "target": "/api/android/sandbox/toggle"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "sandbox_peer_auth_gate",
+        "target": "/api/android/sandbox/exec"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/vscreen/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/vscreen/create"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/vscreen/destroy"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/vscreen/launch"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/vscreen/observe"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/vscreen/act"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/zterm/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/zterm/login"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/zterm/logout"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/zterm/machines"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/zterm/exec"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "zterm_peer_exec_auth_gate",
+        "target": "/api/zterm/peer-exec"
       },
       {
         "actor": "http_client",
@@ -14296,6 +14801,36 @@
         "fileIoKind": "",
         "label": "重置桌面状态",
         "name": "cua.reset",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "创建虚拟屏",
+        "name": "vscreen.create",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "销毁虚拟屏",
+        "name": "vscreen.destroy",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "虚拟屏启动应用",
+        "name": "vscreen.launch_app",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "观察虚拟屏",
+        "name": "vscreen.observe",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "操作虚拟屏",
+        "name": "vscreen.act",
         "summaryKind": ""
       },
       {
