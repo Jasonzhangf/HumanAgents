@@ -1,0 +1,32 @@
+{
+  "name": "humanagent-web",
+  "private": true,
+  "version": "2.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "tokens": "node scripts/gen-tokens.mjs",
+    "lint": "biome check src"
+  },
+  "dependencies": {
+    "@radix-ui/react-dialog": "^1.3.6",
+    "@radix-ui/react-tooltip": "^1.5.1",
+    "@tanstack/react-virtual": "^3.15.4",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
