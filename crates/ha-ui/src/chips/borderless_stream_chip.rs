@@ -2683,6 +2683,19 @@ fn render_worker_overview_row(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapsho
     )
 }
 
+fn render_worker_history_row(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+    let tid = escape_html(&task.task_id);
+    let title = escape_html(task.title.trim());
+    let note = escape_html(&worker_overview_note(task));
+    let (_, role_badge) = resolve_task_role_badge(task);
+    let dot = session_task_dot(vm, task);
+    let status = escape_html(session_task_status(vm, task));
+    format!(
+        r#"<div class="session-overview-row is-history" data-worker-history="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span class="session-overview-main"><span class="session-overview-title">{title}</span><span class="session-overview-note">{note}</span></span><span class="session-overview-role">{role}</span><span class="session-overview-status">{status}</span></div>"#,
+        role = escape_html(role_badge),
+    )
+}
+
 fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
     let title = escape_html(task.title.trim());
     let note = escape_html(&worker_overview_note(task));
@@ -2698,18 +2711,23 @@ fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot)
 
 fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     let all_tasks = &vm.session_worker_tasks;
+    let live_tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| session_task_is_overview_live(vm, t))
+        .collect();
     let tasks: Vec<&TaskSnapshot> = all_tasks
         .iter()
         .copied()
         .filter(|t| !t.archived)
         .collect();
-    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
     let done_count = all_tasks
         .iter()
         .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
-    let focus_task = tasks
+    let focus_task = live_tasks
         .iter()
         .copied()
         .find(|t| t.task_id == vm.active_worker_focus);
@@ -2733,7 +2751,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&format!(
         r#"<button type="button" class="{overview_cls}" data-session-subview="workers"><span class="dot live" aria-hidden="true"></span>概览</button>"#
     ));
-    for task in tasks.iter().copied() {
+    for task in live_tasks.iter().copied() {
         let tid = escape_html(&task.task_id);
         let is_focus = focus_task.is_some_and(|f| f.task_id == task.task_id);
         let cls = mux::mux2(is_focus, "session-worker-tab is-active", "session-worker-tab");
@@ -2761,7 +2779,13 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
                 |tasks| {
                     let mut rendered = String::from(r#"<div class="session-overview-list">"#);
                     for task in tasks.iter().copied() {
-                        rendered.push_str(&render_worker_overview_row(vm, task));
+                        let row = mux::mux2_lazy(
+                            session_task_is_overview_live(vm, task),
+                            (vm, task),
+                            |(vm, task)| render_worker_overview_row(vm, task),
+                            |(vm, task)| render_worker_history_row(vm, task),
+                        );
+                        rendered.push_str(&row);
                     }
                     rendered.push_str("</div>");
                     rendered
