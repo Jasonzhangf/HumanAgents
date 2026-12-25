@@ -15,7 +15,7 @@ pub enum LocalBrowserProbeLocation {
     PathBinary(&'static str),
 }
 
-// @table:config object=LocalBrowserProbeCandidate module=context_op
+// Ordered local browser executable probe candidates.
 pub const LOCAL_BROWSER_PROBE_CANDIDATE_TABLE: &[(LocalBrowserProbeKind, LocalBrowserProbeLocation)] = &[
     (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::HomeRelative(".local/bin/nn-browser")),
     (LocalBrowserProbeKind::NnBrowser, LocalBrowserProbeLocation::HomeRelative(".nn-node/bin/nn-browser")),

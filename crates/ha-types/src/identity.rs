@@ -355,17 +355,17 @@ pub const DEFAULT_GLOBAL_MEMORY_AGENT_KEY: &str = "global:memory";
 pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
 pub const PENDING_REQUIREMENT_TITLE: &str = "新需求（命名中）";
 
-// @table:protocols object=GlobalProjectAlias module=ha-types
+// @table:protocols object=GlobalProjectAlias module=ha-types dir=alias protocol=global-alias
 pub const GLOBAL_PROJECT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
-    (DEFAULT_GLOBAL_PROJECT_ID, DEFAULT_GLOBAL_PROJECT_ID),
-    (LEGACY_GLOBAL_PROJECT_ID, DEFAULT_GLOBAL_PROJECT_ID),
+    ("global", "global"),
+    ("gp-mvp", "global"),
 ];
 
 pub fn global_project_aliases() -> Vec<&'static str> {
     GLOBAL_PROJECT_ALIAS_TABLE.iter().map(|r| r.0).collect()
 }
 
-// @table:protocols object=SpecialActorIdentity module=ha-types
+// @table:protocols object=SpecialActorIdentity module=ha-types dir=identity protocol=special-actor
 pub const SPECIAL_ACTOR_IDENTITY_TABLE: &[(&'static str, &'static str)] = &[
     ("", "默认执行器"),
     ("user", "用户（待回复）"),

@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 
-use ha_types::{rule_row, table_rule, RuleTable};
+use ha_types::table_rule;
 use super::*;
 
 
@@ -64,72 +64,80 @@ table_rule! {
 // @table:decisions object=EngineeringDeliveryAcceptance module=review_op
 // Explicit priority: unsettled children, exempt task close, missing/non-delivery outcome refusal,
 // allowed read-only close, exempt delivery, delegated engineering children, then own receipt checks.
-pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDecisionRow> = RuleTable::ordered("ENGINEERING_DELIVERY_ACCEPTANCE_TABLE", &[
+pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
     // 1. Live children / active delegations always block formal succeeded settlement.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(true),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::LiveChildrenInFlight),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 2. Review-exempt task close / availableOperations without live children passes cleanly.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         allow_exempt_task_close: Some(true),
         requires_review_now: Some(false),
         plan: AcceptancePlan::AllowOwnOrExempt,
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 3. Missing structured deliveryOutcome on any non-exempt task/ticket is explicitly rejected.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 4. Non-delivery structured outcomes (`InvestigatedOnly`, `PlanProposed`, `ExecutedPendingReview`,
     //    `HandedOff`, `Rejected`) can NEVER resolve a Ticket or auto-reconcile as Resolved, and can
     //    only close a pure read-only Task with zero file changes and no delegated engineering children.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(false),
         allow_non_delivery_task_close: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 5. Permitted pure read-only process closure (zero file changes, no delegated engineering children).
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(false),
         allow_non_delivery_task_close: Some(true),
         plan: AcceptancePlan::AllowOwnOrExempt,
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 6. Exempt completed delivery (e.g. search/simple Ticket with `verified_delivered`).
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
         requires_review_now: Some(false),
         plan: AcceptancePlan::AllowOwnOrExempt,
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 7. Orchestrator parent with no own edits/receipts whose direct engineering child failed acceptance.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
         requires_review_now: Some(true),
         delegated_children: Some(DelegatedChildrenState::Failed),
         plan: AcceptancePlan::DenyDelegatedChildren,
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 8. Orchestrator parent with own `verified_delivered` outcome and no own edits/receipts whose
     //    direct engineering children all passed acceptance.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
         requires_review_now: Some(true),
         delegated_children: Some(DelegatedChildrenState::AllPassed),
         plan: AcceptancePlan::AllowDelegatedChildren,
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 9. Engineering review required, but zero receipt exists.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -137,9 +145,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::MissingReceipt),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 10. Executor self-sign forbidden (`reviewer_task_id == target_task_id`).
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -148,9 +157,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         has_receipt: Some(true),
         is_self_signed: Some(true),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::SelfSignedReceipt),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 11. Receipt belongs to a different reviewed task.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -160,9 +170,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         is_self_signed: Some(false),
         target_matches: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::MismatchedReviewedTask),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 12. Latest receipt rejected AND unified review circuit breaker tripped.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -174,9 +185,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         verdict_is_ok: Some(false),
         breaker_tripped: Some(true),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::CircuitBreakerTripped),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 13. Latest receipt rejected (< 2 rounds, rework required).
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -188,9 +200,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         verdict_is_ok: Some(false),
         breaker_tripped: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::LatestVerdictRejected),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 14. Verdict is "ok", but subsequent file changes incremented `delivery_version` past `reviewed_delivery_version`.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -202,9 +215,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         verdict_is_ok: Some(true),
         version_fresh: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::StaleDeliveryVersion),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 15. Verdict is "ok" and version is fresh, but standalone `.md` report file is missing/invalid.
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -217,9 +231,10 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         version_fresh: Some(true),
         report_valid: Some(false),
         plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::InvalidReportFile),
-    }),
+            ..AcceptanceDecisionRow::dflt()
+        },
     // 16. All checks passed -> verified engineering delivery!
-    rule_row!(AcceptanceDecisionRow {
+    AcceptanceDecisionRow {
         has_live_children: Some(false),
         has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(true),
@@ -232,5 +247,6 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDeci
         version_fresh: Some(true),
         report_valid: Some(true),
         plan: AcceptancePlan::AllowOwnOrExempt,
-    }),
-]);
+            ..AcceptanceDecisionRow::dflt()
+        },
+];

@@ -24,7 +24,7 @@ impl ProviderProtocol {
     }
 }
 
-// @table:protocols object=ProviderProtocolWireSpec module=provider dir=wire
+// @table:protocols object=ProviderProtocolWireSpec module=provider dir=wire protocol=provider-wire-spec
 pub const PROVIDER_PROTOCOL_WIRE_SPEC_TABLE: &[(&'static str, ProviderProtocol)] = &[
     ("anthropic", ProviderProtocol::Anthropic),
     ("responses", ProviderProtocol::Responses),

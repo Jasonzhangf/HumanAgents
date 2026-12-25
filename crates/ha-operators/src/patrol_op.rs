@@ -36,7 +36,7 @@ pub fn resolve_timezone_offset(tz_raw: &str, reference_utc: DateTime<Utc>) -> Re
     }
 
     let month = reference_utc.month() as u8;
-    let row = appsdk_table_engine::find_rule(TIMEZONE_OFFSET_TABLE, |row| row.name == tz)
+    let row = appsdk_table_engine::find_rule(TIMEZONE_OFFSET_TABLE, |row| row.wire == tz)
         .expect("TIMEZONE_OFFSET_TABLE names must be unique")
         .ok_or_else(|| {
             format!(
@@ -49,40 +49,40 @@ pub fn resolve_timezone_offset(tz_raw: &str, reference_utc: DateTime<Utc>) -> Re
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimezoneOffsetRule {
-    pub name: &'static str,
+    pub wire: &'static str,
     pub standard_offset_secs: i32,
     pub dst_offset_secs: i32,
     pub dst_months: Option<(u8, u8)>,
 }
 
-// @table:protocols object=TimezoneOffset module=patrol_op
+// @table:protocols object=TimezoneOffset module=patrol_op dir=lookup protocol=timezone
 pub const TIMEZONE_OFFSET_TABLE: &[TimezoneOffsetRule] = &[
-    TimezoneOffsetRule { name: "Asia/Shanghai", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Chongqing", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Hong_Kong", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Taipei", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Singapore", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "PRC", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Tokyo", standard_offset_secs: 9 * 3600, dst_offset_secs: 9 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Seoul", standard_offset_secs: 9 * 3600, dst_offset_secs: 9 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Bangkok", standard_offset_secs: 7 * 3600, dst_offset_secs: 7 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Jakarta", standard_offset_secs: 7 * 3600, dst_offset_secs: 7 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Kolkata", standard_offset_secs: 5 * 3600 + 1800, dst_offset_secs: 5 * 3600 + 1800, dst_months: None },
-    TimezoneOffsetRule { name: "Asia/Dubai", standard_offset_secs: 4 * 3600, dst_offset_secs: 4 * 3600, dst_months: None },
-    TimezoneOffsetRule { name: "Australia/Sydney", standard_offset_secs: 11 * 3600, dst_offset_secs: 10 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "Europe/London", standard_offset_secs: 0, dst_offset_secs: 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "Europe/Berlin", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "Europe/Paris", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "Europe/Amsterdam", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "Europe/Zurich", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "America/Los_Angeles", standard_offset_secs: -8 * 3600, dst_offset_secs: -7 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "US/Pacific", standard_offset_secs: -8 * 3600, dst_offset_secs: -7 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "America/Denver", standard_offset_secs: -7 * 3600, dst_offset_secs: -6 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "US/Mountain", standard_offset_secs: -7 * 3600, dst_offset_secs: -6 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "America/Chicago", standard_offset_secs: -6 * 3600, dst_offset_secs: -5 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "US/Central", standard_offset_secs: -6 * 3600, dst_offset_secs: -5 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "America/New_York", standard_offset_secs: -5 * 3600, dst_offset_secs: -4 * 3600, dst_months: Some((4, 10)) },
-    TimezoneOffsetRule { name: "US/Eastern", standard_offset_secs: -5 * 3600, dst_offset_secs: -4 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "Asia/Shanghai", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Chongqing", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Hong_Kong", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Taipei", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Singapore", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "PRC", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Tokyo", standard_offset_secs: 9 * 3600, dst_offset_secs: 9 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Seoul", standard_offset_secs: 9 * 3600, dst_offset_secs: 9 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Bangkok", standard_offset_secs: 7 * 3600, dst_offset_secs: 7 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Jakarta", standard_offset_secs: 7 * 3600, dst_offset_secs: 7 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Kolkata", standard_offset_secs: 5 * 3600 + 1800, dst_offset_secs: 5 * 3600 + 1800, dst_months: None },
+    TimezoneOffsetRule { wire: "Asia/Dubai", standard_offset_secs: 4 * 3600, dst_offset_secs: 4 * 3600, dst_months: None },
+    TimezoneOffsetRule { wire: "Australia/Sydney", standard_offset_secs: 11 * 3600, dst_offset_secs: 10 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "Europe/London", standard_offset_secs: 0, dst_offset_secs: 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "Europe/Berlin", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "Europe/Paris", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "Europe/Amsterdam", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "Europe/Zurich", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "America/Los_Angeles", standard_offset_secs: -8 * 3600, dst_offset_secs: -7 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "US/Pacific", standard_offset_secs: -8 * 3600, dst_offset_secs: -7 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "America/Denver", standard_offset_secs: -7 * 3600, dst_offset_secs: -6 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "US/Mountain", standard_offset_secs: -7 * 3600, dst_offset_secs: -6 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "America/Chicago", standard_offset_secs: -6 * 3600, dst_offset_secs: -5 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "US/Central", standard_offset_secs: -6 * 3600, dst_offset_secs: -5 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "America/New_York", standard_offset_secs: -5 * 3600, dst_offset_secs: -4 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { wire: "US/Eastern", standard_offset_secs: -5 * 3600, dst_offset_secs: -4 * 3600, dst_months: Some((4, 10)) },
 ];
 
 fn timezone_offset_secs(rule: &TimezoneOffsetRule, month: u8) -> i32 {
@@ -107,7 +107,7 @@ pub struct PatrolScheduleKindPolicyRow {
     pub default_timezone: Option<&'static str>,
 }
 
-// @table:protocols object=PatrolScheduleKindPolicy module=patrol_op
+// @table:protocols object=PatrolScheduleKindPolicy module=patrol_op dir=schedule protocol=patrol-schedule
 pub const PATROL_SCHEDULE_KIND_POLICY_TABLE: &[PatrolScheduleKindPolicyRow] = &[
     PatrolScheduleKindPolicyRow {
         kind: PatrolScheduleKind::Interval,

@@ -8,7 +8,7 @@ struct ProviderProtocolWireRow {
     fallback_kind: &'static str,
 }
 
-// @table:protocols object=ProviderProtocolWire module=s10_provider_routing dir=wire
+// @table:protocols object=ProviderProtocolWire module=s10_provider_routing dir=wire protocol=provider-wire
 const PROVIDER_PROTOCOL_WIRE_TABLE: &[ProviderProtocolWireRow] = &[
     ProviderProtocolWireRow {
         wire: "anthropic",

@@ -464,7 +464,7 @@ pub fn build_ego_handlers_js() -> String {
         .join("\n")
 }
 
-// @table:decisions object=BrowserHumanInputScript module=browser_bridge
+// Browser human input event -> injected page JS handler mapping.
 const BROWSER_HUMAN_INPUT_SCRIPT_TABLE: &[(&'static str, &'static str)] = &[
     ("click", r#"await page.mouse.click(ev.x, ev.y, { button: ev.button || "left", clickCount: ev.clickCount || 1 });"#),
     ("move", r#"await page.mouse.move(ev.x, ev.y);"#),
