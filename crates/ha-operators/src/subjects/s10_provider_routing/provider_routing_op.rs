@@ -159,112 +159,55 @@ pub fn build_ceo_session_override_config(
     cfg
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct DispatchPurposeRouteRow {
-    pub purpose_kind: DispatchPurposeKind,
-    pub role_routing_key: Option<&'static str>,
-}
-
 // @table:decisions object=ProviderRouting module=provider_routing
-pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::ApprovalReview,
-        role_routing_key: Some("task_review"),
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::MemoryReview,
-        role_routing_key: Some("memory_review"),
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::MemoryReconcile,
-        role_routing_key: Some("memory_review"),
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::MemoryAudit,
-        role_routing_key: Some("memory"),
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::ProviderMonitor,
-        role_routing_key: None,
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::WakeupRelay,
-        role_routing_key: None,
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::DeadUpstreamAudit,
-        role_routing_key: Some("auditor"),
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::DeadUpstreamCleanup,
-        role_routing_key: None,
-    },
-    DispatchPurposeRouteRow {
-        purpose_kind: DispatchPurposeKind::TechMasterRetrospective,
-        role_routing_key: Some("tech_master"),
-    },
+pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[(DispatchPurposeKind, Option<&'static str>)] = &[
+    (DispatchPurposeKind::ApprovalReview, Some("task_review")),
+    (DispatchPurposeKind::MemoryReview, Some("memory_review")),
+    (DispatchPurposeKind::MemoryReconcile, Some("memory_review")),
+    (DispatchPurposeKind::MemoryAudit, Some("memory")),
+    (DispatchPurposeKind::ProviderMonitor, None),
+    (DispatchPurposeKind::WakeupRelay, None),
+    (DispatchPurposeKind::DeadUpstreamAudit, Some("auditor")),
+    (DispatchPurposeKind::DeadUpstreamCleanup, None),
+    (DispatchPurposeKind::TechMasterRetrospective, Some("tech_master")),
 ];
-
-#[derive(Debug, Clone, Copy)]
-pub struct SubagentRoleRoutingKeyRule {
-    pub subagent_role: SubagentRole,
-    pub role_key: &'static str,
-}
 
 // @table:decisions object=SubagentRoleRoutingKey module=provider_routing
-pub const SUBAGENT_ROLE_ROUTING_KEY_TABLE: &[SubagentRoleRoutingKeyRule] = &[
-    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::Reviewer, role_key: "task_review" },
-    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::Worker, role_key: "worker" },
-    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::Auditor, role_key: "auditor" },
-    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::TechMaster, role_key: "tech_master" },
+pub const SUBAGENT_ROLE_ROUTING_KEY_TABLE: &[(SubagentRole, &'static str)] = &[
+    (SubagentRole::Reviewer, "task_review"),
+    (SubagentRole::Worker, "worker"),
+    (SubagentRole::Auditor, "auditor"),
+    (SubagentRole::TechMaster, "tech_master"),
 ];
-
-#[derive(Debug, Clone, Copy)]
-pub struct LegacyRoleDefaultAliasRule {
-    pub role_key: &'static str,
-    pub legacy_key: &'static str,
-}
 
 // @table:decisions object=RoleDefaultLegacyAlias module=provider_routing
-pub const LEGACY_ROLE_DEFAULT_ALIAS_TABLE: &[LegacyRoleDefaultAliasRule] = &[
-    LegacyRoleDefaultAliasRule { role_key: "task_review", legacy_key: "reviewer" },
-    LegacyRoleDefaultAliasRule { role_key: "memory_review", legacy_key: "reviewer" },
+pub const LEGACY_ROLE_DEFAULT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
+    ("task_review", "reviewer"),
+    ("memory_review", "reviewer"),
 ];
-
-#[derive(Debug, Clone, Copy)]
-pub struct ThinkingEffortAliasRule {
-    pub alias: &'static str,
-    pub canonical: &'static str,
-}
 
 // @table:decisions object=ThinkingEffortAlias module=provider_routing
-pub const THINKING_EFFORT_ALIAS_TABLE: &[ThinkingEffortAliasRule] = &[
-    ThinkingEffortAliasRule { alias: "off", canonical: "off" },
-    ThinkingEffortAliasRule { alias: "none", canonical: "off" },
-    ThinkingEffortAliasRule { alias: "low", canonical: "low" },
-    ThinkingEffortAliasRule { alias: "medium", canonical: "medium" },
-    ThinkingEffortAliasRule { alias: "med", canonical: "medium" },
-    ThinkingEffortAliasRule { alias: "high", canonical: "high" },
-    ThinkingEffortAliasRule { alias: "xhigh", canonical: "xhigh" },
-    ThinkingEffortAliasRule { alias: "extra_high", canonical: "xhigh" },
-    ThinkingEffortAliasRule { alias: "extra-high", canonical: "xhigh" },
-    ThinkingEffortAliasRule { alias: "max", canonical: "max" },
+pub const THINKING_EFFORT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
+    ("off", "off"),
+    ("none", "off"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("med", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("extra_high", "xhigh"),
+    ("extra-high", "xhigh"),
+    ("max", "max"),
 ];
 
-#[derive(Debug, Clone, Copy)]
-pub struct RoleDefaultThinkingEffortRule {
-    pub role_key: &'static str,
-    pub effort: &'static str,
-}
-
 // @table:decisions object=RoleDefaultThinkingEffort module=provider_routing
-pub const ROLE_DEFAULT_THINKING_EFFORT_TABLE: &[RoleDefaultThinkingEffortRule] = &[
-    RoleDefaultThinkingEffortRule { role_key: "reviewer", effort: "medium" },
-    RoleDefaultThinkingEffortRule { role_key: "task_review", effort: "medium" },
-    RoleDefaultThinkingEffortRule { role_key: "memory_review", effort: "medium" },
-    RoleDefaultThinkingEffortRule { role_key: "auditor", effort: "medium" },
-    RoleDefaultThinkingEffortRule { role_key: "worker", effort: "high" },
-    RoleDefaultThinkingEffortRule { role_key: "tech_master", effort: "high" },
+pub const ROLE_DEFAULT_THINKING_EFFORT_TABLE: &[(&'static str, &'static str)] = &[
+    ("reviewer", "medium"),
+    ("task_review", "medium"),
+    ("memory_review", "medium"),
+    ("auditor", "medium"),
+    ("worker", "high"),
+    ("tech_master", "high"),
 ];
 
 /// Maps a task snapshot to its canonical role routing key (`task_review`,
@@ -280,8 +223,9 @@ pub fn role_routing_key_for_task_with_subagent(
     include_subagent: bool,
 ) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
-        if let Some(rk) = appsdk_table_engine::find_rule(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind).expect("unique table rule")
-            .and_then(|r| r.role_routing_key)
+        if let Some(rk) = pipeline_runtime::lut::lookup_value(DISPATCH_PURPOSE_ROUTING_TABLE, &dp.kind)
+            .expect("unique table rule")
+            .flatten()
         {
             return rk;
         }
@@ -289,12 +233,9 @@ pub fn role_routing_key_for_task_with_subagent(
     let routing_subagent = snap.policy_subagent_role();
     if include_subagent || snap.is_tech_master_mode() {
         if let Some(sub) = routing_subagent {
-            return appsdk_table_engine::find_rule(SUBAGENT_ROLE_ROUTING_KEY_TABLE, |r| {
-                r.subagent_role == sub
-            })
-            .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must be conflict free")
-            .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must cover every SubagentRole")
-            .role_key;
+            return pipeline_runtime::lut::lookup_value(SUBAGENT_ROLE_ROUTING_KEY_TABLE, &sub)
+                .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must be conflict free")
+                .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must cover every SubagentRole");
         }
     }
     let owner = crate::fsm::effective_execution_holder(snap);
@@ -315,11 +256,13 @@ pub fn resolve_role_default_config<'a>(
     role_key: &str,
     subagent_defaults: &'a BTreeMap<String, SubagentDefaultConfig>,
 ) -> Option<&'a SubagentDefaultConfig> {
-    let legacy_key = appsdk_table_engine::find_rule(LEGACY_ROLE_DEFAULT_ALIAS_TABLE, |r| {
-        r.role_key == role_key
-    })
-    .expect("LEGACY_ROLE_DEFAULT_ALIAS_TABLE must be conflict free")
-    .map(|r| r.legacy_key);
+    let legacy_key = match pipeline_runtime::lut::lookup_unique(LEGACY_ROLE_DEFAULT_ALIAS_TABLE, |(key, _)| {
+        *key == role_key
+    }) {
+        Ok((_, legacy)) => Some(*legacy),
+        Err("TABLE_NO_MATCH") => None,
+        Err(error) => panic!("LEGACY_ROLE_DEFAULT_ALIAS_TABLE must be conflict free: {error}"),
+    };
     subagent_defaults
         .get(role_key)
         .or_else(|| legacy_key.and_then(|key| subagent_defaults.get(key)))
@@ -758,20 +701,24 @@ pub fn resolve_model_for_provider_entry(
 /// `"off" | "low" | "medium" | "high" | "xhigh" | "max"`.
 pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
     let s = raw?.trim().to_ascii_lowercase();
-    appsdk_table_engine::find_rule(THINKING_EFFORT_ALIAS_TABLE, |r| r.alias == s)
-        .expect("THINKING_EFFORT_ALIAS_TABLE must be conflict free")
-        .map(|r| r.canonical)
+    match pipeline_runtime::lut::lookup_unique(THINKING_EFFORT_ALIAS_TABLE, |(alias, _)| *alias == s) {
+        Ok((_, canonical)) => Some(*canonical),
+        Err("TABLE_NO_MATCH") => None,
+        Err(error) => panic!("THINKING_EFFORT_ALIAS_TABLE must be conflict free: {error}"),
+    }
 }
 
 /// Built-in default thinking effort per role when neither role config nor provider config specifies one:
 /// - All review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
 /// - Coding (`worker`) defaults to `"high"` (capped at high by default; user can override in config).
 pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(ROLE_DEFAULT_THINKING_EFFORT_TABLE, |r| {
-        r.role_key == role_key
-    })
-    .expect("ROLE_DEFAULT_THINKING_EFFORT_TABLE must be conflict free")
-    .map(|r| r.effort)
+    match pipeline_runtime::lut::lookup_unique(ROLE_DEFAULT_THINKING_EFFORT_TABLE, |(key, _)| {
+        *key == role_key
+    }) {
+        Ok((_, effort)) => Some(*effort),
+        Err("TABLE_NO_MATCH") => None,
+        Err(error) => panic!("ROLE_DEFAULT_THINKING_EFFORT_TABLE must be conflict free: {error}"),
+    }
 }
 
 /// Resolves the effective canonical thinking effort for a task turn:

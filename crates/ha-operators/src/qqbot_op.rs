@@ -311,32 +311,17 @@ pub enum QqSlashCommandKind {
     Help,
 }
 
-struct QqSlashCommandMappingRule {
-    kind: QqSlashCommandKind,
-    command: QqbotSlashCommand,
-}
-
 // @table:decisions object=QqSlashCommandMappingRule module=qqbot_op
-const QQ_SLASH_COMMAND_MAPPING_TABLE: &[QqSlashCommandMappingRule] = &[
-    QqSlashCommandMappingRule {
-        kind: QqSlashCommandKind::ListTargets,
-        command: QqbotSlashCommand::ListTargets,
-    },
-    QqSlashCommandMappingRule {
-        kind: QqSlashCommandKind::Status,
-        command: QqbotSlashCommand::Status,
-    },
-    QqSlashCommandMappingRule {
-        kind: QqSlashCommandKind::Help,
-        command: QqbotSlashCommand::Help,
-    },
+const QQ_SLASH_COMMAND_MAPPING_TABLE: &[(QqSlashCommandKind, QqbotSlashCommand)] = &[
+    (QqSlashCommandKind::ListTargets, QqbotSlashCommand::ListTargets),
+    (QqSlashCommandKind::Status, QqbotSlashCommand::Status),
+    (QqSlashCommandKind::Help, QqbotSlashCommand::Help),
 ];
 
 pub fn qqbot_slash_command_for_kind(kind: QqSlashCommandKind) -> QqbotSlashCommand {
-    appsdk_table_engine::find_rule(QQ_SLASH_COMMAND_MAPPING_TABLE, |rule| rule.kind == kind)
+    pipeline_runtime::lut::lookup_value(QQ_SLASH_COMMAND_MAPPING_TABLE, &kind)
         .expect("QQ_SLASH_COMMAND_MAPPING_TABLE kinds must be unique")
         .expect("QQ_SLASH_COMMAND_MAPPING_TABLE covers every QQ slash command kind")
-        .command
 }
 
 pub const QQ_SLASH_COMMAND_SPEC_TABLE: &[(&[&str], QqSlashCommandKind)] = &[
@@ -462,49 +447,34 @@ pub fn sanitize_qq_path_segment(v: &str, fallback: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QqScopeBucketRow {
-    pub scope: &'static str,
-    pub rest_bucket: &'static str,
-}
-
 // @table:protocols object=QqScopeEndpointSpec module=qqbot_op dir=spec
-pub const QQ_SCOPE_ENDPOINT_SPEC_TABLE: &[QqScopeBucketRow] = &[
-    QqScopeBucketRow {
-        scope: "group",
-        rest_bucket: "groups",
-    },
-    QqScopeBucketRow {
-        scope: "c2c",
-        rest_bucket: "users",
-    },
+pub const QQ_SCOPE_ENDPOINT_SPEC_TABLE: &[(&'static str, &'static str)] = &[
+    ("group", "groups"),
+    ("c2c", "users"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QqTargetScopeRule {
-    pub raw: &'static str,
-    pub scope: &'static str,
-}
-
 // @table:decisions object=QqTargetScope module=qqbot_op
-const QQ_TARGET_SCOPE_TABLE: &[QqTargetScopeRule] = &[
-    QqTargetScopeRule { raw: "group", scope: "group" },
-    QqTargetScopeRule { raw: "c2c", scope: "c2c" },
+const QQ_TARGET_SCOPE_TABLE: &[(&'static str, &'static str)] = &[
+    ("group", "group"),
+    ("c2c", "c2c"),
 ];
 
 pub fn normalize_qq_target_scope(raw: Option<&str>) -> &'static str {
     let raw = raw.unwrap_or("");
-    appsdk_table_engine::find_rule(QQ_TARGET_SCOPE_TABLE, |rule| rule.raw == raw)
-        .expect("QQ_TARGET_SCOPE_TABLE raw values must be unique")
-        .map(|rule| rule.scope)
-        .unwrap_or("c2c")
+    match pipeline_runtime::lut::lookup_unique(QQ_TARGET_SCOPE_TABLE, |(key, _)| *key == raw) {
+        Ok((_, scope)) => scope,
+        Err("TABLE_NO_MATCH") => "c2c",
+        Err(error) => panic!("QQ_TARGET_SCOPE_TABLE raw values must be unique: {error}"),
+    }
 }
 
 pub fn build_qq_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> String {
-    let bucket = appsdk_table_engine::find_rule(QQ_SCOPE_ENDPOINT_SPEC_TABLE, |r| r.scope == scope)
-        .expect("QQ_SCOPE_ENDPOINT_SPEC_TABLE must have unique scopes")
-        .map(|r| r.rest_bucket)
-        .unwrap_or("users");
+    let bucket =
+        match pipeline_runtime::lut::lookup_unique(QQ_SCOPE_ENDPOINT_SPEC_TABLE, |(key, _)| *key == scope) {
+            Ok((_, bucket)) => bucket,
+            Err("TABLE_NO_MATCH") => "users",
+            Err(error) => panic!("QQ_SCOPE_ENDPOINT_SPEC_TABLE must have unique scopes: {error}"),
+        };
     format!("/v2/{bucket}/{target_id}/{resource}")
 }
 

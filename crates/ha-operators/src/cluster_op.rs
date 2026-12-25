@@ -819,23 +819,11 @@ pub fn enqueue_outbox_item(state: &mut ClusterState, item: PendingClusterOutboxI
 }
 
 
-#[derive(Clone, Copy)]
-struct ClusterWorkspaceAliasRule {
-    alias: &'static str,
-}
-
-// @table:decisions object=ClusterWorkspaceAlias module=cluster_op
-const CLUSTER_WORKSPACE_ALIAS_TABLE: &[ClusterWorkspaceAliasRule] = &[
-    ClusterWorkspaceAliasRule { alias: "ceo" },
-    ClusterWorkspaceAliasRule { alias: "全局" },
-    ClusterWorkspaceAliasRule { alias: "总控" },
-];
+const CLUSTER_WORKSPACE_CEO_ALIASES: &[&str] = &["ceo", "全局", "总控"];
 
 pub fn is_cluster_ceo_workspace_alias(alias: &str) -> bool {
     let lower = alias.to_ascii_lowercase();
-    appsdk_table_engine::find_rule(CLUSTER_WORKSPACE_ALIAS_TABLE, |r| r.alias == lower.as_str())
-        .expect("CLUSTER_WORKSPACE_ALIAS_TABLE unique")
-        .is_some()
+    CLUSTER_WORKSPACE_CEO_ALIASES.contains(&lower.as_str())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

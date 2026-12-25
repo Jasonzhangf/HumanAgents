@@ -3,29 +3,9 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeredocPassiveDataSinkRow {
-    pub binary: &'static str,
-}
-
-// @table:decisions object=HeredocPassiveDataSink module=safety_guard
-pub const HEREDOC_PASSIVE_DATA_SINK_TABLE: &[HeredocPassiveDataSinkRow] = &[
-    HeredocPassiveDataSinkRow { binary: "cat" },
-    HeredocPassiveDataSinkRow { binary: "tee" },
-    HeredocPassiveDataSinkRow { binary: "grep" },
-    HeredocPassiveDataSinkRow { binary: "rg" },
-    HeredocPassiveDataSinkRow { binary: "wc" },
-    HeredocPassiveDataSinkRow { binary: "sort" },
-    HeredocPassiveDataSinkRow { binary: "uniq" },
-    HeredocPassiveDataSinkRow { binary: "head" },
-    HeredocPassiveDataSinkRow { binary: "tail" },
-    HeredocPassiveDataSinkRow { binary: "tr" },
-    HeredocPassiveDataSinkRow { binary: "cut" },
-    HeredocPassiveDataSinkRow { binary: "jq" },
-    HeredocPassiveDataSinkRow { binary: "base64" },
-    HeredocPassiveDataSinkRow { binary: "shasum" },
-    HeredocPassiveDataSinkRow { binary: "sha256sum" },
-    HeredocPassiveDataSinkRow { binary: "md5" },
+pub const HEREDOC_PASSIVE_DATA_SINKS: &[&str] = &[
+    "cat", "tee", "grep", "rg", "wc", "sort", "uniq", "head", "tail", "tr", "cut", "jq", "base64",
+    "shasum", "sha256sum", "md5",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,10 +60,7 @@ pub(crate) fn evaluate_heredoc_consumer_policy(
 }
 
 fn is_heredoc_passive_data_sink(bin: &str) -> bool {
-    appsdk_table_engine::find_rule(HEREDOC_PASSIVE_DATA_SINK_TABLE, |r| r.binary == bin)
-        .ok()
-        .flatten()
-        .is_some()
+    HEREDOC_PASSIVE_DATA_SINKS.contains(&bin)
 }
 
 fn classify_heredoc_opener_line(line: &str, op_start: usize, op_end: usize) -> HeredocConsumerFacts {

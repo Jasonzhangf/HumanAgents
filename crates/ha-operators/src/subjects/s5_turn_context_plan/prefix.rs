@@ -2,26 +2,11 @@
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DirectiveSourceFieldRule {
-    entry_kind: &'static str,
-    field_key: &'static str,
-}
-
 // @table:decisions object=TurnDirectiveJournalSource module=s5_turn_context_plan
-const DIRECTIVE_SOURCE_FIELD_TABLE: &[DirectiveSourceFieldRule] = &[
-    DirectiveSourceFieldRule {
-        entry_kind: "task.created",
-        field_key: "directive",
-    },
-    DirectiveSourceFieldRule {
-        entry_kind: "task.updated",
-        field_key: "directive",
-    },
-    DirectiveSourceFieldRule {
-        entry_kind: "task.input",
-        field_key: "text",
-    },
+const DIRECTIVE_SOURCE_FIELD_TABLE: &[(&'static str, &'static str)] = &[
+    ("task.created", "directive"),
+    ("task.updated", "directive"),
+    ("task.input", "text"),
 ];
 
 type WarmPrefixLockEvalFn = fn(usize, &[ModelMessage], Option<&InboxNotices>) -> Option<usize>;
@@ -50,26 +35,11 @@ fn eval_no_match_prefix_len(
     None
 }
 
-#[derive(Clone, Copy)]
-struct WarmPrefixLockExecRule {
-    strategy: WarmPrefixLockStrategy,
-    eval_fn: WarmPrefixLockEvalFn,
-}
-
 // @table:decisions object=WarmPrefixLockExecution module=s5_turn_context_plan
-const WARM_PREFIX_LOCK_EXEC_TABLE: &[WarmPrefixLockExecRule] = &[
-    WarmPrefixLockExecRule {
-        strategy: WarmPrefixLockStrategy::ExactPrefix,
-        eval_fn: eval_exact_prefix_len,
-    },
-    WarmPrefixLockExecRule {
-        strategy: WarmPrefixLockStrategy::DetectLockedBase,
-        eval_fn: eval_detect_locked_base_len,
-    },
-    WarmPrefixLockExecRule {
-        strategy: WarmPrefixLockStrategy::NoMatch,
-        eval_fn: eval_no_match_prefix_len,
-    },
+const WARM_PREFIX_LOCK_EXEC_TABLE: &[(WarmPrefixLockStrategy, WarmPrefixLockEvalFn)] = &[
+    (WarmPrefixLockStrategy::ExactPrefix, eval_exact_prefix_len),
+    (WarmPrefixLockStrategy::DetectLockedBase, eval_detect_locked_base_len),
+    (WarmPrefixLockStrategy::NoMatch, eval_no_match_prefix_len),
 ];
 
 type CachedResumeReconcileFn = fn(
@@ -172,26 +142,11 @@ fn apply_cached_resume_rebuild(
     (0, Vec::new(), false, cached.inbox)
 }
 
-#[derive(Clone, Copy)]
-struct CachedResumeReconcileRule {
-    resume_mode: Resume,
-    apply_fn: CachedResumeReconcileFn,
-}
-
 // @table:decisions object=CachedLiveResumeReconcile module=s5_turn_context_plan
-const CACHED_RESUME_RECONCILE_TABLE: &[CachedResumeReconcileRule] = &[
-    CachedResumeReconcileRule {
-        resume_mode: Resume::Continue,
-        apply_fn: apply_cached_resume_continue,
-    },
-    CachedResumeReconcileRule {
-        resume_mode: Resume::Refresh,
-        apply_fn: apply_cached_resume_refresh,
-    },
-    CachedResumeReconcileRule {
-        resume_mode: Resume::Rebuild,
-        apply_fn: apply_cached_resume_rebuild,
-    },
+const CACHED_RESUME_RECONCILE_TABLE: &[(Resume, CachedResumeReconcileFn)] = &[
+    (Resume::Continue, apply_cached_resume_continue),
+    (Resume::Refresh, apply_cached_resume_refresh),
+    (Resume::Rebuild, apply_cached_resume_rebuild),
 ];
 
 // ---------------------------------------------------------------------------
@@ -249,12 +204,11 @@ fn resolve_turn_directive_from_journal(
 ) -> Result<ResolvedTurnDirectivePort, String> {
     let recipient = ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder);
     let directive_source = ctx.journal_entries.iter().find(|e| {
-        appsdk_table_engine::find_rule(DIRECTIVE_SOURCE_FIELD_TABLE, |r| {
-            cmp::eq(r.entry_kind, e.kind.as_str())
+        lut::lookup_unique(DIRECTIVE_SOURCE_FIELD_TABLE, |(entry_kind, _)| {
+            cmp::eq(*entry_kind, e.kind.as_str())
         })
         .ok()
-        .flatten()
-        .and_then(|rule| e.data.get(rule.field_key).and_then(Value::as_str))
+        .and_then(|(_, field_key)| e.data.get(*field_key).and_then(Value::as_str))
         .is_some_and(|s| logic::not(s.trim().is_empty()))
     });
     let is_live_input_directive = directive_source
@@ -589,12 +543,12 @@ fn reconcile_cached_live_resume_prefix(
             })
             .map_err(str::to_string)?
             .strategy;
-            let lock_exec = lut::lookup_unique(WARM_PREFIX_LOCK_EXEC_TABLE, |r| {
-                cmp::eq(r.strategy, lock_strategy)
+            let (_, eval_fn) = lut::lookup_unique(WARM_PREFIX_LOCK_EXEC_TABLE, |(strategy, _)| {
+                cmp::eq(*strategy, lock_strategy)
             })
             .map_err(str::to_string)?;
             let locked_prefix_len =
-                (lock_exec.eval_fn)(prefix.messages.len(), &cached.messages, cached.inbox.as_ref());
+                eval_fn(prefix.messages.len(), &cached.messages, cached.inbox.as_ref());
             let prefix_matches = cmp::is_some(&locked_prefix_len);
 
             let resume_mode = resume_for_session(
@@ -606,12 +560,12 @@ fn reconcile_cached_live_resume_prefix(
                 completed,
                 prefix_matches,
             );
-            let resume_rule = lut::lookup_unique(CACHED_RESUME_RECONCILE_TABLE, |r| {
-                cmp::eq(r.resume_mode, resume_mode)
+            let (_, apply_fn) = lut::lookup_unique(CACHED_RESUME_RECONCILE_TABLE, |(mode, _)| {
+                cmp::eq(*mode, resume_mode)
             })
             .map_err(str::to_string)?;
             let (next_scan_start, mut next_live, next_resumed, remaining_inbox) =
-                (resume_rule.apply_fn)(&mut prefix, cached, locked_prefix_len, seen);
+                apply_fn(&mut prefix, cached, locked_prefix_len, seen);
 
             let has_remaining_inbox = cmp::is_some(&remaining_inbox);
             mux::mux2_lazy(

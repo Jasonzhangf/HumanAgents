@@ -62,7 +62,7 @@ const fn http_narrow_route(
     }
 }
 
-// @table:routes protocol=http_gateway module=ha_server
+// @table:protocols protocol=http_gateway module=ha_server
 pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     // Unified declarative Command & Query tables
     http_route("/api/op/{resource}/{id}", || post(routes::api::post_resource_op)),

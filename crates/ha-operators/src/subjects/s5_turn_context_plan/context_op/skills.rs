@@ -1,5 +1,5 @@
 // @chip:circuit-pure
-use pipeline_runtime::operators::{cmp, logic};
+use pipeline_runtime::operators::{cmp, logic, lut};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillScopeKind {
     Workspace,
@@ -8,34 +8,13 @@ pub enum SkillScopeKind {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SkillScopeWireRow {
-    wire: &'static str,
-    kind: SkillScopeKind,
-}
-
 // @table:decisions object=SkillScopeWire module=context_op
-pub(crate) const SKILL_SCOPE_WIRE_TABLE: &[SkillScopeWireRow] = &[
-    SkillScopeWireRow {
-        wire: "workspace",
-        kind: SkillScopeKind::Workspace,
-    },
-    SkillScopeWireRow {
-        wire: "project_override",
-        kind: SkillScopeKind::Workspace,
-    },
-    SkillScopeWireRow {
-        wire: "humanagent",
-        kind: SkillScopeKind::Humanagent,
-    },
-    SkillScopeWireRow {
-        wire: "hot_override",
-        kind: SkillScopeKind::Humanagent,
-    },
-    SkillScopeWireRow {
-        wire: "global",
-        kind: SkillScopeKind::Global,
-    },
+pub(crate) const SKILL_SCOPE_WIRE_TABLE: &[(&'static str, SkillScopeKind)] = &[
+    ("workspace", SkillScopeKind::Workspace),
+    ("project_override", SkillScopeKind::Workspace),
+    ("humanagent", SkillScopeKind::Humanagent),
+    ("hot_override", SkillScopeKind::Humanagent),
+    ("global", SkillScopeKind::Global),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,10 +169,11 @@ pub const SKILL_SCOPE_ADMISSION_TABLE: &[SkillScopeAdmissionRule] = &[
 ];
 
 pub fn classify_skill_scope_kind(scope: &str) -> Result<SkillScopeKind, String> {
-    let kind = appsdk_table_engine::find_rule(SKILL_SCOPE_WIRE_TABLE, |r| r.wire == scope)
-        .map_err(|code| format!("SKILL_SCOPE_WIRE_TABLE conflict: {code}"))?
-        .map_or(SkillScopeKind::Other, |r| r.kind);
-    Ok(kind)
+    match lut::lookup_unique(SKILL_SCOPE_WIRE_TABLE, |(wire, _)| *wire == scope) {
+        Ok((_, kind)) => Ok(*kind),
+        Err("TABLE_NO_MATCH") => Ok(SkillScopeKind::Other),
+        Err(code) => Err(format!("SKILL_SCOPE_WIRE_TABLE conflict: {code}")),
+    }
 }
 
 pub fn evaluate_skill_scope_admission(
@@ -230,42 +210,29 @@ enum SkillFrontmatterBoolField {
     UserInvocable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SkillFrontmatterBoolKeyRow {
-    key: &'static str,
-    field: SkillFrontmatterBoolField,
-}
-
 // @table:decisions object=SkillFrontmatterBoolKey module=context_op
-const SKILL_FRONTMATTER_BOOL_KEY_TABLE: &[SkillFrontmatterBoolKeyRow] = &[
-    SkillFrontmatterBoolKeyRow { key: "disable-model-invocation", field: SkillFrontmatterBoolField::DisableModelInvocation },
-    SkillFrontmatterBoolKeyRow { key: "disable_model_invocation", field: SkillFrontmatterBoolField::DisableModelInvocation },
-    SkillFrontmatterBoolKeyRow { key: "user-triggered-only", field: SkillFrontmatterBoolField::DisableModelInvocation },
-    SkillFrontmatterBoolKeyRow { key: "user_triggered_only", field: SkillFrontmatterBoolField::DisableModelInvocation },
-    SkillFrontmatterBoolKeyRow { key: "allow-implicit-invocation", field: SkillFrontmatterBoolField::AllowImplicitInvocation },
-    SkillFrontmatterBoolKeyRow { key: "allow_implicit_invocation", field: SkillFrontmatterBoolField::AllowImplicitInvocation },
-    SkillFrontmatterBoolKeyRow { key: "user-invocable", field: SkillFrontmatterBoolField::UserInvocable },
-    SkillFrontmatterBoolKeyRow { key: "user_invocable", field: SkillFrontmatterBoolField::UserInvocable },
+const SKILL_FRONTMATTER_BOOL_KEY_TABLE: &[(&'static str, SkillFrontmatterBoolField)] = &[
+    ("disable-model-invocation", SkillFrontmatterBoolField::DisableModelInvocation),
+    ("disable_model_invocation", SkillFrontmatterBoolField::DisableModelInvocation),
+    ("user-triggered-only", SkillFrontmatterBoolField::DisableModelInvocation),
+    ("user_triggered_only", SkillFrontmatterBoolField::DisableModelInvocation),
+    ("allow-implicit-invocation", SkillFrontmatterBoolField::AllowImplicitInvocation),
+    ("allow_implicit_invocation", SkillFrontmatterBoolField::AllowImplicitInvocation),
+    ("user-invocable", SkillFrontmatterBoolField::UserInvocable),
+    ("user_invocable", SkillFrontmatterBoolField::UserInvocable),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FrontmatterBoolLiteralRow {
-    raw: &'static str,
-    value: bool,
-}
-
 // @table:decisions object=FrontmatterBoolLiteral module=context_op
-const FRONTMATTER_BOOL_LITERAL_TABLE: &[FrontmatterBoolLiteralRow] = &[
-    FrontmatterBoolLiteralRow { raw: "true", value: true },
-    FrontmatterBoolLiteralRow { raw: "false", value: false },
+const FRONTMATTER_BOOL_LITERAL_TABLE: &[(&'static str, bool)] = &[
+    ("true", true),
+    ("false", false),
 ];
 
 fn parse_frontmatter_bool(raw: &str) -> Option<bool> {
     let norm = raw.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
-    appsdk_table_engine::find_rule(FRONTMATTER_BOOL_LITERAL_TABLE, |r| r.raw == norm)
+    lut::lookup_unique(FRONTMATTER_BOOL_LITERAL_TABLE, |(raw, _)| *raw == norm)
         .ok()
-        .flatten()
-        .map(|r| r.value)
+        .map(|(_, value)| *value)
 }
 
 fn frontmatter_lines(raw: &str) -> Vec<&str> {
@@ -298,21 +265,21 @@ pub fn parse_skill_frontmatter_metadata(raw: &str) -> SkillFrontmatterMeta {
             acc.description = is_desc
                 .then(|| val.trim_matches('"').trim_matches('\'').to_string())
                 .unwrap_or_else(|| acc.description.clone());
-            let flag_rule = appsdk_table_engine::find_rule(SKILL_FRONTMATTER_BOOL_KEY_TABLE, |r| r.key == key)
+            let flag_rule = lut::lookup_unique(SKILL_FRONTMATTER_BOOL_KEY_TABLE, |(k, _)| *k == key)
                 .ok()
-                .flatten();
+                .map(|(_, field)| *field);
             let bool_val = parse_frontmatter_bool(val);
-            flag_rule.zip(bool_val).iter().for_each(|(rule, b)| {
+            flag_rule.zip(bool_val).iter().for_each(|(field, b)| {
                 acc.disable_model_invocation = logic::or(
-                    logic::and(cmp::eq(rule.field, SkillFrontmatterBoolField::DisableModelInvocation), *b),
+                    logic::and(cmp::eq(*field, SkillFrontmatterBoolField::DisableModelInvocation), *b),
                     logic::or(
-                        logic::and(cmp::eq(rule.field, SkillFrontmatterBoolField::AllowImplicitInvocation), logic::not(*b)),
-                        logic::and(cmp::eq(rule.field, SkillFrontmatterBoolField::UserInvocable), acc.disable_model_invocation),
+                        logic::and(cmp::eq(*field, SkillFrontmatterBoolField::AllowImplicitInvocation), logic::not(*b)),
+                        logic::and(cmp::eq(*field, SkillFrontmatterBoolField::UserInvocable), acc.disable_model_invocation),
                     ),
                 );
                 acc.user_invocable = logic::or(
-                    logic::and(cmp::eq(rule.field, SkillFrontmatterBoolField::UserInvocable), *b),
-                    logic::and(cmp::ne(rule.field, SkillFrontmatterBoolField::UserInvocable), acc.user_invocable),
+                    logic::and(cmp::eq(*field, SkillFrontmatterBoolField::UserInvocable), *b),
+                    logic::and(cmp::ne(*field, SkillFrontmatterBoolField::UserInvocable), acc.user_invocable),
                 );
             });
             acc.clone()

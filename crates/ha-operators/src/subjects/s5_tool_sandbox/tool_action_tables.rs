@@ -75,18 +75,7 @@ pub const TIMER_SCHEDULE_ACTION_TABLE: &[TimerScheduleActionRule] = &[
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecurringScheduleKindRule {
-    pub alias: &'static str,
-}
-
-// @table:protocols object=RecurringScheduleKind module=tool-action
-pub const RECURRING_SCHEDULE_KIND_TABLE: &[RecurringScheduleKindRule] = &[
-    RecurringScheduleKindRule { alias: "interval" },
-    RecurringScheduleKindRule { alias: "daily" },
-    RecurringScheduleKindRule { alias: "cron" },
-    RecurringScheduleKindRule { alias: "fixed_time" },
-];
+pub const RECURRING_SCHEDULE_KINDS: &[&str] = &["interval", "daily", "cron", "fixed_time"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileDeliverAction {
@@ -169,9 +158,7 @@ pub fn is_recurring_schedule_kind(raw: Option<&str>) -> bool {
         return false;
     };
     let key = raw.to_ascii_lowercase();
-    find_rule(RECURRING_SCHEDULE_KIND_TABLE, |rule| rule.alias == key)
-        .expect("RECURRING_SCHEDULE_KIND_TABLE aliases must be unique")
-        .is_some()
+    RECURRING_SCHEDULE_KINDS.contains(&key.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

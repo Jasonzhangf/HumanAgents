@@ -249,7 +249,7 @@ pub struct QueueCandidateComparisonRule {
     pub choice: QueueCandidateChoice,
 }
 
-// @table:decisions object=QueuedTask module=queue_admission_op
+// @table:decisions id=queue_admission_op.queue_candidate_comparison_table object=QueuedTask module=queue_admission_op
 pub const QUEUE_CANDIDATE_COMPARISON_TABLE: &[QueueCandidateComparisonRule] = &[
     QueueCandidateComparisonRule {
         ordering: std::cmp::Ordering::Greater,
@@ -297,7 +297,7 @@ pub struct QueuePauseRule {
     pub paused: bool,
 }
 
-// @table:decisions object=QueuedTask module=queue_admission_op
+// @table:decisions id=queue_admission_op.queue_pause_gate_table object=QueuedTask module=queue_admission_op
 pub const QUEUE_PAUSE_GATE_TABLE: &[QueuePauseRule] = &[
     QueuePauseRule {
         task_inference_paused: Some(true),
@@ -357,7 +357,7 @@ pub struct DependencyFailureSpecRule {
     pub unable_clause: &'static str,
 }
 
-// @table:decisions object=QueuedTask module=queue_admission_op
+// @table:decisions id=queue_admission_op.dependency_failure_spec_table object=QueuedTask module=queue_admission_op
 pub const DEPENDENCY_FAILURE_SPEC_TABLE: &[DependencyFailureSpecRule] = &[
     DependencyFailureSpecRule {
         has_dead_producer_dep: true,
@@ -585,21 +585,10 @@ pub fn evaluate_memory_audit_cap(
 
 
 /// Floor for worker concurrency (never 0 or 1, so nodes never deadlock).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkerConcurrencyFloorRule {
-    pub min_workers: usize,
-}
-
-// @table:decisions module=queue_admission_op object=WorkerConcurrencyFloor
-pub const WORKER_CONCURRENCY_FLOOR_TABLE: &[WorkerConcurrencyFloorRule] = &[
-    WorkerConcurrencyFloorRule { min_workers: 2 },
-];
+pub const WORKER_CONCURRENCY_FLOOR: usize = 2;
 
 pub fn evaluate_effective_worker_concurrency(requested_max: usize) -> usize {
-    let rule = appsdk_table_engine::find_rule(WORKER_CONCURRENCY_FLOOR_TABLE, |_| true)
-        .expect("WORKER_CONCURRENCY_FLOOR_TABLE must have a single floor row")
-        .expect("WORKER_CONCURRENCY_FLOOR_TABLE must declare a floor");
-    requested_max.max(rule.min_workers)
+    requested_max.max(WORKER_CONCURRENCY_FLOOR)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -287,7 +287,7 @@ fn acp_resolve_permission(runtime: Arc<KernelRuntime>, params: Value) -> AcpFutu
     })
 }
 
-// @table:routes protocol=acp_jsonrpc module=acp
+// @table:protocols protocol=acp_jsonrpc module=acp
 pub static ACP_METHOD_TABLE: &[AcpMethodRow] = &[
     acp_row("initialize", AcpExec::Sync(acp_initialize)),
     acp_row("session/new", AcpExec::Sync(acp_session_new)),

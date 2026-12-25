@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use pipeline_runtime::operators::logic;
+use pipeline_runtime::operators::{logic, lut};
 
 // ---------------------------------------------------------------------------
 // 1. Frozen Cold Policy Tables (replaceable in unit/blackbox tests)
@@ -33,29 +33,11 @@ pub const DEFAULT_TURN_CONTEXT_POLICY_TABLE: TurnContextPolicyTable = TurnContex
     legacy_wake_notice: LEGACY_WAKE_NOTICE,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RotationReasonLabelRow {
-    pub reason: RotationReason,
-    pub process_label_zh: &'static str,
-}
-
 // @table:decisions object=CheckpointRotationReasonLabel module=s5_turn_context_plan
-pub const ROTATION_REASON_LABEL_TABLE: &[RotationReasonLabelRow] = &[
-    RotationReasonLabelRow {
-        reason: RotationReason::ContextThresholdExceeded,
-        process_label_zh: "上下文达到阈值自动压成 Checkpoint",
-    },
-    RotationReasonLabelRow {
-        reason: RotationReason::PeriodicStepInterval,
-        process_label_zh: "达到固定步数周期自动压成 Checkpoint",
-    },
+pub const ROTATION_REASON_LABEL_TABLE: &[(RotationReason, &'static str)] = &[
+    (RotationReason::ContextThresholdExceeded, "上下文达到阈值自动压成 Checkpoint"),
+    (RotationReason::PeriodicStepInterval, "达到固定步数周期自动压成 Checkpoint"),
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgyExecutionScopeReadonlyRow {
-    pub scope: ExecutionScopeKind,
-    pub is_readonly: bool,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HumanInputPlacement {
@@ -63,63 +45,30 @@ pub enum HumanInputPlacement {
     AppendToLiveTail,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HumanInputPlacementRow {
-    pub is_absorbed_by_checkpoint: bool,
-    pub placement: HumanInputPlacement,
-}
-
 // @table:decisions object=TurnContext module=s5_turn_context
-pub const HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE: &[HumanInputPlacementRow] = &[
-    HumanInputPlacementRow {
-        is_absorbed_by_checkpoint: true,
-        placement: HumanInputPlacement::FoldIntoCheckpointTimeline,
-    },
-    HumanInputPlacementRow {
-        is_absorbed_by_checkpoint: false,
-        placement: HumanInputPlacement::AppendToLiveTail,
-    },
+pub const HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE: &[(bool, HumanInputPlacement)] = &[
+    (true, HumanInputPlacement::FoldIntoCheckpointTimeline),
+    (false, HumanInputPlacement::AppendToLiveTail),
 ];
 
 pub fn evaluate_human_input_timeline_placement(
     is_absorbed_by_checkpoint: bool,
 ) -> Result<HumanInputPlacement, String> {
     Ok(
-        appsdk_table_engine::find_rule(HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE, |row| {
-            row.is_absorbed_by_checkpoint == is_absorbed_by_checkpoint
-        })
-        .map_err(|code| code.to_string())?
-        .ok_or_else(|| "missing human input timeline placement rule".to_string())?
-        .placement,
+        lut::lookup_value(HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE, &is_absorbed_by_checkpoint)
+            .map_err(|code| code.to_string())?
+            .ok_or_else(|| "missing human input timeline placement rule".to_string())?,
     )
 }
 
 // @table:decisions object=AgyExecutionScopeReadonly module=s5_turn_context_plan
-pub const AGY_EXECUTION_SCOPE_READONLY_TABLE: &[AgyExecutionScopeReadonlyRow] = &[
-    AgyExecutionScopeReadonlyRow {
-        scope: ExecutionScopeKind::ReadOnly,
-        is_readonly: true,
-    },
-    AgyExecutionScopeReadonlyRow {
-        scope: ExecutionScopeKind::Global,
-        is_readonly: true,
-    },
-    AgyExecutionScopeReadonlyRow {
-        scope: ExecutionScopeKind::MemoryRootOnly,
-        is_readonly: true,
-    },
-    AgyExecutionScopeReadonlyRow {
-        scope: ExecutionScopeKind::ProjectWorkspace,
-        is_readonly: false,
-    },
-    AgyExecutionScopeReadonlyRow {
-        scope: ExecutionScopeKind::WriteScopeOrWorkspace,
-        is_readonly: false,
-    },
-    AgyExecutionScopeReadonlyRow {
-        scope: ExecutionScopeKind::DesignDocOnly,
-        is_readonly: false,
-    },
+pub const AGY_EXECUTION_SCOPE_READONLY_TABLE: &[(ExecutionScopeKind, bool)] = &[
+    (ExecutionScopeKind::ReadOnly, true),
+    (ExecutionScopeKind::Global, true),
+    (ExecutionScopeKind::MemoryRootOnly, true),
+    (ExecutionScopeKind::ProjectWorkspace, false),
+    (ExecutionScopeKind::WriteScopeOrWorkspace, false),
+    (ExecutionScopeKind::DesignDocOnly, false),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,7 +8,7 @@ use ha_types::TaskSnapshot;
 
 pub use ha_types::task_projection_core::BoardLane;
 
-// @table:decisions object=BoardLane module=board_fsm_op
+// @table:decisions id=board_fsm_op.board_lane object=BoardLane module=board_fsm_op
 pub const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
     (TaskLifecycleState::Archived, BoardLane::Archived),
     (TaskLifecycleState::IdleYielded, BoardLane::Completed),
@@ -48,7 +48,7 @@ pub struct StatusGroupMatchRow {
     pub matches: bool,
 }
 
-// @table:decisions object=BoardLane module=board_fsm_op
+// @table:decisions id=board_fsm_op.status_group_match object=BoardLane module=board_fsm_op
 pub const STATUS_GROUP_MATCH_TABLE: &[StatusGroupMatchRow] = &[
     StatusGroupMatchRow {
         group: "active",

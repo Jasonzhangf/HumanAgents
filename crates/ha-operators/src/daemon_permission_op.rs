@@ -289,17 +289,7 @@ pub fn daemon_auto_permission_dirs() -> &'static [DaemonAutoPermissionDirSpec] {
     DAEMON_AUTO_PERMISSION_DIR_TABLE
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MacosForbiddenSigningIdentityRule {
-    pub raw: &'static str,
-}
-
-// @table:decisions object=MacosSigningExplicitInput module=daemon_permission_op
-const MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE: &[MacosForbiddenSigningIdentityRule] = &[
-    MacosForbiddenSigningIdentityRule { raw: "-" },
-    MacosForbiddenSigningIdentityRule { raw: "adhoc" },
-    MacosForbiddenSigningIdentityRule { raw: "ad-hoc" },
-];
+const MACOS_FORBIDDEN_SIGNING_IDENTITIES: &[&str] = &["-", "adhoc", "ad-hoc"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MacosSigningIdentityTierRule {
@@ -333,11 +323,7 @@ const MACOS_SIGNING_IDENTITY_PRIORITY_TABLE: &[MacosSigningIdentityTierRule] = &
 
 fn is_forbidden_signing_identity(candidate: &str) -> bool {
     let lower = candidate.trim().to_ascii_lowercase();
-    appsdk_table_engine::find_rule(MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE, |row| {
-        row.raw == lower
-    })
-    .expect("MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE rules must be disjoint")
-    .is_some()
+    MACOS_FORBIDDEN_SIGNING_IDENTITIES.contains(&lower.as_str())
 }
 
 fn score_signing_identity_label(label: &str) -> u8 {

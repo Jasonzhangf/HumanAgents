@@ -82,7 +82,7 @@ pub struct PiGuardToolMappingRow {
     pub ha_wire_name: &'static str,
 }
 
-// @table:routes object=PiGuardToolMapping module=pi_cli_op
+// @table:protocols object=PiGuardToolMapping module=pi_cli_op
 pub const PI_GUARD_TOOL_MAPPING_TABLE: &[PiGuardToolMappingRow] = &[
     PiGuardToolMappingRow {
         pi_tool_name: "read",

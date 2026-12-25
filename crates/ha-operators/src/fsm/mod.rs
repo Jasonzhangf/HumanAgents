@@ -232,8 +232,8 @@ pub use patrol_fsm_op::{
 pub use queue_admission_op::{
     classify_foreground_load_tier, classify_scheduler_slot,
     evaluate_effective_worker_concurrency, evaluate_background_maintenance_cap,
-    SchedulerSlotClass, SchedulerSlotClassRule, WorkerConcurrencyFloorRule,
-    SCHEDULER_SLOT_CLASS_TABLE, WORKER_CONCURRENCY_FLOOR_TABLE,
+    SchedulerSlotClass, SchedulerSlotClassRule,
+    SCHEDULER_SLOT_CLASS_TABLE, WORKER_CONCURRENCY_FLOOR,
     evaluate_memory_audit_cap, evaluate_project_swarm_concurrency_policy,
     evaluate_queue_admission, is_background_maintenance_role,
     BackgroundMaintenanceConcurrencyRule, ForegroundLoadTier, ProjectConcurrencyTier,
@@ -259,9 +259,9 @@ pub use stall_watchdog_op::{
     is_stall_progress_event, merge_review_wakeup_markers, parse_review_wakeup_marker,
     BootReviewWakeupHydrationAction, BootReviewWakeupHydrationFacts, BootReviewWakeupHydrationRule,
     StallCandidateDisposition, StallCandidateFacts, StallCandidateRule, StallProgressEventRule,
-    StallWatchdogOp, StallWatchdogState, TaskExecutionActivityEventRule,
+    StallWatchdogOp, StallWatchdogState,
     BOOT_REVIEW_WAKEUP_HYDRATION_TABLE, STALL_CANDIDATE_ELIGIBILITY_TABLE,
-    STALL_PROGRESS_EVENT_TABLE, TASK_EXECUTION_ACTIVITY_EVENT_TABLE,
+    STALL_PROGRESS_EVENT_TABLE, TASK_EXECUTION_ACTIVITY_EVENTS,
 };
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,

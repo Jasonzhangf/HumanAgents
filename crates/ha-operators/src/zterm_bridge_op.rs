@@ -900,7 +900,7 @@ pub const fn zterm_receipt_topic(
     }
 }
 
-// @table:routes protocol=zterm_envelope module=zterm_bridge_op
+// @table:protocols protocol=zterm_envelope module=zterm_bridge_op
 pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
     zterm_topic(
         crate::cluster_op::CLUSTER_PROTOCOL_VERSION,

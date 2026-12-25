@@ -464,22 +464,8 @@ pub fn build_patrol_execution_directive_with_playbook(
     )
 }
 
-#[derive(Clone, Copy)]
-struct PatrolNoChangePhraseRule {
-    phrase: &'static str,
-}
-
-// @table:decisions object=PatrolDeltaNoise module=patrol_op
-const PATROL_NO_CHANGE_PHRASES_TABLE: &[PatrolNoChangePhraseRule] = &[
-    PatrolNoChangePhraseRule { phrase: "无变化" },
-    PatrolNoChangePhraseRule { phrase: "无变更" },
-    PatrolNoChangePhraseRule { phrase: "暂无变化" },
-    PatrolNoChangePhraseRule { phrase: "暂无变更" },
-    PatrolNoChangePhraseRule { phrase: "no_change" },
-    PatrolNoChangePhraseRule { phrase: "no change" },
-    PatrolNoChangePhraseRule { phrase: "unchanged" },
-    PatrolNoChangePhraseRule { phrase: "none" },
-    PatrolNoChangePhraseRule { phrase: "-" },
+const PATROL_NO_CHANGE_PHRASES: &[&str] = &[
+    "无变化", "无变更", "暂无变化", "暂无变更", "no_change", "no change", "unchanged", "none", "-",
 ];
 
 pub fn is_meaningful_delta_text(raw: &str) -> bool {
@@ -488,11 +474,7 @@ pub fn is_meaningful_delta_text(raw: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    appsdk_table_engine::find_rule(PATROL_NO_CHANGE_PHRASES_TABLE, |r| {
-        r.phrase == lower.as_str()
-    })
-    .expect("PATROL_NO_CHANGE_PHRASES_TABLE unique")
-    .is_none()
+    !PATROL_NO_CHANGE_PHRASES.contains(&lower.as_str())
 }
 
 #[derive(Clone, Copy)]

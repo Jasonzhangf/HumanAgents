@@ -76,20 +76,8 @@ pub enum RemoteTicketReportDirection {
     Invalid,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteTicketReportRecoveryStateRow {
-    pub status: CrossMachineTicketStatus,
-}
-
-// @table:decisions object=RemoteTicketRecoveryStates module=s3_cluster_ticket_sync
-pub const REMOTE_TICKET_REPORT_RECOVERY_STATES: &[RemoteTicketReportRecoveryStateRow] = &[
-    RemoteTicketReportRecoveryStateRow {
-        status: CrossMachineTicketStatus::Dispatched,
-    },
-    RemoteTicketReportRecoveryStateRow {
-        status: CrossMachineTicketStatus::Accepted,
-    },
-];
+pub const REMOTE_TICKET_REPORT_RECOVERY_STATES: &[CrossMachineTicketStatus] =
+    &[CrossMachineTicketStatus::Dispatched, CrossMachineTicketStatus::Accepted];
 
 // @table:decisions object=RemoteTicketDirection module=s3_cluster_ticket_sync
 pub const REMOTE_TICKET_REPORT_DIRECTION_TABLE: &[(bool, bool, RemoteTicketReportDirection)] = &[
@@ -570,13 +558,9 @@ fn classify_recoverable_inbound_direction(
     ctx: &RemoteTicketRecoveryContext<'_>,
     req: RemoteTicketRecoveryRequest,
 ) -> Result<ClassifiedRecoveryDirection, String> {
-    let recoverable = find_rule(REMOTE_TICKET_REPORT_RECOVERY_STATES, |state| {
-        state.status == ctx.remote.status
-    })
-    .map_err(|error| error.to_string())?;
-    let Some(()) = recoverable.is_some().then_some(()) else {
+    if !REMOTE_TICKET_REPORT_RECOVERY_STATES.contains(&ctx.remote.status) {
         return Ok(ClassifiedRecoveryDirection::Skip);
-    };
+    }
     let issuer_is_local = ctx.remote.issuer_node_id == ctx.local_node_id;
     let target_is_local = ctx.remote.target_node_id == ctx.local_node_id;
     let direction = find_rule(
