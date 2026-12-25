@@ -318,7 +318,6 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let danger_modal_html = mux::mux2_lazy(
         !danger_title.is_empty(),
         (),
-        |_| String::new(),
         |_| {
             format!(
                 r#"<div class="ha-danger-modal" id="ha-l3-danger-modal" role="alertdialog" aria-modal="true" aria-labelledby="ha-l3-danger-title"><div class="ha-danger-card"><div class="ha-danger-title" id="ha-l3-danger-title">{}</div><div class="ha-danger-body">{}</div><div class="ha-danger-actions"><button type="button" class="subtle-btn" data-ui-act="dismiss-danger">忽略</button></div></div></div>"#,
@@ -326,6 +325,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
                 escape_html(&danger_body),
             )
         },
+        |_| String::new(),
     );
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
