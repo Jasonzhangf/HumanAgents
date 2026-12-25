@@ -456,6 +456,7 @@ button.group-item:hover{background:var(--surface-raised)}
 .ha-ui-v2-shell.v1-replica .center-shell{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .workspace-split{flex:1 1 auto;min-height:0;display:flex;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .session-wrap{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.ha-ui-v2-shell.v1-replica .session-stream-region{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .session-scroll-host{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .ha-ui-v2-shell.v1-replica .session-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:18px 12px 28px 22px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .ha-ui-v2-shell.v1-replica .workspace-split > .session-wrap{max-width:none;margin:0;width:100%}
