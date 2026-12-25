@@ -6,6 +6,13 @@ use super::table_engine::{
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
+macro_rules! rule_row {
+    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
+        $ty { $($f: $v,)* ..$ty::dflt() }
+    };
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatrolOp {
@@ -143,31 +150,29 @@ struct PatrolScheduleGateRule {
     decision: PatrolScheduleGateDecision,
 }
 
+impl PatrolScheduleGateRule {
+    const fn dflt() -> Self { Self { id: "", enabled: None, manual: None, is_external_event: None, silenced: None, previous_task_active: None, previous_task_stale: None, decision: PatrolScheduleGateDecision::SkipDisabled } }
+}
+
 // @table:decisions object=PatrolScheduleGate module=patrol_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 const PATROL_SCHEDULE_GATE_TABLE: &[PatrolScheduleGateRule] = &[
-    PatrolScheduleGateRule {
+    rule_row!(PatrolScheduleGateRule {
         id: "skip_disabled_auto",
         enabled: Some(false),
         manual: Some(false),
-        is_external_event: None,
-        silenced: None,
-        previous_task_active: None,
-        previous_task_stale: None,
         decision: PatrolScheduleGateDecision::SkipDisabled,
-    },
-    PatrolScheduleGateRule {
+    }),
+    rule_row!(PatrolScheduleGateRule {
         id: "skip_external_silenced",
         enabled: Some(true),
         manual: Some(false),
         is_external_event: Some(true),
         silenced: Some(true),
-        previous_task_active: None,
-        previous_task_stale: None,
         decision: PatrolScheduleGateDecision::SkipSilenced,
-    },
+    }),
     // External event unsilenced, or scheduled tick regardless of silence window, when prev active & stale
-    PatrolScheduleGateRule {
+    rule_row!(PatrolScheduleGateRule {
         id: "recover_stale_external",
         enabled: Some(true),
         manual: Some(false),
@@ -176,19 +181,18 @@ const PATROL_SCHEDULE_GATE_TABLE: &[PatrolScheduleGateRule] = &[
         previous_task_active: Some(true),
         previous_task_stale: Some(true),
         decision: PatrolScheduleGateDecision::RecoverStaleAndRun,
-    },
-    PatrolScheduleGateRule {
+    }),
+    rule_row!(PatrolScheduleGateRule {
         id: "recover_stale_scheduled",
         enabled: Some(true),
         manual: Some(false),
         is_external_event: Some(false),
-        silenced: None,
         previous_task_active: Some(true),
         previous_task_stale: Some(true),
         decision: PatrolScheduleGateDecision::RecoverStaleAndRun,
-    },
+    }),
     // Prev active & not stale -> skip duplicate run
-    PatrolScheduleGateRule {
+    rule_row!(PatrolScheduleGateRule {
         id: "skip_running_external",
         enabled: Some(true),
         manual: Some(false),
@@ -197,59 +201,47 @@ const PATROL_SCHEDULE_GATE_TABLE: &[PatrolScheduleGateRule] = &[
         previous_task_active: Some(true),
         previous_task_stale: Some(false),
         decision: PatrolScheduleGateDecision::SkipAlreadyRunning,
-    },
-    PatrolScheduleGateRule {
+    }),
+    rule_row!(PatrolScheduleGateRule {
         id: "skip_running_scheduled",
         enabled: Some(true),
         manual: Some(false),
         is_external_event: Some(false),
-        silenced: None,
         previous_task_active: Some(true),
         previous_task_stale: Some(false),
         decision: PatrolScheduleGateDecision::SkipAlreadyRunning,
-    },
+    }),
     // Prev inactive -> run now (external unsilenced or scheduled)
-    PatrolScheduleGateRule {
+    rule_row!(PatrolScheduleGateRule {
         id: "run_external_unsilenced",
         enabled: Some(true),
         manual: Some(false),
         is_external_event: Some(true),
         silenced: Some(false),
         previous_task_active: Some(false),
-        previous_task_stale: None,
         decision: PatrolScheduleGateDecision::RunNow,
-    },
-    PatrolScheduleGateRule {
+    }),
+    rule_row!(PatrolScheduleGateRule {
         id: "run_scheduled_idle",
         enabled: Some(true),
         manual: Some(false),
         is_external_event: Some(false),
-        silenced: None,
         previous_task_active: Some(false),
-        previous_task_stale: None,
         decision: PatrolScheduleGateDecision::RunNow,
-    },
+    }),
     // Manual triggers always override disabled/silence; if prev active -> recover stale slot cleanly
-    PatrolScheduleGateRule {
+    rule_row!(PatrolScheduleGateRule {
         id: "manual_recover_active",
-        enabled: None,
         manual: Some(true),
-        is_external_event: None,
-        silenced: None,
         previous_task_active: Some(true),
-        previous_task_stale: None,
         decision: PatrolScheduleGateDecision::RecoverStaleAndRun,
-    },
-    PatrolScheduleGateRule {
+    }),
+    rule_row!(PatrolScheduleGateRule {
         id: "manual_run_idle",
-        enabled: None,
         manual: Some(true),
-        is_external_event: None,
-        silenced: None,
         previous_task_active: Some(false),
-        previous_task_stale: None,
         decision: PatrolScheduleGateDecision::RunNow,
-    },
+    }),
 ];
 
 pub fn evaluate_patrol_schedule_gate(facts: PatrolScheduleGateFacts) -> PatrolScheduleGateDecision {
@@ -797,48 +789,46 @@ struct PatrolExecutionTrackRule {
     decision: PatrolExecutionTrackDecision,
 }
 
+impl PatrolExecutionTrackRule {
+    const fn dflt() -> Self { Self { id: "", is_external_alert: None, has_script_command: None, manual: None, is_active_sweep_round: None, decision: PatrolExecutionTrackDecision::WakeGlobalPatrolAlert } }
+}
+
 // @table:decisions object=PatrolExecutionTrack module=patrol_fsm_op
 const PATROL_EXECUTION_TRACK_TABLE: &[PatrolExecutionTrackRule] = &[
-    PatrolExecutionTrackRule {
+    rule_row!(PatrolExecutionTrackRule {
         id: "external_alert_direct_wake",
         is_external_alert: Some(true),
-        has_script_command: None,
-        manual: None,
-        is_active_sweep_round: None,
         decision: PatrolExecutionTrackDecision::WakeGlobalPatrolAlert,
-    },
-    PatrolExecutionTrackRule {
+    }),
+    rule_row!(PatrolExecutionTrackRule {
         id: "unscripted_active_sweep",
         is_external_alert: Some(false),
         has_script_command: Some(false),
-        manual: None,
-        is_active_sweep_round: None,
         decision: PatrolExecutionTrackDecision::WakeGlobalPatrolActiveSweep,
-    },
-    PatrolExecutionTrackRule {
+    }),
+    rule_row!(PatrolExecutionTrackRule {
         id: "script_routine_zero_token",
         is_external_alert: Some(false),
         has_script_command: Some(true),
         manual: Some(false),
         is_active_sweep_round: Some(false),
         decision: PatrolExecutionTrackDecision::RunScriptSentinelZeroToken,
-    },
-    PatrolExecutionTrackRule {
+    }),
+    rule_row!(PatrolExecutionTrackRule {
         id: "script_periodic_active_sweep",
         is_external_alert: Some(false),
         has_script_command: Some(true),
         manual: Some(false),
         is_active_sweep_round: Some(true),
         decision: PatrolExecutionTrackDecision::RunScriptThenWakeGlobalPatrolSweep,
-    },
-    PatrolExecutionTrackRule {
+    }),
+    rule_row!(PatrolExecutionTrackRule {
         id: "script_manual_active_sweep",
         is_external_alert: Some(false),
         has_script_command: Some(true),
         manual: Some(true),
-        is_active_sweep_round: None,
         decision: PatrolExecutionTrackDecision::RunScriptThenWakeGlobalPatrolSweep,
-    },
+    }),
 ];
 
 pub fn is_patrol_active_sweep_round(
@@ -962,24 +952,16 @@ struct PatrolReclassifyModeRule {
     action: PatrolReclassifyAction,
 }
 
+impl PatrolReclassifyModeRule {
+    const fn dflt() -> Self { Self { alias: "", action: PatrolReclassifyAction::ConvertToProjectRecurringTimer } }
+}
+
 // @table:decisions object=PatrolReclassifyMode module=patrol_fsm_op
 const PATROL_RECLASSIFY_MODE_TABLE: &[PatrolReclassifyModeRule] = &[
-    PatrolReclassifyModeRule {
-        alias: "project_timer",
-        action: PatrolReclassifyAction::ConvertToProjectRecurringTimer,
-    },
-    PatrolReclassifyModeRule {
-        alias: "timer",
-        action: PatrolReclassifyAction::ConvertToProjectRecurringTimer,
-    },
-    PatrolReclassifyModeRule {
-        alias: "global_patrol",
-        action: PatrolReclassifyAction::AdoptIntoGlobalPatrol,
-    },
-    PatrolReclassifyModeRule {
-        alias: "global",
-        action: PatrolReclassifyAction::AdoptIntoGlobalPatrol,
-    },
+    rule_row!(PatrolReclassifyModeRule { alias: "project_timer", action: PatrolReclassifyAction::ConvertToProjectRecurringTimer }),
+    rule_row!(PatrolReclassifyModeRule { alias: "timer", action: PatrolReclassifyAction::ConvertToProjectRecurringTimer }),
+    rule_row!(PatrolReclassifyModeRule { alias: "global_patrol", action: PatrolReclassifyAction::AdoptIntoGlobalPatrol }),
+    rule_row!(PatrolReclassifyModeRule { alias: "global", action: PatrolReclassifyAction::AdoptIntoGlobalPatrol }),
 ];
 
 pub fn evaluate_patrol_reclassify_mode(raw: &str) -> Result<PatrolReclassifyAction, String> {

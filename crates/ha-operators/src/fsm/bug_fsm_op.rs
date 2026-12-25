@@ -7,6 +7,13 @@ use pipeline_runtime::ontology::{CompositeChip, TransitionRule as OntologyTransi
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+macro_rules! rule_row {
+    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
+        $ty { $($f: $v,)* ..$ty::dflt() }
+    };
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BugOp {
@@ -198,6 +205,10 @@ pub struct BugCloseAdjudicationRule {
     pub action: BugCloseAdjudicationAction,
 }
 
+impl BugCloseAdjudicationRule {
+    const fn dflt() -> Self { Self { target_kind: None, discard: None, has_active_tickets: None, has_live_tasks: None, has_verified_delivery_after_reopen: None, has_unverified_code_delivery: None, has_explicit_resolution: None, action: BugCloseAdjudicationAction::AllowNonClosing } }
+}
+
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 // Enforces: discard != resolved (requires Closed), active tickets/tasks block non-discard close;
 // when unverified local code changes exist, non-discard close requires verified_delivered;
@@ -215,117 +226,82 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
     },
-    BugCloseAdjudicationRule {
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(true),
-        has_active_tickets: None,
-        has_live_tasks: None,
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(true),
-        has_active_tickets: None,
-        has_live_tasks: None,
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::AllowDiscardClose,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::NonClosing),
         discard: Some(false),
-        has_active_tickets: None,
-        has_live_tasks: None,
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::AllowNonClosing,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
         has_active_tickets: Some(true),
-        has_live_tasks: None,
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyActiveTickets,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
         has_active_tickets: Some(true),
-        has_live_tasks: None,
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyActiveTickets,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(true),
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyLiveTasks,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(true),
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyLiveTasks,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
         has_verified_delivery_after_reopen: Some(true),
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
         has_verified_delivery_after_reopen: Some(true),
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
         has_verified_delivery_after_reopen: Some(false),
         has_unverified_code_delivery: Some(true),
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
         has_active_tickets: Some(false),
         has_live_tasks: Some(false),
         has_verified_delivery_after_reopen: Some(false),
         has_unverified_code_delivery: Some(true),
-        has_explicit_resolution: None,
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
         has_active_tickets: Some(false),
@@ -334,8 +310,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_unverified_code_delivery: Some(false),
         has_explicit_resolution: Some(true),
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
         has_active_tickets: Some(false),
@@ -344,8 +320,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_unverified_code_delivery: Some(false),
         has_explicit_resolution: Some(true),
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
         has_active_tickets: Some(false),
@@ -354,8 +330,8 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_unverified_code_delivery: Some(false),
         has_explicit_resolution: Some(false),
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-    },
-    BugCloseAdjudicationRule {
+    }),
+    rule_row!(BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
         has_active_tickets: Some(false),
@@ -364,7 +340,7 @@ pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
         has_unverified_code_delivery: Some(false),
         has_explicit_resolution: Some(false),
         action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-    },
+    }),
 ];
 
 /// Pure reopen-boundary eligibility predicate for Bug delivery evidence tasks.
@@ -410,72 +386,62 @@ pub struct BugTaskDeliveryEvidenceRule {
     pub kind: BugTaskDeliveryEvidenceKind,
 }
 
+impl BugTaskDeliveryEvidenceRule {
+    const fn dflt() -> Self { Self { task_matches_bug_and_active_archive: None, eligible_for_reopen_evidence: None, outcome_resolves_archive: None, acceptance_allowed: None, has_file_changes_or_non_resolving_outcome: None, kind: BugTaskDeliveryEvidenceKind::Ignore } }
+}
+
 // @table:decisions object=BugTaskDeliveryEvidence module=bug-lifecycle
 pub const BUG_TASK_DELIVERY_EVIDENCE_TABLE: &[BugTaskDeliveryEvidenceRule] = &[
-    BugTaskDeliveryEvidenceRule {
-        task_matches_bug_and_active_archive: Some(false),
-        eligible_for_reopen_evidence: None,
-        outcome_resolves_archive: None,
-        acceptance_allowed: None,
-        has_file_changes_or_non_resolving_outcome: None,
-        kind: BugTaskDeliveryEvidenceKind::Ignore,
-    },
-    BugTaskDeliveryEvidenceRule {
+    rule_row!(BugTaskDeliveryEvidenceRule { task_matches_bug_and_active_archive: Some(false), kind: BugTaskDeliveryEvidenceKind::Ignore }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(true),
         outcome_resolves_archive: Some(true),
         acceptance_allowed: Some(true),
-        has_file_changes_or_non_resolving_outcome: None,
         kind: BugTaskDeliveryEvidenceKind::VerifiedDelivery,
-    },
-    BugTaskDeliveryEvidenceRule {
+    }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(false),
-        outcome_resolves_archive: None,
-        acceptance_allowed: None,
         has_file_changes_or_non_resolving_outcome: Some(true),
         kind: BugTaskDeliveryEvidenceKind::UnverifiedNonResolving,
-    },
-    BugTaskDeliveryEvidenceRule {
+    }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(true),
         outcome_resolves_archive: Some(false),
-        acceptance_allowed: None,
         has_file_changes_or_non_resolving_outcome: Some(true),
         kind: BugTaskDeliveryEvidenceKind::UnverifiedNonResolving,
-    },
-    BugTaskDeliveryEvidenceRule {
+    }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(true),
         outcome_resolves_archive: Some(true),
         acceptance_allowed: Some(false),
         has_file_changes_or_non_resolving_outcome: Some(true),
         kind: BugTaskDeliveryEvidenceKind::UnverifiedNonResolving,
-    },
-    BugTaskDeliveryEvidenceRule {
+    }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(false),
-        outcome_resolves_archive: None,
-        acceptance_allowed: None,
         has_file_changes_or_non_resolving_outcome: Some(false),
         kind: BugTaskDeliveryEvidenceKind::Ignore,
-    },
-    BugTaskDeliveryEvidenceRule {
+    }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(true),
         outcome_resolves_archive: Some(false),
-        acceptance_allowed: None,
         has_file_changes_or_non_resolving_outcome: Some(false),
         kind: BugTaskDeliveryEvidenceKind::Ignore,
-    },
-    BugTaskDeliveryEvidenceRule {
+    }),
+    rule_row!(BugTaskDeliveryEvidenceRule {
         task_matches_bug_and_active_archive: Some(true),
         eligible_for_reopen_evidence: Some(true),
         outcome_resolves_archive: Some(true),
         acceptance_allowed: Some(false),
         has_file_changes_or_non_resolving_outcome: Some(false),
         kind: BugTaskDeliveryEvidenceKind::Ignore,
-    },
+    }),
 ];
 
 pub fn classify_bug_task_delivery_evidence(
@@ -575,34 +541,28 @@ pub struct BugIdleRollbackRule {
     pub action: BugIdleRollbackAction,
 }
 
+impl BugIdleRollbackRule {
+    const fn dflt() -> Self { Self { is_in_progress: None, was_reopened: None, has_active_work: None, action: BugIdleRollbackAction::NoChange } }
+}
+
 // @table:decisions object=BugIdleRollback module=bug_fsm_op
 // Single authoritative rollback table shared by read projection, patrol `system:reconcile`,
 // and Ticket-rejection rollback. Never reverts Resolved/Closed/Open/Reopened bugs.
 pub const BUG_IDLE_ROLLBACK_TABLE: &[BugIdleRollbackRule] = &[
-    BugIdleRollbackRule {
-        is_in_progress: Some(false),
-        was_reopened: None,
-        has_active_work: None,
-        action: BugIdleRollbackAction::NoChange,
-    },
-    BugIdleRollbackRule {
-        is_in_progress: Some(true),
-        was_reopened: None,
-        has_active_work: Some(true),
-        action: BugIdleRollbackAction::NoChange,
-    },
-    BugIdleRollbackRule {
+    rule_row!(BugIdleRollbackRule { is_in_progress: Some(false), action: BugIdleRollbackAction::NoChange }),
+    rule_row!(BugIdleRollbackRule { is_in_progress: Some(true), has_active_work: Some(true), action: BugIdleRollbackAction::NoChange }),
+    rule_row!(BugIdleRollbackRule {
         is_in_progress: Some(true),
         was_reopened: Some(false),
         has_active_work: Some(false),
         action: BugIdleRollbackAction::RollbackToOpen,
-    },
-    BugIdleRollbackRule {
+    }),
+    rule_row!(BugIdleRollbackRule {
         is_in_progress: Some(true),
         was_reopened: Some(true),
         has_active_work: Some(false),
         action: BugIdleRollbackAction::RollbackToReopened,
-    },
+    }),
 ];
 
 /// Evaluates `BUG_IDLE_ROLLBACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
@@ -646,39 +606,40 @@ pub struct BugDispatchReuseRule {
     pub action: BugDispatchReuseAction,
 }
 
+impl BugDispatchReuseRule {
+    const fn dflt() -> Self { Self { to_implicit: None, has_active_ticket: None, has_existing_open_task: None, action: BugDispatchReuseAction::WakeExplicitForExistingTicket } }
+}
+
 // @table:decisions object=BugDispatchReuse module=bug_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 pub const BUG_DISPATCH_REUSE_TABLE: &[BugDispatchReuseRule] = &[
-    BugDispatchReuseRule {
+    rule_row!(BugDispatchReuseRule {
         to_implicit: Some(false),
         has_active_ticket: Some(true),
-        has_existing_open_task: None,
         action: BugDispatchReuseAction::WakeExplicitForExistingTicket,
-    },
-    BugDispatchReuseRule {
+    }),
+    rule_row!(BugDispatchReuseRule {
         to_implicit: Some(false),
         has_active_ticket: Some(false),
         has_existing_open_task: Some(true),
         action: BugDispatchReuseAction::ReuseExistingTask,
-    },
-    BugDispatchReuseRule {
+    }),
+    rule_row!(BugDispatchReuseRule {
         to_implicit: Some(false),
         has_active_ticket: Some(false),
         has_existing_open_task: Some(false),
         action: BugDispatchReuseAction::CreateExplicitIntakeTask,
-    },
-    BugDispatchReuseRule {
+    }),
+    rule_row!(BugDispatchReuseRule {
         to_implicit: Some(true),
-        has_active_ticket: None,
         has_existing_open_task: Some(true),
         action: BugDispatchReuseAction::ReuseExistingTask,
-    },
-    BugDispatchReuseRule {
+    }),
+    rule_row!(BugDispatchReuseRule {
         to_implicit: Some(true),
-        has_active_ticket: None,
         has_existing_open_task: Some(false),
         action: BugDispatchReuseAction::CreateImplicitExecutionTask,
-    },
+    }),
 ];
 
 pub fn evaluate_bug_dispatch_reuse(
@@ -825,56 +786,43 @@ pub struct BugDispatchGateRule {
     pub phase: BugDispatchGatePhase,
 }
 
+impl BugDispatchGateRule {
+    const fn dflt() -> Self { Self { enabled: None, slots_full: None, has_pending_triage: None, has_open_candidates: None, cooldown_active: None, phase: BugDispatchGatePhase::Disabled } }
+}
+
 // @table:decisions object=BugDispatchGate module=bug_fsm_op
 pub const BUG_DISPATCH_GATE_TABLE: &[BugDispatchGateRule] = &[
-    BugDispatchGateRule {
-        enabled: Some(false),
-        slots_full: None,
-        has_pending_triage: None,
-        has_open_candidates: None,
-        cooldown_active: None,
-        phase: BugDispatchGatePhase::Disabled,
-    },
-    BugDispatchGateRule {
-        enabled: Some(true),
-        slots_full: Some(true),
-        has_pending_triage: None,
-        has_open_candidates: None,
-        cooldown_active: None,
-        phase: BugDispatchGatePhase::Full,
-    },
-    BugDispatchGateRule {
+    rule_row!(BugDispatchGateRule { enabled: Some(false), phase: BugDispatchGatePhase::Disabled }),
+    rule_row!(BugDispatchGateRule { enabled: Some(true), slots_full: Some(true), phase: BugDispatchGatePhase::Full }),
+    rule_row!(BugDispatchGateRule {
         enabled: Some(true),
         slots_full: Some(false),
         has_pending_triage: Some(true),
-        has_open_candidates: None,
-        cooldown_active: None,
         phase: BugDispatchGatePhase::AwaitingTriage,
-    },
-    BugDispatchGateRule {
+    }),
+    rule_row!(BugDispatchGateRule {
         enabled: Some(true),
         slots_full: Some(false),
         has_pending_triage: Some(false),
         has_open_candidates: Some(false),
-        cooldown_active: None,
         phase: BugDispatchGatePhase::NoCandidates,
-    },
-    BugDispatchGateRule {
+    }),
+    rule_row!(BugDispatchGateRule {
         enabled: Some(true),
         slots_full: Some(false),
         has_pending_triage: Some(false),
         has_open_candidates: Some(true),
         cooldown_active: Some(true),
         phase: BugDispatchGatePhase::Cooldown,
-    },
-    BugDispatchGateRule {
+    }),
+    rule_row!(BugDispatchGateRule {
         enabled: Some(true),
         slots_full: Some(false),
         has_pending_triage: Some(false),
         has_open_candidates: Some(true),
         cooldown_active: Some(false),
         phase: BugDispatchGatePhase::Ready,
-    },
+    }),
 ];
 
 /// Pure table-driven Bug dispatch gate evaluator shared by UI status projection and explicit form triggers.

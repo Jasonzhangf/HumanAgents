@@ -21,6 +21,13 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+macro_rules! rule_row {
+    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
+        $ty { $($f: $v,)* ..$ty::dflt() }
+    };
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketOp {
@@ -198,6 +205,10 @@ pub struct TicketReuseDelegationRule {
     pub action: TicketReuseDelegationAction,
 }
 
+impl TicketReuseDelegationRule {
+    const fn dflt() -> Self { Self { is_single_bug_archive: None, existing_commitment: None, delegation_identity: None, upgrade_kind_to_engineering: None, action: TicketReuseDelegationAction::MintNew } }
+}
+
 // @table:decisions object=TicketReuseDelegation module=ticket_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 // Distinguishes: multi-bug/no-bug vs single archive, terminated vs active commitment,
@@ -210,48 +221,42 @@ pub const TICKET_REUSE_DELEGATION_TABLE: &[TicketReuseDelegationRule] = &[
         upgrade_kind_to_engineering: None,
         action: TicketReuseDelegationAction::MintNew,
     },
-    TicketReuseDelegationRule {
+    rule_row!(TicketReuseDelegationRule {
         is_single_bug_archive: Some(true),
         existing_commitment: Some(ExistingTicketCommitmentState::None),
-        delegation_identity: None,
-        upgrade_kind_to_engineering: None,
         action: TicketReuseDelegationAction::MintNew,
-    },
-    TicketReuseDelegationRule {
+    }),
+    rule_row!(TicketReuseDelegationRule {
         is_single_bug_archive: Some(true),
         existing_commitment: Some(ExistingTicketCommitmentState::Terminated),
-        delegation_identity: None,
-        upgrade_kind_to_engineering: None,
         action: TicketReuseDelegationAction::MintNew,
-    },
-    TicketReuseDelegationRule {
+    }),
+    rule_row!(TicketReuseDelegationRule {
         is_single_bug_archive: Some(true),
         existing_commitment: Some(ExistingTicketCommitmentState::Active),
         delegation_identity: Some(TicketDelegationIdentity::DistinctRemoteDelegation),
-        upgrade_kind_to_engineering: None,
         action: TicketReuseDelegationAction::RejectDistinctDelegation,
-    },
-    TicketReuseDelegationRule {
+    }),
+    rule_row!(TicketReuseDelegationRule {
         is_single_bug_archive: Some(true),
         existing_commitment: Some(ExistingTicketCommitmentState::Active),
         delegation_identity: Some(TicketDelegationIdentity::IndependentInitiator),
-        upgrade_kind_to_engineering: None,
         action: TicketReuseDelegationAction::MintNew,
-    },
-    TicketReuseDelegationRule {
+    }),
+    rule_row!(TicketReuseDelegationRule {
         is_single_bug_archive: Some(true),
         existing_commitment: Some(ExistingTicketCommitmentState::Active),
         delegation_identity: Some(TicketDelegationIdentity::SameCrossProjectDelegation),
         upgrade_kind_to_engineering: Some(false),
         action: TicketReuseDelegationAction::ReuseKeepKind,
-    },
-    TicketReuseDelegationRule {
+    }),
+    rule_row!(TicketReuseDelegationRule {
         is_single_bug_archive: Some(true),
         existing_commitment: Some(ExistingTicketCommitmentState::Active),
         delegation_identity: Some(TicketDelegationIdentity::SameCrossProjectDelegation),
         upgrade_kind_to_engineering: Some(true),
         action: TicketReuseDelegationAction::ReuseUpgradeKind,
-    },
+    }),
 ];
 
 /// Pure classifier for an existing Ticket commitment relative to an incoming delegation.
@@ -324,92 +329,67 @@ pub struct TicketBindingDecisionRow {
     pub action: TicketBindingAction,
 }
 
+impl TicketBindingDecisionRow {
+    const fn dflt() -> Self { Self { engineering_task: false, source: TicketBindingSource::ExplicitEngineering, action: TicketBindingAction::BindExisting } }
+}
+
 /// @table:decisions object=TicketBinding module=ticket-lifecycle
 /// Contract 1 Ticket Binding Policy:
 /// - Same-project subtasks and light tasks NEVER auto-mint subtickets (`BindExisting` when an
 ///   explicit/inherited collaboration Ticket exists, otherwise ticketless execution!).
 /// - Engineering tasks bound to a lightweight Ticket fail closed (`RejectFailClosed`).
 pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
-    TicketBindingDecisionRow {
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ExplicitEngineering,
         action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ExplicitLightweight,
         action: TicketBindingAction::RejectFailClosed,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::BugActiveEngineering,
         action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::BugActiveLightweight,
         action: TicketBindingAction::RejectFailClosed,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ParentEngineering,
         action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ParentLightweight,
         action: TicketBindingAction::RejectFailClosed,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ValidatedOpenBugsNoActiveTicket,
         action: TicketBindingAction::MintEngineeringTicket,
-    },
-    TicketBindingDecisionRow {
+    }),
+    rule_row!(TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::None,
         action: TicketBindingAction::RejectFailClosed,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::ExplicitEngineering,
-        action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::ExplicitLightweight,
-        action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::BugActiveEngineering,
-        action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::BugActiveLightweight,
-        action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::ParentEngineering,
-        action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::ParentLightweight,
-        action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
+    }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::ExplicitEngineering, action: TicketBindingAction::BindExisting }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::ExplicitLightweight, action: TicketBindingAction::BindExisting }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::BugActiveEngineering, action: TicketBindingAction::BindExisting }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::BugActiveLightweight, action: TicketBindingAction::BindExisting }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::ParentEngineering, action: TicketBindingAction::BindExisting }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::ParentLightweight, action: TicketBindingAction::BindExisting }),
+    rule_row!(TicketBindingDecisionRow {
         source: TicketBindingSource::ValidatedOpenBugsNoActiveTicket,
         action: TicketBindingAction::BindExisting,
-    },
-    TicketBindingDecisionRow {
-        engineering_task: false,
-        source: TicketBindingSource::None,
-        action: TicketBindingAction::BindExisting,
-    },
+    }),
+    rule_row!(TicketBindingDecisionRow { source: TicketBindingSource::None, action: TicketBindingAction::BindExisting }),
 ];
 
 
@@ -574,41 +554,28 @@ struct TicketOperationDecisionRule {
     plan: TicketOperationPlan,
 }
 
+impl TicketOperationDecisionRule {
+    const fn dflt() -> Self { Self { op: None, transition_enabled: false, has_live_linked_task: None, needs_review: None, has_valid_ok_review: None, plan: TicketOperationPlan::KeepBaseDecision } }
+}
+
 /// Context guards are ordered by specificity. The shared engine selects the final plan;
 /// optional columns are declarative wildcards over facts collected by the caller.
 const TICKET_OPERATION_DECISION_TABLE: &[TicketOperationDecisionRule] = &[
-    TicketOperationDecisionRule {
+    rule_row!(TicketOperationDecisionRule {
         op: Some(TicketOp::DispatchTask),
         transition_enabled: true,
         has_live_linked_task: Some(true),
-        needs_review: None,
-        has_valid_ok_review: None,
         plan: TicketOperationPlan::Deny("工单已绑定运行中的执行任务，禁止重复派单"),
-    },
-    TicketOperationDecisionRule {
+    }),
+    rule_row!(TicketOperationDecisionRule {
         op: Some(TicketOp::Resolve),
         transition_enabled: true,
-        has_live_linked_task: None,
         needs_review: Some(true),
         has_valid_ok_review: Some(false),
         plan: TicketOperationPlan::DenyReviewReceipt,
-    },
-    TicketOperationDecisionRule {
-        op: None,
-        transition_enabled: false,
-        has_live_linked_task: None,
-        needs_review: None,
-        has_valid_ok_review: None,
-        plan: TicketOperationPlan::KeepBaseDecision,
-    },
-    TicketOperationDecisionRule {
-        op: None,
-        transition_enabled: true,
-        has_live_linked_task: None,
-        needs_review: None,
-        has_valid_ok_review: None,
-        plan: TicketOperationPlan::Allow,
-    },
+    }),
+    rule_row!(TicketOperationDecisionRule { plan: TicketOperationPlan::KeepBaseDecision }),
+    rule_row!(TicketOperationDecisionRule { transition_enabled: true, plan: TicketOperationPlan::Allow }),
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -965,64 +932,51 @@ pub struct TicketLinkedTaskFactRule {
     pub fact: TicketLinkedTaskFact,
 }
 
+impl TicketLinkedTaskFactRule {
+    const fn dflt() -> Self { Self { has_linked_id: false, is_live: None, task_exists: None, is_misbound_shared_or_foreign: None, terminal_cat: None, fact: TicketLinkedTaskFact::None } }
+}
+
 // @table:decisions object=TicketLinkedTaskFact module=ticket_fsm_op
 pub const TICKET_LINKED_TASK_FACT_TABLE: &[TicketLinkedTaskFactRule] = &[
-    TicketLinkedTaskFactRule {
-        has_linked_id: false,
-        is_live: None,
-        task_exists: None,
-        is_misbound_shared_or_foreign: None,
-        terminal_cat: None,
-        fact: TicketLinkedTaskFact::None,
-    },
-    TicketLinkedTaskFactRule {
-        has_linked_id: true,
-        is_live: Some(true),
-        task_exists: None,
-        is_misbound_shared_or_foreign: None,
-        terminal_cat: None,
-        fact: TicketLinkedTaskFact::Live,
-    },
-    TicketLinkedTaskFactRule {
+    rule_row!(TicketLinkedTaskFactRule { fact: TicketLinkedTaskFact::None }),
+    rule_row!(TicketLinkedTaskFactRule { has_linked_id: true, is_live: Some(true), fact: TicketLinkedTaskFact::Live }),
+    rule_row!(TicketLinkedTaskFactRule {
         has_linked_id: true,
         is_live: Some(false),
         task_exists: Some(false),
-        is_misbound_shared_or_foreign: None,
-        terminal_cat: None,
         fact: TicketLinkedTaskFact::PurgedOrMissing,
-    },
-    TicketLinkedTaskFactRule {
+    }),
+    rule_row!(TicketLinkedTaskFactRule {
         has_linked_id: true,
         is_live: Some(false),
         task_exists: Some(true),
         is_misbound_shared_or_foreign: Some(true),
-        terminal_cat: None,
         fact: TicketLinkedTaskFact::MisboundSharedOrForeign,
-    },
-    TicketLinkedTaskFactRule {
+    }),
+    rule_row!(TicketLinkedTaskFactRule {
         has_linked_id: true,
         is_live: Some(false),
         task_exists: Some(true),
         is_misbound_shared_or_foreign: Some(false),
         terminal_cat: Some(LinkedTaskTerminalCategory::Succeeded),
         fact: TicketLinkedTaskFact::Succeeded,
-    },
-    TicketLinkedTaskFactRule {
+    }),
+    rule_row!(TicketLinkedTaskFactRule {
         has_linked_id: true,
         is_live: Some(false),
         task_exists: Some(true),
         is_misbound_shared_or_foreign: Some(false),
         terminal_cat: Some(LinkedTaskTerminalCategory::FailedOrStopped),
         fact: TicketLinkedTaskFact::FailedOrStopped,
-    },
-    TicketLinkedTaskFactRule {
+    }),
+    rule_row!(TicketLinkedTaskFactRule {
         has_linked_id: true,
         is_live: Some(false),
         task_exists: Some(true),
         is_misbound_shared_or_foreign: Some(false),
         terminal_cat: Some(LinkedTaskTerminalCategory::OtherNonLive),
         fact: TicketLinkedTaskFact::OtherNonLive,
-    },
+    }),
 ];
 
 pub fn classify_ticket_linked_task_fact(
@@ -1099,275 +1053,151 @@ pub struct TicketReconcileRule {
     pub action: TicketReconcileAction,
 }
 
+impl TicketReconcileRule {
+    const fn dflt() -> Self { Self { is_active_ticket: None, linked_task: None, passes_delivery_acceptance: None, is_reconcilable_active: None, has_existing_resolution: None, has_children: None, has_live_child: None, all_children_terminal_or_dead: None, any_child_resolved: None, parent_is_terminal: None, all_bugs_closed_like: None, action: TicketReconcileAction::NoOp } }
+}
+
 // @table:decisions object=TicketReconcile module=ticket-lifecycle
 pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
-    TicketReconcileRule {
-        is_active_ticket: Some(false),
-        linked_task: None,
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
-        action: TicketReconcileAction::NoOp,
-    },
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule { is_active_ticket: Some(false), action: TicketReconcileAction::NoOp }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::Live),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::NoOp,
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::MisboundSharedOrForeign),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::UnlinkResetToOpen {
             note: "清除共享主会话误绑，工单保持持久打开以待继续处理",
         },
-    },
+    }),
     // Linked task Succeeded AND passes Engineering Delivery Acceptance -> safe to Resolve.
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::Succeeded),
         passes_delivery_acceptance: Some(true),
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::ResolveWithExistingOrDefault {
             default_summary: "关联任务已通过交付验收，系统自动收口",
         },
-    },
+    }),
     // Linked task Succeeded WITHOUT passing Engineering Delivery Acceptance (e.g. unreviewed or
     // non-delivery outcome) -> NEVER bypass review! Reset to Open and notify Explicit for review/rework.
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::Succeeded),
         passes_delivery_acceptance: Some(false),
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::UnlinkResetToOpen {
             note: "关联执行任务已结束但尚未通过独立审查交付验收，禁止巡检绕过验收自动结案，工单保持打开待补审或续办",
         },
-    },
+    }),
     // Failed/stopped linked task whose linked Bugs/Features are ALL already Closed/Resolved -> Reject orphan ticket.
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::FailedOrStopped),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
         all_bugs_closed_like: Some(true),
         action: TicketReconcileAction::RejectWithReason {
             reason: "关联 Bug/Feature 均已结案且原执行任务已停止/失败，遗留工单自动收口",
         },
-    },
+    }),
     // Failed/stopped linked task with unresolved/unlinked work -> reset to Open for Explicit recovery triage.
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::FailedOrStopped),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
         all_bugs_closed_like: Some(false),
         action: TicketReconcileAction::UnlinkResetToOpen {
             note: "关联执行任务已停止或重启中断，工单保持持久打开以待分诊续办",
         },
-    },
+    }),
     // Purged/missing linked task whose linked Bugs/Features are ALL already Closed/Resolved -> Reject orphan ticket.
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::PurgedOrMissing),
-        passes_delivery_acceptance: None,
         is_reconcilable_active: Some(true),
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
         all_bugs_closed_like: Some(true),
         action: TicketReconcileAction::RejectWithReason {
             reason: "关联 Bug/Feature 均已结案且原关联任务缺失，遗留工单自动收口",
         },
-    },
+    }),
     // Purged/missing linked task with open/unlinked archive -> NEVER infer business completion from a missing task!
-    TicketReconcileRule {
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::PurgedOrMissing),
-        passes_delivery_acceptance: None,
         is_reconcilable_active: Some(true),
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
         all_bugs_closed_like: Some(false),
         action: TicketReconcileAction::UnlinkResetToOpen {
             note: "关联任务记录缺失，禁止从任务缺失推断业务已完成，工单重置为待分诊恢复",
         },
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::PurgedOrMissing),
-        passes_delivery_acceptance: None,
         is_reconcilable_active: Some(false),
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::NoOp,
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::OtherNonLive),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
-        has_live_child: None,
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::NoOp,
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::None),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
         has_live_child: Some(true),
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::NoOp,
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::None),
         passes_delivery_acceptance: Some(true),
         is_reconcilable_active: Some(true),
-        has_existing_resolution: None,
         has_children: Some(true),
         has_live_child: Some(false),
         all_children_terminal_or_dead: Some(true),
         any_child_resolved: Some(true),
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::ResolveWithSummary {
             summary: "所有子 Ticket 已终态且满足验收条件，父票自动收口",
         },
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::None),
-        passes_delivery_acceptance: None,
         is_reconcilable_active: Some(true),
-        has_existing_resolution: None,
         has_children: Some(true),
         has_live_child: Some(false),
         all_children_terminal_or_dead: Some(true),
         any_child_resolved: Some(false),
-        parent_is_terminal: None,
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::RejectWithReason {
             reason: "所有子 Ticket 已驳回或无活动任务，父票自动收口",
         },
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::None),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
         has_live_child: Some(false),
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
         parent_is_terminal: Some(true),
-        all_bugs_closed_like: None,
         action: TicketReconcileAction::RejectWithReason {
             reason: "父 Ticket 已终态，子票自动收口",
         },
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::None),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
         has_live_child: Some(false),
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
         parent_is_terminal: Some(false),
         all_bugs_closed_like: Some(true),
         action: TicketReconcileAction::RejectWithReason {
             reason: "关联 Bug/Feature 均已结案，遗留工单自动收口",
         },
-    },
-    TicketReconcileRule {
+    }),
+    rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
         linked_task: Some(TicketLinkedTaskFact::None),
-        passes_delivery_acceptance: None,
-        is_reconcilable_active: None,
-        has_existing_resolution: None,
-        has_children: None,
         has_live_child: Some(false),
-        all_children_terminal_or_dead: None,
-        any_child_resolved: None,
         parent_is_terminal: Some(false),
         all_bugs_closed_like: Some(false),
         action: TicketReconcileAction::EnqueueExplicitTriageInbox,
-    },
+    }),
 ];
 
 /// Pure zero-IO table evaluator for global Ticket state convergence.
