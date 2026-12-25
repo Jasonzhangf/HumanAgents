@@ -363,6 +363,7 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
         .to_string();
     let started_at = str_or(v, "createdAt", "created_at")
         .or_else(|| str_or(outer, "startedAt", "createdAt"))
+        .or_else(|| ls.and_then(|s| str_or(s, "firstCallAt", "first_call_at")))
         .unwrap_or("")
         .to_string();
     let last_activity_at = str_or(outer, "lastExecutionAt", "lastActivityAt")

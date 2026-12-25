@@ -467,6 +467,12 @@ button.group-item:hover{background:var(--surface-raised)}
 .ha-ui-v2-shell.v1-replica .chat-feed{max-width:none;margin:0;width:100%;gap:10px}
 .ha-ui-v2-shell.v1-replica .stream-turn-block{max-width:none;width:100%;margin:0 !important;box-sizing:border-box}
 .ha-ui-v2-shell.v1-replica .v2-live-inline-turn{max-width:100%;width:100%}
+.ha-ui-v2-shell.v1-replica .stream-turn-block.v2-live-inline-turn.msg.assistant{align-self:stretch;max-width:100%;width:100%;padding:0;background:transparent;border:none;border-radius:0;margin-left:0}
+.v2-live-inline-telemetry{margin:0 0 4px 0;padding-left:0}
+.ha-ui-v2-shell.v1-replica .v2-live-inline-turn .v2-live-stream{margin-left:0;padding-left:0}
+.ha-ui-v2-shell.v1-replica .v2-live-inline-turn .v2-live-thinking{margin-left:0;padding-left:8px}
+.ha-ui-v2-shell.v1-replica .v2-live-inline-turn .v2-live-stream-body{margin-left:0;padding-left:8px}
+.v2-live-request-state{color:color-mix(in srgb,var(--text) 66%,transparent)}
 .ha-ui-v2-shell.v1-replica .active-tasks{max-width:none;margin:0;width:100%;padding:0 0 8px}
 .ha-ui-v2-shell.v1-replica .ha-composer-zone{padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px)) 22px;background:var(--bg);border-top:1px solid var(--edge);flex:0 0 auto}
 .ha-ui-v2-shell.v1-replica .ha-composer-zone > *{max-width:none;width:100%;margin-left:0;margin-right:0}

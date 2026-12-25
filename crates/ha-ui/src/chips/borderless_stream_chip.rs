@@ -850,6 +850,97 @@ fn render_live_thinking_block(
     )
 }
 
+fn render_live_inline_telemetry_html(
+    task: &TaskSnapshot,
+    tele: Option<&TaskLiveTelemetry>,
+    detail: &TaskDetailView,
+    streaming_reasoning: bool,
+    running_step_title: Option<&str>,
+    is_running: bool,
+) -> String {
+    let started_at = tele
+        .map(|t| t.started_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!detail.started_at.is_empty()).then_some(detail.started_at.as_str()))
+        .unwrap_or("");
+    let last_activity_at = tele
+        .map(|t| t.last_activity_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!detail.last_activity_at.is_empty()).then_some(detail.last_activity_at.as_str()))
+        .unwrap_or("");
+    let mut items: Vec<String> = Vec::new();
+    if !started_at.is_empty() {
+        items.push(format!(
+            r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
+            escape_html(started_at)
+        ));
+    }
+    if !last_activity_at.is_empty() {
+        items.push(format!(
+            r#"<span class="v2-live-meta-item" data-live-activity-at="{}" data-live-activity-prefix="距上次执行 ">距上次执行 刚刚</span>"#,
+            escape_html(last_activity_at)
+        ));
+    }
+    let raw_progress = tele
+        .map(|t| t.progress_note.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let request_state = mux::mux2_owned(
+        !raw_progress.is_empty() && !raw_progress.starts_with("请求模型推理"),
+        raw_progress.to_string(),
+        mux::mux2_owned(
+            streaming_reasoning,
+            "模型思考中".to_string(),
+            mux::mux2_owned(
+                running_step_title.is_some(),
+                "工具执行中".to_string(),
+                mux::mux2_owned(
+                    is_running,
+                    "请求模型推理中".to_string(),
+                    task_status_short_label(task).to_string(),
+                ),
+            ),
+        ),
+    );
+    items.push(format!(
+        r#"<span class="v2-live-meta-item v2-live-request-state">请求状态 {}</span>"#,
+        escape_html(&request_state)
+    ));
+    if let Some(t) = tele {
+        if let Some(pct) = fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens) {
+            items.push(format!(
+                r#"<span class="v2-live-meta-item">缓存命中 {}</span>"#,
+                escape_html(&pct)
+            ));
+        }
+        if t.input_tokens > 0 {
+            items.push(format!(
+                r#"<span class="v2-live-meta-item">上下文 {}</span>"#,
+                escape_html(&fmt_compact_tokens_int(t.input_tokens))
+            ));
+        }
+        if !t.model.trim().is_empty() {
+            items.push(format!(
+                r#"<span class="v2-live-meta-item v2-live-model">模型 {}</span>"#,
+                escape_html(t.model.trim())
+            ));
+        }
+        if t.step_count > 0 {
+            items.push(format!(
+                r#"<span class="v2-live-meta-item">共 {} 步</span>"#,
+                t.step_count
+            ));
+        }
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#"<div class="v2-live-telemetry-row v2-live-inline-telemetry">{}</div>"#,
+        items.join(r#"<span class="v2-live-sep">·</span>"#)
+    )
+}
+
 fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -961,6 +1052,14 @@ fn render_live_inline_turn_html(
         |_| "执行中".to_string(),
         |_| escape_html(task.title.trim()),
     );
+    let telemetry_html = render_live_inline_telemetry_html(
+        task,
+        vm.task_live_telemetry.get(&task.task_id),
+        detail,
+        streaming_reasoning,
+        running_step.map(|s| s.title.as_str()),
+        is_running,
+    );
     let fold_key = format!("live_stream:{}", task.task_id);
     let is_open = vm.folds.is_open(&fold_key);
     let chevron = mux::mux2_lazy(is_open, (), |_| "▾", |_| "›");
@@ -1006,7 +1105,7 @@ fn render_live_inline_turn_html(
         body
     };
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}"><button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -3085,6 +3184,22 @@ mod tests {
                 ..Default::default()
             },
         );
+        store.task_live_telemetry.insert(
+            "task-thinking".into(),
+            crate::store::TaskLiveTelemetry {
+                progress_note: "请求模型推理（auto）".into(),
+                started_at: "2026-12-25T07:00:00Z".into(),
+                last_activity_at: "2026-12-25T07:01:00Z".into(),
+                model: "gpt-5.3-codex".into(),
+                step_count: 5,
+                model_calls: 3,
+                input_tokens: 120_000,
+                output_tokens: 2_000,
+                cached_input_tokens: 90_000,
+                total_tokens: 122_000,
+                ..Default::default()
+            },
+        );
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains(r#"data-toggle-fold="live_stream:task-thinking""#), "{html}");
         assert!(html.contains(r#"aria-expanded="false""#), "{html}");
@@ -3098,6 +3213,13 @@ mod tests {
         assert!(html.contains("v2-live-step-item is-running"), "{html}");
         assert!(!html.contains("请求模型推理"), "{html}");
         assert!(html.contains("执行命令 · cargo test"), "{html}");
+        assert!(html.contains("data-live-started-at=\"2026-12-25T07:00:00Z\""), "{html}");
+        assert!(html.contains("data-live-activity-prefix=\"距上次执行 \""), "{html}");
+        assert!(html.contains("请求状态 工具执行中"), "{html}");
+        assert!(html.contains("缓存命中 75%"), "{html}");
+        assert!(html.contains("上下文 120.0K tok"), "{html}");
+        assert!(html.contains("模型 gpt-5.3-codex"), "{html}");
+        assert!(!html.contains("请求状态 请求模型推理"), "{html}");
 
         store
             .apply_action(UiV2Action::ToggleFold {
