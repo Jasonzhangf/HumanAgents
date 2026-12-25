@@ -948,44 +948,29 @@ fn render_live_inline_turn_html(
         |_| String::new(),
         |_| render_live_thinking_block(task, thinking, thinking_active),
     );
-    let body_html = mux::mux2_lazy(
-        is_open,
-        (),
-        |_| {
-            let mut body = String::from(
-                r#"<div class="v2-live-stream-body"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
-            );
-            let steps_html = mux::mux2_lazy(
-                steps.is_empty(),
-                steps.as_slice(),
-                |_| String::from(r#"<div class="v2-live-stream-empty">等待下一步输出…</div>"#),
-                |steps| {
-                    let mut rendered = String::new();
-                    for step in steps {
-                        rendered.push_str(&render_live_turn_step_html(step));
-                    }
-                    rendered
-                },
-            );
-            body.push_str(&steps_html);
-            body.push_str("</div>");
-            let prose_html = mux::mux2_lazy(
-                !prose.is_empty(),
-                prose,
-                |prose| {
-                    format!(
-                        r#"<div class="v2-live-stream-prose v2-live-prose md-prose">{}</div>"#,
-                        render_safe_markdown_html(prose)
-                    )
-                },
-                |_| String::new(),
-            );
-            body.push_str(&prose_html);
-            body.push_str("</div>");
-            body
-        },
-        |_| String::new(),
-    );
+    // Tool/status steps are always visible in the live stream even while the turn is
+    // collapsed: collapsing only hides the final prose/details, never the execution actions.
+    let visible_steps: Vec<&crate::store::LiveJournalStep> = steps
+        .iter()
+        .filter(|s| s.kind != "reasoning")
+        .collect();
+    let body_html = {
+        let mut body = String::new();
+        if !visible_steps.is_empty() {
+            body.push_str(r#"<div class="v2-live-stream-body v2-live-stream-tools-live"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#);
+            for step in &visible_steps {
+                body.push_str(&render_live_turn_step_html(step));
+            }
+            body.push_str("</div></div>");
+        }
+        if is_open && !prose.is_empty() {
+            body.push_str(&format!(
+                r#"<div class="v2-live-stream-body v2-live-stream-prose-body"><div class="v2-live-stream-prose v2-live-prose md-prose">{}</div></div>"#,
+                render_safe_markdown_html(prose)
+            ));
+        }
+        body
+    };
     format!(
         r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}"><button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
@@ -3075,7 +3060,10 @@ mod tests {
         assert!(html.contains("v2-live-thinking-body"), "{html}");
         assert!(html.contains("第二行思考内容"), "{html}");
         assert!(html.contains("md-prose"), "{html}");
-        assert!(!html.contains("v2-live-stream-body"), "{html}");
+        assert!(html.contains("v2-live-stream-tools-live"), "{html}");
+        assert!(html.contains("v2-live-step-item is-running"), "{html}");
+        assert!(html.contains("v2-live-step-svg is-spinning"), "{html}");
+        assert!(html.contains("执行命令 · cargo test"), "{html}");
 
         store
             .apply_action(UiV2Action::ToggleFold {
