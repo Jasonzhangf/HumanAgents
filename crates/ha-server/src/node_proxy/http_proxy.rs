@@ -514,12 +514,19 @@ pub(super) async fn fetch_remote_ui_bundle_to(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("ui-version.json from {manifest_url} missing buildId"))?
         .to_string();
+    let assets = crate::ui_bundle::bundle_assets_from_manifest(&manifest).map_err(|err| {
+        format!("ui-version.json from {manifest_url} has an invalid bundleAssets map: {err}")
+    })?;
     let v2_dir = dest_dir.join("v2");
     std::fs::create_dir_all(&v2_dir)
         .map_err(|e| format!("create_dir_all {} failed: {e}", v2_dir.display()))?;
     std::fs::write(v2_dir.join("ui-version.json"), manifest_text.as_bytes())
         .map_err(|e| format!("write ui-version.json failed: {e}"))?;
-    for rel in ["index.html", "styles.css", "ha_ui.wasm"] {
+    for asset in &assets {
+        let rel = asset.rel.as_str();
+        if rel == "ui-version.json" {
+            continue;
+        }
         let url = format!("{base}/v2/{rel}?v={build_id}");
         let resp = client
             .get(&url)
@@ -534,14 +541,142 @@ pub(super) async fn fetch_remote_ui_bundle_to(
             .bytes()
             .await
             .map_err(|e| format!("read {url} failed: {e}"))?;
-        if rel == "ha_ui.wasm" && bytes.len() < 50_000 {
-            return Err(format!("ui bundle wasm unexpectedly small: {} bytes", bytes.len()));
+        if bytes.is_empty() {
+            return Err(format!("ui bundle asset v2/{rel} is empty"));
+        }
+        if let Some(declared) = asset.bytes.filter(|declared| bytes.len() as u64 != *declared) {
+            return Err(format!(
+                "ui bundle asset v2/{rel} size {} != manifest {declared}",
+                bytes.len()
+            ));
+        }
+        if rel.ends_with(".wasm") && bytes.len() < 50_000 {
+            return Err(format!(
+                "ui bundle wasm asset v2/{rel} unexpectedly small: {} bytes",
+                bytes.len()
+            ));
         }
         if rel == "index.html" && !bytes.windows(5).any(|w| w == b"<html") {
             return Err("ui bundle index.html is malformed".to_string());
         }
-        std::fs::write(v2_dir.join(rel), &bytes)
+        let dest = v2_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {} failed: {e}", parent.display()))?;
+        }
+        std::fs::write(&dest, &bytes)
             .map_err(|e| format!("write v2/{rel} failed: {e}"))?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod ui_bundle_fetch_tests {
+    use super::fetch_remote_ui_bundle_to;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn serve_bundle_routes(
+        listener: tokio::net::TcpListener,
+        routes: HashMap<String, Vec<u8>>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = match socket.read(&mut buf).await {
+                    Ok(n) => n,
+                    Err(_) => continue,
+                };
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let target = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let path = target.split('?').next().unwrap_or(target);
+                match routes.get(path) {
+                    Some(body) => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                    }
+                    None => {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                }
+                let _ = socket.shutdown().await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn fetch_remote_ui_bundle_writes_nested_manifest_assets() {
+        let index_body = b"<html>react v2</html>".to_vec();
+        let js_body = b"console.log(1)".to_vec();
+        let manifest = format!(
+            r#"{{"uiVersion":"2.1.0-react","apiVersion":"1.1.0","compatibleApiRange":">=1.0.0 <2.0.0","buildId":"0123456789abcdef","bundleAssets":{{"index.html":{{"bytes":{}}},"assets/app-abc123.js":{{"bytes":{}}}}}}}"#,
+            index_body.len(),
+            js_body.len()
+        );
+        let mut routes = HashMap::new();
+        routes.insert("/v2/ui-version.json".to_string(), manifest.into_bytes());
+        routes.insert("/v2/index.html".to_string(), index_body);
+        routes.insert("/v2/assets/app-abc123.js".to_string(), js_body);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = serve_bundle_routes(listener, routes).await;
+
+        let dest = std::env::temp_dir().join(format!(
+            "ha-ui-fetch-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let pulled = fetch_remote_ui_bundle_to(&format!("http://{addr}"), &dest)
+            .await
+            .expect("nested manifest fetch");
+        assert!(pulled, "nested manifest bundle must be pulled");
+        assert_eq!(
+            std::fs::read(dest.join("v2/assets/app-abc123.js")).expect("nested asset"),
+            b"console.log(1)"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("v2/index.html")).expect("index"),
+            b"<html>react v2</html>"
+        );
+        assert!(dest.join("v2/ui-version.json").is_file());
+
+        let _ = std::fs::remove_dir_all(&dest);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fetch_remote_ui_bundle_rejects_escaping_manifest_paths() {
+        let manifest = r#"{"uiVersion":"2.1.0-react","apiVersion":"1.1.0","compatibleApiRange":">=1.0.0 <2.0.0","buildId":"0123456789abcdef","bundleAssets":{"index.html":{"bytes":18},"../escape.js":{"bytes":1}}}"#;
+        let mut routes = HashMap::new();
+        routes.insert("/v2/ui-version.json".to_string(), manifest.as_bytes().to_vec());
+        routes.insert("/v2/index.html".to_string(), b"<html>react</html>".to_vec());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = serve_bundle_routes(listener, routes).await;
+
+        let dest = std::env::temp_dir().join(format!(
+            "ha-ui-fetch-bad-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let err = fetch_remote_ui_bundle_to(&format!("http://{addr}"), &dest)
+            .await
+            .expect_err("escaping manifest path must be rejected");
+        assert!(err.contains("invalid bundleAssets"), "{err}");
+        assert!(!dest.join("escape.js").exists());
+        assert!(!dest.join("v2/escape.js").exists());
+
+        let _ = std::fs::remove_dir_all(&dest);
+        server.abort();
+    }
 }

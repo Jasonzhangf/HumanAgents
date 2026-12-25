@@ -10,6 +10,11 @@ serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true
 thiserror.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+# Generates the TypeScript contract into `web/src/contract/generated` via `cargo test -p ha-types --features ts-export export_bindings`
+ts-export = ["dep:ts-rs"]
 
 [build-dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }

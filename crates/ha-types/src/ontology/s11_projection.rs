@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 
 /// Global summary slice inside `AuthoritativeStatusProjection`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalStatusProjection {
@@ -25,6 +26,7 @@ pub struct GlobalStatusProjection {
 
 /// Navigation for an active inference, independent of the bounded task list.
 /// An intake runs in the agent session before it has a task.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningTarget {
@@ -35,6 +37,7 @@ pub struct ReasoningTarget {
 }
 
 /// Per-project status slice inside `AuthoritativeStatusProjection`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStatusProjection {
@@ -45,6 +48,7 @@ pub struct ProjectStatusProjection {
 }
 
 /// Per-agent status slice inside `AuthoritativeStatusProjection`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatusProjection {
@@ -59,9 +63,11 @@ pub struct AgentStatusProjection {
 /// (`GET /api/state/snapshot` and embedded in `GET /api/liveness`). Sidebar, Header,
 /// Board, and Global Dashboard all consume this exact projection without client-side
 /// re-aggregation or secondary overrides.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthoritativeStatusProjection {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tasks_version: u64,
     pub global: GlobalStatusProjection,
     pub projects: BTreeMap<String, ProjectStatusProjection>,
@@ -76,6 +82,7 @@ pub struct ActiveIntakeProjectionInput {
 }
 
 /// Read-model target mode entering `S11_BOARD_PROJECTION`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardProjectionMode {
@@ -90,6 +97,7 @@ pub enum BoardProjectionMode {
 }
 
 /// Requested Project Center section slice.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardSectionFilter {
@@ -114,6 +122,7 @@ impl BoardSectionFilter {
 }
 
 /// Read-model board lane classification mirrored from `BoardLane`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedBoardLaneKind {
@@ -137,6 +146,7 @@ impl ProjectedBoardLaneKind {
 }
 
 /// Read-model Project Center column classification mirrored from `ProjectCenterBoardColumn`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedCenterColumnKind {
@@ -270,6 +280,7 @@ pub struct ProjectedTaskBoardFacts {
 }
 
 /// Aggregated task counts across the 5 board lanes.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardLaneCounts {
@@ -281,6 +292,7 @@ pub struct ProjectedBoardLaneCounts {
 }
 
 /// Aggregated task counts across Project Center board columns.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedCenterBoardCounts {

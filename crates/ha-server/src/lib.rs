@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod macos_tcc;
 pub mod node_proxy;
 mod routes;
+mod ui_bundle;
 
 /// Single-source backend UI projection schema value, exported for drift gates
 /// (`tests/ui_schema_fixture.rs`) and `GET /api/system/ui-schema`.

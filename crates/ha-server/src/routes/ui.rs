@@ -1,4 +1,5 @@
 use crate::acp::build_daemon_meta;
+use crate::ui_bundle::{audit_bundle_assets, bundle_assets_from_manifest};
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -87,18 +88,25 @@ pub struct UiBundleCheck {
 }
 
 /// Verifies that `ui_root/v2` has bidirectional API version range compatibility with this backend
-/// and contains the complete Pure-Rust WebAssembly UI V2 bundle.
+/// and contains every asset declared by `v2/ui-version.json` (`bundleAssets`, legacy flat WASM
+/// bundle when the map is absent).
 pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
-    let mut missing_files = Vec::new();
-    for core in ["v2/index.html", "v2/styles.css", "v2/ha_ui.wasm", "v2/ui-version.json"] {
-        if !ui_root.join(core).is_file() {
-            missing_files.push(core.to_string());
-        }
-    }
-
-    let manifest = fs::read_to_string(ui_root.join("v2/ui-version.json"))
+    let manifest_path = ui_root.join("v2/ui-version.json");
+    let manifest = fs::read_to_string(&manifest_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+
+    let mut missing_files = Vec::new();
+    match &manifest {
+        Some(value) => match bundle_assets_from_manifest(value) {
+            Ok(assets) => {
+                missing_files.extend(audit_bundle_assets(&ui_root.join("v2"), &assets));
+            }
+            Err(err) => missing_files.push(format!("v2/ui-version.json: {err}")),
+        },
+        None if !manifest_path.is_file() => missing_files.push("v2/ui-version.json".to_string()),
+        None => missing_files.push("v2/ui-version.json: invalid JSON".to_string()),
+    }
 
     let ui_version = manifest
         .as_ref()
@@ -350,22 +358,40 @@ pub async fn serve_index(State(st): State<AppState>, uri: axum::http::Uri) -> Re
     axum::response::Redirect::temporary(&target).into_response()
 }
 
-pub async fn serve_ui_fallback(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    uri: axum::http::Uri,
-) -> Response {
-    let Some(ref ui_root) = st.ui_root else {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
-    };
-    let raw_path = uri.path().trim_start_matches('/');
+/// Whether `/v3/` preview routes are served. Preview bundles only exist in development builds;
+/// release binaries never serve `/v3/` and OTA UI bundles never include it.
+pub fn ui_preview_routes_enabled() -> bool {
+    cfg!(debug_assertions)
+}
+
+/// Resolution of a raw request path against the UI root before content-type / cache handling.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UiStaticResolution {
+    Serve(String),
+    Redirect(&'static str),
+    NotFound,
+}
+
+/// Maps `/v2/` (always) and `/v3/` (preview-enabled builds only) entry paths to their index
+/// documents, and rejects anything that is neither an allowed static asset nor an API path.
+pub fn resolve_ui_static_path(raw_path: &str, preview_enabled: bool) -> UiStaticResolution {
     if raw_path == "v2" {
-        return axum::response::Redirect::permanent("/v2/").into_response();
+        return UiStaticResolution::Redirect("/v2/");
     }
-    let resolved_path = if raw_path == "v2/" {
-        "v2/index.html"
-    } else {
-        raw_path
+    if raw_path == "v3" {
+        return if preview_enabled {
+            UiStaticResolution::Redirect("/v3/")
+        } else {
+            UiStaticResolution::NotFound
+        };
+    }
+    if !preview_enabled && raw_path.starts_with("v3/") {
+        return UiStaticResolution::NotFound;
+    }
+    let resolved_path = match raw_path {
+        "v2/" => "v2/index.html".to_string(),
+        "v3/" => "v3/index.html".to_string(),
+        other => other.to_string(),
     };
     let is_static_ext = resolved_path.ends_with(".js")
         || resolved_path.ends_with(".mjs")
@@ -379,9 +405,13 @@ pub async fn serve_ui_fallback(
         || (!is_static_ext && resolved_path.starts_with("api/"))
         || resolved_path.contains("..")
     {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
+        return UiStaticResolution::NotFound;
     }
-    let content_type = if resolved_path.ends_with(".js") || resolved_path.ends_with(".mjs") {
+    UiStaticResolution::Serve(resolved_path)
+}
+
+fn ui_static_content_type(resolved_path: &str) -> &'static str {
+    if resolved_path.ends_with(".js") || resolved_path.ends_with(".mjs") {
         "application/javascript; charset=utf-8"
     } else if resolved_path.ends_with(".css") {
         "text/css; charset=utf-8"
@@ -397,9 +427,29 @@ pub async fn serve_ui_fallback(
         "application/wasm"
     } else {
         "application/octet-stream"
+    }
+}
+
+pub async fn serve_ui_fallback(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let Some(ref ui_root) = st.ui_root else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
     };
+    let raw_path = uri.path().trim_start_matches('/');
+    let resolved_path = match resolve_ui_static_path(raw_path, ui_preview_routes_enabled()) {
+        UiStaticResolution::Serve(path) => path,
+        UiStaticResolution::Redirect(location) => {
+            return axum::response::Redirect::permanent(location).into_response();
+        }
+        UiStaticResolution::NotFound => return (StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    let content_type = ui_static_content_type(&resolved_path);
     let cache_immutable = !resolved_path.ends_with(".html") && !resolved_path.ends_with("ui-version.json");
-    st.ui_cache.serve_static_cached(ui_root, resolved_path, content_type, Some(&headers), cache_immutable)
+    st.ui_cache
+        .serve_static_cached(ui_root, &resolved_path, content_type, Some(&headers), cache_immutable)
 }
 
 /// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.
@@ -421,3 +471,127 @@ pub async fn serve_update_artifact(
     serve_static_with_cache(&updates_dir, &file, content_type, None, false)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_entry_and_nested_vite_assets_resolve_to_static_paths() {
+        assert_eq!(
+            resolve_ui_static_path("v2", true),
+            UiStaticResolution::Redirect("/v2/")
+        );
+        assert_eq!(
+            resolve_ui_static_path("v2/", true),
+            UiStaticResolution::Serve("v2/index.html".to_string())
+        );
+        assert_eq!(
+            resolve_ui_static_path("v2/assets/index-abc123.js", true),
+            UiStaticResolution::Serve("v2/assets/index-abc123.js".to_string())
+        );
+        assert_eq!(
+            resolve_ui_static_path("v2/ui-version.json", true),
+            UiStaticResolution::Serve("v2/ui-version.json".to_string())
+        );
+        assert_eq!(
+            resolve_ui_static_path("v2/../../etc/passwd", true),
+            UiStaticResolution::NotFound
+        );
+    }
+
+    #[test]
+    fn v3_preview_routes_only_resolve_when_preview_is_enabled() {
+        assert_eq!(
+            resolve_ui_static_path("v3", true),
+            UiStaticResolution::Redirect("/v3/")
+        );
+        assert_eq!(
+            resolve_ui_static_path("v3/", true),
+            UiStaticResolution::Serve("v3/index.html".to_string())
+        );
+        assert_eq!(
+            resolve_ui_static_path("v3/assets/index-abc123.js", true),
+            UiStaticResolution::Serve("v3/assets/index-abc123.js".to_string())
+        );
+        assert_eq!(resolve_ui_static_path("v3", false), UiStaticResolution::NotFound);
+        assert_eq!(resolve_ui_static_path("v3/", false), UiStaticResolution::NotFound);
+        assert_eq!(
+            resolve_ui_static_path("v3/assets/index-abc123.js", false),
+            UiStaticResolution::NotFound
+        );
+        assert_ne!(
+            ui_static_content_type("v3/assets/index-abc123.js"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn verify_ui_bundle_accepts_nested_manifest_and_rejects_mismatched_or_escaping_assets() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-ui-verify-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let v2 = dir.join("v2");
+        fs::create_dir_all(v2.join("assets")).expect("create v2 dir");
+        fs::write(v2.join("index.html"), "<html>react</html>").expect("write index");
+        fs::write(v2.join("assets/index-abc.js"), "console.log(1)").expect("write js");
+        let manifest = serde_json::json!({
+            "uiVersion": "2.1.0-react",
+            "apiVersion": "1.1.0",
+            "compatibleApiRange": ">=1.0.0 <2.0.0",
+            "buildId": "0123456789abcdef",
+            "bundleAssets": {
+                "index.html": { "bytes": 18 },
+                "assets/index-abc.js": { "bytes": 14 }
+            }
+        });
+        fs::write(
+            v2.join("ui-version.json"),
+            serde_json::to_string_pretty(&manifest).expect("serialize manifest"),
+        )
+        .expect("write manifest");
+        let ok = verify_ui_bundle(&dir);
+        assert!(ok.ok, "nested manifest bundle must verify: {ok:?}");
+        assert!(ok.missing_files.is_empty(), "{:?}", ok.missing_files);
+
+        fs::write(v2.join("assets/index-abc.js"), "console.log(12345)").expect("grow js");
+        let drifted = verify_ui_bundle(&dir);
+        assert!(!drifted.ok);
+        assert!(
+            drifted
+                .missing_files
+                .iter()
+                .any(|row| row.contains("assets/index-abc.js") && row.contains("!= manifest 14")),
+            "{:?}",
+            drifted.missing_files
+        );
+
+        let traversal = serde_json::json!({
+            "uiVersion": "2.1.0-react",
+            "apiVersion": "1.1.0",
+            "compatibleApiRange": ">=1.0.0 <2.0.0",
+            "bundleAssets": {
+                "index.html": { "bytes": 18 },
+                "../escape.js": { "bytes": 1 }
+            }
+        });
+        fs::write(
+            v2.join("ui-version.json"),
+            serde_json::to_string_pretty(&traversal).expect("serialize traversal manifest"),
+        )
+        .expect("write traversal manifest");
+        let rejected = verify_ui_bundle(&dir);
+        assert!(!rejected.ok);
+        assert!(
+            rejected
+                .missing_files
+                .iter()
+                .any(|row| row.contains("ui-version.json") && row.contains("non-canonical")),
+            "{:?}",
+            rejected.missing_files
+        );
+
+        fs::remove_dir_all(&dir).expect("cleanup temp bundle dir");
+    }
+}
