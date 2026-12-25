@@ -479,7 +479,8 @@ try {
   mkdirSync(wsDir, { recursive: true });
   const wsName = `verify-ws-${stamp}`;
   const wsRenamed = `${wsName}-renamed`;
-  await page.locator('[data-goto-panel="workspaces"]').first().click();
+  await page.locator('[data-goto-panel="board"]').first().click();
+  await page.locator('[data-panel-tab="workspaces"], [data-goto-panel="workspaces"]').first().click();
   await page.waitForSelector('#input-ws-cwd', { timeout: 10000 });
   await page.fill('#input-ws-name', wsName);
   await page.fill('#input-ws-cwd', wsDir);
