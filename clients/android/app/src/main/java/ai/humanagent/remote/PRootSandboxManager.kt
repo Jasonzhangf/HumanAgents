@@ -896,20 +896,22 @@ object PRootSandboxManager {
         val content = """
             #!/bin/sh
             set -eu
+            # BusyBox wget ignores NO_PROXY; always bypass proxy for localhost kernel bridge calls.
+            unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
             API="${'$'}{HA_LOCAL_API_URL:-http://127.0.0.1:10086}"
             METHOD="${'$'}{1:-GET}"
             ROUTE="${'$'}{2:-/api/health}"
             BODY="${'$'}{3:-}"
             if command -v curl >/dev/null 2>&1; then
               if [ -n "${'$'}BODY" ]; then
-                exec curl -fsS -X "${'$'}METHOD" -H 'Content-Type: application/json' -d "${'$'}BODY" "${'$'}API${'$'}ROUTE"
+                exec curl -fsS --noproxy '*' -X "${'$'}METHOD" -H 'Content-Type: application/json' -d "${'$'}BODY" "${'$'}API${'$'}ROUTE"
               fi
-              exec curl -fsS -X "${'$'}METHOD" "${'$'}API${'$'}ROUTE"
+              exec curl -fsS --noproxy '*' -X "${'$'}METHOD" "${'$'}API${'$'}ROUTE"
             fi
             if [ "${'$'}METHOD" = "GET" ]; then
-              exec wget -qO- "${'$'}API${'$'}ROUTE"
+              exec wget -qO- -Y off "${'$'}API${'$'}ROUTE"
             fi
-            exec wget -qO- --header='Content-Type: application/json' --post-data="${'$'}BODY" "${'$'}API${'$'}ROUTE"
+            exec wget -qO- -Y off --header='Content-Type: application/json' --post-data="${'$'}BODY" "${'$'}API${'$'}ROUTE"
         """.trimIndent() + "\n"
         runCatching {
             writeAtomically(bridgeFile, content)

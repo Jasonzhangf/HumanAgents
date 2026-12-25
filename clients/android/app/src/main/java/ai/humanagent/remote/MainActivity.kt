@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         pendingFocusCeo = intent?.getBooleanExtra(CeoFloatingService.EXTRA_FOCUS_CEO, false) == true
         captureSharedPayload(intent)
         localKernelStatus = LocalKernelService.readPersistedStatus(this)
+        AndroidLocalBridgeServer.startIfNeeded(this)
         ensureNotificationChannel()
 
         // Standard edge-to-edge system bar protection: dark status/nav bars with light icons,
@@ -326,6 +327,44 @@ class MainActivity : AppCompatActivity() {
             onClearStorageCache = {
                 thread(name = "ha-clear-cache", isDaemon = true) {
                     PRootSandboxManager.clearStorageCache(this@MainActivity)
+                }
+            },
+            onOpenBrowser = { url ->
+                runOnUiThread {
+                    startActivity(
+                        Intent(this@MainActivity, LocalBrowserActivity::class.java).apply {
+                            if (url.isNotBlank()) putExtra(LocalBrowserActivity.EXTRA_INITIAL_URL, url)
+                        },
+                    )
+                }
+            },
+            onGetBrowserStatus = {
+                AndroidBrowserEngine.getStatusJson().toString()
+            },
+            onGetA11yStatus = {
+                HumanAgentAccessibilityService.buildStatusJson(this@MainActivity).toString()
+            },
+            onRequestShizukuPermission = {
+                runOnUiThread {
+                    val ok = ShizukuPrivilegeBridge.requestPermission()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (ok) "已发起 Shizuku 授权请求" else "Shizuku 服务未运行",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            onRepairAccessibilityWithShizuku = {
+                thread(name = "ha-repair-a11y", isDaemon = true) {
+                    ShizukuPrivilegeBridge.clearRestrictedSettingsViaShizuku(this@MainActivity)
+                    val res = ShizukuPrivilegeBridge.repairAccessibilityViaShizuku(this@MainActivity)
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (res.ok) "已通过 Shizuku 修复无障碍权限" else "修复失败：${res.stderr}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
             },
         )

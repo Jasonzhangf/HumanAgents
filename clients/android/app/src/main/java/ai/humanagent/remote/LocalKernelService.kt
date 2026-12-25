@@ -304,6 +304,7 @@ class LocalKernelService : Service() {
                     environment()["TMPDIR"] = cacheDir.absolutePath
                     environment()["HUMANAGENT_DATA_ROOT"] = dataRoot.absolutePath
                     environment()["HA_LOCAL_API_URL"] = LOCAL_ENDPOINT
+                    environment()["HA_ANDROID_BRIDGE_URL"] = "http://127.0.0.1:${AndroidLocalBridgeServer.DEFAULT_PORT}"
                     environment()["HA_NODE_ID"] = DeviceNetworkInfo.deviceNodeId()
                     if (localIps.lanIp != null) {
                         environment()["HA_LOCAL_LAN_IP"] = localIps.lanIp

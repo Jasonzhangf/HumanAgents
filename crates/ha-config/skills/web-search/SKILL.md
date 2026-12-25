@@ -65,7 +65,22 @@ curl -fsSL --max-time 15 "https://r.jina.ai/https://example.com/docs"
 - 禁止传 `Default`、`Profile 1` 或空 `profileId`。如需高阶算子细则，可按需 `read_file` `~/.agents/skills/nn-browser/SKILL.md` 或 `~/.agents/skills/ego-browser/SKILL.md`。
 - 若本机已安装 `crwl`（Crawl4AI），可在动态文档站批量抽取 Markdown。
 
-## 4. 热加载覆盖与轨迹自进化
+## 4. Android 端侧 WebView 搜索（PRoot / 独立模式）
+
+在 Android 独立模式（无桌面 `ego-browser` / `nn-browser`）下，可通过内置多标签 WebView 引擎执行 JS 渲染检索与正文提取：
+
+```sh
+# 关键词检索（支持 bing / duckduckgo / baidu / google）
+ha-bridge POST /api/android/browser/search '{"query":"Rust async runtime","engine":"bing","maxResults":8}'
+
+# 打开网页并提取可读正文 / 交互元素
+ha-bridge POST /api/android/browser/op '{"action":"get_readable","url":"https://example.com"}'
+ha-bridge POST /api/android/browser/op '{"action":"find_elements"}'
+```
+
+如需人工登录或处理验证码，请在客户端中打开内置浏览器完成操作后交回 Agent。
+
+## 5. 热加载覆盖与轨迹自进化
 
 - 本 Skill 默认纳入 `~/.humanagent/overrides/watched.json` 观测列表。
 - 热加载覆盖路径：`~/.humanagent/overrides/skills/web-search/SKILL.md`（优先于 OTA 刷新的内置版 `~/.humanagent/skills/web-search/SKILL.md`；删除或 disable 后立即回退内置版）。

@@ -7,10 +7,12 @@
 
 use crate::KernelRuntime;
 use ha_operators::mobile_device_op::{
-    classify_sensitive_package, detect_vscreen_conflict_state, evaluate_mobile_security,
-    evaluate_vscreen_conflict, validate_mobile_device_security_config, vscreen_request_json,
-    MobileActionClass, MobileDeviceSecurityConfig, MobilePolicyDecision, MobileSecurityVerdict,
-    VScreenConflictVerdict, VScreenHttpRequest, MOBILE_DEVICE_SECURITY_FILENAME,
+    classify_a11y_action, classify_sensitive_package, detect_vscreen_conflict_state,
+    evaluate_mobile_security, evaluate_vscreen_conflict, resolve_android_search_engine,
+    validate_mobile_device_security_config, vscreen_request_json, MobileActionClass,
+    MobileDeviceSecurityConfig, MobilePolicyDecision, MobileSecurityVerdict,
+    VScreenConflictVerdict, VScreenHttpRequest, ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL,
+    ANDROID_BRIDGE_TOKEN_FILENAME, ANDROID_BRIDGE_TOKEN_HEADER, MOBILE_DEVICE_SECURITY_FILENAME,
     VSCREEN_DEFAULT_LOOPBACK_URL, VSCREEN_DEFAULT_TIMEOUT_MS, VSCREEN_HEADER_CLUSTER_SECRET,
     VSCREEN_TOKEN_FILENAME,
 };
@@ -725,8 +727,284 @@ impl KernelRuntime {
         .await
         {
             Ok((status, val)) => (status, enrich_vscreen_ok_payload(val, &sec, None)),
-            Err(err) => (502, json!({ "ok": false, "error": err })),
+            Err(err) => {
+                // Display 0 fallback: when local VScreen server (10087) is unreachable and target
+                // display is unset or Display 0, route cleanly through Accessibility bridge (10088).
+                let is_display0 = display_id.is_none() || display_id == Some(0);
+                if is_display0 {
+                    if let Some(a11y_payload) = map_vscreen_to_a11y_payload(action, &forward_body) {
+                        let (fb_status, mut fb_val) = self
+                            .call_android_bridge(
+                                reqwest::Method::POST,
+                                "/a11y/action",
+                                Some(&a11y_payload),
+                                VSCREEN_DEFAULT_TIMEOUT_MS,
+                            )
+                            .await;
+                        if let Some(obj) = fb_val.as_object_mut() {
+                            obj.entry("channel".to_string())
+                                .or_insert_with(|| json!("accessibility_fallback"));
+                        }
+                        if fb_status < 500 {
+                            return (fb_status, enrich_vscreen_ok_payload(fb_val, &sec, None));
+                        }
+                    }
+                }
+                (502, json!({ "ok": false, "error": err }))
+            }
         }
+    }
+
+    fn android_bridge_base_url() -> String {
+        std::env::var("HA_ANDROID_BRIDGE_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .unwrap_or_else(|| ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL.to_string())
+    }
+
+    fn read_android_bridge_token(&self) -> Option<String> {
+        let p = self.config.data_root.join(ANDROID_BRIDGE_TOKEN_FILENAME);
+        let raw = std::fs::read_to_string(p).ok()?;
+        let t = raw.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    }
+
+    pub(crate) async fn call_android_bridge(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout_ms: u64,
+    ) -> (u16, Value) {
+        let Some(token) = self.read_android_bridge_token() else {
+            return (
+                503,
+                json!({
+                    "ok": false,
+                    "blockedReason": "android_bridge_token_missing",
+                    "error": format!(
+                        "missing android bridge token at {}",
+                        self.config.data_root.join(ANDROID_BRIDGE_TOKEN_FILENAME).display()
+                    ),
+                }),
+            );
+        };
+        let url = format!("{}{}", Self::android_bridge_base_url(), path);
+        let mut req = self
+            .client
+            .request(method, &url)
+            .timeout(std::time::Duration::from_millis(timeout_ms.max(1_000)))
+            .header(ANDROID_BRIDGE_TOKEN_HEADER, token);
+        if let Some(payload) = body {
+            req = req.json(payload);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let raw = resp.text().await.unwrap_or_default();
+                let val = serde_json::from_str::<Value>(&raw)
+                    .unwrap_or_else(|_| json!({ "ok": (200..300).contains(&status), "raw": raw }));
+                (status, val)
+            }
+            Err(err) => (
+                502,
+                json!({
+                    "ok": false,
+                    "blockedReason": "android_bridge_unreachable",
+                    "error": format!("android bridge {path} unreachable: {err}"),
+                }),
+            ),
+        }
+    }
+
+    pub async fn android_a11y_status(&self) -> (u16, Value) {
+        self.call_android_bridge(reqwest::Method::GET, "/a11y/status", None, 6_000)
+            .await
+    }
+
+    pub async fn android_a11y_action(
+        self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        let raw_action = body
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let action_class = match classify_a11y_action(raw_action) {
+            Ok(c) => c,
+            Err(err) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "blockedReason": "unsupported_a11y_action",
+                        "error": err,
+                    }),
+                );
+            }
+        };
+
+        let mut package_name = body
+            .get("packageName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let activity = body
+            .get("activity")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let human_confirmed = body
+            .get("humanConfirmed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if package_name.is_none()
+            && !matches!(
+                action_class,
+                MobileActionClass::ObserveTree | MobileActionClass::ObserveScreenshot
+            )
+        {
+            let (st, info) = self.android_a11y_status().await;
+            if (200..300).contains(&st) {
+                package_name = info
+                    .get("foregroundPackage")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+            }
+        }
+
+        // Explicitly block global lock_screen via PDP unless device security allows it.
+        let effective_activity = if raw_action.eq_ignore_ascii_case("global_action")
+            && body
+                .get("globalAction")
+                .and_then(Value::as_str)
+                .is_some_and(|g| g.eq_ignore_ascii_case("lock_screen"))
+        {
+            Some("com.android.lockscreen.GlobalLock".to_string())
+        } else {
+            activity
+        };
+
+        let (_cfg, sec) = match self.evaluate_security_for_action(
+            action_class,
+            package_name.as_deref(),
+            effective_activity.as_deref(),
+            is_remote_caller,
+            human_confirmed,
+        ) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+        if !sec.allowed {
+            return verdict_to_blocked_response(
+                &sec,
+                None,
+                Some(0),
+                package_name.as_deref(),
+                package_name.as_deref(),
+            );
+        }
+
+        let (status, val) = self
+            .call_android_bridge(
+                reqwest::Method::POST,
+                "/a11y/action",
+                Some(&body),
+                15_000,
+            )
+            .await;
+        (status, enrich_vscreen_ok_payload(val, &sec, None))
+    }
+
+    pub async fn android_browser_status(&self) -> (u16, Value) {
+        self.call_android_bridge(reqwest::Method::GET, "/browser/status", None, 6_000)
+            .await
+    }
+
+    pub async fn android_browser_op(&self, body: &Value) -> (u16, Value) {
+        self.call_android_bridge(reqwest::Method::POST, "/browser/op", Some(body), 45_000)
+            .await
+    }
+
+    pub async fn android_browser_search(
+        &self,
+        query: &str,
+        engine: Option<&str>,
+        max_results: Option<usize>,
+    ) -> (u16, Value) {
+        let q = query.trim();
+        if q.is_empty() {
+            return (400, json!({ "ok": false, "error": "query is required" }));
+        }
+        let (engine_id, template) = match resolve_android_search_engine(engine) {
+            Ok(pair) => pair,
+            Err(err) => return (400, json!({ "ok": false, "error": err })),
+        };
+        let payload = json!({
+            "query": q,
+            "engine": engine_id,
+            "urlTemplate": template,
+            "maxResults": max_results.unwrap_or(8).clamp(1, 20),
+        });
+        self.call_android_bridge(
+            reqwest::Method::POST,
+            "/browser/search",
+            Some(&payload),
+            45_000,
+        )
+        .await
+    }
+}
+
+fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Option<Value> {
+    match action {
+        MobileActionClass::ObserveTree => Some(json!({ "action": "observe_tree" })),
+        MobileActionClass::ObserveScreenshot => Some(json!({ "action": "screenshot" })),
+        MobileActionClass::VScreenLaunch => {
+            let pkg = body.get("packageName").and_then(Value::as_str)?;
+            Some(json!({
+                "action": "launch_app",
+                "packageName": pkg,
+                "activity": body.get("activity").cloned().unwrap_or(Value::Null),
+            }))
+        }
+        MobileActionClass::VScreenAct => {
+            let sub = body.get("action").and_then(Value::as_str).unwrap_or("");
+            let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
+            match sub {
+                "tap" | "click" => Some(json!({
+                    "action": "click",
+                    "x": args.get("x").cloned().unwrap_or(Value::Null),
+                    "y": args.get("y").cloned().unwrap_or(Value::Null),
+                })),
+                "swipe" => Some(json!({
+                    "action": "swipe",
+                    "x1": args.get("x1").cloned().unwrap_or(Value::Null),
+                    "y1": args.get("y1").cloned().unwrap_or(Value::Null),
+                    "x2": args.get("x2").cloned().unwrap_or(Value::Null),
+                    "y2": args.get("y2").cloned().unwrap_or(Value::Null),
+                    "durationMs": args.get("durationMs").cloned().unwrap_or(json!(300)),
+                })),
+                "text" | "set_text" => Some(json!({
+                    "action": "set_text",
+                    "text": args.get("text").cloned().unwrap_or(json!("")),
+                })),
+                "keyevent" | "global_action" => Some(json!({
+                    "action": "global_action",
+                    "globalAction": args.get("globalAction").or_else(|| args.get("key")).cloned().unwrap_or(json!("back")),
+                })),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

@@ -131,21 +131,9 @@ object VScreenPrivilegeManager {
         }.getOrNull()
     }
 
-    fun isShizukuInstalled(context: Context): Boolean {
-        return runCatching {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(VScreenContracts.SHIZUKU_PACKAGE, 0)
-            true
-        }.getOrDefault(false)
-    }
+    fun isShizukuInstalled(context: Context): Boolean = ShizukuPrivilegeBridge.isInstalled(context)
 
-    fun isShizukuBinderReady(): Boolean {
-        return runCatching {
-            val sm = Class.forName("android.os.ServiceManager")
-            val getService = sm.getMethod("getService", String::class.java)
-            getService.invoke(null, "shizuku") != null
-        }.getOrDefault(false)
-    }
+    fun isShizukuBinderReady(): Boolean = ShizukuPrivilegeBridge.isBinderAlive()
 
     fun isWirelessAdbPortOpen(port: Int = DEFAULT_WIRELESS_ADB_PORT): Boolean {
         return runCatching {

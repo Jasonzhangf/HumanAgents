@@ -511,6 +511,79 @@ class PermissionSetupActivity : AppCompatActivity() {
             }
         }
         listContainer.addView(storageToolBtn)
+
+        val browserBtn = Button(this).apply {
+            text = "打开内置浏览器（支持搜索与人工接管）"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.parseColor("#E5E7EB"))
+            background = roundedBg("#1E2228", 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(42),
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                startActivity(Intent(this@PermissionSetupActivity, LocalBrowserActivity::class.java))
+            }
+        }
+        listContainer.addView(browserBtn)
+
+        if (priv.shizukuBinderReady && !ShizukuPrivilegeBridge.isPermissionGranted()) {
+            val shizukuBtn = Button(this).apply {
+                text = "一键授权 Shizuku（解锁虚拟副屏与无障碍自愈）"
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(Color.parseColor("#0D0F11"))
+                background = roundedBg("#34D399", 10)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(42),
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    ShizukuPrivilegeBridge.requestPermission()
+                }
+            }
+            listContainer.addView(shizukuBtn)
+        } else if (HumanAgentAccessibilityService.isRestrictedSettingsBlocked(this) ||
+            HumanAgentAccessibilityService.wasGrantRevokedAfterForceStop(this)
+        ) {
+            val hint = if (HumanAgentAccessibilityService.isRestrictedSettingsBlocked(this)) {
+                "检测到侧载“受限设置”拦截无障碍开关：可在应用信息右上角允许受限设置，或通过 Shizuku 一键解除。"
+            } else {
+                "无障碍权限在强停后被系统回收：请重新开启或通过 Shizuku 一键修复。"
+            }
+            val repairBtn = Button(this).apply {
+                text = if (ShizukuPrivilegeBridge.isReady()) "Shizuku 一键修复无障碍" else hint
+                isAllCaps = false
+                textSize = 12f
+                setTextColor(Color.parseColor("#FDE68A"))
+                background = roundedBg("#3B2F13", 10)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(8) }
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener {
+                    if (ShizukuPrivilegeBridge.isReady()) {
+                        kotlin.concurrent.thread(name = "ha-repair-a11y-ui") {
+                            ShizukuPrivilegeBridge.clearRestrictedSettingsViaShizuku(this@PermissionSetupActivity)
+                            val res = ShizukuPrivilegeBridge.repairAccessibilityViaShizuku(this@PermissionSetupActivity)
+                            runOnUiThread {
+                                android.widget.Toast.makeText(
+                                    this@PermissionSetupActivity,
+                                    if (res.ok) "已修复无障碍权限" else "修复失败：${res.stderr}",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                                refreshUi()
+                            }
+                        }
+                    } else {
+                        launchPermissionStep(PermissionStep.ACCESSIBILITY)
+                    }
+                }
+            }
+            listContainer.addView(repairBtn)
+        }
     }
 
     private fun roundedBg(hex: String, radiusDp: Int): GradientDrawable {
