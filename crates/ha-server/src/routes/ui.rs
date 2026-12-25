@@ -1,12 +1,11 @@
 use crate::acp::build_daemon_meta;
 use crate::ui_bundle::{audit_bundle_assets, bundle_assets_from_manifest};
-use crate::ui_mode::{read_ui_mode, ui_variants, write_ui_mode, UiVariant, UiVariants};
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path as StdPath, PathBuf};
 
@@ -344,45 +343,25 @@ impl UiStaticCache {
     }
 }
 
-/// Redirect base picked for `/`: the persisted UI selection when that bundle exists, the
-/// remaining bundle as fallback, or `None` when no UI bundle is installed.
-pub fn entry_ui_base(ui_root: &StdPath, mode: UiVariant) -> Option<&'static str> {
-    let variants = ui_variants(ui_root);
-    let preferred = match mode {
-        UiVariant::Next => variants.next.then_some("/v3/"),
-        UiVariant::Legacy => variants.legacy.then_some("/v2/"),
-    };
-    preferred.or_else(|| {
-        if variants.legacy {
-            Some("/v2/")
-        } else if variants.next {
-            Some("/v3/")
-        } else {
-            None
-        }
-    })
-}
-
 pub async fn serve_index(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     };
-    let mode = read_ui_mode(st.runtime.data_root());
-    let Some(base) = entry_ui_base(ui_root, mode) else {
+    if !ui_root.join("v2/index.html").exists() {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
-    };
+    }
     let target = uri
         .query()
         .filter(|q| !q.is_empty())
-        .map(|q| format!("{base}?{q}"))
-        .unwrap_or_else(|| base.to_string());
+        .map(|q| format!("/v2/?{q}"))
+        .unwrap_or_else(|| "/v2/".to_string());
     axum::response::Redirect::temporary(&target).into_response()
 }
 
-/// The React `/v3/` bundle is served whenever it is installed under the UI root, independent of
-/// debug/release build profile; OTA UI bundles only ever carry `v2/` and never include `v3/`.
-pub fn ui_next_bundle_available(ui_root: &StdPath) -> bool {
-    ui_root.join("v3/index.html").is_file()
+/// Whether `/v3/` preview routes are served. Preview bundles only exist in development builds;
+/// release binaries never serve `/v3/` and OTA UI bundles never include it.
+pub fn ui_preview_routes_enabled() -> bool {
+    cfg!(debug_assertions)
 }
 
 /// Resolution of a raw request path against the UI root before content-type / cache handling.
@@ -393,7 +372,7 @@ pub enum UiStaticResolution {
     NotFound,
 }
 
-/// Maps `/v2/` and (when the `/v3/` bundle is installed) `/v3/` entry paths to their index
+/// Maps `/v2/` (always) and `/v3/` (preview-enabled builds only) entry paths to their index
 /// documents, and rejects anything that is neither an allowed static asset nor an API path.
 pub fn resolve_ui_static_path(raw_path: &str, preview_enabled: bool) -> UiStaticResolution {
     if raw_path == "v2" {
@@ -460,124 +439,17 @@ pub async fn serve_ui_fallback(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let raw_path = uri.path().trim_start_matches('/');
-    let next_available = ui_next_bundle_available(ui_root);
-    let resolved_path = match resolve_ui_static_path(raw_path, next_available) {
+    let resolved_path = match resolve_ui_static_path(raw_path, ui_preview_routes_enabled()) {
         UiStaticResolution::Serve(path) => path,
         UiStaticResolution::Redirect(location) => {
             return axum::response::Redirect::permanent(location).into_response();
         }
         UiStaticResolution::NotFound => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
-    let browser_navigation = headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"));
-    if resolved_path == "v2/index.html" && next_available && browser_navigation {
-        return match fs::read_to_string(ui_root.join("v2/index.html")) {
-            Ok(html) => (
-                [
-                    (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
-                    (
-                        header::CACHE_CONTROL,
-                        "no-cache, no-store, must-revalidate".to_string(),
-                    ),
-                ],
-                inject_legacy_ui_switcher(&html),
-            )
-                .into_response(),
-            Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
-        };
-    }
     let content_type = ui_static_content_type(&resolved_path);
     let cache_immutable = !resolved_path.ends_with(".html") && !resolved_path.ends_with("ui-version.json");
     st.ui_cache
         .serve_static_cached(ui_root, &resolved_path, content_type, Some(&headers), cache_immutable)
-}
-
-/// Marker id of the floating variant switcher injected into the legacy `/v2/` document while a
-/// `/v3/` bundle coexists.
-pub const LEGACY_UI_SWITCHER_ID: &str = "ha-ui-variant-switcher";
-
-/// Injects the "switch to the new UI" pill into the legacy UI document. The pill persists the
-/// selection through `PUT /api/ui/mode` and then navigates to `/v3/`.
-pub fn inject_legacy_ui_switcher(html: &str) -> String {
-    if html.contains(LEGACY_UI_SWITCHER_ID) {
-        return html.to_string();
-    }
-    let snippet = format!(
-        r#"<script id="{LEGACY_UI_SWITCHER_ID}-script">(function(){{if(document.getElementById('{LEGACY_UI_SWITCHER_ID}'))return;function mount(){{if(document.getElementById('{LEGACY_UI_SWITCHER_ID}'))return;var b=document.createElement('button');b.type='button';b.id='{LEGACY_UI_SWITCHER_ID}';b.textContent='切换到新版 UI';b.title='切到 React 新版界面（可随时切回）';b.style.cssText='position:fixed;right:16px;bottom:16px;z-index:2147483000;padding:8px 14px;border-radius:999px;border:1px solid rgba(127,168,204,.55);background:#14171a;color:#eceef0;font:500 13px/1.2 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35);cursor:pointer;opacity:.92';b.onmouseenter=function(){{b.style.opacity='1'}};b.onmouseleave=function(){{b.style.opacity='.92'}};b.onclick=function(){{b.disabled=true;b.textContent='切换中…';fetch('/api/ui/mode',{{method:'PUT',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{mode:'next'}})}}).then(function(r){{if(!r.ok)throw new Error('HTTP '+r.status);location.assign('/v3/')}}).catch(function(e){{b.disabled=false;b.textContent='切换到新版 UI';b.title='切换失败：'+e.message}})}};document.body.appendChild(b);}}if(document.body)mount();else document.addEventListener('DOMContentLoaded',mount);}})();</script>"#
-    );
-    match html.rfind("</body>") {
-        Some(idx) => format!("{}{}{}", &html[..idx], snippet, &html[idx..]),
-        None => format!("{html}{snippet}"),
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UiModeView {
-    pub ok: bool,
-    pub mode: UiVariant,
-    pub active: &'static str,
-    pub available: UiVariants,
-}
-
-fn ui_mode_view(data_root: &StdPath, ui_root: Option<&StdPath>) -> UiModeView {
-    let mode = read_ui_mode(data_root);
-    let available = ui_root.map(ui_variants).unwrap_or(UiVariants { legacy: false, next: false });
-    let active = match mode {
-        UiVariant::Next if available.next => "next",
-        UiVariant::Legacy if available.legacy => "legacy",
-        UiVariant::Next if available.legacy => "legacy",
-        UiVariant::Legacy if available.next => "next",
-        _ => "none",
-    };
-    UiModeView { ok: true, mode, active, available }
-}
-
-pub async fn get_ui_mode(State(st): State<AppState>) -> Json<UiModeView> {
-    Json(ui_mode_view(
-        st.runtime.data_root(),
-        st.ui_root.as_deref(),
-    ))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SetUiModeBody {
-    pub mode: String,
-}
-
-pub async fn put_ui_mode(State(st): State<AppState>, Json(body): Json<SetUiModeBody>) -> Response {
-    let Some(target) = UiVariant::parse(&body.mode) else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
-            "ok": false,
-            "error": "mode must be `legacy` or `next`",
-        })))
-            .into_response();
-    };
-    let next_available = st
-        .ui_root
-        .as_deref()
-        .is_some_and(ui_next_bundle_available);
-    if target == UiVariant::Next && !next_available {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
-            "ok": false,
-            "error": "new UI bundle (/v3/) is not installed on this daemon",
-        })))
-            .into_response();
-    }
-    if let Err(err) = write_ui_mode(st.runtime.data_root(), target) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "ok": false,
-            "error": err,
-        })))
-            .into_response();
-    }
-    Json(ui_mode_view(
-        st.runtime.data_root(),
-        st.ui_root.as_deref(),
-    ))
-    .into_response()
 }
 
 /// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.
@@ -652,49 +524,6 @@ mod tests {
             ui_static_content_type("v3/assets/index-abc123.js"),
             "application/octet-stream"
         );
-    }
-
-    #[test]
-    fn entry_ui_base_prefers_selected_bundle_and_falls_back_to_installed_one() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-ui-entry-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        assert_eq!(entry_ui_base(&dir, UiVariant::Legacy), None);
-        assert_eq!(entry_ui_base(&dir, UiVariant::Next), None);
-
-        fs::create_dir_all(dir.join("v2")).expect("create v2");
-        fs::write(dir.join("v2/index.html"), "<html>legacy</html>").expect("write legacy");
-        assert_eq!(entry_ui_base(&dir, UiVariant::Legacy), Some("/v2/"));
-        assert_eq!(entry_ui_base(&dir, UiVariant::Next), Some("/v2/"));
-
-        fs::create_dir_all(dir.join("v3")).expect("create v3");
-        fs::write(dir.join("v3/index.html"), "<html>next</html>").expect("write next");
-        assert_eq!(entry_ui_base(&dir, UiVariant::Legacy), Some("/v2/"));
-        assert_eq!(entry_ui_base(&dir, UiVariant::Next), Some("/v3/"));
-
-        fs::remove_dir_all(dir.join("v2")).expect("remove v2");
-        assert_eq!(entry_ui_base(&dir, UiVariant::Legacy), Some("/v3/"));
-        assert_eq!(entry_ui_base(&dir, UiVariant::Next), Some("/v3/"));
-        fs::remove_dir_all(&dir).expect("cleanup entry dir");
-    }
-
-    #[test]
-    fn legacy_switcher_injection_is_idempotent_and_inserted_before_body_close() {
-        let html = "<!doctype html><html><body><div id=\"legacy\"></div></body></html>";
-        let once = inject_legacy_ui_switcher(html);
-        assert!(once.contains(&format!("<script id=\"{LEGACY_UI_SWITCHER_ID}-script\">")));
-        assert!(once.contains(&format!("b.id='{LEGACY_UI_SWITCHER_ID}'")));
-        assert!(once.find(LEGACY_UI_SWITCHER_ID).unwrap() < once.find("</body>").unwrap());
-        assert!(once.ends_with("</body></html>"));
-        assert_eq!(
-            inject_legacy_ui_switcher(&once),
-            once,
-            "re-injecting an already instrumented document must be a no-op"
-        );
-        let fragment = inject_legacy_ui_switcher("<div>x</div>");
-        assert!(fragment.starts_with("<div>x</div>"));
-        assert!(fragment.contains(LEGACY_UI_SWITCHER_ID));
     }
 
     #[test]
