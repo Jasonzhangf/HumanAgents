@@ -28,15 +28,15 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | Crash-Loop Circuit Breaker (Startup Storm Gate) | 崩溃循环熔断门 | `StartupInferenceGateState`（5 分钟 10 次非计划重启自动挂起推理） | 重启风暴门禁 |
 | Staged Drain OTA & LKG Disaster Rollback | 排空暂存热升级与已知良好版本（LKG）回滚 | `crates/ha-operators/src/ota_op.rs`（`PendingReleaseEntry`、`LKG_PROMOTION_TABLE`、`DisasterRollbackState`） | 非暴力重启 / 灾备双备份 |
 | External Side-Effect Idempotency & Reconcile-Before-Act | 外部副作用幂等与先核验后执行 | `crates/ha-runtime/src/managed_exec/`、`zterm_bridge.rs`、`qqbot.send`、外部 shell/git 写操作（崩溃重放窗口属 At-Least-Once，重试前须携带幂等键或先只读核验） | 重试补跑 |
-| Prompt & Policy Replay Compatibility (Version Pinning / Auto-Upgrade) | 提示词与策略重放版本兼容（版本钉扎 / 自动升级） | `crates/ha-store/src/snapshot.rs`（checkpoint 携带 policy version）、`crates/ha-server/src/daemon/ota_upgrade.rs`（跨 OTA 在途任务重放语义约束） | 升级后旧单兼容 |
-| Poison Pill Quarantine & Dead-Letter Isolation | 毒丸任务隔离与死信处置 | `boot_recovery.rs`、`StartupInferenceGateState`、`RETRY_MAX_ATTEMPTS = 10`（反复崩溃或不可收敛任务/消息须隔离止损，禁阻塞同项目健康任务） | 卡死任务 / 坏消息循环 |
+| Prompt & Policy Replay Compatibility (Version Pinning / Auto-Upgrade) | 提示词与策略重放版本兼容（版本钉扎 / 自动升级） | `ha_types::task::{CURRENT_POLICY_VERSION="policy-v2", CURRENT_TOOL_SCHEMA_VERSION="tool-schema-v2"}`、`crates/ha-store/src/snapshot.rs`（checkpoint 落盘版本钉扎与不匹配提示）、`crates/ha-server/src/daemon/ota_upgrade.rs` | 升级后旧单兼容 |
+| Poison Pill Quarantine & Dead-Letter Isolation | 毒丸任务隔离与死信处置 | `boot_recovery.rs`（单任务级毒丸隔离止损）、`StartupInferenceGateState`、`RETRY_MAX_ATTEMPTS = 10`（反复崩溃或不可收敛任务/消息须隔离止损，禁阻塞同项目健康任务） | 卡死任务 / 坏消息循环 |
 
 ### 2.3 事件驱动执行循环与异步作业卸载（Event-Driven Turn Loop & Async Offloading）
 
 | 标准行业术语 | 中文标准译名 | 源码真源 | 已收编/淘汰的旧内部用语 |
 | --- | --- | --- | --- |
 | Run-to-Yield Actor Loop (Zero-Spin Yield) | 执行至让出循环（零空转等待） | `crates/ha-runtime/src/turn_loop/`、`turn.end` 释放执行槽位并由事件唤醒 | 按需释放 Runtime / 零轮询 |
-| Intra-Turn Micro-DAG (`vdag.exec`) | 单轮拓扑微有向无环图 | `crates/ha-runtime/src/turn_loop/vdag_exec.rs` | 单轮组合工具批处理 |
+| Universal Direct Primitives (`tool-schema-v2`) | 通用直调工具原语面 | 20 个通用直调原语（已淘汰 `vdag.exec` 与 `edge.op` / `tool.help` 间接层） | 单轮微 DAG / 13 个 L1 热工具 |
 | Sync-to-Async Job Offloading | 同步转异步后台作业卸载 | `crates/ha-runtime/src/managed_exec/`（`>5s` 转 `ManagedExecJob` + `InterruptedByRestart` 对账） | 5s 自动脱管 |
 | Bounded Transient Backoff Retry | 有界暂态退避重试 | `RETRY_MAX_ATTEMPTS = 10`（同任务原地退避重试，严禁关单重建根任务） | 同单重试 |
 | Fail-Fast Heartbeat Gate & Explicit Stall Probe | 硬超时快速失败门与显式停滞探针 | `heartbeat_timeout_gate`、`s7_stall_deadlock_plan::InspectStall`（零启发式自动抢救） | 看门狗抢救 |
@@ -47,15 +47,15 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | --- | --- | --- | --- |
 | KV-Cache Prefix Pinning & Append-Only Tail | KV 缓存前缀锚定与只追加尾部 | `LiveTurnContext`、`s5_turn_context_plan`（冻结 BP1–BP4 静态前缀） | 温缓存续接 |
 | Context-Pressure Checkpoint Rotation | 上下文水位驱动检查点轮转 | `prepare_step_context_budget`（仅按 `context_window_tokens × compact_threshold_percent` 与 `max_tokens` 触发，无人工步数上限） | 步数轮转 / 人工请求预算 |
-| Progressive Tool & Skill Disclosure | 工具与技能渐进式披露 | 13 个 L1 热工具 + `edge.op(action="tool_help")` 冷工具发现 + 用户消息尾追加 `$skill` | 热冷工具面 / 按需加载技能 |
+| Progressive Tool & Skill Disclosure | 工具与技能渐进式披露 | 20 个 `tool-schema-v2` 通用直调原语（已淘汰 `edge.op(action="tool_help")` 与 `vdag.exec` 间接层）+ 用户消息尾追加 `$skill` | 热冷工具面 / 按需加载技能 |
 
 ### 2.5 分层多智能体拓扑与契约交接（Hierarchical Actor Topology & Contract Handoff）
 
 | 标准行业术语 | 中文标准译名 | 源码真源 | 已收编/淘汰的旧内部用语 |
 | --- | --- | --- | --- |
 | Top-Level Governance Supervisor | 全局治理监督器 | `global:ceo`（`role_ceo.md`；跨项目路由、集群治理、两阶段超时仲裁） | 全局 CEO |
-| Front-Stage Interaction Coordinator | 前台交互协调器 | `<projectId>:explicit`（`role_explicit.md`；单并发人机入口、微改直办、复杂需求单点委托） | 显意识 / 显式 Brain |
-| Back-Stage DAG Orchestrator | 后台 DAG 编排器 | `<projectId>:implicit`（`role_implicit.md`；3–5 步熔断拆解、单轮并发扇出、汇聚收口） | 潜意识 / 隐式 Brain |
+| Front-Stage Interaction Coordinator | 前台交互协调器 | `<projectId>:explicit`（`role_explicit.md`；确定性 Intake 优先，单并发人机入口、微改直办、默认 2 跳直接扇出 Worker/Verifier） | 显意识 / 显式 Brain |
+| Back-Stage DAG Orchestrator | 后台 DAG 编排器 | `<projectId>:implicit`（`role_implicit.md`；仅用于超大型多子图并发编排、3–5 步熔断拆解与汇聚收口） | 潜意识 / 隐式 Brain |
 | Multi-Orchestrator Burst Fan-Out | 多编排器突发并行扇出 | `ProjectConcurrencyConfig::berserk_mode`（允许单条大型需求并行拉起多个 Orchestrator） | 狂暴模式 |
 | Scoped Leaf Worker | 作用域隔离执行器 | `SubagentRole::Worker`（`role_worker.md`；受 `writeScope` 约束的单作者执行切片） | 叶子 Worker |
 | Supervision Tree & Durable Actor Mailbox | 监督树与持久化 Actor 邮箱 | `global:ceo -> :explicit -> :implicit -> worker` 故障吸收与分级升级链、`crates/ha-runtime/src/inbox.rs`（`agent-inbox.json` 持久化优先级邮箱） | 三桶边界 / 通知收件箱 |
@@ -70,7 +70,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | PDP / PEP Separation | 策略决策点（PDP）与执行点（PEP）分离 | `appsdk_table_engine` + `#[compile_chips(typed)]`（零 I/O 纯函数 PDP）与 `ha-runtime`（PEP） | 表引擎 + 芯片 |
 | Invalid Action Masking | 非法动作空间屏蔽 | `RoleSurfaceMask`、`TurnToolPolicy`（在采样前物理裁剪越权工具） | 角色工具掩码 |
 | Fail-Closed Admission Gate | 故障关闭准入门禁 | `SWARM_DISPATCH_ADMISSION_TABLE`、工作区授权路径沙箱 | 准入表拦截 |
-| Out-of-Core Channel & Adapter Plugins | 内核外置通道与执行后端插件 | `crates/ha-plugins`（`qqbot`、`pi_backend`、`agy_backend`、`ext_cli_common`） | 边缘通道抽离 |
+| Out-of-Core Channel & Adapter Plugins | 内核外置通道与执行后端插件 | `crates/ha-plugins`（`qqbot`、`pi_backend`、`agy_backend`、`ext_cli_common`、`hot_override`、`patrol_jobs`；经 `ExecutionBackend` / `EdgeGatewayPlugin` / `HotOverridePlugin` / `PatrolPlugin` 窄腰反转；`bugs.rs` 与 `timers.rs`/`watchdog/`/`patrol_sub.rs` 按 `build.rs` G4/G7a 保留内核） | 边缘通道抽离 |
 
 ### 2.7 人机回环仲裁、确定性巡检与记忆巩固（HITL Arbitration, Reconciliation & Memory）
 
@@ -81,7 +81,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | Dual-Track Reconciliation Sentinel | 双轨确定性对账哨兵（Level-Triggered Reconciliation Loop） | `global:patrol`（`role_patrol.md`；Track-1 零 Token 脚本探针 + Track-2 增量 `deltaLog` 对账，按真实状态幂等收敛，不依赖边缘事件不丢包） | 巡检哨兵 |
 | Offline Episodic-to-Semantic Memory Consolidator | 离线情景到语义记忆巩固器 | `global:memory`（`role_memory.md`；串行单例提炼本体与可复用规则，经 `propose_approval` 入库） | 记忆审计员 |
 | Four-Tier Cognitive Memory (CoALA: Working / Episodic / Semantic / Procedural) | 四层认知记忆分层 | `Working`（`LiveTurnContext`）、`Episodic`（`journal.jsonl` + 冷归档）、`Semantic`（`ha-runtime/src/memory`）、`Procedural`（`AGENTS.md`、`crates/ha-config/prompts/`、`SKILL.md`） | 规则与记忆混放 |
-| Shadow-Evaluated Hot Prompt Evolution | 影子评测热覆盖自进化 | `hot_override.rs`、`tech_master_evolution.rs`（仅限 `TechMaster` Autonomous Specialist 隔离叠加） | 技术大师进化覆盖层 |
+| Shadow-Evaluated Hot Prompt Evolution | 影子评测热覆盖自进化 | `crates/ha-plugins/src/hot_override.rs`（`ha-runtime/src/hot_override.rs` 薄代理门面）、`tech_master_evolution.rs`（仅限 `TechMaster` Autonomous Specialist 隔离叠加） | 技术大师进化覆盖层 |
 
 ### 2.8 决策表分层：策略 PDP 表 vs 呈现分类表（Presentation Table）
 
@@ -107,7 +107,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 
 | 提示词切片文件 | 唯一归属规则（Single Source of Truth） | 禁止在其他切片重复的内容 |
 | --- | --- | --- |
-| `core_identity.md` | Durable Runtime 身份、Core-First 与四条反过度防御纪律、Run-to-Yield 零空转循环、`vdag.exec` 单轮微 DAG、Progressive Disclosure 与安全硬红线 | 角色特有路由或退出细则 |
+| `core_identity.md` | Durable Runtime 身份、Core-First 与四条反过度防御纪律、Run-to-Yield 零空转循环、20 个 `tool-schema-v2` 通用直调原语、Progressive Skill Disclosure 与安全硬红线 | 角色特有路由或退出细则 |
 | `tools_workspace_write.md` | `Scoped Write Ownership`、`Hard Host-Safety Redlines`、`Sync-to-Async Job Offloading` 与 `External Side-Effect Idempotency (Reconcile-Before-Act)` | 其他切片不再重复宿主机命令黑名单或异步作业卸载规则 |
 | `user_relation_explicit_ceo.md` | `user.present` / `user.reply`、Non-Local First（禁 `python3 -m http.server` / `localhost`）、Mandatory Closeout Summary (结束总结)、4-Way Exit Contract、Structured HITL Interrupt（`ask.user`）、QQBot 原路进出 | `role_explicit.md` 和 `role_ceo.md` 不再复述退出矩阵、结束总结或本地服务禁令 |
 | `problem_explicit_ceo.md` | 有界暂态退避重试、Version-Bound 交付裁决、Mid-Flight Change Ladder（`steer/queue -> rewire -> stop`）、域内自决与向 `global:ceo` 升级的两条唯一通道 | `role_explicit.md` 和 `role_ceo.md` 不再复述三步变更阶梯或四路退出 |
