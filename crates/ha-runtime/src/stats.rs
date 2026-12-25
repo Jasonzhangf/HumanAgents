@@ -197,6 +197,11 @@ impl KernelRuntime {
                     .cached_input_tokens
                     .saturating_add(rec.cached_input_tokens);
                 entry.total_tokens = entry.total_tokens.saturating_add(rec.total_tokens);
+                if rec.ok {
+                    entry.last_request_input_tokens = rec.input_tokens;
+                    entry.last_request_output_tokens = rec.output_tokens;
+                    entry.last_request_cached_input_tokens = rec.cached_input_tokens;
+                }
                 entry.total_latency_ms = entry.total_latency_ms.saturating_add(rec.latency_ms);
                 entry.recompute_cache_hit_rate();
                 let now_iso =
@@ -493,6 +498,9 @@ impl KernelRuntime {
                 entry.output_tokens = h.output_tokens;
                 entry.cached_input_tokens = h.cached_input_tokens;
                 entry.total_tokens = h.total_tokens;
+                entry.last_request_input_tokens = h.last_request_input_tokens;
+                entry.last_request_output_tokens = h.last_request_output_tokens;
+                entry.last_request_cached_input_tokens = h.last_request_cached_input_tokens;
                 entry.total_latency_ms = h.total_latency_ms;
                 entry.duration_ms = entry.duration_ms.max(h.duration_ms);
                 entry.cache_hit_rate_tenths = h.cache_hit_rate_tenths;

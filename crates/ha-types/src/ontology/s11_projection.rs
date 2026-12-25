@@ -630,6 +630,12 @@ pub struct TaskLiveStats {
     #[serde(default)]
     pub total_tokens: u64,
     #[serde(default)]
+    pub last_request_input_tokens: u64,
+    #[serde(default)]
+    pub last_request_output_tokens: u64,
+    #[serde(default)]
+    pub last_request_cached_input_tokens: u64,
+    #[serde(default)]
     pub total_latency_ms: u64,
     #[serde(default)]
     pub duration_ms: u64,

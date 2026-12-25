@@ -851,12 +851,8 @@ fn render_live_thinking_block(
 }
 
 fn render_live_inline_telemetry_html(
-    task: &TaskSnapshot,
     tele: Option<&TaskLiveTelemetry>,
     detail: &TaskDetailView,
-    streaming_reasoning: bool,
-    running_step_title: Option<&str>,
-    is_running: bool,
 ) -> String {
     let started_at = tele
         .map(|t| t.started_at.as_str())
@@ -881,54 +877,42 @@ fn render_live_inline_telemetry_html(
             escape_html(last_activity_at)
         ));
     }
-    let raw_progress = tele
-        .map(|t| t.progress_note.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("");
-    let request_state = mux::mux2_owned(
-        !raw_progress.is_empty() && !raw_progress.starts_with("请求模型推理"),
-        raw_progress.to_string(),
-        mux::mux2_owned(
-            streaming_reasoning,
-            "模型思考中".to_string(),
-            mux::mux2_owned(
-                running_step_title.is_some(),
-                "工具执行中".to_string(),
-                mux::mux2_owned(
-                    is_running,
-                    "请求模型推理中".to_string(),
-                    task_status_short_label(task).to_string(),
-                ),
-            ),
-        ),
-    );
-    items.push(format!(
-        r#"<span class="v2-live-meta-item v2-live-request-state">请求状态 {}</span>"#,
-        escape_html(&request_state)
-    ));
     if let Some(t) = tele {
-        if let Some(pct) = fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens) {
+        if t.step_count > 0 {
+            items.push(format!(
+                r#"<span class="v2-live-meta-item">共 {} 步</span>"#,
+                t.step_count
+            ));
+        }
+        let last_input = t.last_request_input_tokens;
+        let last_output = t.last_request_output_tokens;
+        let last_cached = t.last_request_cached_input_tokens;
+        let cache_pct = mux::mux2_owned(
+            last_input > 0 && last_cached > 0,
+            fmt_cache_pct_int(last_cached, last_input),
+            fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
+        );
+        if let Some(pct) = cache_pct {
             items.push(format!(
                 r#"<span class="v2-live-meta-item">缓存命中 {}</span>"#,
                 escape_html(&pct)
             ));
         }
-        if t.input_tokens > 0 {
+        if last_input > 0 {
             items.push(format!(
                 r#"<span class="v2-live-meta-item">上下文 {}</span>"#,
-                escape_html(&fmt_compact_tokens_int(t.input_tokens))
+                escape_html(&fmt_compact_tokens_int(last_input))
+            ));
+            let single = last_input.saturating_add(last_output);
+            items.push(format!(
+                r#"<span class="v2-live-meta-item">单次请求 {}</span>"#,
+                escape_html(&fmt_compact_tokens_int(single))
             ));
         }
         if !t.model.trim().is_empty() {
             items.push(format!(
                 r#"<span class="v2-live-meta-item v2-live-model">模型 {}</span>"#,
                 escape_html(t.model.trim())
-            ));
-        }
-        if t.step_count > 0 {
-            items.push(format!(
-                r#"<span class="v2-live-meta-item">共 {} 步</span>"#,
-                t.step_count
             ));
         }
     }
@@ -1053,12 +1037,8 @@ fn render_live_inline_turn_html(
         |_| escape_html(task.title.trim()),
     );
     let telemetry_html = render_live_inline_telemetry_html(
-        task,
         vm.task_live_telemetry.get(&task.task_id),
         detail,
-        streaming_reasoning,
-        running_step.map(|s| s.title.as_str()),
-        is_running,
     );
     let fold_key = format!("live_stream:{}", task.task_id);
     let is_open = vm.folds.is_open(&fold_key);
@@ -3197,6 +3177,9 @@ mod tests {
                 output_tokens: 2_000,
                 cached_input_tokens: 90_000,
                 total_tokens: 122_000,
+                last_request_input_tokens: 60_000,
+                last_request_output_tokens: 3_000,
+                last_request_cached_input_tokens: 30_000,
                 ..Default::default()
             },
         );
@@ -3215,11 +3198,13 @@ mod tests {
         assert!(html.contains("执行命令 · cargo test"), "{html}");
         assert!(html.contains("data-live-started-at=\"2026-12-25T07:00:00Z\""), "{html}");
         assert!(html.contains("data-live-activity-prefix=\"距上次执行 \""), "{html}");
-        assert!(html.contains("请求状态 工具执行中"), "{html}");
-        assert!(html.contains("缓存命中 75%"), "{html}");
-        assert!(html.contains("上下文 120.0K tok"), "{html}");
+        assert!(!html.contains("请求状态"), "{html}");
+        assert!(html.contains("共 5 步"), "{html}");
+        assert!(html.contains("缓存命中 50%"), "{html}");
+        assert!(html.contains("上下文 60.0K tok"), "{html}");
+        assert!(html.contains("单次请求 63.0K tok"), "{html}");
+        assert!(!html.contains("上下文 120.0K"), "{html}");
         assert!(html.contains("模型 gpt-5.3-codex"), "{html}");
-        assert!(!html.contains("请求状态 请求模型推理"), "{html}");
 
         store
             .apply_action(UiV2Action::ToggleFold {

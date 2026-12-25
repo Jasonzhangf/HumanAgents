@@ -109,7 +109,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     .or_else(|| str_or(data, "summary", "command"))
                     .or_else(|| str_or(data, "path", "query"))
                     .unwrap_or("执行工具调用");
-                let short_target: String = target.chars().take(90).collect();
+                let short_target = compact_tool_target(tool, target);
                 let detail_str = arg_command
                     .or(arg_path)
                     .or(arg_query)
@@ -431,6 +431,90 @@ fn append_live_markdown_block(acc: &mut String, raw: &str) {
             acc.push_str(block);
         });
     });
+}
+
+fn compact_path_token(raw: &str) -> String {
+    let (prefix, core, suffix) = {
+        let trimmed = raw.trim();
+        let quote = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'').or_else(|| {
+            trimmed.chars().last().filter(|c| *c == '"' || *c == '\'')
+        });
+        match quote {
+            Some(q) if trimmed.len() >= 2 && trimmed.starts_with(q) && trimmed.ends_with(q) => {
+                let inner = &trimmed[1..trimmed.len() - 1];
+                let p: String = q.to_string();
+                (p.clone(), inner.to_string(), p)
+            }
+            _ => (String::new(), trimmed.to_string(), String::new()),
+        }
+    };
+    if core.starts_with("http://") || core.starts_with("https://") || !(core.contains('/') || core.contains('\\')) {
+        return raw.to_string();
+    }
+    let (path, line_suffix) = {
+        let mut parts = core.rsplitn(2, ':');
+        let tail = parts.next().unwrap_or("");
+        let head = parts.next();
+        let looks_line = !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit());
+        match head {
+            Some(h) if looks_line && (h.contains('/') || h.contains('\\')) => (h.to_string(), format!(":{tail}")),
+            _ => (core.clone(), String::new()),
+        }
+    };
+    let seg = path
+        .trim_end_matches(|c| c == '/' || c == '\\')
+        .rsplit(|c| c == '/' || c == '\\')
+        .find(|s| !s.is_empty())
+        .unwrap_or(path.as_str());
+    let seg = seg.strip_suffix(".app").unwrap_or(seg);
+    format!("{prefix}{seg}{line_suffix}{suffix}")
+}
+
+/// Turn raw tool targets (long absolute/relative paths, chained shell commands, app binary
+/// paths) into the shortest meaningful label for the live step feed.
+pub(crate) fn compact_tool_target(tool: &str, target: &str) -> String {
+    let raw = target.trim();
+    let has_shell_ops = raw.contains("&&") || raw.contains(';') || raw.contains('|');
+    let is_exec_tool = tool.contains("shell") || tool.contains("exec") || tool.contains("cmd");
+    let pathish = !has_shell_ops
+        && (raw.contains('/') || raw.contains('\\'))
+        && (!is_exec_tool || !raw.chars().any(char::is_whitespace) || raw.ends_with(".app"));
+    if pathish {
+        return compact_path_token(raw);
+    }
+    let segments: Vec<&str> = raw
+        .split(|c: char| c == ';' || c == '|')
+        .flat_map(|part| part.split("&&"))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let first_meaningful = segments
+        .iter()
+        .copied()
+        .find(|seg| !seg.starts_with("cd ") && !seg.starts_with("pushd "))
+        .or_else(|| segments.first().copied())
+        .unwrap_or(raw);
+    let commandish = !pathish && !raw.starts_with('/') && !raw.starts_with("~/");
+    let words: Vec<String> = first_meaningful
+        .split_whitespace()
+        .map(|word| {
+            if word.contains('/') || word.contains('\\') {
+                compact_path_token(word)
+            } else if tool.contains("shell") || tool.contains("exec") || tool.contains("cmd") || commandish {
+                word.to_string()
+            } else {
+                word.to_string()
+            }
+        })
+        .collect();
+    let joined = words.join(" ");
+    let clipped: String = joined.chars().take(72).collect();
+    let suffix: String = joined.chars().skip(72).take(1).collect();
+    if suffix.is_empty() {
+        clipped
+    } else {
+        format!("{clipped}…")
+    }
 }
 
 pub(crate) fn short_ts(raw: &str) -> &str {
@@ -1037,4 +1121,50 @@ pub(crate) fn parse_entry_presentations(data: &Value) -> Vec<PresentItem> {
         });
     }
     out
+}
+
+
+#[cfg(test)]
+mod compact_tool_target_tests {
+    use super::compact_tool_target;
+
+    #[test]
+    fn shortens_file_paths_and_app_binaries_to_last_segment() {
+        assert_eq!(
+            compact_tool_target("read_file", "/Volumes/a/b/crates/ha-ui/src/chips/store.rs"),
+            "store.rs"
+        );
+        assert_eq!(
+            compact_tool_target("read_file", "/Volumes/a/b/crates/ha-ui/src/chips/store.rs:42"),
+            "store.rs:42"
+        );
+        assert_eq!(
+            compact_tool_target("exec_command", "/Applications/Google Chrome.app"),
+            "Google Chrome"
+        );
+        assert_eq!(
+            compact_tool_target("exec_command", "/Users/me/Applications/HumanAgent.app/Contents/MacOS/humanagent-rs serve --port 10086"),
+            "humanagent-rs serve --port 10086"
+        );
+    }
+
+    #[test]
+    fn strips_cd_prefix_and_compacts_command_paths() {
+        assert_eq!(
+            compact_tool_target(
+                "exec_command",
+                "cd /Volumes/extension/playground/proj && grep -n foo scripts/native/film.rs | sed -n 1,60p"
+            ),
+            "grep -n foo film.rs"
+        );
+        assert_eq!(
+            compact_tool_target("exec_command", "node scripts/sync-client-wasm-ui.mjs --write-manifest"),
+            "node sync-client-wasm-ui.mjs --write-manifest"
+        );
+        assert_eq!(compact_tool_target("exec_command", "cargo test"), "cargo test");
+        assert_eq!(
+            compact_tool_target("exec_command", "/Users/me/.local/bin/humanagent-rs daemon stage --ui-root /Volumes/a/b/docs/ui"),
+            "humanagent-rs daemon stage --ui-root ui"
+        );
+    }
 }

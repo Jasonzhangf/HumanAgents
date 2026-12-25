@@ -805,6 +805,11 @@ pub fn fold_task_live_stats_from_ledger(
             if !r.ts.trim().is_empty() {
                 entry.last_execution_at = Some(r.ts.clone());
             }
+            if r.ok {
+                entry.last_request_input_tokens = r.input_tokens;
+                entry.last_request_output_tokens = r.output_tokens;
+                entry.last_request_cached_input_tokens = r.cached_input_tokens;
+            }
         }
         if r.ok {
             let cur_ok = latest_ok_ms.get(tid).copied().unwrap_or(i64::MIN);

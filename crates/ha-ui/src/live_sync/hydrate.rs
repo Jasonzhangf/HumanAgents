@@ -411,6 +411,18 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
         .and_then(|s| s.get("totalTokens").or_else(|| s.get("total_tokens")))
         .and_then(value_as_u64_rounded)
         .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
+    let last_request_input_tokens = ls
+        .and_then(|s| s.get("lastRequestInputTokens").or_else(|| s.get("last_request_input_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let last_request_output_tokens = ls
+        .and_then(|s| s.get("lastRequestOutputTokens").or_else(|| s.get("last_request_output_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let last_request_cached_input_tokens = ls
+        .and_then(|s| s.get("lastRequestCachedInputTokens").or_else(|| s.get("last_request_cached_input_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
     let step_count = tool_calls.saturating_add(model_calls).max(turn_count);
     Some((
         task_id,
@@ -428,6 +440,9 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
             output_tokens,
             cached_input_tokens,
             total_tokens,
+            last_request_input_tokens,
+            last_request_output_tokens,
+            last_request_cached_input_tokens,
         },
     ))
 }
@@ -450,6 +465,11 @@ pub(crate) fn merge_task_live_telemetry(
     entry.input_tokens = entry.input_tokens.max(tele.input_tokens);
     entry.output_tokens = entry.output_tokens.max(tele.output_tokens);
     entry.cached_input_tokens = entry.cached_input_tokens.max(tele.cached_input_tokens);
+    if tele.last_request_input_tokens > 0 {
+        entry.last_request_input_tokens = tele.last_request_input_tokens;
+        entry.last_request_output_tokens = tele.last_request_output_tokens;
+        entry.last_request_cached_input_tokens = tele.last_request_cached_input_tokens;
+    }
     entry.total_tokens = entry.total_tokens.max(tele.total_tokens);
 }
 

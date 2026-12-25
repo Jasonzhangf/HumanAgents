@@ -467,6 +467,9 @@ pub struct TaskLiveTelemetry {
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
     pub total_tokens: u64,
+    pub last_request_input_tokens: u64,
+    pub last_request_output_tokens: u64,
+    pub last_request_cached_input_tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
