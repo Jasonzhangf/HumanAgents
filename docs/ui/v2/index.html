@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="74449995a0dac7f9" />
+  <meta name="ha-ui-build-id" content="c99f59d93ddd14ec" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2850,6 +2850,17 @@
           }
           return;
         }
+        if (ds.uiAct === 'toggle-prov-key-vis') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const keyEl = document.getElementById('input-prov-key');
+          if (keyEl) {
+            const show = keyEl.type === 'password';
+            keyEl.type = show ? 'text' : 'password';
+            btn.textContent = show ? '隐藏' : '显示';
+          }
+          return;
+        }
         if (ds.uiAct === 'toggle-voice') {
           blurDrawerInputOnUserCommit();
           return void toggleRealVoiceInput();
@@ -3393,6 +3404,15 @@
         dispatchAction({ act: 'select_project', project_id: initProj }, true);
       }
       setInterval(tickLiveTimers, 1000);
+      document.addEventListener('focusin', (ev) => {
+        const el = ev.target;
+        if (!isEditingDrawerInput(el)) return;
+        setTimeout(() => {
+          if (document.activeElement === el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+        }, 280);
+      });
     }
 
     bootUiV2().catch((err) => {

@@ -354,7 +354,7 @@ fn emit_endpoint_account_chip(
             None,
             "App 客户端版本检查",
             None,
-            "v0.3.5-wasm · 检查更新 ›",
+            "v0.3.6-wasm · 检查更新 ›",
             "data-ui-act",
             "client-check-update",
         )];
@@ -491,7 +491,7 @@ fn emit_endpoint_account_chip(
             None,
             "App 客户端版本检查",
             None,
-            "v0.3.5-wasm · 检查更新 ›",
+            "v0.3.6-wasm · 检查更新 ›",
             "data-ui-act",
             "client-check-update",
         ),
@@ -596,7 +596,7 @@ mod tests {
         assert!(html.contains("Mac Studio"));
         assert!(html.contains("LAN 192.168.31.18"));
         assert!(!html.contains("本机手机 · LAN"));
-        assert!(html.contains("v0.3.5-wasm"));
+        assert!(html.contains("v0.3.6-wasm"));
 
         // When connected to a remote host on Android, show remote presets and remote host list
         conn.connected_host_id = "mac-studio".into();
