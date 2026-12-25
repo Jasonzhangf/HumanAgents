@@ -143,7 +143,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
             (kind == DrawerKind::ChangesDiff, |_| "文件变更集 Diff"),
             (kind == DrawerKind::ProjectOrGlobalPanel, |_| "项目与全局面板"),
         ],
-        |_| "全局系统配置（端侧连接 + 远端服务器）",
+        |_| "系统设置",
     )
 }
 
@@ -689,8 +689,8 @@ mod tests {
             .unwrap();
         let settings_html = render_app_shell_chip(&mobile).unwrap();
         assert!(settings_html.contains("is-bottom-open"));
-        assert!(settings_html.contains("1. 选择机器（本地 / 远端）"));
-        assert!(settings_html.contains("2. 远端配置与 Provider"));
+        assert!(settings_html.contains("1. 本机 / 远端"));
+        assert!(settings_html.contains("2. 远端 Provider 与设置"));
 
         // 16:9 tablet (800px): left project sidebar remains docked instead of collapsing to a sheet.
         mobile

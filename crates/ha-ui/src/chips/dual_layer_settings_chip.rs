@@ -71,8 +71,8 @@ pub struct V2ProviderRoleRule {
 
 // @table:decisions object=UiV2ProviderSubTab kind=provider_sub_tab module=dual_layer_settings_chip
 pub const V2_PROVIDER_SUB_TAB_TABLE: &[TabOption<'static>] = &[
-    TabOption { key: "routing", label: "路由表" },
-    TabOption { key: "pool", label: "连接池" },
+    TabOption { key: "pool", label: "Provider 连接池" },
+    TabOption { key: "routing", label: "角色路由" },
 ];
 
 // @table:decisions object=UiV2ProviderRole kind=provider_role_slot module=dual_layer_settings_chip
@@ -1320,8 +1320,81 @@ fn render_routing_tab(store: &UiV2AppStore) -> String {
 
 fn render_pool_tab(store: &UiV2AppStore) -> String {
     let mut out = String::from(
-        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">刷新 / 探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加 BYOM</button></div></div><div class="context-notice-pill" style="margin-bottom:8px;font-size:11.5px;color:var(--text-2);">双源模型：支持添加自定义 OpenAI 兼容 BYOM（离线本机直连），连接远端节点时自动复用 RCC 路由。</div>"#,
+        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">刷新 / 探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加 Provider</button></div></div><div class="context-notice-pill" style="margin-bottom:8px;font-size:11.5px;color:var(--text-2);">支持添加 OpenAI 兼容接口（BYOM / RCC），本机离线与远端节点各自独立配置。</div>"#,
     );
+
+    let editor_open = store
+        .provider_ui_open_cell
+        .as_ref()
+        .filter(|(k, _)| k == "pool_add" || k == "pool_edit");
+    out.push_str(&mux::mux_opt_lazy(
+        editor_open,
+        |(kind_key, edit_id)| {
+            let existing = mux::mux2_lazy(
+                kind_key == "pool_edit",
+                (),
+                |_| store.provider_pool.iter().find(|p| p.id == *edit_id),
+                |_| None,
+            );
+            let (id_val, lbl_val, kind_val, proto_val, base_val, model_val, maxtok_val) =
+                mux::mux_opt_lazy(
+                    existing,
+                    |p| {
+                        (
+                            escape_html(&p.id),
+                            escape_html(&p.label),
+                            p.kind.as_str(),
+                            p.protocol.as_str(),
+                            escape_html(&p.base_url),
+                            escape_html(p.models.first().map(String::as_str).unwrap_or("")),
+                            p.max_tokens.max(1024),
+                        )
+                    },
+                    || {
+                        (
+                            String::new(),
+                            String::new(),
+                            "http",
+                            "chat-completions",
+                            String::new(),
+                            String::new(),
+                            32768,
+                        )
+                    },
+                );
+            let sel = |cur: &str, v: &str| mux::mux2(cur == v, " selected", "");
+            let adv_lbl = mux::mux2(
+                store.provider_ui_show_advanced,
+                "▾ 收起高级选项",
+                "▸ 高级选项",
+            );
+            let adv_html = mux::mux2_owned(
+                store.provider_ui_show_advanced,
+                format!(
+                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID（如 gpt-4o-mini / qwen3）" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+                ),
+                format!(
+                    r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
+                ),
+            );
+            format!(
+                r#"<div class="group-box" style="margin-bottom:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID（如 byom-openai）" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="chat-completions"{}>chat-completions (OpenAI 兼容)</option><option value="responses"{}>responses</option><option value="anthropic-messages"{}>anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="OpenAI 兼容 Base URL（如 https://api.openai.com/v1）" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机加密存储）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
+                mux::mux2_owned(
+                    existing.is_some(),
+                    format!("编辑 {id_val}"),
+                    "添加 Provider / BYOM".to_string()
+                ),
+                sel(kind_val, "http"),
+                sel(kind_val, "codex-oauth"),
+                sel(kind_val, "agy"),
+                sel(kind_val, "pi"),
+                sel(proto_val, "chat-completions"),
+                sel(proto_val, "responses"),
+                sel(proto_val, "anthropic-messages"),
+            )
+        },
+        String::new,
+    ));
 
     let mut pool_rows = String::new();
     for p in &store.provider_pool {
@@ -1348,7 +1421,7 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
             mux::mux2_owned(p.enabled, "可用".to_string(), "已停用".to_string()),
         );
         pool_rows.push_str(&format!(
-            r#"<tr><td><span class="dot {dot_cls}"></span></td><td><strong>{}</strong>{def_tag}<span class="v2-pick-meta"> {pid_esc}</span></td><td class="v2-pick-meta">{}</td><td class="is-num">{}</td><td class="v2-pick-meta">{}</td><td class="is-ops"><button type="button" class="chip-btn" data-bop="provider_ui:pool_edit:open_cell" data-bop-arg1="{pid_esc}">编辑</button><button type="button" class="chip-btn" data-bop="provider_ui:pool_menu:open_cell" data-bop-arg1="{pid_esc}">···</button></td></tr>"#,
+            r#"<tr class="v2-prov-pool-row"><td class="v2-prov-pool-dot" data-label="状态"><span class="dot {dot_cls}"></span></td><td class="v2-prov-pool-name" data-label="名称"><strong>{}</strong>{def_tag}<span class="v2-pick-meta"> {pid_esc}</span></td><td class="v2-pick-meta" data-label="类型">{}</td><td class="is-num" data-label="模型">{}</td><td class="v2-pick-meta" data-label="状态">{}</td><td class="is-ops"><button type="button" class="chip-btn" data-bop="provider_ui:pool_edit:open_cell" data-bop-arg1="{pid_esc}">编辑</button><button type="button" class="chip-btn" data-bop="provider_ui:pool_menu:open_cell" data-bop-arg1="{pid_esc}">···</button></td></tr>"#,
             escape_html(&p.label),
             escape_html(&type_lbl),
             p.models.len(),
@@ -1426,98 +1499,27 @@ fn render_pool_tab(store: &UiV2AppStore) -> String {
     out.push_str(&format!(
         r#"<div class="v2-prov-table-wrap"><table class="v2-prov-pool-table"><thead><tr><th scope="col">状态</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col" class="is-num">模型</th><th scope="col">额度 / 状态</th><th scope="col" class="is-ops">操作</th></tr></thead><tbody>{pool_rows}</tbody></table></div>"#
     ));
-
-    let editor_open = store
-        .provider_ui_open_cell
-        .as_ref()
-        .filter(|(k, _)| k == "pool_add" || k == "pool_edit");
-    out.push_str(&mux::mux_opt_lazy(
-        editor_open,
-        |(kind_key, edit_id)| {
-            let existing = mux::mux2_lazy(
-                kind_key == "pool_edit",
-                (),
-                |_| store.provider_pool.iter().find(|p| p.id == *edit_id),
-                |_| None,
-            );
-            let (id_val, lbl_val, kind_val, proto_val, base_val, model_val, maxtok_val) =
-                mux::mux_opt_lazy(
-                    existing,
-                    |p| {
-                        (
-                            escape_html(&p.id),
-                            escape_html(&p.label),
-                            p.kind.as_str(),
-                            p.protocol.as_str(),
-                            escape_html(&p.base_url),
-                            escape_html(p.models.first().map(String::as_str).unwrap_or("")),
-                            p.max_tokens.max(1024),
-                        )
-                    },
-                    || {
-                        (
-                            String::new(),
-                            String::new(),
-                            "http",
-                            "chat-completions",
-                            String::new(),
-                            String::new(),
-                            32768,
-                        )
-                    },
-                );
-            let sel = |cur: &str, v: &str| mux::mux2(cur == v, " selected", "");
-            let adv_lbl = mux::mux2(
-                store.provider_ui_show_advanced,
-                "▾ 收起高级选项",
-                "▸ 高级选项",
-            );
-            let adv_html = mux::mux2_owned(
-                store.provider_ui_show_advanced,
-                format!(
-                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID（如 gpt-4o-mini / qwen3）" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
-                ),
-                format!(
-                    r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
-                ),
-            );
-            format!(
-                r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID（如 byom-openai）" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="chat-completions"{}>chat-completions (OpenAI 兼容)</option><option value="responses"{}>responses</option><option value="anthropic-messages"{}>anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="OpenAI 兼容 Base URL（如 https://api.openai.com/v1）" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机加密存储）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:var(--text);color:var(--bg);font-weight:650;">保存</button></div></div></div>"#,
-                mux::mux2_owned(
-                    existing.is_some(),
-                    format!("编辑 {id_val}"),
-                    "添加 Provider / BYOM".to_string()
-                ),
-                sel(kind_val, "http"),
-                sel(kind_val, "codex-oauth"),
-                sel(kind_val, "agy"),
-                sel(kind_val, "pi"),
-                sel(proto_val, "chat-completions"),
-                sel(proto_val, "responses"),
-                sel(proto_val, "anthropic-messages"),
-            )
-        },
-        String::new,
-    ));
     out
 }
 
 fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
-    let target_lbl = mux::mux2(
+    let host_name = store
+        .hosts
+        .iter()
+        .find(|h| h.host_id == store.conn.connected_host_id)
+        .map(|h| h.display_name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&store.conn.connected_host_id);
+    let target_lbl = mux::mux2_owned(
         is_connected_to_local_android(store),
-        "本机手机",
-        "当前远端节点",
+        "本机手机".to_string(),
+        format!("远端 · {}", escape_html(host_name)),
     );
     let enabled_cnt = store.provider_pool.iter().filter(|p| p.enabled).count();
     out.push_str(&format!(
-        r#"<div class="context-notice-pill" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:11.5px;color:var(--text-2);"><span>当前配置对象：<strong style="color:var(--text);">{target_lbl}</strong> · 已启用 {enabled_cnt} 个 Provider</span><button type="button" class="mini-pill-action" data-bop="provider_ui:pool:set_tab" style="flex-shrink:0;">+ 添加 / 管理连接池</button></div>"#
+        r#"<div class="context-notice-pill" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:11.5px;color:var(--text-2);"><span>当前配置：<strong style="color:var(--text);">{target_lbl}</strong> · 已启用 {enabled_cnt} 个 Provider</span><button type="button" class="mini-pill-action" data-bop="provider_ui:pool_add:open_cell" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">+ 添加 Provider</button></div>"#
     ));
-    let tab = mux::mux2(
-        store.provider_ui_tab == "pool"
-            || (store.provider_pool.is_empty() && store.provider_ui_tab != "routing"),
-        "pool",
-        "routing",
-    );
+    let tab = mux::mux2(store.provider_ui_tab == "routing", "routing", "pool");
     let mut tabs_html = String::from(r#"<div class="v2-prov-subtabs" role="tablist">"#);
     for t in V2_PROVIDER_SUB_TAB_TABLE {
         let act = mux::mux2(t.key == tab, " is-active", "");
@@ -2226,7 +2228,10 @@ fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
         let exec_box = format!(
             r#"<details class="group-box" style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：远端快速执行命令</summary><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">目标：<span style="font-family:var(--mono);color:var(--text-2);">{sel_lbl}</span></div><div style="display:flex;gap:6px;"><input type="text" id="input-zterm-exec-cmd" class="mono-input" style="margin-top:0;flex:1;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="zterm-exec" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{run_lbl}</button></div>{exec_output_html}</div></details>"#
         );
-        format!("{header_html}{machines_box}{exec_box}")
+        format!(
+            r#"<details class="group-box"><summary style="cursor:pointer;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{badge_cls}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">ZTerm 跨机账号 · {user_lbl}（在线 {online_count}/{}）</span></span><span style="color:var(--text-2);flex-shrink:0;">展开管理 ›</span></summary><div style="padding:0 8px 8px;">{header_html}{machines_box}{exec_box}</div></details>"#,
+            zt.machines.len(),
+        )
     };
     out.push_str(&mux::mux2_lazy(
         zt.logged_in,
@@ -2452,8 +2457,8 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
     );
     let server_label = mux::mux2(
         is_connected_to_local_android(store),
-        "2. 本机配置与 Provider",
-        "2. 远端配置与 Provider",
+        "2. 本机 Provider 与设置",
+        "2. 远端 Provider 与设置",
     );
 
     let mut out = String::with_capacity(7600);
@@ -2461,7 +2466,7 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
         "data-s-layer",
         TabOption {
             key: "client",
-            label: "1. 选择机器（本地 / 远端）",
+            label: "1. 本机 / 远端",
         },
         TabOption {
             key: "server",
@@ -2541,7 +2546,7 @@ mod tests {
             })
             .unwrap();
         let client_html = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(client_html.contains("1. 选择机器（本地 / 远端）"));
+        assert!(client_html.contains("1. 本机 / 远端"));
         assert!(client_html.contains("Tailscale"));
         assert!(client_html.contains("登录账号：fanzhang"));
 
@@ -2551,10 +2556,14 @@ mod tests {
             })
             .unwrap();
         let srv_providers = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(srv_providers.contains("v2-prov-table"));
+        assert!(srv_providers.contains("v2-prov-pool-table"));
+        assert!(srv_providers.contains("Provider 连接池"));
         assert!(!srv_providers.contains("input-role-prov"));
 
-        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool", "set_tab", "", "", "");
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "routing", "set_tab", "", "", "");
+        let srv_routing = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(srv_routing.contains("v2-prov-table"));
+
         crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool_add", "open_cell", "", "", "");
         let srv_pool_add = render_dual_layer_settings_chip(&store).unwrap();
         assert!(srv_pool_add.contains("v2-prov-pool-table"));
@@ -2607,8 +2616,9 @@ mod tests {
         store.android_storage_policy.writable_allowlist =
             vec!["/storage/emulated/0/Download".to_string()];
         let android_tab1 = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(android_tab1.contains("本机手机"));
-        assert!(android_tab1.contains("2. 本机配置与 Provider"));
+        assert!(android_tab1.contains("本机独立运行"));
+        assert!(android_tab1.contains("2. 本机 Provider 与设置"));
+        assert!(android_tab1.contains("去配置 Provider →"));
         assert!(!android_tab1.contains("外部存储与写入目录白名单"));
         assert!(!android_tab1.contains("手机控制与后台虚拟屏"));
         assert!(!android_tab1.contains("本地 Linux 环境"));

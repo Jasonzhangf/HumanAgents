@@ -870,11 +870,24 @@ pub fn ingest_http_response(
         push_get_effect(store, "patrol_events", "api/patrol/events");
     });
     when(tag.starts_with("op:provider."), || {
+        when(val.get("pool").is_some() || val.get("providers").is_some(), || {
+            hydrate_providers_config(store, &val);
+        });
         let auth_url = str_or(&val, "authorizeUrl", "verificationUri");
         let has_auth = auth_url.is_some();
         on_some(auth_url, |auth_url| {
             store.remote_flags.status_notice =
                 Some(format!("OAuth 授权已就绪，请访问：{auth_url}"));
+        });
+        when(tag == "op:provider.upsert", || {
+            store.provider_ui_open_cell = None;
+            when(!has_auth, || {
+                store.remote_flags.status_notice =
+                    Some("已保存 Provider 配置".to_string());
+            });
+        });
+        when(tag == "op:provider.delete", || {
+            store.provider_ui_open_cell = None;
         });
         when(!has_auth && tag == "op:provider.discover_models", || {
             on_some(val.get("models").and_then(Value::as_array).map(Vec::len), |cnt| {

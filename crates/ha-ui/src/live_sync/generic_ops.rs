@@ -1664,6 +1664,10 @@ pub fn on_generic_backend_op(
     when(resource == "provider_ui" && op == "open_cell", || {
         let kind = target_id.trim().to_string();
         let key = arg1.trim().to_string();
+        let is_pool_cell = matches!(kind.as_str(), "pool_add" | "pool_edit" | "pool_menu");
+        when(is_pool_cell, || {
+            store.provider_ui_tab = "pool".to_string();
+        });
         let same = store
             .provider_ui_open_cell
             .as_ref()
