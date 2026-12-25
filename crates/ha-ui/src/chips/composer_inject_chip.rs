@@ -6,7 +6,7 @@
 
 // @chip:circuit-pure
 
-use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
     render_bento_grid, render_chip_btn, render_dot_label, render_mcp_picker_chip,
     render_planar_group_box, render_provider_model_picker_with_pool, render_sec_label,
@@ -125,7 +125,6 @@ pub struct ComposerDockViewModel<'a> {
     pub draft: &'a str,
     pub slash_menu_open: bool,
     pub skill_menu_open: bool,
-    pub voice_listening: bool,
     pub pending_image_count: usize,
     pub is_ceo_agent: bool,
     pub is_multi_session_agent: bool,
@@ -186,7 +185,6 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         draft: &store.composer_draft,
         slash_menu_open: store.slash_menu_open,
         skill_menu_open: store.skill_menu_open,
-        voice_listening: store.voice_listening,
         pending_image_count: store.pending_images.len(),
         is_ceo_agent: store.is_ceo_agent_key(&store.active_agent_key),
         is_multi_session_agent: store.is_multi_session_agent_key(&store.active_agent_key),
@@ -338,19 +336,13 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
             vm.active_session_label
         ),
     );
-    let voice_dot = mux::mux2(
-        vm.voice_listening,
-        DotSemantic::Normal,
-        DotSemantic::None,
-    );
     let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
     let send_title = alt.send_title;
     let quick_buttons = emit_composer_quick_toolbar(vm, alt);
     format!(
-        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}</div><div class="composer-toolbar-right"><button type="button" class="composer-icon-btn" data-bridge-pick="toggle_voice" data-ui-act="toggle-voice" title="语音输入" aria-label="语音输入">{}</button><button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div></form>"#,
+        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}</div><div class="composer-toolbar-right"><button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div></form>"#,
         escape_html(&placeholder),
         escape_html(vm.draft),
-        render_icon_svg(IconId::VoiceWave, 15, voice_dot),
         escape_html(send_title),
     )
 }

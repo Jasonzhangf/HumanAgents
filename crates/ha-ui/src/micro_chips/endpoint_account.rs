@@ -227,7 +227,7 @@ fn emit_endpoint_account_chip(
     }));
 
     out.push_str(&render_sec_label_raw(
-        "连接线路与守护进程地址（ha.daemonBaseUrl）",
+        "选择当前机器（本机 / 远端）",
         &render_dot_label(conn.status_dot(), &latency_text, false),
     ));
 
@@ -243,7 +243,7 @@ fn emit_endpoint_account_chip(
             ),
             DotSemantic::None,
         );
-        let right_txt = mux::mux2(is_active, "正常连接", est_lat);
+        let right_txt = mux::mux2(is_active, "当前连接", est_lat);
         out.push_str(&format!(
             r#"<button type="button" class="group-item" data-pick-conn="{:?}" data-conn-raw="{}"><div style="display:flex;align-items:center;gap:10px;min-width:0;">{}<div style="min-width:0;"><div style="font-weight:{};color:{};">{}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;font-family:var(--mono);">{}</div></div></div><span style="font-size:11.5px;color:{};flex-shrink:0;">{}</span></button>"#,
             kind,
@@ -257,11 +257,7 @@ fn emit_endpoint_account_chip(
             escape_html(right_txt)
         ));
     }
-    if android_local_host {
-        out.push_str(
-            r#"<div class="mono-field-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:11.5px;color:var(--text-2);">Android 本机内核与系统权限</span><div style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-bop="android:local:open_permission_setup">权限向导</button><button type="button" class="mini-pill-action" data-bop="android:local:get_kernel_status">内核状态</button><button type="button" class="mini-pill-action" data-bop="android:local:restart_daemon">重启内核</button></div></div>"#,
-        );
-    }
+    out.push_str("</div>");
 
     let health_label = mux::priority_mux_owned(
         [
@@ -271,14 +267,18 @@ fn emit_endpoint_account_chip(
             ),
             (
                 conn.last_probe_ok == Some(true),
-                render_dot_label(DotSemantic::Normal, "401/403 与网关重定向自检通过", true),
+                render_dot_label(DotSemantic::Normal, "连接验证通过", true),
             ),
         ],
         render_dot_label(DotSemantic::None, "尚未探活", false),
     );
-
+    let manual_open = mux::mux2(
+        active_auth_issue.is_some() || conn.last_probe_ok == Some(false),
+        " open",
+        "",
+    );
     out.push_str(&format!(
-        r#"<div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>远端访问令牌（Bearer Token）</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:var(--text);">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:var(--text);color:var(--bg);font-weight:650;">保存并探活</button></div></div></div>"#,
+        r#"<details class="group-box" style="margin-top:8px;"{manual_open}><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);font-weight:500;">手动输入地址与访问令牌（高级）</summary><div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>访问令牌</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:var(--text);">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:var(--text);color:var(--bg);font-weight:650;">保存并探活</button></div></div></details>"#,
         escape_html(&conn.active_url),
         mux::mux2(conn.token_masked, "显示明文", "隐藏"),
         escape_html(&conn.display_token())
@@ -286,7 +286,7 @@ fn emit_endpoint_account_chip(
 
     let online_cnt = hosts.iter().filter(|h| h.online).count();
     out.push_str(&render_sec_label(
-        "App 登录账号与远端主机切换（ZTerm 身份）",
+        "远端机器列表与账号",
         &format!("在线 {}/{}", online_cnt, hosts.len()),
     ));
 
@@ -298,7 +298,7 @@ fn emit_endpoint_account_chip(
     let mut account_rows = vec![PlanarGroupRow::interactive(
         Some((IconId::SysAccount, DotSemantic::Normal)),
         format!("登录账号：{handle}"),
-        Some("ZTerm 统一认证正常 · 点击切换账号".to_string()),
+        Some("统一认证正常 · 点击切换账号".to_string()),
         "切换 ›",
         "data-ui-act",
         "switch-account",
@@ -323,33 +323,35 @@ fn emit_endpoint_account_chip(
     }
     out.push_str(&render_planar_group_box(&account_rows));
 
-    let mut footer_rows = Vec::new();
-    if android_local_host {
-        footer_rows.push(PlanarGroupRow::interactive(
-            Some((IconId::SysGear, DotSemantic::None)),
-            "Android 权限向导（一次性授权通知/存储/悬浮窗/OTA/电池）",
+    let connected_is_local = android_local_host
+        && (conn.profile == ConnProfileKind::Localhost
+            || hosts
+                .iter()
+                .find(|h| h.host_id == conn.connected_host_id)
+                .is_some_and(|h| h.is_self));
+    let config_cta_title = mux::mux2(
+        connected_is_local,
+        "配置当前本机（Provider / 权限 / 本机能力）",
+        "配置当前远端服务器（Provider / MCP / QQBot / OTA）",
+    );
+    let footer_rows = vec![
+        PlanarGroupRow::interactive(
             None,
-            "打开向导 ›",
-            "data-bop",
-            "android:local:open_permission_setup",
-        ));
-    }
-    footer_rows.push(PlanarGroupRow::interactive(
-        None,
-        "App 客户端版本检查",
-        None,
-        "v0.3.2-wasm · 检查更新 ›",
-        "data-ui-act",
-        "client-check-update",
-    ));
-    footer_rows.push(PlanarGroupRow::interactive(
-        Some((IconId::SysProvider, DotSemantic::Normal)),
-        "管理当前所连远端服务器（Provider / QQBot / OTA）",
-        None,
-        "进入远端设置 →",
-        "data-s-layer",
-        "server",
-    ));
+            "App 客户端版本检查",
+            None,
+            "v0.3.4-wasm · 检查更新 ›",
+            "data-ui-act",
+            "client-check-update",
+        ),
+        PlanarGroupRow::interactive(
+            Some((IconId::SysProvider, DotSemantic::Normal)),
+            config_cta_title,
+            None,
+            "去配置 Provider →",
+            "data-s-layer",
+            "server",
+        ),
+    ];
     out.push_str(&render_planar_group_box(&footer_rows));
     out
 }
@@ -398,7 +400,7 @@ mod tests {
         assert!(html.contains("Tailscale"));
         assert!(html.contains("ha_liv••••••••c810"));
         assert!(html.contains("Mac Studio M3 Ultra"));
-        assert!(html.contains("进入远端设置"));
+        assert!(html.contains("去配置 Provider →"));
     }
 
     #[test]
@@ -435,8 +437,7 @@ mod tests {
         let ts_pos = html.find("Tailscale").expect("missing remote preset");
         assert!(local_pos < ts_pos, "local phone entry should appear before remote presets");
         assert!(html.contains(r#"data-conn-raw="http://127.0.0.1:10086""#));
-        assert!(html.contains("android:local:restart_daemon"));
-        assert!(html.contains("android:local:open_permission_setup"));
+        assert!(html.contains("配置当前本机（Provider / 权限 / 本机能力）"));
         assert!(html.contains("100.88.14.22:10086"));
         assert!(html.contains("LAN 192.168.31.18"));
     }

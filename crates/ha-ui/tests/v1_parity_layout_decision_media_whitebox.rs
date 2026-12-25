@@ -421,7 +421,6 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         "data-bridge-pick=\"pick_photo\"",
         "data-open-drawer=\"model_picker\"",
         "data-open-drawer=\"context\"",
-        "data-bridge-pick=\"toggle_voice\"",
         "id=\"ha-composer-send\"",
     ] {
         assert!(
@@ -429,6 +428,10 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
             "expected composer bottom quick toolbar to directly expose `{expected_attr}`, got: {c4}"
         );
     }
+    assert!(
+        !c4.contains("data-bridge-pick=\"toggle_voice\""),
+        "unimplemented voice button must not render in composer: {c4}"
+    );
     let advanced = dispatch(json!({
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "composer_more" },
