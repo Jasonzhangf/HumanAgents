@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="2c9a94c993517a17" />
+  <meta name="ha-ui-build-id" content="94771ffb0c6fcef8" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -684,13 +684,14 @@
         const initLeft = document.getElementById('ha-left-space-slot');
         const initTop = document.querySelector('#ha-center-stage .ha-top-bar-stack, #ha-center-stage .ha-four-corner-top');
         const initStream = document.getElementById('ha-stream-scroll');
+        const initRegion = document.getElementById('ha-stream-region') || initStream;
         const initDrawer = document.getElementById('ha-active-drawer');
         const initHead = initDrawer ? initDrawer.querySelector('.drawer-grabber-head') : null;
         const initBody = initDrawer ? initDrawer.querySelector('.drawer-scroll-body') : null;
         scrollState.lastHtml.leftClass = initLeft ? initLeft.className : '';
         scrollState.lastHtml.leftHtml = initLeft ? initLeft.innerHTML : '';
         scrollState.lastHtml.topHtml = initTop ? initTop.innerHTML : '';
-        scrollState.lastHtml.streamHtml = initStream ? initStream.innerHTML : '';
+        scrollState.lastHtml.streamHtml = initRegion ? initRegion.innerHTML : '';
         scrollState.lastHtml.drawerClass = initDrawer ? initDrawer.className : '';
         scrollState.lastHtml.drawerHidden = initDrawer ? initDrawer.hasAttribute('hidden') : true;
         scrollState.lastHtml.drawerHeadHtml = initHead ? initHead.innerHTML : '';
@@ -773,36 +774,43 @@
           }
         }
 
-        const curStream = curStage.querySelector('#ha-stream-scroll');
-        const nxtStream = nxtStage.querySelector('#ha-stream-scroll');
+        const curStream = curStage.querySelector('#ha-stream-region, #ha-stream-scroll');
+        const nxtStream = nxtStage.querySelector('#ha-stream-region, #ha-stream-scroll');
         if (curStream && nxtStream) {
-          curStream.className = nxtStream.className;
-          const nextTabAttr = nxtStream.getAttribute('data-center-stage-tab');
-          if (nextTabAttr) curStream.setAttribute('data-center-stage-tab', nextTabAttr);
-          else curStream.removeAttribute('data-center-stage-tab');
+          const streamClassFits = curStream.tagName === nxtStream.tagName;
+          if (streamClassFits) {
+            curStream.className = nxtStream.className;
+            const nextTabAttr = nxtStream.getAttribute('data-center-stage-tab');
+            if (nextTabAttr) curStream.setAttribute('data-center-stage-tab', nextTabAttr);
+            else curStream.removeAttribute('data-center-stage-tab');
+          }
           const nextStreamHtml = nxtStream.innerHTML;
-          if (nextStreamHtml !== scrollState.lastHtml.streamHtml) {
+          if (!streamClassFits || nextStreamHtml !== scrollState.lastHtml.streamHtml) {
             if (!isUserAction && (isContainerActivelyScrolling('stream') || isEditingStreamInput(activeEl))) {
               deferredAny = true;
             } else {
               morphInto(curStream, nxtStream);
               scrollState.lastHtml.streamHtml = nextStreamHtml;
-              const nextIsDrill = Boolean(curStream.querySelector('[data-drill-view]'));
+              const mountedRegion = curStage.querySelector('#ha-stream-region, #ha-stream-scroll') || curStream;
+              const scrollTarget = mountedRegion.id === 'ha-stream-scroll'
+                ? mountedRegion
+                : (mountedRegion.querySelector('#ha-stream-scroll') || mountedRegion);
+              const nextIsDrill = Boolean(mountedRegion.querySelector('[data-drill-view]'));
               if (pendingPrependAnchor && !nextIsDrill) {
                 const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
                 pendingPrependAnchor = null;
                 olderChatLoading = false;
-                const nextTop = prevScrollTop + Math.max(0, curStream.scrollHeight - prevScrollHeight);
-                setProgrammaticScrollTop(curStream, nextTop, 'stream');
+                const nextTop = prevScrollTop + Math.max(0, scrollTarget.scrollHeight - prevScrollHeight);
+                setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
               } else if (nextIsDrill && !inDrillView) {
-                setProgrammaticScrollTop(curStream, 0, 'stream');
+                setProgrammaticScrollTop(scrollTarget, 0, 'stream');
               } else if (!nextIsDrill && inDrillView) {
                 streamStickyBottom = true;
-                setProgrammaticScrollTop(curStream, curStream.scrollHeight, 'stream');
+                setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
               } else if (wasAtBottom && !nextIsDrill) {
-                setProgrammaticScrollTop(curStream, curStream.scrollHeight, 'stream');
+                setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
               } else {
-                restoreScrollTopAfterSwap(curStream, streamTop, 'stream', streamScrollTsBefore);
+                restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
               }
             }
           }
