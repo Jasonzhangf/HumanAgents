@@ -1,0 +1,47 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-context-inspect-20261225",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0168",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "node scripts/check-chip-docs-drift.mjs --write",
+    "exit_code": 0,
+    "stdout_tail": "chip docs refreshed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T09:30:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node scripts/chip-freeze-gate.mjs --files crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "exit_code": 0,
+    "stdout_tail": "gate passed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T09:30:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib project_global_panels",
+    "exit_code": 0,
+    "stdout_tail": "1 passed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T09:30:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-ui --test v1_parity_layout_decision_media_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "6 passed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-25T09:30:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 553,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "zero_branch_errors": 0
+  },
+  "updated_at": "2026-12-25T09:30:00Z"
+}

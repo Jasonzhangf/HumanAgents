@@ -2208,7 +2208,21 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         "board",
     );
     let mut out = String::with_capacity(6800);
-    out.push_str(r#"<div class="panel-tab-body" style="margin-top:12px;">"#);
+    out.push_str(r#"<nav class="group toolbar-nav-group panel-subtabs" aria-label="Board 子面板" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;"><div class="pc-tabs-row" role="tablist" aria-label="Board 子面板">"#);
+    for tab in ALL_PANEL_TABS {
+        let cls = mux::mux2(
+            active_tab == tab.key,
+            "tool-tab active",
+            "tool-tab",
+        );
+        out.push_str(&format!(
+            r#"<button type="button" class="{cls}" data-goto-panel="{}" role="tab" aria-selected="{}">{}</button>"#,
+            tab.key,
+            active_tab == tab.key,
+            escape_html(tab.label)
+        ));
+    }
+    out.push_str(r#"</div></nav><div class="panel-tab-body" style="margin-top:12px;">"#);
 
     let scoped_tasks = scoped_tasks_for_panel(store);
     let body = mux::priority_mux_lazy(
