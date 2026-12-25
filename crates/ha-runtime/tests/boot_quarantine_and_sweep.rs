@@ -356,6 +356,38 @@ async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn(
     std::fs::create_dir_all(mid_ltc.parent().unwrap()).unwrap();
     std::fs::write(&mid_ltc, "{}").unwrap();
 
+    // (e) Archived non-closed task with stale live-turn-context.json -> swept
+    let arch = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Archived stale".into(),
+                directive: "archived work".into(),
+                project_id: Some("proj-sweep".into()),
+                agent_key: Some("proj-sweep:worker".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let arch_id = arch.snapshot.task_id;
+    rt_seed
+        .store
+        .append(
+            &rt_seed.store.journal_path(&arch_id),
+            "task.archived",
+            BTreeMap::new(),
+        )
+        .unwrap();
+    let arch_snap = rt_seed.store.rebuild_task_snapshot(&arch_id).unwrap();
+    assert!(arch_snap.archived);
+    assert!(should_sweep_stale_live_turn_context_on_boot(
+        &arch_snap, false
+    ));
+    let arch_ltc = rt_seed.live_turn_context_path(&arch_id);
+    std::fs::create_dir_all(arch_ltc.parent().unwrap()).unwrap();
+    std::fs::write(&arch_ltc, "{}").unwrap();
+
     let _rt_boot = KernelRuntime::new(cfg, false);
     assert!(
         !term_ltc.is_file(),
@@ -364,6 +396,10 @@ async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn(
     assert!(
         !idle_ltc.is_file(),
         "idle checkpoint-settled live-turn-context.json must be swept"
+    );
+    assert!(
+        !arch_ltc.is_file(),
+        "archived stale live-turn-context.json must be swept"
     );
     assert!(
         mid_ltc.is_file(),

@@ -405,4 +405,19 @@ fn durable_agent_vocabulary_contracts_stay_locked() {
             "AGENTS.md must state `{required}`"
         );
     }
+
+    let core_identity =
+        std::fs::read_to_string(manifest_dir.join("prompts/items/core_identity.md"))
+            .expect("read core_identity.md");
+    assert!(
+        core_identity.contains("checkpoint.op(action=\"save\""),
+        "core_identity.md must guide proactive checkpoint.op(action=\"save\") milestone check-ins"
+    );
+    let internal_tools_skill =
+        std::fs::read_to_string(manifest_dir.join("skills/internal-tools/SKILL.md"))
+            .expect("read skills/internal-tools/SKILL.md");
+    assert!(
+        internal_tools_skill.contains("checkpoint.op(action=\"save\""),
+        "skills/internal-tools/SKILL.md must guide proactive checkpoint.op(action=\"save\") milestone check-ins"
+    );
 }
