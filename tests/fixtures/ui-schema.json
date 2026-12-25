@@ -958,7 +958,7 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 80,
+      "events": 81,
       "httpUiOps": 122,
       "modelTools": 123,
       "operations": 241,
@@ -1625,6 +1625,19 @@
         "onFailure": "sse_reconnect",
         "producer": "MobileDeviceSecurity",
         "source": "crates/ha-runtime/src/mobile_device.rs",
+        "targetOp": "RefreshSettings",
+        "uiDeltaAction": null,
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "android.storage_policy.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "AndroidStoragePolicy",
+        "source": "crates/ha-server/src/routes/system.rs",
         "targetOp": "RefreshSettings",
         "uiDeltaAction": null,
         "uiWindowEvent": null

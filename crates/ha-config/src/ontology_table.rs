@@ -391,6 +391,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("policy_table.reset", "sse", "PolicyGovernance", "WebUI", "RefreshActiveModule", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/lib.rs"),
     ev("safety_guard.updated", "sse", "SafetyGuard", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/lib.rs"),
     ev("android.device_security.updated", "sse", "MobileDeviceSecurity", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/mobile_device.rs"),
+    ev("android.storage_policy.updated", "sse", "AndroidStoragePolicy", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-server/src/routes/system.rs"),
     ev("settings.updated", "sse", "WorkspaceSync", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/workspace/sync.rs"),
     ev("config.updated", "sse", "KernelRuntime", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/lib.rs"),
     ev("patrol.jobs_updated", "sse", "PatrolJobs", "WebUI", "RefreshPatrol", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/patrol_jobs.rs"),
