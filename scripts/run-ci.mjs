@@ -217,7 +217,7 @@ function deriveCrateReverseDeps() {
       }
     }
     reverse[name] = [...affected].sort((a, b) => {
-        const order = ['ha-types', 'ha-config', 'ha-store', 'ha-compile-gate', 'ha-operators', 'ha-runtime', 'ha-plugins', 'ha-ui', 'ha-server'];
+        const order = ['ha-types', 'ha-config', 'ha-store', 'ha-compile-gate', 'ha-operators', 'ha-runtime', 'ha-plugins', 'ha-ui', 'ha-cua', 'ha-server'];
         const ai = order.indexOf(a); const bi = order.indexOf(b);
         return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
     });
