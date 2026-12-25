@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="c99f59d93ddd14ec" />
+  <meta name="ha-ui-build-id" content="0c752c249c6c6fcb" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -517,6 +517,33 @@
       }
     }
 
+    window.__haOnAndroidSharedFiles = (payload) => {
+      try {
+        const data = (payload && typeof payload === 'object') ? payload : {};
+        const paths = Array.isArray(data.paths) ? data.paths.filter((p) => typeof p === 'string' && p.trim()) : [];
+        const text = typeof data.text === 'string' ? data.text.trim() : '';
+        const chunks = [];
+        if (text) chunks.push(text);
+        if (paths.length > 0) chunks.push(paths.map((p) => `已分享文件: ${p}`).join('\n'));
+        const injected = chunks.join('\n');
+        if (injected) {
+          const input = document.getElementById('ha-composer-input');
+          if (input) {
+            const prev = String(input.value || '').trim();
+            input.value = prev ? `${prev}\n${injected}` : injected;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          if (typeof setOtaToast === 'function') {
+            const summary = paths.length > 0 ? `已接收 ${paths.length} 个分享文件，已填入输入框` : '已接收分享内容，已填入输入框';
+            setOtaToast(summary);
+            setTimeout(() => setOtaToast(''), 3200);
+          }
+        }
+      } catch {
+        // Ignore malformed share payload from native bridge.
+      }
+    };
+
     window.addEventListener('ha:storage-status', (ev) => {
       try {
         if (!ev || !ev.detail || typeof dispatchAction !== 'function') return;
@@ -635,7 +662,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-pick-host', 'data-pick-conn'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn'];
     function morphKeyOf(node) {
       if (!node || node.nodeType !== 1) return null;
       if (node.id) return `#${node.id}`;
@@ -2090,10 +2117,21 @@
       }
 
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       const ds = btn.dataset;
+
+      if (ds.androidCmd) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const cmd = { action: ds.androidCmd };
+        if (ds.androidTab) cmd.tab = ds.androidTab;
+        if (ds.androidMirror) cmd.mirror = ds.androidMirror;
+        if (ds.androidUrl) cmd.url = ds.androidUrl;
+        postNativeBridge(cmd);
+        return;
+      }
 
       if (ds.ctxLiveStep) {
         ev.preventDefault();

@@ -1927,7 +1927,7 @@ fn render_android_storage_policy_section(store: &UiV2AppStore) -> String {
         format!(r#"<div class="group-box" style="margin-top:6px;">{allowlist_html}</div>"#),
     ));
     out.push_str(
-        r#"<div class="group-box"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-android-allowlist-dir"><span>添加可写白名单目录</span><button type="button" class="text-link-mini" data-bop="android:local:refresh_storage_policy">刷新策略</button></label><input type="text" id="input-android-allowlist-dir" class="mono-input" style="margin-top:0;" placeholder="/storage/emulated/0/Documents" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="android-storage-allowlist-add" style="background:var(--text);color:var(--bg);font-weight:650;">授权目录</button></div></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-android-allowlist-dir"><span>添加可写白名单目录</span><button type="button" class="text-link-mini" data-bop="android:local:refresh_storage_policy">刷新策略</button></label><input type="text" id="input-android-allowlist-dir" class="mono-input" style="margin-top:0;" placeholder="/storage/emulated/0/Documents" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="android-storage-allowlist-add" style="background:var(--text);color:var(--bg);font-weight:650;">授权目录</button><button type="button" class="mini-pill-action" data-android-cmd="pickExternalFolder">+ 系统选择目录挂载</button><button type="button" class="mini-pill-action" data-android-cmd="openFileBrowser" data-android-tab="storage">存储空间与清理</button></div></div></div></div>"#,
     );
     out
 }
@@ -2075,9 +2075,21 @@ fn render_proot_sandbox_card(store: &UiV2AppStore) -> String {
         )
     });
 
+    let mut mirror_pills = String::new();
+    for (mirror_key, mirror_label) in [
+        ("official", "官方"),
+        ("tsinghua", "清华"),
+        ("ustc", "中科大"),
+        ("aliyun", "阿里云"),
+    ] {
+        mirror_pills.push_str(&format!(
+            r#"<button type="button" class="mini-pill-action ha-mirror-pill" data-android-cmd="setSandboxMirror" data-android-mirror="{mirror_key}">{mirror_label}</button>"#
+        ));
+    }
+
     let mut out = render_sec_label("本地 Linux 环境", badge.label);
     out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">{alpine_lbl}</span></span><button type="button" class="text-link-mini" data-bop="sandbox:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-family:var(--mono);font-size:10.5px;color:var(--text-3);">shellMode={shell_mode_esc} · exec={exec_mode_esc} · ro={ro_esc}</div>{mounts_summary}{err_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="sandbox:local:install">{install_lbl}</button>{toggle_btn}</div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">{alpine_lbl}</span></span><button type="button" class="text-link-mini" data-bop="sandbox:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-family:var(--mono);font-size:10.5px;color:var(--text-3);">shellMode={shell_mode_esc} · exec={exec_mode_esc} · ro={ro_esc}</div>{mounts_summary}{err_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="sandbox:local:install">{install_lbl}</button>{toggle_btn}<button type="button" class="mini-pill-action" data-android-cmd="resetSandbox">重置沙箱</button></div><div class="ha-mirror-row"><span class="ha-mirror-label">软件源镜像</span><div class="ha-mirror-pills">{mirror_pills}</div></div></div></div>"#,
         badge.dot_cls,
         badge.label,
     ));
@@ -2421,7 +2433,11 @@ fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
 }
 
 fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {
-    let mut out = render_sec_label("本机内核控制", "Android");
+    let mut out = render_sec_label("本机工具箱", "Android");
+    out.push_str(
+        r#"<div class="group-box ha-mobile-toolbox"><button type="button" class="group-item" data-android-cmd="openFileBrowser" data-android-tab="workspace"><div style="min-width:0;"><div style="font-weight:550;font-size:13px;">本地文件与挂载目录</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">浏览工作区、SAF 外部目录与存储占用清理</div></div><span style="font-size:12px;color:var(--text-2);flex-shrink:0;">打开 ›</span></button><button type="button" class="group-item" data-android-cmd="openBrowser"><div style="min-width:0;"><div style="font-weight:550;font-size:13px;">本机多标签浏览器</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">查看与接管 Agent 正在操作的网页搜索会话</div></div><span style="font-size:12px;color:var(--text-2);flex-shrink:0;">打开 ›</span></button><button type="button" class="group-item" data-android-cmd="openPermissionSetup"><div style="min-width:0;"><div style="font-weight:550;font-size:13px;">权限与无障碍设置向导</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">管理存储访问、无障碍服务、通知与电池策略</div></div><span style="font-size:12px;color:var(--text-2);flex-shrink:0;">配置 ›</span></button><div class="mono-field-row" style="display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid var(--edge);"><button type="button" class="mini-pill-action" data-android-cmd="requestShizukuPermission">请求 Shizuku 授权</button><button type="button" class="mini-pill-action" data-android-cmd="repairAccessibilityWithShizuku">Shizuku 修复无障碍</button></div></div>"#,
+    );
+    out.push_str(&render_sec_label("本机内核控制", "Android"));
     out.push_str(
         r#"<div class="group-box"><div class="mono-field-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:12px;color:var(--text-2);">本地运行内核</span><div style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-bop="android:local:get_kernel_status">内核状态</button><button type="button" class="mini-pill-action" data-bop="android:local:restart_daemon">重启内核</button></div></div></div>"#,
     );
