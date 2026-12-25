@@ -2701,7 +2701,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     let tasks: Vec<&TaskSnapshot> = all_tasks
         .iter()
         .copied()
-        .filter(|t| session_task_is_overview_live(vm, t))
+        .filter(|t| !t.archived)
         .collect();
     let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
     let waiting_count = tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
