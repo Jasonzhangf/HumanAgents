@@ -1,12 +1,8 @@
 // @chip:circuit-pure
 
+use ha_types::{rule_row, table_rule, RuleTable};
 use super::*;
 
-macro_rules! rule_row {
-    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
-        $ty { $($f: $v,)* ..$ty::dflt() }
-    };
-}
 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,33 +40,31 @@ pub(crate) enum AcceptancePlan {
     Deny(EngineeringAcceptanceFailureKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AcceptanceDecisionRow {
-    pub(crate) has_live_children: Option<bool>,
-    pub(crate) has_delivery_outcome: Option<bool>,
-    pub(crate) outcome_resolves_delivery: Option<bool>,
-    pub(crate) allow_non_delivery_task_close: Option<bool>,
-    pub(crate) allow_exempt_task_close: Option<bool>,
-    pub(crate) requires_review_now: Option<bool>,
-    pub(crate) delegated_children: Option<DelegatedChildrenState>,
-    pub(crate) has_receipt: Option<bool>,
-    pub(crate) is_self_signed: Option<bool>,
-    pub(crate) target_matches: Option<bool>,
-    pub(crate) verdict_is_ok: Option<bool>,
-    pub(crate) breaker_tripped: Option<bool>,
-    pub(crate) version_fresh: Option<bool>,
-    pub(crate) report_valid: Option<bool>,
-    pub(crate) plan: AcceptancePlan,
-}
-
-impl AcceptanceDecisionRow {
-    const fn dflt() -> Self { Self { has_live_children: None, has_delivery_outcome: None, outcome_resolves_delivery: None, allow_non_delivery_task_close: None, allow_exempt_task_close: None, requires_review_now: None, delegated_children: None, has_receipt: None, is_self_signed: None, target_matches: None, verdict_is_ok: None, breaker_tripped: None, version_fresh: None, report_valid: None, plan: AcceptancePlan::AllowOwnOrExempt } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct AcceptanceDecisionRow {
+        pub(crate) has_live_children: Option<bool>,
+        pub(crate) has_delivery_outcome: Option<bool>,
+        pub(crate) outcome_resolves_delivery: Option<bool>,
+        pub(crate) allow_non_delivery_task_close: Option<bool>,
+        pub(crate) allow_exempt_task_close: Option<bool>,
+        pub(crate) requires_review_now: Option<bool>,
+        pub(crate) delegated_children: Option<DelegatedChildrenState>,
+        pub(crate) has_receipt: Option<bool>,
+        pub(crate) is_self_signed: Option<bool>,
+        pub(crate) target_matches: Option<bool>,
+        pub(crate) verdict_is_ok: Option<bool>,
+        pub(crate) breaker_tripped: Option<bool>,
+        pub(crate) version_fresh: Option<bool>,
+        pub(crate) report_valid: Option<bool>,
+        pub(crate) plan: AcceptancePlan = AcceptancePlan::AllowOwnOrExempt,
+    }
 }
 
 // @table:decisions object=EngineeringDeliveryAcceptance module=review_op
 // Explicit priority: unsettled children, exempt task close, missing/non-delivery outcome refusal,
 // allowed read-only close, exempt delivery, delegated engineering children, then own receipt checks.
-pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
+pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: RuleTable<AcceptanceDecisionRow> = RuleTable::ordered("ENGINEERING_DELIVERY_ACCEPTANCE_TABLE", &[
     // 1. Live children / active delegations always block formal succeeded settlement.
     rule_row!(AcceptanceDecisionRow {
         has_live_children: Some(true),
@@ -239,4 +233,4 @@ pub(crate) const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow]
         report_valid: Some(true),
         plan: AcceptancePlan::AllowOwnOrExempt,
     }),
-];
+]);

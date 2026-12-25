@@ -8,6 +8,7 @@
 //! - Formal resolution (`TicketOp::Resolve` / `ticket.resolve` / `system:reconcile`) consumes the
 //!   single zero-IO engineering delivery acceptance verdict (`has_valid_ok_review`).
 
+use ha_types::{rule_row, table_rule, RuleTable};
 use super::dispatch_policy_op::{
     evaluate_dispatch_kind_admission, lookup_admission_by_wire_kind,
     DispatchReviewPolicy, SwarmDispatchAdmissionRow,
@@ -21,11 +22,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-macro_rules! rule_row {
-    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
-        $ty { $($f: $v,)* ..$ty::dflt() }
-    };
-}
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -196,24 +192,22 @@ pub enum TicketReuseDelegationAction {
     RejectDistinctDelegation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TicketReuseDelegationRule {
-    pub is_single_bug_archive: Option<bool>,
-    pub existing_commitment: Option<ExistingTicketCommitmentState>,
-    pub delegation_identity: Option<TicketDelegationIdentity>,
-    pub upgrade_kind_to_engineering: Option<bool>,
-    pub action: TicketReuseDelegationAction,
-}
-
-impl TicketReuseDelegationRule {
-    const fn dflt() -> Self { Self { is_single_bug_archive: None, existing_commitment: None, delegation_identity: None, upgrade_kind_to_engineering: None, action: TicketReuseDelegationAction::MintNew } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TicketReuseDelegationRule {
+        pub is_single_bug_archive: Option<bool>,
+        pub existing_commitment: Option<ExistingTicketCommitmentState>,
+        pub delegation_identity: Option<TicketDelegationIdentity>,
+        pub upgrade_kind_to_engineering: Option<bool>,
+        pub action: TicketReuseDelegationAction = TicketReuseDelegationAction::MintNew,
+    }
 }
 
 // @table:decisions object=TicketReuseDelegation module=ticket_fsm_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 // Distinguishes: multi-bug/no-bug vs single archive, terminated vs active commitment,
 // same cross-project delegation vs independent local initiator vs distinct remote delegation.
-pub const TICKET_REUSE_DELEGATION_TABLE: &[TicketReuseDelegationRule] = &[
+pub const TICKET_REUSE_DELEGATION_TABLE: RuleTable<TicketReuseDelegationRule> = RuleTable::unique("TICKET_REUSE_DELEGATION_TABLE", &[
     TicketReuseDelegationRule {
         is_single_bug_archive: Some(false),
         existing_commitment: None,
@@ -257,7 +251,7 @@ pub const TICKET_REUSE_DELEGATION_TABLE: &[TicketReuseDelegationRule] = &[
         upgrade_kind_to_engineering: Some(true),
         action: TicketReuseDelegationAction::ReuseUpgradeKind,
     }),
-];
+]);
 
 /// Pure classifier for an existing Ticket commitment relative to an incoming delegation.
 pub fn classify_ticket_delegation_identity(
@@ -285,7 +279,7 @@ pub fn evaluate_ticket_reuse_delegation(
     let m_id = |opt: Option<TicketDelegationIdentity>, actual: TicketDelegationIdentity| {
         opt.is_none_or(|v| v == actual)
     };
-    let row = appsdk_table_engine::find_rule(TICKET_REUSE_DELEGATION_TABLE, |r| {
+    let row = TICKET_REUSE_DELEGATION_TABLE.find(|r| {
         m_bool(r.is_single_bug_archive, facts.is_single_bug_archive)
             && m_state(r.existing_commitment, facts.existing_commitment)
             && m_id(r.delegation_identity, facts.delegation_identity)
@@ -322,15 +316,13 @@ pub enum TicketBindingAction {
     RejectFailClosed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TicketBindingDecisionRow {
-    pub engineering_task: bool,
-    pub source: TicketBindingSource,
-    pub action: TicketBindingAction,
-}
-
-impl TicketBindingDecisionRow {
-    const fn dflt() -> Self { Self { engineering_task: false, source: TicketBindingSource::ExplicitEngineering, action: TicketBindingAction::BindExisting } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TicketBindingDecisionRow {
+        pub engineering_task: bool,
+        pub source: TicketBindingSource = TicketBindingSource::ExplicitEngineering,
+        pub action: TicketBindingAction = TicketBindingAction::BindExisting,
+    }
 }
 
 /// @table:decisions object=TicketBinding module=ticket-lifecycle
@@ -544,23 +536,21 @@ enum TicketOperationPlan {
     DenyReviewReceipt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TicketOperationDecisionRule {
-    op: Option<TicketOp>,
-    transition_enabled: bool,
-    has_live_linked_task: Option<bool>,
-    needs_review: Option<bool>,
-    has_valid_ok_review: Option<bool>,
-    plan: TicketOperationPlan,
-}
-
-impl TicketOperationDecisionRule {
-    const fn dflt() -> Self { Self { op: None, transition_enabled: false, has_live_linked_task: None, needs_review: None, has_valid_ok_review: None, plan: TicketOperationPlan::KeepBaseDecision } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct TicketOperationDecisionRule {
+        op: Option<TicketOp>,
+        transition_enabled: bool,
+        has_live_linked_task: Option<bool>,
+        needs_review: Option<bool>,
+        has_valid_ok_review: Option<bool>,
+        plan: TicketOperationPlan = TicketOperationPlan::KeepBaseDecision,
+    }
 }
 
 /// Context guards are ordered by specificity. The shared engine selects the final plan;
 /// optional columns are declarative wildcards over facts collected by the caller.
-const TICKET_OPERATION_DECISION_TABLE: &[TicketOperationDecisionRule] = &[
+const TICKET_OPERATION_DECISION_TABLE: RuleTable<TicketOperationDecisionRule> = RuleTable::ordered("TICKET_OPERATION_DECISION_TABLE", &[
     rule_row!(TicketOperationDecisionRule {
         op: Some(TicketOp::DispatchTask),
         transition_enabled: true,
@@ -576,7 +566,7 @@ const TICKET_OPERATION_DECISION_TABLE: &[TicketOperationDecisionRule] = &[
     }),
     rule_row!(TicketOperationDecisionRule { plan: TicketOperationPlan::KeepBaseDecision }),
     rule_row!(TicketOperationDecisionRule { transition_enabled: true, plan: TicketOperationPlan::Allow }),
-];
+]);
 
 #[derive(Debug, Clone, Copy)]
 struct TicketOperationDecisionFacts {
@@ -588,7 +578,7 @@ struct TicketOperationDecisionFacts {
 }
 
 fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperationPlan {
-    appsdk_table_engine::decide(&(TICKET_OPERATION_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
+    TICKET_OPERATION_DECISION_TABLE.find(|rule| {
         rule.op.is_none_or(|op| op == facts.op)
             && rule.transition_enabled == facts.transition_enabled
             && rule
@@ -600,7 +590,7 @@ fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperation
             && rule
                 .has_valid_ok_review
                 .is_none_or(|value| value == facts.has_valid_ok_review)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
+    }).ok().flatten()
     .map(|rule| rule.plan)
     .expect("Ticket operation decision table must cover enabled and denied operations")
 }
@@ -922,22 +912,20 @@ pub enum LinkedTaskTerminalCategory {
     OtherNonLive,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TicketLinkedTaskFactRule {
-    pub has_linked_id: bool,
-    pub is_live: Option<bool>,
-    pub task_exists: Option<bool>,
-    pub is_misbound_shared_or_foreign: Option<bool>,
-    pub terminal_cat: Option<LinkedTaskTerminalCategory>,
-    pub fact: TicketLinkedTaskFact,
-}
-
-impl TicketLinkedTaskFactRule {
-    const fn dflt() -> Self { Self { has_linked_id: false, is_live: None, task_exists: None, is_misbound_shared_or_foreign: None, terminal_cat: None, fact: TicketLinkedTaskFact::None } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TicketLinkedTaskFactRule {
+        pub has_linked_id: bool,
+        pub is_live: Option<bool>,
+        pub task_exists: Option<bool>,
+        pub is_misbound_shared_or_foreign: Option<bool>,
+        pub terminal_cat: Option<LinkedTaskTerminalCategory>,
+        pub fact: TicketLinkedTaskFact = TicketLinkedTaskFact::None,
+    }
 }
 
 // @table:decisions object=TicketLinkedTaskFact module=ticket_fsm_op
-pub const TICKET_LINKED_TASK_FACT_TABLE: &[TicketLinkedTaskFactRule] = &[
+pub const TICKET_LINKED_TASK_FACT_TABLE: RuleTable<TicketLinkedTaskFactRule> = RuleTable::unique("TICKET_LINKED_TASK_FACT_TABLE", &[
     rule_row!(TicketLinkedTaskFactRule { fact: TicketLinkedTaskFact::None }),
     rule_row!(TicketLinkedTaskFactRule { has_linked_id: true, is_live: Some(true), fact: TicketLinkedTaskFact::Live }),
     rule_row!(TicketLinkedTaskFactRule {
@@ -977,7 +965,7 @@ pub const TICKET_LINKED_TASK_FACT_TABLE: &[TicketLinkedTaskFactRule] = &[
         terminal_cat: Some(LinkedTaskTerminalCategory::OtherNonLive),
         fact: TicketLinkedTaskFact::OtherNonLive,
     }),
-];
+]);
 
 pub fn classify_ticket_linked_task_fact(
     ticket_id: &str,
@@ -999,7 +987,7 @@ pub fn classify_ticket_linked_task_fact(
         Some(_) => LinkedTaskTerminalCategory::OtherNonLive,
     };
     let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(TICKET_LINKED_TASK_FACT_TABLE, |r| {
+    TICKET_LINKED_TASK_FACT_TABLE.find(|r| {
         r.has_linked_id == has_linked_id
             && m_bool(r.is_live, is_live)
             && m_bool(r.task_exists, task_exists)
@@ -1037,28 +1025,26 @@ pub enum TicketReconcileAction {
     EnqueueExplicitTriageInbox,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TicketReconcileRule {
-    pub is_active_ticket: Option<bool>,
-    pub linked_task: Option<TicketLinkedTaskFact>,
-    pub passes_delivery_acceptance: Option<bool>,
-    pub is_reconcilable_active: Option<bool>,
-    pub has_existing_resolution: Option<bool>,
-    pub has_children: Option<bool>,
-    pub has_live_child: Option<bool>,
-    pub all_children_terminal_or_dead: Option<bool>,
-    pub any_child_resolved: Option<bool>,
-    pub parent_is_terminal: Option<bool>,
-    pub all_bugs_closed_like: Option<bool>,
-    pub action: TicketReconcileAction,
-}
-
-impl TicketReconcileRule {
-    const fn dflt() -> Self { Self { is_active_ticket: None, linked_task: None, passes_delivery_acceptance: None, is_reconcilable_active: None, has_existing_resolution: None, has_children: None, has_live_child: None, all_children_terminal_or_dead: None, any_child_resolved: None, parent_is_terminal: None, all_bugs_closed_like: None, action: TicketReconcileAction::NoOp } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TicketReconcileRule {
+        pub is_active_ticket: Option<bool>,
+        pub linked_task: Option<TicketLinkedTaskFact>,
+        pub passes_delivery_acceptance: Option<bool>,
+        pub is_reconcilable_active: Option<bool>,
+        pub has_existing_resolution: Option<bool>,
+        pub has_children: Option<bool>,
+        pub has_live_child: Option<bool>,
+        pub all_children_terminal_or_dead: Option<bool>,
+        pub any_child_resolved: Option<bool>,
+        pub parent_is_terminal: Option<bool>,
+        pub all_bugs_closed_like: Option<bool>,
+        pub action: TicketReconcileAction = TicketReconcileAction::NoOp,
+    }
 }
 
 // @table:decisions object=TicketReconcile module=ticket-lifecycle
-pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
+pub const TICKET_RECONCILE_TABLE: RuleTable<TicketReconcileRule> = RuleTable::ordered("TICKET_RECONCILE_TABLE", &[
     rule_row!(TicketReconcileRule { is_active_ticket: Some(false), action: TicketReconcileAction::NoOp }),
     rule_row!(TicketReconcileRule {
         is_active_ticket: Some(true),
@@ -1198,11 +1184,11 @@ pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
         all_bugs_closed_like: Some(false),
         action: TicketReconcileAction::EnqueueExplicitTriageInbox,
     }),
-];
+]);
 
 /// Pure zero-IO table evaluator for global Ticket state convergence.
 pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcileAction {
-    appsdk_table_engine::decide(&(TICKET_RECONCILE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
+    TICKET_RECONCILE_TABLE.find(|r| {
         r.is_active_ticket
             .is_none_or(|v| v == facts.is_active_ticket)
             && r.linked_task.is_none_or(|v| v == facts.linked_task)
@@ -1222,7 +1208,7 @@ pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcil
                 .is_none_or(|v| v == facts.parent_is_terminal)
             && r.all_bugs_closed_like
                 .is_none_or(|v| v == facts.all_bugs_closed_like)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
+    }).ok().flatten()
     .map(|r| r.action)
     .unwrap_or(TicketReconcileAction::NoOp)
 }

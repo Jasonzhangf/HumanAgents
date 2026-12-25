@@ -1,14 +1,10 @@
+use ha_types::{rule_row, table_rule, RuleTable};
 use super::*;
 
 // ---------------------------------------------------------------------------
 // 3. Member Dual-Axis Status Tables: BusinessStatus vs RuntimeStatus
 // ---------------------------------------------------------------------------
 
-macro_rules! rule_row {
-    ($ty:ident { $($f:ident : $v:expr),* $(,)? }) => {
-        $ty { $($f: $v,)* ..$ty::dflt() }
-    };
-}
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,24 +29,22 @@ pub struct MemberBusinessStatusFacts {
     pub has_error: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemberBusinessStatusRule {
-    pub has_task: bool,
-    pub is_closed: Option<bool>,
-    pub status: Option<TaskStatus>,
-    pub has_unsatisfied_dependency: Option<bool>,
-    pub awaits_review: Option<bool>,
-    pub has_error: Option<bool>,
-    pub business_status: MemberBusinessStatus,
-}
-
-impl MemberBusinessStatusRule {
-    const fn dflt() -> Self { Self { has_task: false, is_closed: None, status: None, has_unsatisfied_dependency: None, awaits_review: None, has_error: None, business_status: MemberBusinessStatus::Executing } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MemberBusinessStatusRule {
+        pub has_task: bool,
+        pub is_closed: Option<bool>,
+        pub status: Option<TaskStatus>,
+        pub has_unsatisfied_dependency: Option<bool>,
+        pub awaits_review: Option<bool>,
+        pub has_error: Option<bool>,
+        pub business_status: MemberBusinessStatus = MemberBusinessStatus::Executing,
+    }
 }
 
 // @table:decisions object=MemberBusinessStatus module=project_center_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-pub const MEMBER_BUSINESS_STATUS_TABLE: &[MemberBusinessStatusRule] = &[
+pub const MEMBER_BUSINESS_STATUS_TABLE: RuleTable<MemberBusinessStatusRule> = RuleTable::unique("MEMBER_BUSINESS_STATUS_TABLE", &[
     rule_row!(MemberBusinessStatusRule { business_status: MemberBusinessStatus::Idle }),
     rule_row!(MemberBusinessStatusRule { has_task: true, status: Some(TaskStatus::Failed), business_status: MemberBusinessStatus::Failed }),
     rule_row!(MemberBusinessStatusRule {
@@ -191,12 +185,12 @@ pub const MEMBER_BUSINESS_STATUS_TABLE: &[MemberBusinessStatusRule] = &[
         has_error: Some(false),
         business_status: MemberBusinessStatus::WaitingDependency,
     }),
-];
+]);
 
 pub fn evaluate_member_business_status(
     facts: MemberBusinessStatusFacts,
 ) -> Result<MemberBusinessStatus, String> {
-    let row = appsdk_table_engine::find_rule(MEMBER_BUSINESS_STATUS_TABLE, |r| {
+    let row = MEMBER_BUSINESS_STATUS_TABLE.find(|r| {
         r.has_task == facts.has_task
             && opt_eq(r.is_closed, facts.is_closed)
             && opt_eq(r.status, facts.status)
@@ -225,21 +219,19 @@ pub struct MemberRuntimeStatusFacts {
     pub has_ever_run: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemberRuntimeStatusRule {
-    pub agent_offline: bool,
-    pub in_active_pool: Option<bool>,
-    pub has_ever_run: Option<bool>,
-    pub runtime_status: MemberRuntimeStatus,
-}
-
-impl MemberRuntimeStatusRule {
-    const fn dflt() -> Self { Self { agent_offline: false, in_active_pool: None, has_ever_run: None, runtime_status: MemberRuntimeStatus::Running } }
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MemberRuntimeStatusRule {
+        pub agent_offline: bool,
+        pub in_active_pool: Option<bool>,
+        pub has_ever_run: Option<bool>,
+        pub runtime_status: MemberRuntimeStatus = MemberRuntimeStatus::Running,
+    }
 }
 
 // @table:decisions object=MemberRuntimeStatus module=project_center_op
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-pub const MEMBER_RUNTIME_STATUS_TABLE: &[MemberRuntimeStatusRule] = &[
+pub const MEMBER_RUNTIME_STATUS_TABLE: RuleTable<MemberRuntimeStatusRule> = RuleTable::unique("MEMBER_RUNTIME_STATUS_TABLE", &[
     rule_row!(MemberRuntimeStatusRule { agent_offline: true, runtime_status: MemberRuntimeStatus::Offline }),
     rule_row!(MemberRuntimeStatusRule { in_active_pool: Some(true), runtime_status: MemberRuntimeStatus::Running }),
     rule_row!(MemberRuntimeStatusRule {
@@ -252,12 +244,12 @@ pub const MEMBER_RUNTIME_STATUS_TABLE: &[MemberRuntimeStatusRule] = &[
         has_ever_run: Some(false),
         runtime_status: MemberRuntimeStatus::NotStarted,
     }),
-];
+]);
 
 pub fn evaluate_member_runtime_status(
     facts: MemberRuntimeStatusFacts,
 ) -> Result<MemberRuntimeStatus, String> {
-    let row = appsdk_table_engine::find_rule(MEMBER_RUNTIME_STATUS_TABLE, |r| {
+    let row = MEMBER_RUNTIME_STATUS_TABLE.find(|r| {
         r.agent_offline == facts.agent_offline
             && opt_eq(r.in_active_pool, facts.in_active_pool)
             && opt_eq(r.has_ever_run, facts.has_ever_run)
