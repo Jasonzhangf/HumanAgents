@@ -31,6 +31,149 @@ pub(crate) use ha_operators::subjects::s5_turn_context_plan::{
 pub(in crate::turn_loop) fn context_error(code: &str, message: impl Into<String>) -> RetryError {
     context_retry_error(code, message)
 }
+
+pub(crate) fn active_resumed_checkpoint(
+    snap: &TaskSnapshot,
+) -> Option<&ha_types::CheckpointData> {
+    snap.active_checkpoint_id
+        .as_deref()
+        .and_then(|aid| snap.checkpoints.iter().find(|ck| ck.checkpoint_id == aid))
+        .or(snap.checkpoint.as_ref())
+}
+
+/// Neutralizes obsolete tool calls and their matching tool results when resuming across
+/// a tool-schema version boundary while preserving all factual content in plain text.
+pub(in crate::turn_loop) fn sanitize_obsolete_tool_calls_in_messages(
+    messages: &mut [ModelMessage],
+    allowed_tool_names: &[&str],
+) -> Vec<String> {
+    let allowed: HashSet<&str> = allowed_tool_names.iter().copied().collect();
+    let mut retired_names = std::collections::BTreeSet::new();
+    let mut retired_call_ids = HashSet::new();
+
+    for msg in messages.iter_mut() {
+        if msg.role == MessageRole::Assistant && !msg.tool_calls.is_empty() {
+            let mut kept = Vec::with_capacity(msg.tool_calls.len());
+            let mut archived_notes = Vec::new();
+            for tc in msg.tool_calls.drain(..) {
+                if allowed.contains(tc.name.as_str()) {
+                    kept.push(tc);
+                } else {
+                    retired_names.insert(tc.name.clone());
+                    retired_call_ids.insert(tc.call_id.clone());
+                    archived_notes.push(format!(
+                        "[archived tool call retired across schema transition: name={} id={}]",
+                        tc.name, tc.call_id
+                    ));
+                }
+            }
+            msg.tool_calls = kept;
+            if !archived_notes.is_empty() {
+                let joined = archived_notes.join("\n");
+                if !msg.content.trim().is_empty() {
+                    msg.content.push_str("\n\n");
+                }
+                msg.content.push_str(&joined);
+            }
+        } else if msg.role == MessageRole::Tool {
+            let retired_id = msg
+                .tool_call_id
+                .as_deref()
+                .filter(|id| retired_call_ids.contains(*id))
+                .map(ToString::to_string);
+            if let Some(id) = retired_id {
+                msg.role = MessageRole::User;
+                msg.tool_call_id = None;
+                let prefix = format!("[archived tool result id={id}] ");
+                if !msg.content.starts_with(&prefix) {
+                    msg.content = format!("{prefix}{}", msg.content);
+                }
+            }
+        }
+    }
+
+    retired_names.into_iter().collect()
+}
+
+pub(in crate::turn_loop) fn format_checkpoint_version_transition_notice(
+    compat: &ha_types::CheckpointVersionCompat,
+    checkpoint_id: &str,
+    retired_tools: &[String],
+) -> Option<String> {
+    let ha_types::CheckpointVersionCompat::Mismatch {
+        checkpoint_policy,
+        current_policy,
+        checkpoint_tool_schema,
+        current_tool_schema,
+        policy_mismatch,
+        tool_schema_mismatch,
+        is_legacy_unversioned,
+    } = compat
+    else {
+        return None;
+    };
+
+    let cp_policy_label = checkpoint_policy.as_deref().unwrap_or("legacy");
+    let cp_schema_label = checkpoint_tool_schema.as_deref().unwrap_or("legacy");
+    let retired_suffix = if retired_tools.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " 请勿复用已退役工具名：{}。",
+            retired_tools.join(", ")
+        )
+    };
+    let body = if *is_legacy_unversioned {
+        format!(
+            "检测到历史未标记版本的 Checkpoint（policy: legacy->{current_policy}, tool-schema: legacy->{current_tool_schema}）。已保留摘要与尾步事实，活跃工具声明已重置为当前运行时契约。请仅调用当前运行时声明的工具。{retired_suffix}"
+        )
+    } else if *tool_schema_mismatch && *policy_mismatch {
+        format!(
+            "检测到 Checkpoint 跨版本恢复（策略：{cp_policy_label}->{current_policy}，工具 Schema：{cp_schema_label}->{current_tool_schema}）。已保留摘要与尾步事实，活跃工具声明已重置为当前运行时契约。请仅调用当前运行时声明的工具。{retired_suffix}"
+        )
+    } else if *tool_schema_mismatch {
+        format!(
+            "检测到 Checkpoint 工具 Schema 变更（{cp_schema_label}->{current_tool_schema}）。已保留摘要与尾步事实，活跃工具声明已重置为当前运行时契约。请仅调用当前运行时声明的工具。{retired_suffix}"
+        )
+    } else {
+        format!(
+            "检测到 Checkpoint 策略版本变更（{cp_policy_label}->{current_policy}）。已保留摘要、尾步事实与当前工具声明，请按当前运行时策略继续执行。"
+        )
+    };
+    Some(format!(
+        "<checkpoint-version-transition checkpoint-id=\"{checkpoint_id}\" policy=\"{cp_policy_label}->{current_policy}\" tool-schema=\"{cp_schema_label}->{current_tool_schema}\">\n{body}\n</checkpoint-version-transition>"
+    ))
+}
+
+pub(in crate::turn_loop) fn apply_checkpoint_version_transition(
+    messages: &mut Vec<ModelMessage>,
+    checkpoint_id: &str,
+    compat: &ha_types::CheckpointVersionCompat,
+    allowed_tool_names: &[&str],
+    initial_retired_tools: Vec<String>,
+) -> Vec<String> {
+    let mut retired = std::collections::BTreeSet::from_iter(initial_retired_tools);
+    if compat.requires_tool_schema_reset() {
+        for name in sanitize_obsolete_tool_calls_in_messages(messages, allowed_tool_names) {
+            retired.insert(name);
+        }
+    }
+    let retired_list: Vec<String> = retired.into_iter().collect();
+    if let Some(notice) = format_checkpoint_version_transition_notice(compat, checkpoint_id, &retired_list) {
+        let marker = format!("<checkpoint-version-transition checkpoint-id=\"{checkpoint_id}\"");
+        if !messages.iter().any(|m| m.content.contains(&marker)) {
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: notice,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+    }
+    retired_list
+}
+
 use pipeline_runtime::operators::parse_gate;
 
 fn stage_images_to_dir(
@@ -755,6 +898,19 @@ impl KernelRuntime {
             None
         };
         let effective_snap = staged_snap_owned.as_ref().unwrap_or(snap);
+        let active_ckpt_compat = if candidate.is_some() {
+            None
+        } else {
+            active_resumed_checkpoint(effective_snap).map(|ck| {
+                (
+                    ck.checkpoint_id.clone(),
+                    ha_types::CheckpointVersionCompat::evaluate(ck),
+                )
+            })
+        };
+        let has_ckpt_version_mismatch = active_ckpt_compat
+            .as_ref()
+            .is_some_and(|(_, c)| matches!(c, ha_types::CheckpointVersionCompat::Mismatch { .. }));
         let prefix_ctx = TurnContextPrefixContext {
                     policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
                     snap: effective_snap,
@@ -765,7 +921,7 @@ impl KernelRuntime {
                     memory_prompt,
                     persona_prompt,
                     mail_history: &mail_entries,
-                    cached_live,
+                    cached_live: if has_ckpt_version_mismatch { None } else { cached_live },
         };
         let prefix_plan = s5_turn_context_prefix_and_resume_plan()
             .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: candidate.is_some() })
@@ -777,7 +933,7 @@ impl KernelRuntime {
             tail: t.tail,
             prompt_pending: t.prompt_pending,
         };
-        let saved_tail = match (candidate, prefix_plan.handoff_tail_load.as_ref()) {
+        let mut saved_tail = match (candidate, prefix_plan.handoff_tail_load.as_ref()) {
             (Some(tail), Some(_)) => Some(to_tail(tail)),
             (None, Some((ckpt, restore_tail))) => self
                 .store
@@ -785,6 +941,22 @@ impl KernelRuntime {
                 .map(to_tail),
             _ => None,
         };
+        let mut retired_tools_from_tail = Vec::new();
+        let current_allowed_tools = if has_ckpt_version_mismatch {
+            Some(self.turn_tool_policy(role, Some(effective_snap)).allowed_names)
+        } else {
+            None
+        };
+        if let (Some((_, compat)), Some(tail), Some(allowed)) = (
+            active_ckpt_compat.as_ref(),
+            saved_tail.as_mut(),
+            current_allowed_tools,
+        ) {
+            if compat.requires_tool_schema_reset() {
+                retired_tools_from_tail =
+                    sanitize_obsolete_tool_calls_in_messages(&mut tail.tail, allowed);
+            }
+        }
 
         let active_failed_provider_children: HashSet<String> =
             collect_provider_escalation_child_ids(&journal_entries)
@@ -828,6 +1000,19 @@ impl KernelRuntime {
         let mut assembled = s5_turn_context_tail_projection_plan()
             .run(&tail_ctx, TurnContextTailRequest { include_manager_diagnosis: include_diag })
             .map_err(KernelError::Invalid)?;
+
+        if let Some((ref ckpt_id, ref compat)) = active_ckpt_compat {
+            if matches!(compat, ha_types::CheckpointVersionCompat::Mismatch { .. }) {
+                let allowed = current_allowed_tools.unwrap_or(&[]);
+                apply_checkpoint_version_transition(
+                    &mut assembled.messages,
+                    ckpt_id,
+                    compat,
+                    allowed,
+                    retired_tools_from_tail,
+                );
+            }
+        }
 
         let mut initial_images: Vec<ha_types::ImageAttachment> = Vec::new();
         let is_fresh_initial_turn = !resumed_live
@@ -1209,6 +1394,8 @@ impl KernelRuntime {
             retained_steps: rot.retained_steps,
             tail: rot.retained.clone(),
             prompt_pending: true,
+            policy_version: draft.data().policy_version.clone(),
+            tool_schema_version: draft.data().tool_schema_version.clone(),
         };
         let (mut next_messages, mut next_layout, _) = self
             .assemble_context(task_id, &candidate, holder, role, Some(tail))
@@ -1326,6 +1513,175 @@ impl KernelRuntime {
 
     pub(crate) fn has_unconsumed_immediate_input(&self, task_id: &str) -> bool {
         has_unconsumed_midturn_input_pure(&self.store.replay(&self.store.journal_path(task_id)), true)
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_version_transition_tests {
+    use super::*;
+
+    fn mk_msg(role: MessageRole, content: &str, tool_calls: Vec<ToolCall>, tool_call_id: Option<&str>) -> ModelMessage {
+        ModelMessage {
+            role,
+            content: content.to_string(),
+            images: Vec::new(),
+            tool_calls,
+            tool_call_id: tool_call_id.map(ToString::to_string),
+        }
+    }
+
+    #[test]
+    fn schema_mismatch_preserves_summary_and_tail_facts_resets_obsolete_tools_and_injects_notice() {
+        let old_ckpt = ha_types::CheckpointData {
+            checkpoint_id: "ckpt-ota-old".into(),
+            outcome: "continued".into(),
+            summary: "Completed initial refactor".into(),
+            policy_version: Some(ha_types::CURRENT_POLICY_VERSION.into()),
+            tool_schema_version: Some("tool-schema-v0".into()),
+            ..Default::default()
+        };
+        let compat = ha_types::CheckpointVersionCompat::evaluate(&old_ckpt);
+        assert!(compat.requires_tool_schema_reset());
+
+        let mut messages = vec![
+            mk_msg(MessageRole::User, "Checkpoint summary: Completed initial refactor", vec![], None),
+            mk_msg(
+                MessageRole::Assistant,
+                "Running verification step.",
+                vec![
+                    ToolCall {
+                        call_id: "call-obsolete".into(),
+                        name: "vdag.exec".into(),
+                        arguments: BTreeMap::from([("steps".into(), json!([]))]),
+                    },
+                    ToolCall {
+                        call_id: "call-current".into(),
+                        name: "read_file".into(),
+                        arguments: BTreeMap::from([("path".into(), json!("Cargo.toml"))]),
+                    },
+                ],
+                None,
+            ),
+            mk_msg(MessageRole::Tool, "vdag output fact: 2 substeps ok", vec![], Some("call-obsolete")),
+            mk_msg(MessageRole::Tool, "[package] name = 'humanagent'", vec![], Some("call-current")),
+        ];
+
+        let allowed = &["read_file", "edit_file", "exec_command"];
+        let retired = apply_checkpoint_version_transition(
+            &mut messages,
+            &old_ckpt.checkpoint_id,
+            &compat,
+            allowed,
+            Vec::new(),
+        );
+        assert_eq!(retired, vec!["vdag.exec".to_string()]);
+
+        // Summary preserved.
+        assert_eq!(messages[0].content, "Checkpoint summary: Completed initial refactor");
+        // Obsolete tool call removed from active tool_calls while keeping valid tool call and factual text.
+        assert_eq!(messages[1].tool_calls.len(), 1);
+        assert_eq!(messages[1].tool_calls[0].name, "read_file");
+        assert!(messages[1].content.contains("Running verification step."));
+        assert!(messages[1].content.contains("vdag.exec"));
+        // Matching obsolete tool result downgraded to User fact message (no dangling tool_call_id).
+        assert_eq!(messages[2].role, MessageRole::User);
+        assert_eq!(messages[2].tool_call_id, None);
+        assert!(messages[2].content.contains("vdag output fact: 2 substeps ok"));
+        // Current tool result untouched.
+        assert_eq!(messages[3].role, MessageRole::Tool);
+        assert_eq!(messages[3].tool_call_id.as_deref(), Some("call-current"));
+        // Deterministic transition notice appended once.
+        let notice = &messages[4];
+        assert_eq!(notice.role, MessageRole::User);
+        assert!(notice.content.contains("<checkpoint-version-transition"));
+        assert!(notice.content.contains("tool-schema-v0->tool-schema-v1"));
+        assert!(notice.content.contains("vdag.exec"));
+
+        // Re-running is idempotent (no duplicate transition notice).
+        let len_after_first = messages.len();
+        apply_checkpoint_version_transition(
+            &mut messages,
+            &old_ckpt.checkpoint_id,
+            &compat,
+            allowed,
+            retired,
+        );
+        assert_eq!(messages.len(), len_after_first);
+    }
+
+    #[test]
+    fn legacy_unversioned_checkpoint_transitions_gracefully_without_panicking() {
+        let legacy_ckpt = ha_types::CheckpointData {
+            checkpoint_id: "ckpt-pre-version".into(),
+            outcome: "continued".into(),
+            summary: "Legacy checkpoint fact".into(),
+            policy_version: None,
+            tool_schema_version: None,
+            ..Default::default()
+        };
+        let compat = ha_types::CheckpointVersionCompat::evaluate(&legacy_ckpt);
+        let mut messages = vec![
+            mk_msg(MessageRole::User, "Legacy checkpoint fact", vec![], None),
+            mk_msg(
+                MessageRole::Assistant,
+                "Called retired edge.op earlier",
+                vec![ToolCall {
+                    call_id: "call-edge".into(),
+                    name: "edge.op".into(),
+                    arguments: BTreeMap::from([("action".into(), json!("status"))]),
+                }],
+                None,
+            ),
+            mk_msg(MessageRole::Tool, "edge status ok", vec![], Some("call-edge")),
+        ];
+
+        let retired = apply_checkpoint_version_transition(
+            &mut messages,
+            &legacy_ckpt.checkpoint_id,
+            &compat,
+            &["read_file"],
+            Vec::new(),
+        );
+        assert_eq!(retired, vec!["edge.op".to_string()]);
+        assert!(messages[1].tool_calls.is_empty());
+        assert_eq!(messages[2].role, MessageRole::User);
+        assert!(messages[2].content.contains("edge status ok"));
+        assert!(messages[3].content.contains("legacy->tool-schema-v1"));
+        assert!(messages[3].content.contains("edge.op"));
+    }
+
+    #[test]
+    fn policy_only_mismatch_keeps_tool_calls_and_emits_policy_notice() {
+        let ckpt = ha_types::CheckpointData {
+            checkpoint_id: "ckpt-policy-old".into(),
+            outcome: "continued".into(),
+            summary: "Policy v0 checkpoint".into(),
+            policy_version: Some("policy-v0".into()),
+            tool_schema_version: Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION.into()),
+            ..Default::default()
+        };
+        let compat = ha_types::CheckpointVersionCompat::evaluate(&ckpt);
+        assert!(!compat.requires_tool_schema_reset());
+        let mut messages = vec![mk_msg(
+            MessageRole::Assistant,
+            "Read file",
+            vec![ToolCall {
+                call_id: "call-1".into(),
+                name: "read_file".into(),
+                arguments: BTreeMap::new(),
+            }],
+            None,
+        )];
+        let retired = apply_checkpoint_version_transition(
+            &mut messages,
+            &ckpt.checkpoint_id,
+            &compat,
+            &[],
+            Vec::new(),
+        );
+        assert!(retired.is_empty());
+        assert_eq!(messages[0].tool_calls.len(), 1);
+        assert!(messages[1].content.contains("policy-v0->policy-v1"));
     }
 }
 

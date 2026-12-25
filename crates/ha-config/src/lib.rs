@@ -30,6 +30,7 @@ pub use route_permission_table::*;
 pub use schema::*;
 pub use skills::*;
 pub use tools::*;
+pub use ha_types::{CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION};
 
 #[cfg(test)]
 mod tests {

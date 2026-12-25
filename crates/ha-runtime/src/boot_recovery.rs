@@ -374,6 +374,31 @@ impl KernelRuntime {
                 }
             }
             if !skip_recovery {
+                if !item.snap.archived
+                    && item.snap.stage != Some(TaskStage::Closed)
+                    && !item.snap.status.is_terminal()
+                {
+                    if let Some(ckpt) = crate::turn_loop::context::active_resumed_checkpoint(&item.snap) {
+                        if let ha_types::CheckpointVersionCompat::Mismatch {
+                            checkpoint_policy,
+                            current_policy,
+                            checkpoint_tool_schema,
+                            current_tool_schema,
+                            ..
+                        } = ha_types::CheckpointVersionCompat::evaluate(ckpt)
+                        {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
+                                item.tid,
+                                ckpt.checkpoint_id,
+                                checkpoint_policy.as_deref().unwrap_or("legacy"),
+                                current_policy,
+                                checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
+                                current_tool_schema,
+                            );
+                        }
+                    }
+                }
                 pre_stop_snapshots.push(item.snap.clone());
             }
             let was_interrupted = !skip_recovery

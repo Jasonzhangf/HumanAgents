@@ -314,6 +314,85 @@ pub struct WorkspaceFingerprint {
     pub dirty_files: BTreeMap<String, WorkspaceFileFingerprint>,
 }
 
+/// Authoritative runtime policy version stamped onto every newly committed checkpoint.
+/// Bump when routing, governance, lifecycle, or review policy rules change across OTA.
+pub const CURRENT_POLICY_VERSION: &str = "policy-v1";
+
+/// Authoritative runtime tool-schema version stamped onto every newly committed checkpoint.
+/// Bump when model-exposed tool names or parameter schemas change across OTA (e.g. Q3 convergence).
+pub const CURRENT_TOOL_SCHEMA_VERSION: &str = "tool-schema-v1";
+
+/// Deterministic compatibility classification comparing a persisted checkpoint's pinned
+/// versions against the active runtime's authoritative versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointVersionCompat {
+    /// Both `policy_version` and `tool_schema_version` match the active runtime.
+    ExactMatch,
+    /// At least one version field is missing (pre-versioned legacy checkpoint) or differs.
+    Mismatch {
+        checkpoint_policy: Option<String>,
+        current_policy: &'static str,
+        checkpoint_tool_schema: Option<String>,
+        current_tool_schema: &'static str,
+        policy_mismatch: bool,
+        tool_schema_mismatch: bool,
+        is_legacy_unversioned: bool,
+    },
+}
+
+impl CheckpointVersionCompat {
+    pub fn evaluate(checkpoint: &CheckpointData) -> Self {
+        Self::evaluate_against(
+            checkpoint,
+            CURRENT_POLICY_VERSION,
+            CURRENT_TOOL_SCHEMA_VERSION,
+        )
+    }
+
+    pub fn evaluate_against(
+        checkpoint: &CheckpointData,
+        current_policy: &'static str,
+        current_tool_schema: &'static str,
+    ) -> Self {
+        let cp_policy = checkpoint
+            .policy_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let cp_schema = checkpoint
+            .tool_schema_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let policy_mismatch = cp_policy != Some(current_policy);
+        let tool_schema_mismatch = cp_schema != Some(current_tool_schema);
+        let is_legacy_unversioned = cp_policy.is_none() && cp_schema.is_none();
+        if !policy_mismatch && !tool_schema_mismatch {
+            Self::ExactMatch
+        } else {
+            Self::Mismatch {
+                checkpoint_policy: cp_policy.map(ToString::to_string),
+                current_policy,
+                checkpoint_tool_schema: cp_schema.map(ToString::to_string),
+                current_tool_schema,
+                policy_mismatch,
+                tool_schema_mismatch,
+                is_legacy_unversioned,
+            }
+        }
+    }
+
+    pub fn requires_tool_schema_reset(&self) -> bool {
+        matches!(
+            self,
+            Self::Mismatch {
+                tool_schema_mismatch: true,
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointData {
@@ -352,6 +431,12 @@ pub struct CheckpointData {
     pub compressed: Option<CompressedCheckpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_state: Option<Value>,
+    /// Runtime policy version that produced this checkpoint (`None` for pre-versioned legacy checkpoints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<String>,
+    /// Runtime tool schema version that produced this checkpoint (`None` for pre-versioned legacy checkpoints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_schema_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,5 +1147,104 @@ pub trait JournalSink: Send + Sync {
         kind: &str,
         build_data: TaskSnapshotBuilder<'_>,
     ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
+}
+
+#[cfg(test)]
+mod checkpoint_version_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_checkpoint_json_deserializes_with_none_versions_and_skips_none_on_serialize() {
+        let legacy_json = r#"{
+            "checkpointId": "ckpt-legacy-01",
+            "outcome": "succeeded",
+            "summary": "Pre-OTA summary",
+            "turnCount": 3
+        }"#;
+        let parsed: CheckpointData =
+            serde_json::from_str(legacy_json).expect("legacy checkpoint must deserialize");
+        assert_eq!(parsed.checkpoint_id, "ckpt-legacy-01");
+        assert_eq!(parsed.summary, "Pre-OTA summary");
+        assert_eq!(parsed.policy_version, None);
+        assert_eq!(parsed.tool_schema_version, None);
+
+        let reserialized = serde_json::to_value(&parsed).expect("serialize legacy checkpoint");
+        assert!(reserialized.get("policyVersion").is_none());
+        assert!(reserialized.get("toolSchemaVersion").is_none());
+
+        let compat = CheckpointVersionCompat::evaluate(&parsed);
+        assert_eq!(
+            compat,
+            CheckpointVersionCompat::Mismatch {
+                checkpoint_policy: None,
+                current_policy: CURRENT_POLICY_VERSION,
+                checkpoint_tool_schema: None,
+                current_tool_schema: CURRENT_TOOL_SCHEMA_VERSION,
+                policy_mismatch: true,
+                tool_schema_mismatch: true,
+                is_legacy_unversioned: true,
+            }
+        );
+        assert!(compat.requires_tool_schema_reset());
+    }
+
+    #[test]
+    fn versioned_checkpoint_roundtrips_and_detects_exact_or_mismatched_versions() {
+        let ckpt = CheckpointData {
+            checkpoint_id: "ckpt-v1".into(),
+            outcome: "continued".into(),
+            summary: "Versioned summary".into(),
+            policy_version: Some(CURRENT_POLICY_VERSION.into()),
+            tool_schema_version: Some(CURRENT_TOOL_SCHEMA_VERSION.into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&ckpt).expect("serialize versioned checkpoint");
+        assert_eq!(
+            json.get("policyVersion").and_then(Value::as_str),
+            Some(CURRENT_POLICY_VERSION)
+        );
+        assert_eq!(
+            json.get("toolSchemaVersion").and_then(Value::as_str),
+            Some(CURRENT_TOOL_SCHEMA_VERSION)
+        );
+        let roundtrip: CheckpointData =
+            serde_json::from_value(json).expect("deserialize versioned checkpoint");
+        assert_eq!(
+            CheckpointVersionCompat::evaluate(&roundtrip),
+            CheckpointVersionCompat::ExactMatch
+        );
+
+        let policy_only = CheckpointData {
+            policy_version: Some("policy-v0".into()),
+            ..ckpt.clone()
+        };
+        let policy_compat = CheckpointVersionCompat::evaluate(&policy_only);
+        assert!(!policy_compat.requires_tool_schema_reset());
+        assert!(matches!(
+            policy_compat,
+            CheckpointVersionCompat::Mismatch {
+                policy_mismatch: true,
+                tool_schema_mismatch: false,
+                is_legacy_unversioned: false,
+                ..
+            }
+        ));
+
+        let schema_only = CheckpointData {
+            tool_schema_version: Some("tool-schema-v0".into()),
+            ..ckpt
+        };
+        let schema_compat = CheckpointVersionCompat::evaluate(&schema_only);
+        assert!(schema_compat.requires_tool_schema_reset());
+        assert!(matches!(
+            schema_compat,
+            CheckpointVersionCompat::Mismatch {
+                policy_mismatch: false,
+                tool_schema_mismatch: true,
+                is_legacy_unversioned: false,
+                ..
+            }
+        ));
+    }
 }
 
