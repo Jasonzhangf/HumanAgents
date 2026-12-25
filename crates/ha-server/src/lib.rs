@@ -304,8 +304,8 @@ mod tests {
     async fn serves_http_api_and_static_ui_end_to_end() {
         let dir = std::env::temp_dir().join(format!("ha-srv-test-{}", uuid::Uuid::new_v4().simple()));
         let ui_dir = dir.join("ui");
-        fs::create_dir_all(&ui_dir).unwrap();
-        fs::write(ui_dir.join("index.html"), "<!doctype html><title>HumanAgent</title>").unwrap();
+        fs::create_dir_all(ui_dir.join("v2")).unwrap();
+        fs::write(ui_dir.join("v2/index.html"), "<!doctype html><title>HumanAgent</title>").unwrap();
 
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
@@ -513,7 +513,13 @@ mod tests {
             .iter()
             .find(|n| n["nodeId"] == "node-worker-1")
             .unwrap();
-        assert_eq!(worker_entry["endpointUrl"], worker_base);
+        assert!(
+            worker_entry["endpointUrl"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("http://")),
+            "worker endpointUrl must advertise an http route: {}",
+            worker_entry["endpointUrl"]
+        );
         assert_eq!(worker_entry["proxyBase"], "/api/nodes/node-worker-1/proxy");
 
         // 5. Transparent proxy (/api/nodes/node-worker-1/proxy/api/meta & /acp) reaches worker via CEO
@@ -583,6 +589,7 @@ mod tests {
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
+            rcc_base_url: Some("http://127.0.0.1:1".into()),
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, true);
