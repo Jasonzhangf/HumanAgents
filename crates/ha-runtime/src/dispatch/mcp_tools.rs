@@ -6,6 +6,7 @@
 //! - `Patrol` / `Auditor` / `Reviewer` / `Design*`: Opt-in per command via `enabled_mcp_servers`.
 
 use super::{err_text, ok_payload, BoxToolFuture, KernelToolCtx};
+use crate::managed_exec::async_tool_exec::{parse_managed_tool_opts, ManagedAsyncToolRequest};
 use ha_operators::fsm::turn_tool_policy_op::{resolve_tool_surface, ToolPolicyProfile};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::mcp_op::{
@@ -13,8 +14,9 @@ use ha_operators::mcp_op::{
     lookup_builtin_mcp_namespace_hint, resolve_effective_mcp_servers_for_role,
     resolve_mcp_role_access_policy, McpRoleAccessPolicy,
 };
-use ha_types::ConsoleAgentRole;
+use ha_types::{ConsoleAgentRole, ManagedExecKind};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 fn is_readonly_caller(ctx: &KernelToolCtx<'_>) -> bool {
     let role = ConsoleAgentRole::from_agent_key(ctx.holder);
@@ -174,38 +176,64 @@ pub(super) fn op_mcp_call(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "mcp.call `arguments` must be a JSON object when provided",
             ));
         }
-        let ws = ctx.snap.workspace_cwd.as_deref();
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let ws = ctx.snap.workspace_cwd.clone();
         let readonly = is_readonly_caller(&ctx);
-        match ctx
-            .rt
-            .mcp_manager
-            .call_tool(ws, server, tool, &arguments, readonly)
+        let server_owned = server.to_string();
+        let tool_owned = tool.to_string();
+        let cwd = ws.clone().unwrap_or_else(|| "mcp".to_string());
+        let rt = Arc::clone(ctx.rt);
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::McpCall,
+                    command_label: format!("mcp.call({server_owned}.{tool_owned})"),
+                    device: Some(server_owned.clone()),
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 600,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    match rt
+                        .mcp_manager
+                        .call_tool(ws.as_deref(), &server_owned, &tool_owned, &arguments, readonly)
+                        .await
+                    {
+                        Ok((ok, text)) => {
+                            if ok {
+                                ok_payload(json!({
+                                    "server": server_owned,
+                                    "tool": tool_owned,
+                                    "ok": true,
+                                    "output": text,
+                                }))
+                            } else {
+                                Err(err_text(
+                                    AgentErrorCode::OperationFailed,
+                                    &format!(
+                                        "MCP tool `{server_owned}.{tool_owned}` returned error: {text}"
+                                    ),
+                                ))
+                            }
+                        }
+                        Err(err) => {
+                            let code = if is_mcp_permission_error_message(&err) {
+                                AgentErrorCode::RoleToolNotAllowed
+                            } else {
+                                AgentErrorCode::OperationFailed
+                            };
+                            Err(err_text(code, &err))
+                        }
+                    }
+                },
+            )
             .await
-        {
-            Ok((ok, text)) => {
-                if ok {
-                    ok_payload(json!({
-                        "server": server,
-                        "tool": tool,
-                        "ok": true,
-                        "output": text,
-                    }))
-                } else {
-                    Err(err_text(
-                        AgentErrorCode::OperationFailed,
-                        &format!("MCP tool `{server}.{tool}` returned error: {text}"),
-                    ))
-                }
-            }
-            Err(err) => {
-                let code = if is_mcp_permission_error_message(&err) {
-                    AgentErrorCode::RoleToolNotAllowed
-                } else {
-                    AgentErrorCode::OperationFailed
-                };
-                Err(err_text(code, &err))
-            }
-        }
     })
 }
 

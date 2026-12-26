@@ -26,23 +26,90 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                 .to_string()
         })?)
     };
+    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let is_orchestrator = matches!(
+        role,
+        ha_types::ConsoleAgentRole::Ceo
+            | ha_types::ConsoleAgentRole::Explicit
+            | ha_types::ConsoleAgentRole::Implicit
+            | ha_types::ConsoleAgentRole::Patrol
+    ) && ctx.snap.subagent_role.is_none();
+
     match route.action {
         TimerScheduleAction::List => {
-            let pid = ctx
-                .args
-                .trimmed("projectId")
-                .or_else(|| Some(ctx.caller_project_id()));
-            let timers = ctx.rt.list_pending_timers(pid, None);
+            let timers = if is_orchestrator {
+                let pid = ctx
+                    .args
+                    .trimmed("projectId")
+                    .or_else(|| Some(ctx.caller_project_id()));
+                ctx.rt.list_pending_timers(pid, None)
+            } else {
+                ctx.rt
+                    .list_pending_timers(Some(ctx.caller_project_id()), None)
+                    .into_iter()
+                    .filter(|t| t.task_id.as_deref() == Some(ctx.task_id))
+                    .collect()
+            };
             ok_payload(json!({ "ok": true, "timers": timers }))
         }
         TimerScheduleAction::Cancel => {
-            let timer_id = required_arg.expect("cancel action table row declares required timerId aliases");
-            let removed = ctx.rt.cancel_timer_by_id(timer_id);
+            let timer_id =
+                required_arg.expect("cancel action table row declares required timerId aliases");
+            let removed = if is_orchestrator {
+                ctx.rt.cancel_timer_by_id(timer_id)
+            } else {
+                ctx.rt
+                    .cancel_timer_for_task_owner(timer_id, ctx.task_id)
+                    .map_err(|msg| {
+                        ha_operators::fsm::format_agent_error(
+                            AgentErrorCode::RoleToolNotAllowed,
+                            &msg,
+                        )
+                    })?
+            };
             ok_payload(json!({ "ok": removed, "timerId": timer_id }))
         }
         TimerScheduleAction::Schedule => {
             let is_recurring = ctx.args.bool_or("recurring", false)
                 || is_recurring_schedule_kind(ctx.args.trimmed("scheduleKind"));
+            let requested_other_task = ctx
+                .args
+                .trimmed("taskId")
+                .is_some_and(|tid| tid != ctx.task_id);
+            match ha_operators::patrol_op::evaluate_timer_caller_admission(
+                ha_operators::patrol_op::TimerCallerAdmissionFacts {
+                    is_orchestrator,
+                    is_recurring,
+                    requests_other_task: requested_other_task,
+                },
+            ) {
+                ha_operators::patrol_op::TimerCallerAdmissionDecision::DenyRecurringForNonOrchestrator => {
+                    return err_outcome(
+                        AgentErrorCode::RoleToolNotAllowed,
+                        "周期定时任务仅限编排/交互角色（CEO/Explicit/Implicit/Patrol）创建；当前角色仅可为本任务创建一次性延迟唤醒 timer（scheduleKind=\"once\"）。",
+                    );
+                }
+                ha_operators::patrol_op::TimerCallerAdmissionDecision::DenyCrossTaskForNonOrchestrator => {
+                    return err_outcome(
+                        AgentErrorCode::RoleToolNotAllowed,
+                        "当前角色仅可为自身任务创建一次性定时唤醒，禁止指定其他 taskId。",
+                    );
+                }
+                ha_operators::patrol_op::TimerCallerAdmissionDecision::AllowOwnTaskOneShot => {
+                    let delay_secs = ctx
+                        .args
+                        .alias_u64(&["delaySecs", "delay_secs"])
+                        .unwrap_or(180);
+                    let reason = ctx.args.str_or("reason", "定时唤醒复查");
+                    return ok_payload(ctx.rt.schedule_timer(
+                        ctx.holder,
+                        Some(ctx.task_id.to_string()),
+                        delay_secs,
+                        reason,
+                    ));
+                }
+                ha_operators::patrol_op::TimerCallerAdmissionDecision::AllowOrchestrator => {}
+            }
             if is_recurring {
                 let schedule =
                     crate::patrol_jobs::parse_schedule_from_json(&ctx.args.to_value())?;

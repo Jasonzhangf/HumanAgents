@@ -40,6 +40,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 
+pub(crate) mod async_tool_exec;
 pub(crate) mod capture;
 pub(crate) mod exec_types;
 mod runtime_jobs;

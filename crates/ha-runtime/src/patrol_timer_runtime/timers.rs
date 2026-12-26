@@ -124,6 +124,38 @@ impl KernelRuntime {
         removed
     }
 
+    /// Cancels a pending timer only if it belongs to `owner_task_id`.
+    /// Returns `Ok(false)` when missing, `Ok(true)` when removed, and `Err` on ownership mismatch.
+    pub fn cancel_timer_for_task_owner(
+        &self,
+        timer_id: &str,
+        owner_task_id: &str,
+    ) -> Result<bool, String> {
+        let tid = timer_id.trim();
+        if tid.is_empty() {
+            return Ok(false);
+        }
+        let removed = {
+            let mut st = self.write_exec_pool();
+            match st.pending_timers.get(tid) {
+                None => false,
+                Some(rec) if rec.task_id.as_deref() == Some(owner_task_id) => {
+                    st.pending_timers.remove(tid);
+                    true
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "无权取消定时器 `{tid}`：当前角色仅可取消本任务（{owner_task_id}）创建的一次性定时器。"
+                    ));
+                }
+            }
+        };
+        if removed {
+            self.save_pending_timers();
+        }
+        Ok(removed)
+    }
+
     /// Lists pending one-shot and recurring project timers filtered optionally by `project_id` or `holder_agent`.
     pub fn list_pending_timers(
         &self,

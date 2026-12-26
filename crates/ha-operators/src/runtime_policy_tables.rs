@@ -1102,6 +1102,14 @@ pub fn managed_exec_status_zh(status: ManagedExecStatus) -> &'static str {
 const MANAGED_EXEC_KIND_LABEL_TABLE: &[(ManagedExecKind, &'static str)] = &[
     (ManagedExecKind::LocalShell, "local_shell"),
     (ManagedExecKind::RemoteExec, "remote_exec({device})"),
+    (ManagedExecKind::BrowserTakeover, "browser_takeover"),
+    (ManagedExecKind::McpCall, "mcp_call"),
+    (ManagedExecKind::CuaOp, "cua_op"),
+    (ManagedExecKind::ImageGenerate, "image_generate"),
+    (ManagedExecKind::NodeUpgrade, "node_upgrade"),
+    (ManagedExecKind::FileTransfer, "file_transfer"),
+    (ManagedExecKind::BrowserOp, "browser_op"),
+    (ManagedExecKind::VscreenOp, "vscreen_op"),
 ];
 
 pub fn managed_exec_kind_label(kind: ManagedExecKind, device: Option<&str>) -> String {
