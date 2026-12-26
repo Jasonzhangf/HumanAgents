@@ -554,6 +554,38 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.debug), 'off', 'debug toggle must disable debug mode');
   await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
 
+  // Sidebar vertical scroll regression: short viewport must clamp .sb-scroll so lower projects scroll while .sb-foot stays pinned.
+  await page.setViewportSize({ width: 1440, height: 320 });
+  await page.waitForSelector('.ha-sessions-sidebar .sb-scroll', { state: 'visible', timeout: 10000 });
+  const sidebarScrollProof = await page.evaluate(() => {
+    const scroller = document.querySelector('.ha-sessions-sidebar .sb-scroll');
+    const foot = document.querySelector('.ha-sessions-sidebar .sb-foot');
+    if (!scroller || !foot) return { ok: false, reason: 'missing scroller or foot' };
+    const cs = getComputedStyle(scroller);
+    const before = scroller.scrollTop;
+    scroller.scrollTop = 120;
+    const after = scroller.scrollTop;
+    const footRect = foot.getBoundingClientRect();
+    return {
+      ok: true,
+      overflowY: cs.overflowY,
+      flexGrow: cs.flexGrow,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+      before,
+      after,
+      footBottom: footRect.bottom,
+      innerHeight: window.innerHeight,
+    };
+  });
+  assert.equal(sidebarScrollProof.ok, true, sidebarScrollProof.reason || 'sidebar scroll DOM missing');
+  assert.equal(sidebarScrollProof.overflowY, 'auto', `expected .sb-scroll overflowY=auto, got ${JSON.stringify(sidebarScrollProof)}`);
+  assert.equal(sidebarScrollProof.flexGrow, '1', `expected .sb-scroll flexGrow=1, got ${JSON.stringify(sidebarScrollProof)}`);
+  assert.ok(sidebarScrollProof.scrollHeight > sidebarScrollProof.clientHeight, `expected .sb-scroll to overflow at 320px height: ${JSON.stringify(sidebarScrollProof)}`);
+  assert.ok(sidebarScrollProof.after > 0, `expected .sb-scroll to actually scroll down: ${JSON.stringify(sidebarScrollProof)}`);
+  assert.ok(sidebarScrollProof.footBottom <= sidebarScrollProof.innerHeight + 1, `expected .sb-foot pinned inside viewport: ${JSON.stringify(sidebarScrollProof)}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // Narrow-screen contract: compact tier, single-row header, space trigger, and theme toggle remain available.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: 'domcontentloaded' });
