@@ -173,14 +173,15 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         );
     }
 
-    // Verify L1 token counts stay reported; assert tight ceiling per tool-schema-v2 baseline.
+    // Verify L1 token counts stay reported; assert tight ceiling per tool-schema-v2 baseline
+    // (raised from 2_500 to 2_650 for typed closeoutChecklist + learned/note on turn.end and task.close).
     let mut report = Vec::new();
     for row in ROLE_TOOL_SURFACE_BUDGET_TABLE {
         let defs = core_tool_definitions_for_mask(row.mask);
         let tokens = tool_tokens(&defs);
         report.push(format!("{}={}/{}", row.name, tokens, row.max_l1_tokens));
         assert!(
-            tokens <= 2_500,
+            tokens <= 2_650,
             "role {} unexpectedly bloated L1 surface: {}",
             row.name,
             tokens

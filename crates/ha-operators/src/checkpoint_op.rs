@@ -220,6 +220,31 @@ pub fn commit_checkpoint_with_task_status(
     prepare_checkpoint(input).commit(store, task_id, task_status)
 }
 
+/// Persist a checkpoint together with fault-tolerant closeout metadata (`learned`,
+/// `note`, and `closeoutChecklist`) on the authoritative `CheckpointData` record.
+pub fn commit_checkpoint_with_closeout(
+    store: &dyn JournalSink,
+    task_id: &str,
+    input: CommitCheckpointInput,
+    closeout: ha_types::CloseoutMetadata,
+) -> Result<CheckpointData, KernelError> {
+    commit_checkpoint_with_task_status_and_closeout(store, task_id, input, None, closeout)
+}
+
+/// Persist the turn result, optional nonterminal Task lifecycle effect, and
+/// fault-tolerant closeout metadata in a single atomic checkpoint event.
+pub fn commit_checkpoint_with_task_status_and_closeout(
+    store: &dyn JournalSink,
+    task_id: &str,
+    input: CommitCheckpointInput,
+    task_status: Option<ha_types::TaskStatus>,
+    closeout: ha_types::CloseoutMetadata,
+) -> Result<CheckpointData, KernelError> {
+    let mut prepared = prepare_checkpoint(input);
+    prepared.set_closeout_metadata(closeout);
+    prepared.commit(store, task_id, task_status)
+}
+
 /// Render the same ID, title and result that will be published, without writing
 /// a provisional checkpoint or allocating a new identity at commit time.
 pub struct PreparedCheckpoint(CheckpointData);
@@ -250,6 +275,12 @@ impl PreparedCheckpoint {
 
     pub fn set_title(&mut self, title: String) {
         self.0.title = title;
+    }
+
+    pub fn set_closeout_metadata(&mut self, meta: ha_types::CloseoutMetadata) {
+        self.0.learned = meta.learned.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.0.note = meta.note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.0.closeout_checklist = meta.closeout_checklist;
     }
 
     pub fn set_tree_metadata(

@@ -376,6 +376,15 @@ pub(crate) fn render_references<'a>(
                     out.push_str("\n>   ");
                     out.extend(detail.chars().take(hp.detail_chars));
                 }
+                if let Some(learned) = c.learned.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    out.push_str("\n>   learned: ");
+                    out.extend(learned.chars().take(hp.summary_chars));
+                }
+                if let Some(note) = c.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    out.push_str("\n>   note: ");
+                    out.extend(note.chars().take(hp.summary_chars));
+                }
             }
         }
     }
@@ -545,5 +554,38 @@ mod trace_seq_bounds_tests {
             pointer.contains("checkpoint.op(action=\"read\", checkpointId=\"ckpt-2\", includeTrace=true)"),
             "pointer={pointer}"
         );
+    }
+
+    #[test]
+    fn renders_learned_and_note_when_present_and_omits_when_blank() {
+        let with_meta = CheckpointData {
+            checkpoint_id: "ckpt-meta".into(),
+            outcome: "succeeded".into(),
+            title: "ship fix".into(),
+            summary: "fixed bug".into(),
+            detail: "detailed trace".into(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+            turn_count: 1,
+            learned: Some("always fetch origin/main first".into()),
+            note: Some("temp worktree cleaned".into()),
+            ..Default::default()
+        };
+        let without_meta = CheckpointData {
+            checkpoint_id: "ckpt-plain".into(),
+            outcome: "succeeded".into(),
+            title: "plain".into(),
+            summary: "plain summary".into(),
+            detail: "plain detail".into(),
+            created_at: "2026-12-26T00:01:00Z".into(),
+            turn_count: 2,
+            learned: Some("   ".into()),
+            note: None,
+            ..Default::default()
+        };
+        let refs = render_references(&[with_meta, without_meta], 0, false, &[]);
+        assert!(refs.contains(">   learned: always fetch origin/main first"), "refs={refs}");
+        assert!(refs.contains(">   note: temp worktree cleaned"), "refs={refs}");
+        assert_eq!(refs.matches(">   learned:").count(), 1, "refs={refs}");
+        assert_eq!(refs.matches(">   note:").count(), 1, "refs={refs}");
     }
 }

@@ -352,12 +352,35 @@ impl KernelRuntime {
         process_label: &str,
         file_changes: &[ha_types::FileChangeRecord],
     ) -> Result<ha_types::CheckpointData, KernelError> {
+        Self::commit_terminal_summary_with_closeout(
+            journal,
+            snap,
+            outcome,
+            summary,
+            detail,
+            process_label,
+            file_changes,
+            ha_types::CloseoutMetadata::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_terminal_summary_with_closeout(
+        journal: &dyn ha_types::JournalSink,
+        snap: &TaskSnapshot,
+        outcome: &str,
+        summary: &str,
+        detail: &str,
+        process_label: &str,
+        file_changes: &[ha_types::FileChangeRecord],
+        closeout: ha_types::CloseoutMetadata,
+    ) -> Result<ha_types::CheckpointData, KernelError> {
         let effective_detail = if detail.trim().is_empty() {
             summary
         } else {
             detail
         };
-        commit_checkpoint(
+        ha_operators::checkpoint_op::commit_checkpoint_with_closeout(
             journal,
             &snap.task_id,
             CommitCheckpointInput {
@@ -375,6 +398,7 @@ impl KernelRuntime {
                 }),
                 recovery_state: None,
             },
+            closeout,
         )
     }
 
