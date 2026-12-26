@@ -767,6 +767,24 @@ impl Default for RemoteServerFlags {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsDirEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorkspaceDirBrowserState {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub basename: String,
+    pub exists: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub filter_query: String,
+    pub dirs: Vec<FsDirEntry>,
+}
+
 /// Declarative action protocol dispatched by DOM events, native bridge callbacks, or WASM tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiV2Action {
@@ -914,6 +932,12 @@ pub enum UiV2Action {
     CreateWorkspace {
         name: String,
         cwd: String,
+    },
+    BrowseWorkspaceDir {
+        path: String,
+    },
+    FilterWorkspaceDirs {
+        query: String,
     },
     UpdateWorkspace {
         ws_id: String,
@@ -1178,6 +1202,12 @@ impl UiV2Action {
                 name: str_field("name"),
                 cwd: str_field("cwd"),
             }),
+            "browse_workspace_dir" => Ok(Self::BrowseWorkspaceDir {
+                path: str_field("path"),
+            }),
+            "filter_workspace_dirs" => Ok(Self::FilterWorkspaceDirs {
+                query: str_field("query"),
+            }),
             "update_workspace" => Ok(Self::UpdateWorkspace {
                 ws_id: str_field("ws_id"),
                 name: str_field("name"),
@@ -1270,6 +1300,7 @@ pub struct UiV2AppStore {
     pub node_metrics: Vec<NodeMetricRow>,
     pub global_agents: Vec<AgentSessionEntry>,
     pub workspaces: Vec<WorkspaceEntryRow>,
+    pub ws_dir_browser: WorkspaceDirBrowserState,
     pub projects: Vec<WorkspaceProjectEntry>,
     pub provider_pool: Vec<ProviderPoolOption>,
     pub default_provider_id: String,
@@ -1410,6 +1441,7 @@ impl UiV2AppStore {
             node_metrics: Vec::new(),
             global_agents: Vec::new(),
             workspaces: Vec::new(),
+            ws_dir_browser: WorkspaceDirBrowserState::default(),
             projects: Vec::new(),
             provider_pool: Vec::new(),
             default_provider_id: String::new(),
@@ -1845,6 +1877,7 @@ impl UiV2AppStore {
             node_metrics: Vec::new(),
             global_agents,
             workspaces,
+            ws_dir_browser: WorkspaceDirBrowserState::default(),
             projects,
             provider_pool: Vec::new(),
             default_provider_id: String::new(),
@@ -3881,6 +3914,15 @@ impl UiV2AppStore {
                 live_sync::on_workspace_created(self, clean_name, clean_cwd);
                 self.remote_flags.status_notice =
                     Some(format!("正在注册工作区 `{clean_name}` ({clean_cwd})..."));
+            }
+            UiV2Action::BrowseWorkspaceDir { path } => {
+                self.ws_dir_browser.loading = true;
+                self.ws_dir_browser.error = None;
+                self.ws_dir_browser.filter_query.clear();
+                live_sync::on_workspace_dir_browsed(self, path.trim());
+            }
+            UiV2Action::FilterWorkspaceDirs { query } => {
+                self.ws_dir_browser.filter_query = query;
             }
             UiV2Action::UpdateWorkspace { ws_id, name, cwd } => {
                 let id = ws_id.trim();

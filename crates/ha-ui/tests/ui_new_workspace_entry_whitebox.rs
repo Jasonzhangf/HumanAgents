@@ -89,18 +89,11 @@ fn sidebar_new_workspace_entry_form_order_and_open_panel_navigation() {
         ws_html.contains(r#"data-center-stage-tab="workspaces""#),
         "open_panel(workspaces) from ImplicitReadonlyDrill must exit drill and show workspaces panel"
     );
-    let create_heading_pos = ws_html
-        .find("注册新工作空间 (Workspace)")
-        .expect("workspaces panel must contain 注册新工作空间 (Workspace) heading");
-    let create_pos = ws_html
-        .find(r#"id="input-ws-cwd""#)
-        .expect("workspaces panel must contain input-ws-cwd");
-    let list_pos = ws_html
-        .find("已注册工作空间管理与项目 CRUD")
-        .expect("workspaces panel must contain 已注册工作空间管理与项目 CRUD heading");
     assert!(
-        create_heading_pos < list_pos && create_pos < list_pos,
-        "workspace creation form must appear before existing registered workspace CRUD cards"
+        ws_html.contains("ws-dir-list")
+            && ws_html.contains(r#"id="input-ws-cwd""#)
+            && !ws_html.contains("已注册工作空间管理"),
+        "workspaces panel must render directory picker without redundant existing workspace CRUD list"
     );
 
     // 3. Mobile viewport: open left sidebar overlay, then open workspaces panel -> overlay must close.

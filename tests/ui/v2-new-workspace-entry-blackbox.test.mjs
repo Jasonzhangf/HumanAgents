@@ -93,7 +93,7 @@ test('shipped V2 WASM exposes labeled New Workspace button, top-placed form, and
   assert.ok(html.includes('data-icon="act_plus"') && html.includes('>New Workspace</span>'), 'New Workspace button must include act_plus icon and New Workspace text');
   assert.ok(html.includes('data-center-stage-tab="workspaces"'), 'open_panel(workspaces) must exit drill and render workspaces panel');
 
-  const createPos = html.indexOf('id="input-ws-cwd"');
-  const listPos = html.indexOf('已注册工作空间管理');
-  assert.ok(createPos > 0 && listPos > 0 && createPos < listPos, 'create workspace form must appear before existing workspace management cards');
+  assert.ok(html.includes('ws-dir-list'), 'workspaces panel must render interactive directory picker');
+  assert.ok(html.includes('id="input-ws-cwd"'), 'workspaces panel must keep cwd input synced with picker');
+  assert.ok(!html.includes('已注册工作空间管理'), 'workspaces panel must not render redundant existing workspace CRUD list');
 });

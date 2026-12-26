@@ -658,6 +658,7 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
     let is_memory = panel_tab == "memory";
     let is_browser = panel_tab == "browser";
     let is_stats = panel_tab == "stats";
+    let is_workspaces = panel_tab == "workspaces";
     when(is_runtime, || {
         push_get_effect(
             store,
@@ -708,7 +709,38 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
         push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
         push_get_effect(store, "usage_stats", "api/stats/usage?range=today");
     });
+    when(is_workspaces, || {
+        let cur = store.ws_dir_browser.current_path.trim();
+        let fallback_parent = store
+            .workspaces
+            .iter()
+            .map(|w| w.cwd.trim().trim_end_matches('/'))
+            .find(|s| !s.is_empty())
+            .map(|cwd| {
+                mux_opt_lazy(
+                    cwd.rfind('/'),
+                    |idx| mux2_lazy(idx == 0, || "/".to_string(), || cwd[..idx].to_string()),
+                    String::new,
+                )
+            })
+            .unwrap_or_default();
+        let initial_path = mux2_lazy(!cur.is_empty(), || cur.to_string(), || fallback_parent);
+        store.ws_dir_browser.loading = true;
+        store.ws_dir_browser.error = None;
+        on_workspace_dir_browsed(store, &initial_path);
+    });
 
+}
+
+pub fn on_workspace_dir_browsed(store: &mut UiV2AppStore, path: &str) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let clean = path.trim();
+    let subpath = mux2_lazy(
+        clean.is_empty(),
+        || "fs/dirs".to_string(),
+        || format!("fs/dirs?path={}", urlencode_component(clean)),
+    );
+    push_get_effect(store, "fs_dirs", &subpath);
 }
 
 pub fn queue_browser_frame_refresh(store: &mut UiV2AppStore) {
