@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-skill-approved-updates-dedupe-20261226-20261226",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0184",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/skills.rs",
+    "crates/ha-operators/src/subjects/s8_knowledge_design/memory_lifecycle_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "git show origin/main:crates/ha-config/src/skills.rs | grep -q \"standalone_marker_line_ranges\"",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T09:07:56Z"
+  },
+  "blackbox_repro": {
+    "cmd": "git show origin/main:crates/ha-operators/src/subjects/s8_knowledge_design/memory_lifecycle_op.rs | grep -q \"has_marker_line\"",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T09:07:56Z"
+  },
+  "whitebox_green": {
+    "cmd": "export RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/skill-dedupe-target PATH=/Users/fanzhang/.cargo/bin:/Users/fanzhang/.local/bin:$PATH; cargo test -p ha-config --lib merge_builtin_skill && cargo test -p ha-config --lib builtin_skill_install_merge_is_stable",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest tests::merge_builtin_skill_ignores_inline_marker_and_is_idempotent ... ok\ntest tests::merge_builtin_skill_deduplicates_repeated_tail_and_preserves_new_updates ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest tests::builtin_skill_install_merge_is_stable_for_every_bundled_skill ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 38 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/skill-dedupe-target/debug/deps/ha_config-8969328632645d72)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/skill-dedupe-target/debug/deps/ha_config-8969328632645d72)\n",
+    "ran_at": "2026-12-26T09:08:02Z"
+  },
+  "blackbox_green": {
+    "cmd": "export RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/skill-dedupe-target PATH=/Users/fanzhang/.cargo/bin:/Users/fanzhang/.local/bin:$PATH; cargo test -p ha-config --test builtin_skill_install_idempotence && cargo test -p ha-operators --test approved_erp_skill_marker_test",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest repeated_install_keeps_builtin_skills_byte_stable ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 1 test\ntest upsert_erp_skill_adds_standalone_marker_after_inline_mention ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running tests/builtin_skill_install_idempotence.rs (/Volumes/extension/tmp/humanagent/skill-dedupe-target/debug/deps/builtin_skill_install_idempotence-fbcb5a4363d72006)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/approved_erp_skill_marker_test.rs (/Volumes/extension/tmp/humanagent/skill-dedupe-target/debug/deps/approved_erp_skill_marker_test-21f2b6f645504e3e)\n",
+    "ran_at": "2026-12-26T09:08:02Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 567,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 160,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 440,
+    "permissions": 259,
+    "sealed_refs": 8,
+    "indexed_files": 268,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-26T09:08:05Z",
+  "bug_bound_at": "2026-12-26T09:07:56Z",
+  "verified_at": "2026-12-26T09:08:05Z"
+}

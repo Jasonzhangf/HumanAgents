@@ -819,6 +819,59 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
+    fn merge_builtin_skill_ignores_inline_marker_and_is_idempotent() {
+        let builtin = "---\nname: memory-curation\n---\nAppend to `SKILL.md` `<!-- ha:approved-erp-updates -->` section.\n";
+        let corrupted = format!(
+            "{builtin}\n<!-- ha:approved-erp-updates -->` section.\n\n<!-- ha:approved-erp-updates -->` section.\n\n<!-- ha:approved-erp-updates -->` section.\n"
+        );
+        let merged = merge_builtin_skill_preserving_approved_updates(builtin, Some(&corrupted));
+        assert_eq!(merged, builtin);
+        assert!(!has_standalone_marker_line(&merged, APPROVED_SKILL_UPDATES_MARKER));
+        let merged_again = merge_builtin_skill_preserving_approved_updates(&merged, Some(&merged));
+        assert_eq!(merged_again, merged);
+    }
+
+    #[test]
+    fn merge_builtin_skill_deduplicates_repeated_tail_and_preserves_new_updates() {
+        let builtin = format!(
+            "---\nname: fsm-operator-architecture\n---\nbody\n\n{APPROVED_SKILL_UPDATES_MARKER}\n## builtin approved section\ntext\n"
+        );
+        let repeated = format!(
+            "{builtin}\n{APPROVED_SKILL_UPDATES_MARKER}\n## builtin approved section\ntext\n\n{APPROVED_SKILL_UPDATES_MARKER}\n<!-- mem:m-new -->\n### New rule\nkeep this\n<!-- /mem:m-new -->\n\n{APPROVED_SKILL_UPDATES_MARKER}\n## builtin approved section\ntext\n"
+        );
+        let merged = merge_builtin_skill_preserving_approved_updates(&builtin, Some(&repeated));
+        assert_eq!(
+            merged.matches(&format!("{APPROVED_SKILL_UPDATES_MARKER}\n## builtin approved section\ntext")).count(),
+            1,
+            "builtin approved tail must not be duplicated: {merged}"
+        );
+        assert_eq!(merged.matches("<!-- mem:m-new -->").count(), 1);
+        assert!(merged.contains("keep this"));
+        assert_eq!(merged.matches(APPROVED_SKILL_UPDATES_MARKER).count(), 1);
+        let merged_again = merge_builtin_skill_preserving_approved_updates(&merged, Some(&merged));
+        assert_eq!(merged_again, merged);
+    }
+
+    #[test]
+    fn builtin_skill_install_merge_is_stable_for_every_bundled_skill() {
+        for (name, body) in builtin_skill_entries() {
+            let mut content = body.to_string();
+            for _ in 0..20 {
+                content = merge_builtin_skill_preserving_approved_updates(body, Some(&content));
+            }
+            assert_eq!(
+                content,
+                format!("{}\n", body.trim_end()),
+                "repeated install merge must stay byte-identical for {name}"
+            );
+            assert!(
+                content.matches(APPROVED_SKILL_UPDATES_MARKER).count() <= 1,
+                "bundled skill {name} must contain at most one approved-updates marker"
+            );
+        }
+    }
+
+    #[test]
     fn tech_master_prompt_and_tool_surface_enforce_pure_technical_contract() {
         use ha_types::ConsoleAgentRole;
         let standalone = prompt_profile(ConsoleAgentRole::TechMaster, None);
