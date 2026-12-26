@@ -5,7 +5,7 @@ use super::{
 use ha_operators::fsm::AgentErrorCode;
 use ha_types::{ApprovalChannel, TaskStage, DEFAULT_GLOBAL_PROJECT_ID};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn op_scope_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let vis = ha_operators::fsm::lookup_scope_visibility(
@@ -256,13 +256,64 @@ fn resolve_projected_task_bug_ids(rt: &crate::KernelRuntime, tid: &str) -> Vec<S
     rt.resolve_bug_ids_for_task(tid)
 }
 
+fn compact_journal_entry_data(
+    data: &mut BTreeMap<String, Value>,
+    max_str_chars: usize,
+    max_arg_chars: usize,
+) {
+    data.remove("modelTiming");
+    for field in [
+        "output", "text", "detail", "summary", "message", "error", "command", "content",
+        "stdout", "stderr",
+    ] {
+        if let Some(s) = data.get(field).and_then(Value::as_str) {
+            if s.chars().count() > max_str_chars {
+                let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                    s,
+                    max_str_chars,
+                    "...",
+                )
+                .0;
+                data.insert(field.into(), Value::String(clipped));
+            }
+        }
+    }
+    if let Some(Value::Object(arg_map)) = data.get_mut("arguments") {
+        for (_, v) in arg_map.iter_mut() {
+            if let Value::String(s) = v {
+                if s.chars().count() > max_arg_chars {
+                    *v = Value::String(
+                        pipeline_runtime::operators::parse_gate::truncate_chars(
+                            s,
+                            max_arg_chars,
+                            "...",
+                        )
+                        .0,
+                    );
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
     let target_cid = ctx.args.trimmed("checkpointId");
     let compact = ctx.args.bool_or("compact", true);
     let include_trace = ctx.args.bool_or("includeTrace", false);
+    let offset_explicit = ctx.args.opt_u64("offset").is_some();
     let offset = ctx.args.u64_or("offset", 0) as usize;
-    let limit = ctx.args.u64_or("limit", 40).clamp(1, 100) as usize;
+    let limit = if compact {
+        ctx.args
+            .alias_u64(&["traceLimit", "limit"])
+            .unwrap_or(12)
+            .clamp(1, 20) as usize
+    } else {
+        ctx.args
+            .alias_u64(&["traceLimit", "limit"])
+            .unwrap_or(40)
+            .clamp(1, 100) as usize
+    };
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
     let snap_opt = load_full_task_snapshot(ctx.rt, tid);
     let ckpts = snap_opt
@@ -335,18 +386,7 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             .map(|e| {
                 let mut data = e.data;
                 if compact {
-                    for field in ["output", "text"] {
-                        if let Some(s) = data.get(field).and_then(Value::as_str) {
-                            if s.chars().count() > 1200 {
-                                let clipped =
-                                    pipeline_runtime::operators::parse_gate::truncate_chars(
-                                        s, 1200, "...",
-                                    )
-                                    .0;
-                                data.insert(field.into(), Value::String(clipped));
-                            }
-                        }
-                    }
+                    compact_journal_entry_data(&mut data, 400, 240);
                 }
                 json!({
                     "seq": e.seq,
@@ -357,8 +397,17 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             })
             .collect();
         let total = filtered.len();
-        let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset.saturating_add(page.len()) < total;
+        let page: Vec<Value> = if compact && !offset_explicit && total > limit {
+            filtered.into_iter().skip(total - limit).collect()
+        } else {
+            filtered.into_iter().skip(offset).take(limit).collect()
+        };
+        let trace_truncated = page.len() < total;
+        let has_more = if compact && !offset_explicit {
+            total > page.len()
+        } else {
+            offset.saturating_add(page.len()) < total
+        };
         if let Some(obj) = resp.as_object_mut() {
             obj.insert(
                 "traceCheckpointId".into(),
@@ -372,6 +421,8 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 to_seq.map(Value::from).unwrap_or(Value::Null),
             );
             obj.insert("traceTotal".into(), Value::from(total));
+            obj.insert("totalTraceEntries".into(), Value::from(total));
+            obj.insert("traceTruncated".into(), Value::Bool(trace_truncated));
             obj.insert("traceHasMore".into(), Value::from(has_more));
             obj.insert("traceEntries".into(), Value::Array(page));
         }
@@ -1060,9 +1111,10 @@ fn compact_checkpoint_json(ckpt: &Option<ha_types::CheckpointData>) -> Value {
 }
 
 fn compact_ticket_json(t: &ha_types::TicketRecord) -> Value {
+    let title = pipeline_runtime::operators::parse_gate::truncate_chars(&t.title, 60, "...").0;
     json!({
         "ticketId": t.ticket_id,
-        "title": t.title,
+        "title": title,
         "status": t.status,
         "kind": t.kind,
         "assigneeAgentKey": t.assignee_agent_key,
@@ -1072,19 +1124,22 @@ fn compact_ticket_json(t: &ha_types::TicketRecord) -> Value {
 }
 
 fn compact_bug_json(b: &ha_types::BugRecord) -> Value {
+    let title = pipeline_runtime::operators::parse_gate::truncate_chars(&b.title, 60, "...").0;
     let linked_len = b.linked_ticket_ids.len();
-    let tail = &b.linked_ticket_ids[linked_len.saturating_sub(5)..];
     let mut val = json!({
         "bugId": b.bug_id,
-        "title": b.title,
+        "title": title,
         "status": b.status,
         "severity": b.severity,
-        "linkedTicketIds": tail,
         "updatedAt": b.updated_at,
     });
-    if linked_len > 5 {
+    if linked_len > 0 {
+        let tail = &b.linked_ticket_ids[linked_len.saturating_sub(5)..];
         if let Some(obj) = val.as_object_mut() {
-            obj.insert("linkedTicketCount".into(), Value::from(linked_len));
+            obj.insert("linkedTicketIds".into(), Value::from(tail));
+            if linked_len > 5 {
+                obj.insert("linkedTicketCount".into(), Value::from(linked_len));
+            }
         }
     }
     val
@@ -1105,10 +1160,17 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let include_tickets = ctx.args.bool_or("includeTickets", true);
     let include_history = ctx.args.bool_or("includeHistory", false);
     let compact = ctx.args.bool_or("compact", true);
-    let default_limit = if compact { 20 } else { 40 };
-    let limit = ctx.args.u64_or("limit", default_limit).clamp(1, 200) as usize;
+    let limit = if compact {
+        ctx.args.u64_or("limit", 15).clamp(1, 25) as usize
+    } else {
+        ctx.args.u64_or("limit", 40).clamp(1, 200) as usize
+    };
 
-    let (raw_subagents, live_task_ids): (Vec<(String, Value)>, HashSet<String>) = {
+    let (subagent_total, raw_subagents, live_task_ids): (
+        usize,
+        Vec<(String, Value)>,
+        HashSet<String>,
+    ) = {
         let st = ctx.rt.read_scheduler();
         let live_ids: HashSet<String> = st
             .tasks
@@ -1153,69 +1215,122 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .then_with(|| a.task_id.cmp(&b.task_id))
         });
 
+        let subagent_total = matched.len();
         let items = matched
             .iter()
             .take(limit)
             .map(|c| {
                 let st = ctx.rt.read_scheduler();
                 let eff_status = crate::KernelRuntime::effective_task_status_in_state(&st, c);
+                let is_actively_running = st.active.contains(&c.task_id);
+                let is_queued = st.queue.iter().any(|q| q == &c.task_id);
+                drop(st);
                 let blocked_reason = c
                     .pending_approval
                     .as_ref()
                     .map(|p| p.reason.as_str())
                     .or_else(|| c.error.as_ref().map(|e| e.message.as_str()))
                     .or(c.waiting_question.as_deref());
-                let mut item = json!({
-                    "taskId": c.task_id,
-                    "title": c.title,
-                    "swarmRole": classify_swarm_role_label(c),
-                    "subagentRole": c.subagent_role,
-                    "interactiveMode": c.interactive_mode,
-                    "taskKind": c.task_kind,
-                    "agentKey": c.agent_key,
-                    "ticketId": c.ticket_id,
-                    "status": eff_status,
-                    "persistedStatus": c.status,
-                    "stage": c.stage,
-                    "boardLane": ha_operators::fsm::classify_board_lane(c),
-                    "isActivelyRunning": st.active.contains(&c.task_id),
-                    "isQueued": st.queue.iter().any(|q| q == &c.task_id),
-                    "blockedReason": blocked_reason,
-                    "checkpoint": if compact {
-                        compact_checkpoint_json(&c.checkpoint)
-                    } else {
-                        serde_json::to_value(&c.checkpoint).unwrap_or(Value::Null)
-                    },
-                    "updatedAt": c.updated_at,
-                });
-                if !compact {
+                let item = if compact {
+                    let title = pipeline_runtime::operators::parse_gate::truncate_chars(
+                        &c.title, 60, "...",
+                    )
+                    .0;
+                    let mut v = json!({
+                        "taskId": c.task_id,
+                        "title": title,
+                        "swarmRole": classify_swarm_role_label(c),
+                        "status": eff_status,
+                        "updatedAt": c.updated_at,
+                    });
+                    if let Some(obj) = v.as_object_mut() {
+                        if let Some(st_val) = c.stage {
+                            obj.insert(
+                                "stage".into(),
+                                serde_json::to_value(st_val).unwrap_or(Value::Null),
+                            );
+                        }
+                        if is_actively_running {
+                            obj.insert("isActivelyRunning".into(), Value::Bool(true));
+                        }
+                        if is_queued {
+                            obj.insert("isQueued".into(), Value::Bool(true));
+                        }
+                        if let Some(ref sr) = c.subagent_role {
+                            obj.insert(
+                                "subagentRole".into(),
+                                serde_json::to_value(sr).unwrap_or(Value::Null),
+                            );
+                        }
+                        if let Some(ref tid_ref) = c.ticket_id {
+                            obj.insert("ticketId".into(), Value::from(tid_ref.as_str()));
+                        }
+                        if let Some(br) = blocked_reason {
+                            let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                br, 100, "...",
+                            )
+                            .0;
+                            obj.insert("blockedReason".into(), Value::String(clipped));
+                        }
+                        if let Some(ref ck) = c.checkpoint {
+                            let summary = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                &ck.summary,
+                                48,
+                                "...",
+                            )
+                            .0;
+                            obj.insert(
+                                "checkpoint".into(),
+                                json!({
+                                    "outcome": ck.outcome,
+                                    "summary": summary,
+                                }),
+                            );
+                        }
+                    }
+                    v
+                } else {
                     let ops = compute_task_available_ops(
                         ctx.rt,
                         c,
                         ctx.holder,
                         ctx.snap.policy_subagent_role(),
                     );
-                    if let Some(obj) = item.as_object_mut() {
-                        obj.insert(
-                            "availableOperations".into(),
-                            serde_json::to_value(&ops).unwrap_or(Value::Null),
-                        );
-                    }
-                }
+                    json!({
+                        "taskId": c.task_id,
+                        "title": c.title,
+                        "swarmRole": classify_swarm_role_label(c),
+                        "subagentRole": c.subagent_role,
+                        "interactiveMode": c.interactive_mode,
+                        "taskKind": c.task_kind,
+                        "agentKey": c.agent_key,
+                        "ticketId": c.ticket_id,
+                        "status": eff_status,
+                        "persistedStatus": c.status,
+                        "stage": c.stage,
+                        "boardLane": ha_operators::fsm::classify_board_lane(c),
+                        "isActivelyRunning": is_actively_running,
+                        "isQueued": is_queued,
+                        "blockedReason": blocked_reason,
+                        "checkpoint": serde_json::to_value(&c.checkpoint).unwrap_or(Value::Null),
+                        "availableOperations": serde_json::to_value(&ops).unwrap_or(Value::Null),
+                        "updatedAt": c.updated_at,
+                    })
+                };
                 (c.task_id.clone(), item)
             })
             .collect();
-        (items, live_ids)
+        (subagent_total, items, live_ids)
     };
 
     let subagents: Vec<Value> = raw_subagents
         .into_iter()
         .map(|(tid, mut v)| {
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert(
-                    "bugIds".into(),
-                    Value::from(resolve_projected_task_bug_ids(ctx.rt, &tid)),
-                );
+            let bug_ids = resolve_projected_task_bug_ids(ctx.rt, &tid);
+            if !compact || !bug_ids.is_empty() {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("bugIds".into(), Value::from(bug_ids));
+                }
             }
             v
         })
@@ -1232,6 +1347,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "projectId": pid,
         "parentTaskId": ctx.task_id,
         "subagentCount": subagents.len(),
+        "subagentTotal": subagent_total,
         "subagents": subagents,
         "swarmSlots": ctx.rt.compute_project_swarm_slots_json(pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)),
         "scope": scope,
@@ -1252,6 +1368,8 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
         if include_tickets {
             let mut raw_tickets = ctx.rt.list_structured_tickets(pid);
+            let raw_tickets_len = raw_tickets.len();
+            let ticket_cap = if compact { limit.min(8) } else { limit };
             raw_tickets.sort_by(|a, b| {
                 b.updated_at
                     .cmp(&a.updated_at)
@@ -1259,7 +1377,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             });
             let tickets: Vec<Value> = raw_tickets
                 .into_iter()
-                .take(limit)
+                .take(ticket_cap)
                 .map(|t| {
                     if compact {
                         compact_ticket_json(&t)
@@ -1269,10 +1387,13 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 })
                 .collect();
 
+            let bug_cap = if compact { limit.min(10) } else { limit };
+            let mut open_bug_total = 0usize;
             let bugs: Vec<Value> = ctx
                 .rt
-                .project_bug_view(pid, None, false, None, "", Some(limit), 0)
+                .project_bug_view(pid, None, false, None, "", Some(bug_cap), 0)
                 .map(|view| {
+                    open_bug_total = view.total_matched;
                     view.items
                         .into_iter()
                         .map(|item| {
@@ -1294,6 +1415,12 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         .collect()
                 })
                 .unwrap_or_default();
+            if compact && raw_tickets_len > tickets.len() {
+                obj.insert("ticketTotal".into(), Value::from(raw_tickets_len));
+            }
+            if compact && open_bug_total > bugs.len() {
+                obj.insert("openBugTotal".into(), Value::from(open_bug_total));
+            }
             obj.insert("tickets".into(), Value::Array(tickets));
             obj.insert("openBugs".into(), Value::Array(bugs));
         }
@@ -1544,7 +1671,18 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             );
         }
         if include_transcript {
-            let transcript: Vec<Value> = ctx
+            let transcript_limit = if compact {
+                ctx.args
+                    .opt_u64("transcriptLimit")
+                    .unwrap_or(12)
+                    .clamp(1, 20) as usize
+            } else {
+                ctx.args
+                    .opt_u64("transcriptLimit")
+                    .unwrap_or(20)
+                    .clamp(1, 40) as usize
+            };
+            let matched_entries: Vec<_> = ctx
                 .rt
                 .read_task_journal_tail(tid, 80)
                 .into_iter()
@@ -1562,20 +1700,58 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                             | "task.blocked"
                     )
                 })
-                .rev()
-                .take(20)
-                .collect::<Vec<_>>()
+                .collect();
+            let total_matched = matched_entries.len();
+            let recent: Vec<_> = matched_entries
                 .into_iter()
                 .rev()
-                .map(|e| {
-                    json!({
+                .take(transcript_limit)
+                .collect();
+            let transcript: Vec<Value> = if compact {
+                const COMPACT_TRANSCRIPT_CHAR_BUDGET: usize = 4_500;
+                let mut used_chars = 0usize;
+                let mut kept = Vec::new();
+                for e in recent {
+                    let mut data = e.data;
+                    compact_journal_entry_data(&mut data, 300, 180);
+                    data.remove("compressed");
+                    let val = json!({
                         "seq": e.seq,
                         "ts": e.ts,
                         "kind": e.kind,
-                        "data": e.data,
+                        "data": data,
+                    });
+                    let item_chars = serde_json::to_string(&val)
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0);
+                    if !kept.is_empty()
+                        && used_chars.saturating_add(item_chars) > COMPACT_TRANSCRIPT_CHAR_BUDGET
+                    {
+                        break;
+                    }
+                    used_chars = used_chars.saturating_add(item_chars);
+                    kept.push(val);
+                }
+                kept.reverse();
+                kept
+            } else {
+                recent
+                    .into_iter()
+                    .rev()
+                    .map(|e| {
+                        json!({
+                            "seq": e.seq,
+                            "ts": e.ts,
+                            "kind": e.kind,
+                            "data": e.data,
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            };
+            if compact && transcript.len() < total_matched {
+                obj.insert("transcriptTruncated".into(), Value::Bool(true));
+                obj.insert("transcriptTotal".into(), Value::from(total_matched));
+            }
             obj.insert("recentTranscript".into(), Value::Array(transcript));
         }
     }
