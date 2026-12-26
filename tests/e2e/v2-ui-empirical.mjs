@@ -479,7 +479,10 @@ try {
   mkdirSync(wsDir, { recursive: true });
   const wsName = `verify-ws-${stamp}`;
   const wsRenamed = `${wsName}-renamed`;
-  await page.locator('[data-goto-panel="workspaces"]').first().click();
+  const newWsBtn = page.locator('[data-goto-panel="workspaces"]').first();
+  await newWsBtn.waitFor({ state: 'visible', timeout: 10000 });
+  assert.match(await newWsBtn.innerText(), /New Workspace/, 'sidebar New Workspace button must display clear label');
+  await newWsBtn.click();
   await page.waitForSelector('#input-ws-cwd', { timeout: 10000 });
   await page.fill('#input-ws-name', wsName);
   await page.fill('#input-ws-cwd', wsDir);

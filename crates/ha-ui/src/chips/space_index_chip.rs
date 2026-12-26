@@ -435,6 +435,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         "brake-all-btn compact hot icon-only-btn",
     );
     let acct_ic = render_icon_svg(IconId::SysAccount, 15, DotSemantic::None);
+    let plus_ic = render_icon_svg(IconId::ActPlus, 13, DotSemantic::None);
     let total_sessions: usize = vm.projects.iter().map(|p| p.sessions.len()).sum();
     let mut out = String::with_capacity(4800);
     out.push_str(r#"<aside class="ha-space-index space-rail ha-sessions-sidebar" aria-label="Sessions"><div class="sb-top"><div class="brand"><span class="brand-mark">H</span><span>HumanAgent</span></div>"#);
@@ -447,7 +448,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         vm.online_hosts_count,
     ));
     out.push_str(&format!(
-        r#"<div class="sb-section-label"><span>Sessions</span><span class="sb-session-count">{total_sessions}</span></div><div class="proj-list" id="workspace-tree">"#
+        r#"<div class="sb-section-label"><span class="sb-section-title"><span>Sessions</span><span class="sb-session-count">{total_sessions}</span></span><button type="button" class="sb-new-ws-btn" data-goto-panel="workspaces" title="添加新工作区 (New Workspace)" aria-label="New Workspace">{plus_ic}<span>New Workspace</span></button></div><div class="proj-list" id="workspace-tree">"#
     ));
     let mut projects_html = String::new();
     for proj in &vm.projects {
@@ -456,7 +457,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     let empty_text = mux::mux2(
         vm.live_hydrating,
         "正在同步会话…",
-        "暂无会话",
+        "暂无工作区或会话 · 点击上方「+ New Workspace」添加",
     );
     out.push_str(&mux::mux2_lazy(
         vm.projects.is_empty(),
