@@ -4,6 +4,7 @@
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <Vision/Vision.h>
 #include <errno.h>
 #include <libproc.h>
 #include <math.h>
@@ -570,5 +571,135 @@ void ha_cua_pasteboard_clear(void) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         [pb clearContents];
+    }
+}
+
+int32_t ha_cua_ocr_png(
+    const uint8_t *png_bytes,
+    size_t png_len,
+    double win_x,
+    double win_y,
+    double win_w,
+    double win_h,
+    char **out_json,
+    size_t *out_len,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!png_bytes || png_len == 0 || !out_json || !out_len) {
+        ha_cua_write_cstr(err_buf, err_cap, "Invalid OCR arguments");
+        return -1;
+    }
+    if (!isfinite(win_x) || !isfinite(win_y) || !isfinite(win_w) || !isfinite(win_h) ||
+        win_w <= 0.0 || win_h <= 0.0) {
+        ha_cua_write_cstr(err_buf, err_cap, "Invalid window bounds for OCR");
+        return -1;
+    }
+    *out_json = NULL;
+    *out_len = 0;
+
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:png_bytes length:png_len];
+        if (!data) {
+            ha_cua_write_cstr(err_buf, err_cap, "Failed to allocate NSData for OCR input");
+            return -2;
+        }
+
+        CGImageSourceRef img_src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+        if (!img_src || CGImageSourceGetCount(img_src) == 0) {
+            if (img_src) {
+                CFRelease(img_src);
+            }
+            ha_cua_write_cstr(err_buf, err_cap, "Input bytes are not a valid image");
+            return -1;
+        }
+        uint32_t img_w = 0;
+        uint32_t img_h = 0;
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(img_src, 0, NULL);
+        if (props) {
+            NSDictionary *dict = (__bridge NSDictionary *)props;
+            NSNumber *w_num = dict[(__bridge NSString *)kCGImagePropertyPixelWidth];
+            NSNumber *h_num = dict[(__bridge NSString *)kCGImagePropertyPixelHeight];
+            if (w_num && h_num && w_num.doubleValue > 0.0 && h_num.doubleValue > 0.0) {
+                img_w = (uint32_t)w_num.unsignedIntValue;
+                img_h = (uint32_t)h_num.unsignedIntValue;
+            }
+            CFRelease(props);
+        }
+        CFRelease(img_src);
+        if (img_w == 0 || img_h == 0) {
+            ha_cua_write_cstr(err_buf, err_cap, "Failed to read image pixel dimensions");
+            return -1;
+        }
+
+        VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
+        req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        req.recognitionLanguages = @[@"zh-Hans", @"en-US"];
+        req.usesLanguageCorrection = YES;
+
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithData:data options:@{}];
+        NSError *vn_err = nil;
+        BOOL ok = [handler performRequests:@[req] error:&vn_err];
+        if (!ok) {
+            ha_cua_write_nsstring(err_buf, err_cap, vn_err ? vn_err.localizedDescription : @"Vision OCR request failed");
+            return -2;
+        }
+
+        NSMutableArray<NSDictionary *> *boxes = [NSMutableArray array];
+        for (VNRecognizedTextObservation *obs in req.results) {
+            NSArray<VNRecognizedText *> *cands = [obs topCandidates:1];
+            if (cands.count == 0) {
+                continue;
+            }
+            VNRecognizedText *top = cands[0];
+            NSString *text = top.string;
+            if (!text || text.length == 0) {
+                continue;
+            }
+            CGRect bb = obs.boundingBox;
+            double bx = win_x + (double)bb.origin.x * win_w;
+            double by = win_y + (1.0 - (double)bb.origin.y - (double)bb.size.height) * win_h;
+            double bw = (double)bb.size.width * win_w;
+            double bh = (double)bb.size.height * win_h;
+            if (!isfinite(bx) || !isfinite(by) || !isfinite(bw) || !isfinite(bh) ||
+                bw <= 0.0 || bh <= 0.0) {
+                continue;
+            }
+            [boxes addObject:@{
+                @"text": text,
+                @"bounds": @{
+                    @"x": @(bx),
+                    @"y": @(by),
+                    @"width": @(bw),
+                    @"height": @(bh),
+                },
+                @"confidence": @((double)top.confidence),
+            }];
+        }
+
+        NSDictionary *payload = @{
+            @"boxes": boxes,
+            @"imageWidth": @(img_w),
+            @"imageHeight": @(img_h),
+        };
+        NSError *json_err = nil;
+        NSData *json_data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&json_err];
+        if (!json_data) {
+            ha_cua_write_nsstring(err_buf, err_cap, json_err ? json_err.localizedDescription : @"Failed to serialize OCR JSON");
+            return -3;
+        }
+        size_t len = json_data.length;
+        char *buf = (char *)malloc(len + 1);
+        if (!buf) {
+            ha_cua_write_cstr(err_buf, err_cap, "Out of memory allocating OCR JSON buffer");
+            return -3;
+        }
+        if (len > 0) {
+            memcpy(buf, json_data.bytes, len);
+        }
+        buf[len] = '\0';
+        *out_json = buf;
+        *out_len = len;
+        return 0;
     }
 }

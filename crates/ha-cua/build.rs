@@ -146,6 +146,7 @@ fn build_macos_shim(manifest_dir: &Path) {
         "ImageIO",
         "ScreenCaptureKit",
         "UniformTypeIdentifiers",
+        "Vision",
     ] {
         println!("cargo:rustc-link-lib=framework={fw}");
     }
