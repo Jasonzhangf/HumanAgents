@@ -594,8 +594,22 @@ pub fn ingest_http_response(
         |_| None,
         |_| classify_http_response_issue(status_code, Some(content_type), body),
     );
+    let chat_slot_key = tag.strip_prefix("chat:").map(|agent_key| {
+        let sid_opt = (agent_key == store.active_agent_key)
+            .then_some(store.active_session_id.as_str());
+        ha_types::effective_session_slot_key(agent_key, sid_opt)
+    });
     let has_issue = issue.is_some();
     on_some(issue, |issue| {
+        on_some(chat_slot_key.as_ref(), |slot_key| {
+            store.chat_loading_slots.remove(slot_key);
+            let msg = mux2_lazy(
+                status_code == 0,
+                || "网络波动或请求超时".to_string(),
+                || format!("HTTP {status_code}"),
+            );
+            store.chat_error_slots.insert(slot_key.clone(), msg);
+        });
         // Tactical fetch timeouts/network blips on mobile WebViews must not pin the shell to
         // "连接中": live transport health is owned by the /api/health probe + SSE lifecycle.
         when(issue != RemoteAuthIssueKind::RemotePermissionOrNetworkBlocked, || {
@@ -684,6 +698,13 @@ pub fn ingest_http_response(
         let detail = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
+        on_some(chat_slot_key.as_ref(), |slot_key| {
+            store.chat_loading_slots.remove(slot_key);
+            let msg = detail
+                .clone()
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            store.chat_error_slots.insert(slot_key.clone(), msg);
+        });
         when(tag == "op:a11y.action", || {
             store.mobile_exec.a11y_last_action_msg = detail
                 .clone()
@@ -745,6 +766,12 @@ pub fn ingest_http_response(
     store.live_hydrating = false;
 
     let Ok(val) = serde_json::from_str::<Value>(body) else {
+        on_some(chat_slot_key.as_ref(), |slot_key| {
+            store.chat_loading_slots.remove(slot_key);
+            store
+                .chat_error_slots
+                .insert(slot_key.clone(), "会话数据响应无效".to_string());
+        });
         when(tag == "fs_dirs", || {
             store.ws_dir_browser.loading = false;
             store.ws_dir_browser.error = Some("读取目录失败：响应格式无效".to_string());

@@ -34,6 +34,12 @@ impl FoldSet {
         self.expanded.insert(k);
     }
 
+    /// Closes `key`, keeping `expanded` and `collapsed` disjoint.
+    pub fn close(&mut self, key: &str) {
+        self.expanded.remove(key);
+        self.collapsed.insert(key.to_string());
+    }
+
     /// Closes all currently expanded keys matching `prefix`.
     pub fn close_with_prefix(&mut self, prefix: &str) {
         self.expanded.retain(|k| !k.starts_with(prefix));

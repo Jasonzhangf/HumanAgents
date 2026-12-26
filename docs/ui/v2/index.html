@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="9c89df9517553b7e" />
+  <meta name="ha-ui-build-id" content="ad85b1a8afb2855e" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -278,6 +278,49 @@
     const sseGetLastDispatchedAt = new Map();
     const inFlightGets = new Set();
     const queuedFollowupGets = new Map();
+    const chatRetryCounts = new Map();
+    const TRANSIENT_POPOVER_SPECS = [
+      { menu: '#ha-scope-menu', trigger: '#btn-scope-trigger' },
+      { menu: '#ha-composer-plus-pop', trigger: '#btn-composer-plus' },
+      { menu: '.slash-popup', trigger: '#ha-composer-input' },
+      { menu: '.composer-advanced', trigger: '[data-toggle-fold="composer_more"]' },
+      { menu: '.proj-action-menu', trigger: '[data-sidebar-project-menu]' },
+      { menu: '.v2-prov-popover-row', trigger: '.v2-prov-cell-btn, [data-bop*="provider_cell"]' },
+    ];
+    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop]';
+
+    function isPopoverVisible(el) {
+      return Boolean(el && !el.hasAttribute('hidden') && el.getClientRects && el.getClientRects().length > 0);
+    }
+
+    function hasOpenTransientPopover() {
+      return TRANSIENT_POPOVER_SPECS.some(({ menu }) => {
+        const list = rootEl.querySelectorAll(menu);
+        for (const el of list) {
+          if (isPopoverVisible(el)) return true;
+        }
+        return false;
+      });
+    }
+
+    function dismissTransientPopoversIfOutside(target) {
+      if (!target || typeof target.closest !== 'function') return false;
+      let shouldClose = false;
+      for (const { menu, trigger } of TRANSIENT_POPOVER_SPECS) {
+        const list = rootEl.querySelectorAll(menu);
+        let anyVisible = false;
+        for (const el of list) {
+          if (isPopoverVisible(el)) { anyVisible = true; break; }
+        }
+        if (!anyVisible) continue;
+        if (target.closest(menu) || target.closest(trigger)) continue;
+        shouldClose = true;
+        break;
+      }
+      if (!shouldClose) return false;
+      dispatchAction({ act: 'close_transient_popovers' }, true);
+      return !target.closest(POPOVER_INTERACTIVE_SELECTOR);
+    }
 
     function readStored(key) {
       try {
@@ -1500,14 +1543,43 @@
       if (tok && !headers.Authorization && !headers.authorization) {
         headers.Authorization = `Bearer ${tok}`;
       }
+      const timeoutMs = isGet ? 20000 : 30000;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(new Error(`HTTP timeout after ${timeoutMs}ms`)), timeoutMs) : 0;
+      const isChatTag = tag.startsWith('chat:');
+      const scheduleChatRetry = (reason) => {
+        if (!isChatTag) return false;
+        const attempt = (chatRetryCounts.get(tag) || 0) + 1;
+        if (attempt > 2) {
+          chatRetryCounts.delete(tag);
+          return false;
+        }
+        chatRetryCounts.set(tag, attempt);
+        const delayMs = attempt === 1 ? 600 : 1800;
+        setTimeout(() => {
+          void runHttpEffect(effect);
+        }, delayMs);
+        return true;
+      };
       try {
-        const res = await fetch(req.url, {
+        const fetchOpts = {
           method,
           headers,
           ...(req.bodyJson ? { body: req.bodyJson } : {}),
-        });
+          ...(controller ? { signal: controller.signal } : {}),
+        };
+        let res = await fetch(req.url, fetchOpts);
+        let text = await res.text();
+        if (res.status === 304 && !text) {
+          res = await fetch(req.url, { ...fetchOpts, cache: 'reload' });
+          text = await res.text();
+        }
         const ct = res.headers.get('content-type') || '';
-        const text = await res.text();
+        if (res.ok) {
+          if (isChatTag) chatRetryCounts.delete(tag);
+        } else if (res.status >= 500 && scheduleChatRetry(`HTTP ${res.status}`)) {
+          return;
+        }
         dispatchAction(
           {
             act: 'ingest_http_response',
@@ -1519,6 +1591,9 @@
           true,
         );
       } catch (err) {
+        if (scheduleChatRetry(String(err && err.message ? err.message : err))) {
+          return;
+        }
         dispatchAction(
           {
             act: 'ingest_http_response',
@@ -1530,6 +1605,7 @@
           true,
         );
       } finally {
+        if (timeoutId) clearTimeout(timeoutId);
         if (isGet && tag) {
           inFlightGets.delete(tag);
           const followup = queuedFollowupGets.get(tag);
@@ -2140,6 +2216,10 @@
     }
 
     rootEl.addEventListener('click', (ev) => {
+      if (dismissTransientPopoversIfOutside(ev.target)) {
+        ev.preventDefault();
+        return;
+      }
       const anchor = ev.target.closest('a[href]');
       if (anchor) return;
       const bubbleHit = ev.target.closest('[data-select-turn]');
@@ -3108,6 +3188,7 @@
           'close-overlays': { act: 'close_overlays' },
           'exit-drill': { act: 'exit_drill' },
           'load-older-chat': { act: 'load_older_chat' },
+          'retry-chat-history': { act: 'retry_chat_history' },
           'clear-images': { act: 'clear_images' },
           'refresh-live': { act: 'refresh_live_state' },
           'takeover-browser': { act: 'open_panel', panel_tab: 'browser' },
@@ -3343,9 +3424,7 @@
         dispatchAction({ act: 'close_global_search' }, true);
         return;
       }
-      const scopeMenu = document.getElementById('ha-scope-menu');
-      const plusPop = document.getElementById('ha-composer-plus-pop');
-      if ((scopeMenu && !scopeMenu.hasAttribute('hidden')) || (plusPop && !plusPop.hasAttribute('hidden'))) {
+      if (hasOpenTransientPopover()) {
         ev.preventDefault();
         dispatchAction({ act: 'close_transient_popovers' }, true);
         return;
@@ -3357,6 +3436,12 @@
       if (backdrop && !backdrop.hasAttribute('hidden')) {
         ev.preventDefault();
         dispatchAction({ act: 'close_overlays' }, true);
+      }
+    });
+
+    document.addEventListener('click', (ev) => {
+      if (ev.target && !rootEl.contains(ev.target)) {
+        dismissTransientPopoversIfOutside(ev.target);
       }
     });
 

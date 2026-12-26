@@ -25,6 +25,9 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.session_turns.clear();
     store.chat_oldest_seq.clear();
     store.chat_has_more.clear();
+    store.chat_loading_slots.clear();
+    store.chat_loaded_slots.clear();
+    store.chat_error_slots.clear();
     store.sessions_by_agent.clear();
     store.active_session_by_agent.clear();
     store.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
@@ -569,9 +572,9 @@ pub(crate) fn chat_history_url(
         parse_gate::first_non_empty(&[session_id.as_deref()]),
         |sid| {
             let enc_sid = urlencode_component(sid);
-            format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}")
+            format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}&activeTasksOnly=true&taskLimit=40")
         },
-        || format!("api/chat/history?agentKey={enc}&limit={limit}"),
+        || format!("api/chat/history?agentKey={enc}&limit={limit}&activeTasksOnly=true&taskLimit=40"),
     )
 }
 
@@ -580,6 +583,9 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     let enc = urlencode_component(agent_key.trim());
     let sid_opt = (agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty())
         .then(|| store.active_session_id.clone());
+    let slot_key = ha_types::effective_session_slot_key(agent_key, sid_opt.as_deref());
+    store.chat_loading_slots.insert(slot_key.clone());
+    store.chat_error_slots.remove(&slot_key);
     push_get_effect(
         store,
         &format!("chat:{agent_key}"),

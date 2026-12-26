@@ -955,15 +955,27 @@ pub(crate) fn hydrate_chat_history(
             .sessions_by_agent
             .insert(agent_key.to_string(), merged);
     });
-    when(agent_key == store.active_agent_key, || { store.active_session_id = resolved_sid.clone();
-        when(!store.is_ceo_agent_key(agent_key), || { store
-                .active_session_by_agent
-                .insert(agent_key.to_string(), resolved_sid.clone()); }); });
+    when(agent_key == store.active_agent_key, || {
+        let should_sync_sid = store.active_session_id.trim().is_empty()
+            || store.active_session_id == resolved_sid;
+        when(should_sync_sid, || {
+            store.active_session_id = resolved_sid.clone();
+            when(!store.is_ceo_agent_key(agent_key), || {
+                store
+                    .active_session_by_agent
+                    .insert(agent_key.to_string(), resolved_sid.clone());
+            });
+        });
+    });
     let slot_key = ha_types::effective_session_slot_key(agent_key, Some(&resolved_sid));
 
     let Some(msgs) = val.get("messages").and_then(Value::as_array) else {
+        store.chat_loading_slots.remove(&slot_key);
         return;
     };
+    store.chat_loading_slots.remove(&slot_key);
+    store.chat_error_slots.remove(&slot_key);
+    store.chat_loaded_slots.insert(slot_key.clone());
     let mut min_seq = u64::MAX;
     let mut turns: Vec<ConversationTurnEntry> = Vec::new();
     for entry in msgs {
