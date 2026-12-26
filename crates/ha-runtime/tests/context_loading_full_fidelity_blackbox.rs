@@ -502,3 +502,126 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn worktree_agents_md_and_skills_win_over_empty_or_stale_registered_root() {
+    let tmp = TempRunDir::new("wt-agents");
+    let rt = setup_runtime(&tmp, "http://127.0.0.1:1".into());
+
+    // Scenario 1: registered project cwd is a container directory with NO AGENTS.md,
+    // while the task's workspace_cwd is a worktree subdirectory containing AGENTS.md + skill.
+    let container_dir = tmp.path.join("container-no-agents");
+    let wt_dir = container_dir.join("wt-feature");
+    std::fs::create_dir_all(wt_dir.join(".agents/skills/wt-skill")).unwrap();
+    std::fs::write(
+        wt_dir.join("AGENTS.md"),
+        "# Worktree Rules\nWORKTREE_ONLY_AGENTS_MARKER\n",
+    )
+    .unwrap();
+    std::fs::write(
+        wt_dir.join(".agents/skills/wt-skill/SKILL.md"),
+        "---\nname: wt-skill\ndescription: Worktree-only test skill\n---\n# wt-skill\n",
+    )
+    .unwrap();
+
+    let ws1 = rt.create_workspace_with_machine(
+        "ContainerWS",
+        container_dir.to_str().unwrap(),
+        None,
+        None,
+    );
+    let proj1 = ws1.projects[0].id.clone();
+    let key1 = agent_key_for_project(&proj1, ConsoleAgentRole::Implicit);
+    let t1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "WT only AGENTS".into(),
+                directive: "verify".into(),
+                agent_key: Some(key1.clone()),
+                project_id: Some(proj1),
+                workspace_cwd: Some(wt_dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let p1 = rt.debug_context_projection(&key1, Some(&t1));
+    assert!(
+        p1.system_prompt.contains("WORKTREE_ONLY_AGENTS_MARKER"),
+        "worktree AGENTS.md missing when registered container lacks AGENTS.md:\n{}",
+        p1.system_prompt
+    );
+    assert!(
+        p1.system_prompt.contains("- wt-skill:"),
+        "worktree skill missing when registered container lacks skills:\n{}",
+        p1.system_prompt
+    );
+
+    // Scenario 2: registered root has stale AGENTS.md, while worktree has updated AGENTS.md.
+    let stale_root = tmp.path.join("stale-main-root");
+    let updated_wt = stale_root.join("wt-updated");
+    std::fs::create_dir_all(&updated_wt).unwrap();
+    std::fs::write(stale_root.join("AGENTS.md"), "# Main\nMAIN_STALE_MARKER\n").unwrap();
+    std::fs::write(
+        updated_wt.join("AGENTS.md"),
+        "# Branch\nBRANCH_UPDATED_MARKER\n",
+    )
+    .unwrap();
+
+    let ws2 = rt.create_workspace_with_machine(
+        "StaleMainWS",
+        stale_root.to_str().unwrap(),
+        None,
+        None,
+    );
+    let proj2 = ws2.projects[0].id.clone();
+    let key2 = agent_key_for_project(&proj2, ConsoleAgentRole::Implicit);
+    let t2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Branch updated AGENTS".into(),
+                directive: "verify".into(),
+                agent_key: Some(key2.clone()),
+                project_id: Some(proj2.clone()),
+                workspace_cwd: Some(updated_wt.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let p2 = rt.debug_context_projection(&key2, Some(&t2));
+    assert!(
+        p2.system_prompt.contains("BRANCH_UPDATED_MARKER"),
+        "worktree branch AGENTS.md must win over stale registered root"
+    );
+    assert!(
+        !p2.system_prompt.contains("MAIN_STALE_MARKER"),
+        "stale registered root AGENTS.md must not override worktree AGENTS.md"
+    );
+
+    // Scenario 3: task workspace_cwd is a plain subdir with NO AGENTS.md or skills,
+    // so resolution cleanly falls back to registered_cwd's AGENTS.md.
+    let plain_sub = stale_root.join("plain-subdir");
+    std::fs::create_dir_all(&plain_sub).unwrap();
+    let t3 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Fallback registered AGENTS".into(),
+                directive: "verify".into(),
+                agent_key: Some(key2.clone()),
+                project_id: Some(proj2),
+                workspace_cwd: Some(plain_sub.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let p3 = rt.debug_context_projection(&key2, Some(&t3));
+    assert!(
+        p3.system_prompt.contains("MAIN_STALE_MARKER"),
+        "must fall back to registered root AGENTS.md when task subdir has none"
+    );
+}
