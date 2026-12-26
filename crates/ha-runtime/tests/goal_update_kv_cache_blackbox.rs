@@ -1,0 +1,270 @@
+use ha_operators::context_op::layers::{Layer, TURN_LAYERS};
+use ha_operators::goal_patch_op::{
+    format_folded_directive, format_warm_tail_goal_patch_pointer,
+};
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{CreateTrustLevel, KernelRuntime};
+use ha_types::{GoalPatchMode, ToolCall};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn make_temp_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
+        "ha-goal-update-{tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp data root");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    (KernelRuntime::new(cfg, false), dir)
+}
+
+fn create_running_task(
+    rt: &Arc<KernelRuntime>,
+    holder: &str,
+    project_id: &str,
+    title: &str,
+    directive: &str,
+) -> (String, ha_types::TaskSnapshot) {
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: title.into(),
+                directive: directive.into(),
+                project_id: Some(project_id.into()),
+                creator_id: Some(holder.into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    let snap = rt
+        .store
+        .with_task_journal(&tid, |journal| {
+            journal
+                .append(
+                    &journal.journal_path(&tid),
+                    "task.started",
+                    BTreeMap::from([("holder".into(), json!(holder))]),
+                )
+                .expect("append task.started");
+            journal
+                .rebuild_task_snapshot(&tid)
+                .ok_or_else(|| "missing rebuilt snapshot".to_string())
+        })
+        .expect("with_task_journal")
+        .expect("started snapshot");
+    (tid, snap)
+}
+
+fn mk_call(call_id: &str, name: &str, args: Value) -> ToolCall {
+    let map: BTreeMap<String, Value> = args
+        .as_object()
+        .expect("json object")
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    ToolCall {
+        call_id: call_id.into(),
+        name: name.into(),
+        arguments: map,
+    }
+}
+
+#[test]
+fn turn_layers_places_memory_before_directive_for_kv_cache_reuse() {
+    let mem_pos = TURN_LAYERS
+        .iter()
+        .position(|r| r.layer == Layer::Memory)
+        .expect("Memory layer present");
+    let dir_pos = TURN_LAYERS
+        .iter()
+        .position(|r| r.layer == Layer::Directive)
+        .expect("Directive layer present");
+    let sys_pos = TURN_LAYERS
+        .iter()
+        .position(|r| r.layer == Layer::System)
+        .expect("System layer present");
+    let per_pos = TURN_LAYERS
+        .iter()
+        .position(|r| r.layer == Layer::Persona)
+        .expect("Persona layer present");
+    assert!(
+        sys_pos < per_pos && per_pos < mem_pos && mem_pos < dir_pos,
+        "expected System < Persona < Memory < Directive, got sys={sys_pos}, per={per_pos}, mem={mem_pos}, dir={dir_pos}"
+    );
+}
+
+#[tokio::test]
+async fn followup_delivery_writes_only_task_input_without_goal_amendment() {
+    let (rt, dir) = make_temp_runtime("followup-only");
+    let holder = "proj-fu:explicit";
+    let (tid, _snap) = create_running_task(
+        &rt,
+        holder,
+        "proj-fu",
+        "Original task",
+        "Build login flow",
+    );
+    let jp = rt.store.journal_path(&tid);
+
+    let delivered = rt
+        .deliver_followup_input_with_delivery_id(
+            &tid,
+            "What is the current progress?",
+            Vec::new(),
+            Some("evt-fu-1"),
+        )
+        .await
+        .expect("deliver followup");
+    assert_eq!(delivered.snapshot.active_goal_patch_seq, 0);
+    assert!(delivered.snapshot.goal_patches.is_empty());
+    assert_eq!(delivered.snapshot.directive, "Build login flow");
+
+    let entries = rt.store.replay(&jp);
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.kind == "task.input" && e.data.get("source") == Some(&json!("user"))),
+        "followup must append task.input(source=user)"
+    );
+    assert!(
+        !entries.iter().any(|e| e.kind == "task.goal_amended"),
+        "regular followup must NOT auto-write task.goal_amended"
+    );
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn task_op_update_goal_preserves_frozen_directive_and_folds_replace_then_append() {
+    let (rt, dir) = make_temp_runtime("update-goal");
+    let holder = "proj-ug:explicit";
+    let (tid, snap) = create_running_task(
+        &rt,
+        holder,
+        "proj-ug",
+        "Initial title",
+        "Original raw user directive",
+    );
+
+    // 1. Append distilled detail via task.op(action="update_goal", mode="append")
+    let append_raw = mk_call(
+        "c-ug-1",
+        "task.op",
+        json!({
+            "action": "update_goal",
+            "mode": "append",
+            "goal": "Preserve backward compatibility for legacy checkpoints"
+        }),
+    );
+    let append_lowered = ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&append_raw)
+        .expect("lower update_goal append");
+    let append_res = rt
+        .handle_kernel_tool(&tid, &snap, holder, &append_lowered, &[])
+        .await
+        .expect("update_goal append handled");
+    assert!(append_res.ok, "update_goal append failed: {}", append_res.output);
+
+    let after_append = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
+    assert_eq!(after_append.directive, "Original raw user directive");
+    assert_eq!(after_append.goal_patches.len(), 1);
+    assert_eq!(after_append.goal_patches[0].mode, GoalPatchMode::Append);
+
+    // 2. Replace with synthesized understood goal + new title
+    let replace_raw = mk_call(
+        "c-ug-2",
+        "task.op",
+        json!({
+            "action": "update_goal",
+            "mode": "replace",
+            "goal": "Deliver unified goal update with warm tail pointer and cold contiguous fold",
+            "title": "Unified goal update flow"
+        }),
+    );
+    let replace_lowered = ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&replace_raw)
+        .expect("lower update_goal replace");
+    let replace_res = rt
+        .handle_kernel_tool(&tid, &after_append, holder, &replace_lowered, &[])
+        .await
+        .expect("update_goal replace handled");
+    assert!(replace_res.ok, "update_goal replace failed: {}", replace_res.output);
+
+    let after_replace = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
+    assert_eq!(after_replace.directive, "Original raw user directive");
+    assert_eq!(after_replace.title, "Unified goal update flow");
+    assert_eq!(after_replace.goal_patches.len(), 2);
+    assert_eq!(after_replace.goal_patches[1].mode, GoalPatchMode::Replace);
+
+    // 3. Append a new detail after the replace
+    let append2_raw = mk_call(
+        "c-ug-3",
+        "task.op",
+        json!({
+            "action": "update_goal",
+            "mode": "append",
+            "goal": "Keep Memory layer ahead of Directive in TURN_LAYERS"
+        }),
+    );
+    let append2_lowered = ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&append2_raw)
+        .expect("lower update_goal append2");
+    let append2_res = rt
+        .handle_kernel_tool(&tid, &after_replace, holder, &append2_lowered, &[])
+        .await
+        .expect("update_goal append2 handled");
+    assert!(append2_res.ok, "update_goal append2 failed: {}", append2_res.output);
+
+    let final_snap = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
+    assert_eq!(final_snap.active_goal_patch_seq, 3);
+    assert_eq!(final_snap.directive, "Original raw user directive");
+
+    // Verify no synthetic user task.input was emitted by task.update_goal
+    let entries = rt.store.replay(&rt.store.journal_path(&tid));
+    assert!(
+        !entries.iter().any(|e| e.kind == "task.input"),
+        "task.update_goal must NOT emit synthetic task.input"
+    );
+
+    // Warm tail pointer carries the synthesized replacement + trailing append without mutating prefix
+    let warm_ptr = format_warm_tail_goal_patch_pointer(
+        &tid,
+        0,
+        final_snap.active_goal_patch_seq,
+        &final_snap.goal_patches,
+        0,
+    )
+    .expect("warm tail pointer emitted");
+    assert!(warm_ptr.contains("patch-mode=\"replace\""), "ptr={warm_ptr}");
+    assert!(warm_ptr.contains("Deliver unified goal update"), "ptr={warm_ptr}");
+    assert!(warm_ptr.contains("Keep Memory layer ahead of Directive"), "ptr={warm_ptr}");
+    assert!(!warm_ptr.contains("legacy checkpoints"), "older append superseded by replace: {warm_ptr}");
+
+    // Cold fold produces a single contiguous effective-goal block + trailing detail
+    let folded = format_folded_directive(
+        &final_snap.directive,
+        &final_snap.goal_patches,
+        final_snap.active_goal_patch_seq,
+    );
+    assert!(!folded.contains("Original raw user directive"), "folded={folded}");
+    assert!(!folded.contains("legacy checkpoints"), "folded={folded}");
+    assert!(folded.contains("<effective-goal patch-seq=\"3\" mode=\"replace\">"), "folded={folded}");
+    assert!(folded.contains("Deliver unified goal update"), "folded={folded}");
+    assert!(folded.contains("Keep Memory layer ahead of Directive"), "folded={folded}");
+
+    drop(std::fs::remove_dir_all(&dir));
+}

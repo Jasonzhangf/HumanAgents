@@ -154,6 +154,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("task.resume", "Task", None, "live_or_paused_only", sync_tool!(task_mutate::op_task_resume)),
     kt_op("task.update", "Task", None, "non_closed_only", async_tool!(task_mutate::op_task_update)),
     kt_op("task.set_title", "Task", None, "non_closed_only", async_tool!(task_mutate::op_task_set_title)),
+    kt_op("task.update_goal", "Task", None, "non_closed_only", async_tool!(task_mutate::op_task_update_goal)),
     kt_op("task.accept", "Task", None, "manager_current_delivery_only", sync_tool!(task_mutate::op_task_accept)),
     kt_op("task.reject", "Task", None, "manager_current_delivery_only", sync_tool!(task_mutate::op_task_reject)),
     kt_op("plan.update", "Task", None, "live_task_only", sync_tool!(task_mutate::op_plan_update)),

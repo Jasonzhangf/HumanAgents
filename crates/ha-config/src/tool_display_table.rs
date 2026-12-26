@@ -30,6 +30,7 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "task.inspect", label: "检查任务", file_io_kind: "", summary_kind: "task_ref" },
     ToolDisplayRow { name: "task.close", label: "关闭任务", file_io_kind: "", summary_kind: "task_ref" },
     ToolDisplayRow { name: "task.set_title", label: "设置任务标题", file_io_kind: "", summary_kind: "set_title" },
+    ToolDisplayRow { name: "task.update_goal", label: "更新任务目标", file_io_kind: "", summary_kind: "task_generic" },
     ToolDisplayRow { name: "task.handoff", label: "移交任务", file_io_kind: "", summary_kind: "task_generic" },
     ToolDisplayRow { name: "task.resume", label: "恢复任务", file_io_kind: "", summary_kind: "task_generic" },
     ToolDisplayRow { name: "task.update", label: "更新任务", file_io_kind: "", summary_kind: "task_generic" },

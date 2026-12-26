@@ -967,6 +967,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("title", Str, ""), opt("taskId", Str, ""), opt("sessionTitle", Str, "")])
         .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Emit in your first tool batch on every new natural-language user request (parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close). Never copy raw user text or markdown headings."),
+    kr_mut("task.update_goal", R::USER_FACING.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
+        "Update or refine task goal.",
+        &[
+            req("mode", StrEnum(&["append", "replace"]), "append=add distilled detail; replace=rewrite full understood goal combining original+new input."),
+            req("goal", Str, "Distilled detail (append) or full synthesized goal (replace), NOT raw user transcript."),
+            opt("title", Str, "Optional updated task title (8-24 chars)."),
+            opt("taskId", Str, ""),
+        ])
+        .with_group(G::Task).with_hot(R::NONE)
+        .with_l2("Keeps frozen Layer::Directive untouched during warm turns (appends tail GoalPatchPointer for KV-cache reuse) and folds contiguously on compaction/rebuild. Ordinary Q&A follow-ups do not call this tool."),
     kr_mut("task.accept", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
         "Accept the current submitted child task result (internal Manager decision).",
         &[req("taskId", Str, ""), opt("deliveryEventId", Str, "Submitted checkpoint ID (defaults to latest)."), opt("deliveryVersion", Num, "Submitted deliveryVersion (defaults to current).")])
@@ -1477,9 +1487,11 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("task.op", R::ALL, perm("all_agents", "live_task_only", SRC),
         "Task, plan, review & close.",
         &[
-            req("action", StrEnum(&["set_title", "plan", "accept", "reject", "write_review", "close"]), ""),
+            req("action", StrEnum(&["set_title", "update_goal", "plan", "accept", "reject", "write_review", "close"]), ""),
             opt("taskId", Str, ""),
             opt("title", Str, ""),
+            opt("mode", StrEnum(&["append", "replace"]), ""),
+            opt("goal", Str, ""),
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
             opt_for("userReply", Str, "", R::USER_FACING),

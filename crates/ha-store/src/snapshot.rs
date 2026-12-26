@@ -736,15 +736,24 @@ fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let Some(()) = (!duplicate_seq).then_some(()) else {
         return;
     };
+    let mode = str_field(d, "mode")
+        .map(|m| ha_types::GoalPatchMode::parse_loose(&m))
+        .unwrap_or_default();
     s.goal_patches.push(ha_types::GoalPatchEntry {
         patch_seq,
+        mode,
         text: text.clone(),
         ts: entry.ts.clone(),
         delivery_event_id,
     });
     s.active_goal_patch_seq = s.active_goal_patch_seq.max(patch_seq);
+    let label = if mode == ha_types::GoalPatchMode::Replace {
+        "目标更新"
+    } else {
+        "目标补充"
+    };
     s.progress_note = Some(format!(
-        "目标补充 #{patch_seq}：{}",
+        "{label} #{patch_seq}：{}",
         text.chars().take(80).collect::<String>()
     ));
     on_some(

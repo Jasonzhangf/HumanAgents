@@ -1303,6 +1303,85 @@ impl KernelRuntime {
         })
     }
 
+    /// Delivers a regular follow-up user message to an active task as a tail `task.input`
+    /// WITHOUT auto-writing `task.goal_amended` (preserves frozen KV-cache prefixes and
+    /// lets the executing Agent judge whether the follow-up is Q&A, detail `append`, or
+    /// goal `replace`).
+    pub async fn deliver_followup_input_with_delivery_id(
+        self: &Arc<Self>,
+        task_id: &str,
+        text: &str,
+        images: Vec<ImageAttachment>,
+        delivery_event_id: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::Invalid("追问内容不能为空".to_string()));
+        }
+        let clean_delivery_id = delivery_event_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned);
+
+        let is_active_now = {
+            let _amend_guard = self.goal_amend_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (already_recorded, needs_stage_exec) = {
+                let st = self.read_scheduler();
+                let snap = st
+                    .tasks
+                    .get(task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+                if snap.archived || snap.stage == Some(TaskStage::Closed) {
+                    return Err(KernelError::Invalid(format!(
+                        "任务 {task_id} 已关闭或归档，无法投递追问"
+                    )));
+                }
+                let dedup = clean_delivery_id.as_deref().is_some_and(|did| {
+                    snap.consumed_delivery_ids.iter().any(|x| x == did)
+                });
+                let active = st.active.contains(task_id);
+                let needs_exec = !active && snap.stage != Some(TaskStage::Executing);
+                (dedup, needs_exec)
+            };
+            if already_recorded {
+                return self
+                    .get_task(task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()));
+            }
+            self.record_task_input_with_event_id(
+                task_id,
+                trimmed,
+                "user",
+                Some(trimmed),
+                &images,
+                false,
+                clean_delivery_id.as_deref(),
+            )?;
+            if needs_stage_exec {
+                let jpath = self.store.journal_path(task_id);
+                self.store.append(
+                    &jpath,
+                    "task.updated",
+                    BTreeMap::from([("stage".into(), Value::String("executing".into()))]),
+                )?;
+            }
+            if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
+                self.cache_task_snapshot(task_id, current);
+            }
+            self.read_scheduler().active.contains(task_id)
+        };
+
+        if !is_active_now {
+            if self.enqueue_without_drain(task_id)? {
+                self.drain_queue();
+            } else if !self.read_scheduler().active.contains(task_id) {
+                return Err(KernelError::Invalid(format!("任务 {task_id} 尚未确认恢复入队")));
+            }
+        }
+        self.get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
+    }
+
     /// Appends a non-destructive goal supplement/amendment patch to an existing task without
     /// replacing its immutable `directive` or killing a running turn (warm KV-cache safe).
     pub async fn amend_task_goal_with_delivery_id(
@@ -1312,14 +1391,44 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         delivery_event_id: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
+        self.amend_task_goal_with_mode(
+            task_id,
+            ha_types::GoalPatchMode::Append,
+            patch_text,
+            None,
+            images,
+            delivery_event_id,
+            true,
+        )
+        .await
+    }
+
+    /// Records a typed (`append` or `replace`) goal update patch on an existing task without
+    /// mutating its frozen `directive`. When called by an Agent's `task.update_goal` tool,
+    /// pass `emit_task_input = false` so no synthetic user message is injected.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn amend_task_goal_with_mode(
+        self: &Arc<Self>,
+        task_id: &str,
+        mode: ha_types::GoalPatchMode,
+        patch_text: &str,
+        optional_title: Option<&str>,
+        images: Vec<ImageAttachment>,
+        delivery_event_id: Option<&str>,
+        emit_task_input: bool,
+    ) -> Result<ProjectedTask, KernelError> {
         let trimmed = patch_text.trim();
         if trimmed.is_empty() {
-            return Err(KernelError::Invalid("目标补充内容不能为空".to_string()));
+            return Err(KernelError::Invalid("目标内容不能为空".to_string()));
         }
         let clean_delivery_id = delivery_event_id
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .map(ToOwned::to_owned);
+        let clean_title = optional_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| ha_operators::intake_op::sanitize_requirement_title(s).ok());
 
         let result = {
             let _amend_guard = self.goal_amend_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1331,7 +1440,7 @@ impl KernelRuntime {
                     .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
                 if snap.archived || snap.stage == Some(TaskStage::Closed) {
                     return Err(KernelError::Invalid(format!(
-                        "任务 {task_id} 已关闭或归档，无法补充目标"
+                        "任务 {task_id} 已关闭或归档，无法更新目标"
                     )));
                 }
                 let dedup = clean_delivery_id.as_deref().is_some_and(|did| {
@@ -1340,7 +1449,7 @@ impl KernelRuntime {
                         .any(|p| p.delivery_event_id.as_deref() == Some(did))
                 });
                 let active = st.active.contains(task_id);
-                let needs_exec = !active && snap.stage != Some(TaskStage::Executing);
+                let needs_exec = emit_task_input && !active && snap.stage != Some(TaskStage::Executing);
                 (dedup, snap.active_goal_patch_seq.saturating_add(1), needs_exec)
             };
             if already_recorded {
@@ -1348,8 +1457,11 @@ impl KernelRuntime {
             } else {
                 let mut amend_data = BTreeMap::new();
                 amend_data.insert("patchSeq".into(), Value::from(next_seq));
+                amend_data.insert("mode".into(), Value::String(mode.as_str().to_string()));
                 amend_data.insert("patchText".into(), Value::String(trimmed.to_string()));
-                amend_data.insert("rawUserText".into(), Value::String(trimmed.to_string()));
+                if emit_task_input {
+                    amend_data.insert("rawUserText".into(), Value::String(trimmed.to_string()));
+                }
                 if let Some(ref did) = clean_delivery_id {
                     amend_data.insert("deliveryEventId".into(), Value::String(did.clone()));
                 }
@@ -1359,15 +1471,25 @@ impl KernelRuntime {
                 let jpath = self.store.journal_path(task_id);
                 self.store.append(&jpath, "task.goal_amended", amend_data)?;
 
-                self.record_task_input_with_event_id(
-                    task_id,
-                    trimmed,
-                    "amend",
-                    Some(trimmed),
-                    &images,
-                    false,
-                    clean_delivery_id.as_deref(),
-                )?;
+                if let Some(ref title) = clean_title {
+                    self.store.append(
+                        &jpath,
+                        "task.updated",
+                        BTreeMap::from([("title".into(), Value::String(title.clone()))]),
+                    )?;
+                }
+
+                if emit_task_input {
+                    self.record_task_input_with_event_id(
+                        task_id,
+                        trimmed,
+                        "amend",
+                        Some(trimmed),
+                        &images,
+                        false,
+                        clean_delivery_id.as_deref(),
+                    )?;
+                }
 
                 if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
                     self.cache_task_snapshot(task_id, current);
@@ -1386,11 +1508,25 @@ impl KernelRuntime {
                 .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()));
         };
 
+        if let Some(ref title) = clean_title {
+            if let Some(proj_id) = self
+                .get_task(task_id)
+                .and_then(|t| t.snapshot.project_id)
+                .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
+            {
+                let _ignored = self.auto_rename_project_if_unlocked(&proj_id, title);
+            }
+        }
+
         self.broadcast_update(
             "task.goal_amended",
-            serde_json::json!({ "taskId": task_id, "goalPatchSeq": next_seq }),
+            serde_json::json!({
+                "taskId": task_id,
+                "goalPatchSeq": next_seq,
+                "mode": mode.as_str(),
+            }),
         );
-        if !is_active_now {
+        if emit_task_input && !is_active_now {
             if self.enqueue_without_drain(task_id)? {
                 self.drain_queue();
             } else if !self
