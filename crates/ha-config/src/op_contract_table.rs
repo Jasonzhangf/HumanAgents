@@ -350,9 +350,7 @@ impl OpContractRow {
     }
 
     pub const fn with_hot(mut self, hot_roles: RoleSurfaceMask) -> Self {
-        if self.expose_to_model {
-            self.hot_roles = hot_roles;
-        }
+        self.hot_roles = hot_roles;
         self
     }
 
@@ -845,12 +843,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
         "Run shell (>5s detaches; default timeout 600s, max 3600s).",
         &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Total timeout seconds (5..3600, default 600)."), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
-        .with_group(G::Workspace).with_hot(R::ALL_NON_DESIGN.without(R::MEMORY))
+        .with_group(G::Workspace).with_hot(R::NONE)
         .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs. Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Search text and files.",
         &[req("query", Str, ""), opt("scope", Str, ""), opt("limit", Num, "")])
-        .with_group(G::Code).with_hot(R::ALL)
+        .with_group(G::Code).with_hot(R::NONE)
         .with_l2("Example: code.search(query=\"OPERATION_CONTRACT_TABLE\", scope=\"crates/ha-config\", limit=20)."),
     ws_ro("code.symbols", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Symbol declarations, imports, and cross-file references.",
@@ -870,7 +868,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     ws_ro("code.query", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "1-shot code lookup: declarations, refs, callers/callees, value-flow, text.",
         &[req("symbol", Str, ""), opt("scope", Str, ""), opt("file", Str, ""), opt("maxDepth", Num, ""), opt("limit", Num, "")])
-        .with_group(G::Code).with_hot(R::IMPLICIT.or(R::SUB_WORKER).or(R::VERIFIER).or(R::OVERLAY_TECH))
+        .with_group(G::Code).with_hot(R::NONE)
         .with_l2("Example: code.query(symbol=\"handle_kernel_tool\", scope=\"crates/ha-runtime\", maxDepth=2, limit=25)."),
 
     // 2. Unified Swarm Orchestration Primitives (7)
@@ -887,17 +885,17 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, "")])
-        .with_group(G::Swarm).with_hot(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
+        .with_group(G::Swarm).expose(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "")])
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
+        .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
         "Post timestamped message to Swarm Board with mentions.",
         &[req("text", Str, "Message text."), opt("kind", StrEnum(&["progress", "brief", "question", "handoff", "blocker", "note"]), "Message kind."), opt("mentions", StrArray, "Mentioned taskId or role targets.")])
-        .with_group(G::Swarm).with_hot(R::SUB_WORKER)
+        .with_group(G::Swarm).expose(R::SUB_WORKER)
         .with_l2("Example: swarm.post(kind=\"progress\", text=\"@leader step 1 done\", mentions=[\"leader\"])."),
     kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Read shared Swarm Board stream and member roster.",
@@ -912,7 +910,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("swarm.rewire", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Mutate dependencies or directive of a queued/waiting/blocked task.",
         &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMap, "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
-        .with_group(G::Swarm).with_hot(R::IMPLICIT)
+        .with_group(G::Swarm).expose(R::IMPLICIT)
         .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
     kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
         "Stop an obsolete child task (last resort after steer/rewire).",
@@ -961,17 +959,17 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("task.set_title", R::USER_FACING, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
         "Set title.",
         &[req("title", Str, ""), opt("taskId", Str, ""), opt("sessionTitle", Str, "")])
-        .with_group(G::Task).with_hot(R::USER_FACING)
+        .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Emit in your first tool batch on every new natural-language user request (parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close). Never copy raw user text or markdown headings."),
     kr_mut("task.accept", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
         "Accept the current submitted child task result (internal Manager decision).",
         &[req("taskId", Str, ""), opt("deliveryEventId", Str, "Submitted checkpoint ID (defaults to latest)."), opt("deliveryVersion", Num, "Submitted deliveryVersion (defaults to current).")])
-        .with_group(G::Task).with_hot(R::IMPLICIT)
+        .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Does not resolve a Bug or Ticket and does not create human approval or formal engineering verification."),
     kr_mut("task.reject", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
         "Reject the current submitted task result and resume that task.",
         &[req("taskId", Str, "Task to decide."), opt("deliveryEventId", Str, "Submitted checkpoint ID (defaults to latest)."), opt("deliveryVersion", Num, "Submitted deliveryVersion (defaults to current)."), opt("reason", Str, "Required for a first rejection; may be omitted when idempotently replaying the same recorded rejection tuple.")])
-        .with_group(G::Task).with_hot(R::IMPLICIT)
+        .with_group(G::Task).with_hot(R::NONE)
         .with_l2("A first decision requires a reason. Replaying the same deliveryEventId and deliveryVersion is idempotent; reason may be omitted on that replay. Replaying an old rejection does not resume a newer or terminal task."),
 
     // 4. Workspace, External Gateway, Policy & Formal Task Closure (4)
@@ -1050,7 +1048,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR).without(R::TECH_MASTER), perm("implicit", "routes_to_creator_only", SRC),
         "Ask upstream issuer for clarification or decision.",
         &[req("question", Str, "Question text."), opt("options", StrArray, "Candidate options.")])
-        .with_group(G::Approval).with_hot(R::SUB_WORKER.or(R::SUB_REVIEWER))
+        .with_group(G::Approval).with_hot(R::NONE)
         .with_l2("Ends turn and routes strictly to creator_id. Example: ask.agent(question=\"Keep old API alias?\", options=[\"Keep\", \"Remove\"])."),
     kr_exit("permission.request", EndTurnAlways, R::IMPLICIT.or(R::SUB_WORKER).or(R::SUB_TECH_MASTER), perm("implicit", "routes_to_explicit_or_human", SRC),
         "Escalate permission block to upstream issuer.",
@@ -1073,11 +1071,11 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("memory.commit_default", R::MEMORY.or(R::PATROL), perm("memory", "memory_root_only", SRC),
         "Commit factual observation or patrol delta into Layer-1 stream memory.",
         &[opt("projectId", Str, ""), req("title", Str, ""), req("content", Str, "")])
-        .with_group(G::Memory).with_hot(R::MEMORY),
+        .with_group(G::Memory).with_hot(R::NONE),
     kr_mut("memory.propose_approval", R::MEMORY, perm("memory", "human_approve_required", "crates/ha-operators/src/fsm/memory_approval_fsm_op.rs:27"),
         "Propose curated memory, conflict resolution, or Skill update for approval.",
         &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory", "erp_skill"]), ""), opt("projectId", Str, ""), opt("targetSkill", Str, "Required when scope='erp_skill'."), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")])
-        .with_group(G::Memory).with_hot(R::MEMORY)
+        .with_group(G::Memory).with_hot(R::NONE)
         .with_l2("Scopes: user_preference, global_memory, project_memory, erp_skill (requires targetSkill)."),
     kr_ro("user.habits_read", R::MGR, perm("explicit", "readonly_query", SRC),
         "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
@@ -1133,7 +1131,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_ro("exec.status", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "scoped_read", SRC),
         "Snapshot detached async shell/remote exec jobs (same-project read visibility).",
         &[opt("jobId", Str, "Optional jobId (readable by any task in the same project); omit to list."), opt("scope", StrEnum(&["task", "project"]), "Optional scope when jobId is omitted: 'task' (default) or 'project'."), opt("tailLines", Int, "Trailing log lines (default 40, max 200).")])
-        .with_group(G::Workspace).with_hot(R::SUB_WORKER.or(R::IMPLICIT).or(R::TECH_MASTER).or(R::SUB_TECH_MASTER))
+        .with_group(G::Workspace).with_hot(R::NONE)
         .with_l2("Same-turn spin-polling on a Running job is rejected; terminal/timeout queries always succeed. Includes timeoutSecs, remainingSecs, defaultTimeoutSecs, maxTimeoutSecs, and logTail."),
     kr_mut("exec.cancel", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "live_task_only", SRC),
         "Cancel a running async shell/remote exec job.",
@@ -1146,7 +1144,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Modifies the active deadline of a Running local or remote ManagedExecJob in place. If the job already timed out, call exec.status(jobId) to inspect status/logTail."),
     kr_ro("patrol.status", R::MGR_PATROL, perm("explicit", "readonly_query", SRC),
         "Inspect active patrol subscriptions and framework anomalies.", &[])
-        .with_group(G::Patrol).with_hot(R::PATROL),
+        .with_group(G::Patrol).with_hot(R::NONE),
     kr_mut("patrol.subscribe", R::MGR, perm("explicit", "project_scoped", SRC),
         "Subscribe to periodic patrol reports for dispatched tasks.",
         &[opt("intervalSecs", Int, "Check interval (15..3600, default 120)."), opt("taskIds", StrArray, ""), opt("reason", Str, "Reason.")])
@@ -1165,7 +1163,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("patrol.update", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
         "Update global patrol job config, script, delta state, or playbook.",
         &[req("jobId", Str, ""), opt("targetProjectIds", StrArray, "Target project IDs."), opt("title", Str, ""), opt("description", Str, ""), opt("checkPrompt", Str, ""), opt("scheduleKind", StrEnum(&["interval", "daily"]), ""), opt("intervalMinutes", Int, ""), opt("timeOfDay", Str, ""), opt("weekdays", IntArray, ""), opt("timezone", Str, ""), opt("scriptCommand", Str, "Zero-token check script (empty string clears)."), opt("scriptTimeoutSecs", Int, "5..600."), opt("activeSweepEveryNRounds", Int, "Active sweep cadence."), opt_for("reclassifyAs", StrEnum(&["project_timer", "global_patrol"]), "CEO legacy reclassification.", R::CEO), opt("deliverToAgentKey", Str, ""), opt("runnerAgentKey", Str, ""), opt("independentPatrolAgent", Bool, ""), opt("enabled", Bool, ""), opt("checkState", Obj(PATROL_CHECK_STATE_PARAMS), ""), opt("actionItems", ObjArray(PATROL_ACTION_ITEM_PARAMS), ""), opt("changed", Bool, "Whether real delta detected."), opt("deltaSummary", Str, "One-line delta summary."), opt("playbookContent", Str, "Updated rules & tips playbook Markdown.")])
-        .with_group(G::Patrol).with_hot(R::PATROL)
+        .with_group(G::Patrol).with_hot(R::NONE)
         .with_l2("Supports updating scriptCommand, activeSweepEveryNRounds, targetProjectIds, checkPrompt, playbookContent, incremental delta (changed, deltaSummary, checkState, actionItems), and CEO reclassifyAs."),
     kr_mut("patrol.silence", R::MGR_PATROL, perm("explicit", "extend_only_min_300s", "crates/ha-operators/src/patrol_pool_op.rs:117"),
         "Extend silence/cooldown window for a noisy patrol source (min 300s).",
@@ -1193,7 +1191,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("checkpoint.save", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
         "Save verified reasoning milestone and compact live context.",
         &[req("title", Str, "Concise <= 50-char title."), req("conclusion", Str, "Verified conclusion to carry forward."), opt("verifiedFacts", StrArray, "Key evidence/paths/test outputs."), opt("nextGoal", Str, "Immediate next step.")])
-        .with_group(G::Checkpoint).with_hot(R::SUB_WORKER)
+        .with_group(G::Checkpoint).with_hot(R::NONE)
         .with_l2("Captures workspace fingerprint, commits the live turn under activeCheckpointId, and resets live context cleanly."),
     kr_mut("checkpoint.load", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
         "Rewind reasoning spine to an earlier Active checkpoint.",
@@ -1261,7 +1259,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("image.generate", R::EXEC_WRITERS, perm("exec_agents", "provider_image_gen_guard", SRC),
         "Generate or edit an image via image_gen route.",
         &[req("prompt", Str, ""), opt("referenceImages", StrArray, ""), opt("size", Str, ""), opt("aspectRatio", Str, ""), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, ""), opt("outputPath", Str, ""), opt("providerId", Str, ""), opt("model", Str, ""), opt("deliverToMobile", Bool, "")])
-        .with_group(G::Workspace).with_hot(R::IMPLICIT.or(R::SUB_WORKER))
+        .with_group(G::Workspace).with_hot(R::NONE)
         .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
     // Built-in native macOS Computer Use (Layer-2 cold only; zero L1 tools[] bloat or MCP header pollution) (3)
     kr_mut("cua.op", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
@@ -1386,7 +1384,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
         "Write standalone Reviewer Markdown report and return reportPath.",
         &[opt("title", Str, "Optional report heading."), req("content", Str, "Full Markdown report (verified files, Gate 1 correctness, Gate 2 plan conformance, itemized blocking defects vs advisory notes).")])
-        .with_group(G::Task).with_hot(R::SUB_REVIEWER)
+        .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",

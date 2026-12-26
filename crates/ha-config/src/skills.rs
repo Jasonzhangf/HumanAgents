@@ -134,7 +134,7 @@ use ha_types::SubagentRole;
 const PROMPT_PROFILES: &[PromptProfile] = &[
     PromptProfile { id: "ceo", prompt: COMPILED_PROMPT_CEO, role: Some(ConsoleAgentRole::Ceo), subagent: None, shared_subagent_cache: false, manager_diagnosis: true },
     PromptProfile { id: "explicit", prompt: COMPILED_PROMPT_EXPLICIT, role: Some(ConsoleAgentRole::Explicit), subagent: None, shared_subagent_cache: false, manager_diagnosis: true },
-    PromptProfile { id: "implicit", prompt: COMPILED_PROMPT_IMPLICIT, role: Some(ConsoleAgentRole::Implicit), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
+    PromptProfile { id: "implicit", prompt: COMPILED_PROMPT_IMPLICIT, role: Some(ConsoleAgentRole::Implicit), subagent: None, shared_subagent_cache: false, manager_diagnosis: true },
     PromptProfile { id: "memory", prompt: COMPILED_PROMPT_MEMORY, role: Some(ConsoleAgentRole::Memory), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "patrol", prompt: COMPILED_PROMPT_PATROL, role: Some(ConsoleAgentRole::Patrol), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
     PromptProfile { id: "auditor", prompt: COMPILED_PROMPT_AUDITOR, role: Some(ConsoleAgentRole::Auditor), subagent: Some(SubagentRole::Auditor), shared_subagent_cache: true, manager_diagnosis: false },

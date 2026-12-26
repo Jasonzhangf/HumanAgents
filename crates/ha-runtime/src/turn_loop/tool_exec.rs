@@ -28,6 +28,7 @@ pub(crate) struct TurnToolState {
     pub last_failed_tool: Option<String>,
     pub consecutive_tool_failures: u8,
     pub repeat_tool_chain: ha_operators::fsm::RepeatToolChain,
+    pub readonly_exploration_state: ha_operators::fsm::ReadonlyExplorationState,
     pub consumed_journal_len: usize,
     pub checkpoint_count: usize,
     pub seen_goal_patch_seq: u64,
@@ -1158,6 +1159,20 @@ impl KernelRuntime {
             ) {
                 repeat_tool_reminder = Some(reminder);
             }
+            if let Some(explore_reminder) =
+                ha_operators::fsm::evaluate_worker_readonly_exploration_streak(
+                    &mut state.readonly_exploration_state,
+                    snap.policy_subagent_role(),
+                    snap.is_design_member(),
+                    operation,
+                    tr.ok,
+                )
+            {
+                repeat_tool_reminder = Some(match repeat_tool_reminder {
+                    Some(existing) => format!("{existing}\n\n{explore_reminder}"),
+                    None => explore_reminder,
+                });
+            }
             let max_tool_model_chars =
                 ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
             // Normal-run recoverable spill persistence policy (skips read tools to avoid loops).
@@ -1265,7 +1280,24 @@ impl KernelRuntime {
                     .get("remainingSlots")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-                ha_operators::fsm::format_swarm_slot_occupancy_tag(active, max, rem)
+                let base = ha_operators::fsm::format_swarm_slot_occupancy_tag(active, max, rem);
+                let mut live_ids = self.live_child_ids(task_id);
+                if live_ids.is_empty() {
+                    base
+                } else {
+                    live_ids.sort();
+                    let shown: Vec<String> = live_ids
+                        .iter()
+                        .take(6)
+                        .cloned()
+                        .collect();
+                    let suffix = if live_ids.len() > 6 {
+                        format!(",+{}", live_ids.len() - 6)
+                    } else {
+                        String::new()
+                    };
+                    format!("{base} 在途=[{}{suffix}]", shown.join(","))
+                }
             });
             let footer = ha_operators::fsm::format_tool_round_execution_footer_with_slots(
                 &slot_name,

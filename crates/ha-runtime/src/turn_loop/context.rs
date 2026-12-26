@@ -1075,6 +1075,47 @@ impl KernelRuntime {
             }
         }
 
+        // Dynamic tail live-children projection for Implicit Orchestrator wakeups (preserves BP1-BP4 KV prefix).
+        if !resumed_live
+            && role == ConsoleAgentRole::Implicit
+            && policy_subagent_role.is_none()
+            && !snap.is_design_member()
+        {
+            let mut live_ids = self.live_child_ids(task_id);
+            live_ids.sort();
+            let children_rows: Vec<(String, String, String)> = live_ids
+                .into_iter()
+                .filter_map(|cid| {
+                    let child = self.get_task(&cid)?;
+                    let status = format!("{:?}", child.snapshot.status).to_ascii_lowercase();
+                    Some((cid, status, child.snapshot.title))
+                })
+                .collect();
+            if let Some(digest) = ha_operators::fsm::format_live_children_digest(&children_rows) {
+                if let Some(last_user) = assembled
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|m| m.role == MessageRole::User)
+                {
+                    if !last_user.content.contains("<live-children ") {
+                        if !last_user.content.is_empty() {
+                            last_user.content.push_str("\n\n");
+                        }
+                        last_user.content.push_str(&digest);
+                    }
+                } else {
+                    assembled.messages.push(ha_types::ModelMessage {
+                        role: MessageRole::User,
+                        content: digest,
+                        tool_call_id: None,
+                        tool_calls: Vec::new(),
+                        images: Vec::new(),
+                    });
+                }
+            }
+        }
+
         let initial_prompt = if !initial_images.is_empty() {
             Some(ha_operators::context_op::layers::TransientPrompt::Images {
                 text: "[用户随消息附带的图片附件（标准多模态编码直传，仅本次请求附带一次，后续轮次以路径占位保留；如需再次查看可调用 read_image）]".to_string(),
@@ -1777,6 +1818,98 @@ mod checkpoint_version_transition_tests {
         assert!(retired.is_empty());
         assert_eq!(messages[0].tool_calls.len(), 1);
         assert!(messages[1].content.contains("policy-v0->policy-v2"));
+    }
+
+    #[test]
+    fn implicit_wakeup_injects_live_children_digest_in_dynamic_tail() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ha-implicit-live-children-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        let _ = std::fs::create_dir_all(&ws_dir);
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "Proj").unwrap();
+        let explicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+        let implicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Implicit);
+
+        let parent = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Implicit Lead".into(),
+                    directive: "Orchestrate".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let child_a = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Child Alpha".into(),
+                    directive: "Work A".into(),
+                    project_id: Some(proj.id.clone()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let child_b = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Child Beta".into(),
+                    directive: "Work B".into(),
+                    project_id: Some(proj.id.clone()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let (msgs, _layout, _prompt) = rt
+            .assemble_turn_context(
+                &parent.snapshot.task_id,
+                &parent.snapshot,
+                &implicit_key,
+                ConsoleAgentRole::Implicit,
+            )
+            .unwrap();
+        let joined = msgs
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("<live-children count=\"2\">"), "joined={joined}");
+        assert!(joined.contains(&child_a.snapshot.task_id));
+        assert!(joined.contains("Child Alpha"));
+        assert!(joined.contains(&child_b.snapshot.task_id));
+        assert!(joined.contains("Child Beta"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

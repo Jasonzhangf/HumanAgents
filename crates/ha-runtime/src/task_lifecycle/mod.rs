@@ -1688,12 +1688,12 @@ pub fn admit_turn_end_via_chip(
     let current_snap = rt.store.rebuild_task_snapshot(tid);
     let is_reviewer_turn = expected_snap.subagent_role == Some(SubagentRole::Reviewer);
     let current_snap_ref = current_snap.as_ref();
+    let journal_entries = rt.store.replay(&rt.store.journal_path(tid));
     let has_committed_review_handoff = is_reviewer_turn
         && caller_task_id == tid
         && current_snap_ref.is_some_and(|cur| {
-            rt.store
-                .replay(&rt.store.journal_path(tid))
-                .into_iter()
+            journal_entries
+                .iter()
                 .rev()
                 .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
                 .any(|e| {
@@ -1703,10 +1703,8 @@ pub fn admit_turn_end_via_chip(
                 })
         });
     let (report_event, probed_report_file) = if is_reviewer_turn && outcome == "succeeded" {
-        let ev = rt
-            .store
-            .replay(&rt.store.journal_path(tid))
-            .into_iter()
+        let ev = journal_entries
+            .iter()
             .rev()
             .find(|e| e.kind == "review.report_written")
             .map(|e| CloseTurnReviewReportEvent {
@@ -1735,13 +1733,23 @@ pub fn admit_turn_end_via_chip(
     };
 
     let has_pending_exec = rt.has_pending_managed_exec(tid);
+    let has_unread_exec_input = ha_operators::fsm::has_unread_managed_exec_input(&journal_entries);
     let exec_turn_end_gate = ha_operators::fsm::evaluate_turn_end_managed_exec_gate(
         ha_operators::fsm::TurnEndManagedExecGateFacts {
             outcome_is_succeeded: outcome == "succeeded",
             has_pending_managed_exec: has_pending_exec,
+            has_unread_managed_exec_input: has_unread_exec_input,
         },
     )
     .map_err(KernelError::Invalid)?;
+    if exec_turn_end_gate
+        == ha_operators::fsm::TurnEndManagedExecGateAction::RejectUnreadExecCompletion
+    {
+        return Err(KernelError::Invalid(
+            "托管命令已在本轮推理期间完成并回投结果，你尚未读取该回投，禁止直接通过 turn.end 结束任务。请先阅读刚到达的托管命令输出并完成后续验证或落盘，再调用 turn.end。"
+                .into(),
+        ));
+    }
 
     let explicit_non_handoff_delivery = raw_delivery_outcome
         .map(str::trim)

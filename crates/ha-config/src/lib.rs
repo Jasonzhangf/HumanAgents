@@ -1287,6 +1287,45 @@ max_concurrency = 6
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn model_tools_expose_swarm_visibility_contract_and_implicit_manager_diagnosis() {
+        for mask in [
+            RoleSurfaceMask::CEO,
+            RoleSurfaceMask::EXPLICIT,
+            RoleSurfaceMask::IMPLICIT,
+            RoleSurfaceMask::PATROL,
+            RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::SUB_AUDITOR,
+            RoleSurfaceMask::TECH_MASTER,
+        ] {
+            assert!(
+                model_exposed_tools(mask).contains(&"swarm.list"),
+                "MODEL_TOOLS for {mask:?} must expose swarm.list"
+            );
+        }
+        for mask in [
+            RoleSurfaceMask::CEO,
+            RoleSurfaceMask::EXPLICIT,
+            RoleSurfaceMask::IMPLICIT,
+            RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::SUB_AUDITOR,
+            RoleSurfaceMask::TECH_MASTER,
+            RoleSurfaceMask::SUB_WORKER,
+            RoleSurfaceMask::SUB_REVIEWER,
+        ] {
+            assert!(
+                model_exposed_tools(mask).contains(&"swarm.read"),
+                "MODEL_TOOLS for {mask:?} must expose swarm.read"
+            );
+        }
+        assert!(model_exposed_tools(RoleSurfaceMask::IMPLICIT).contains(&"swarm.rewire"));
+        assert!(model_exposed_tools(RoleSurfaceMask::SUB_WORKER).contains(&"swarm.post"));
+        assert!(
+            prompt_profile(ha_types::ConsoleAgentRole::Implicit, None).manager_diagnosis,
+            "Implicit profile must enable manager_diagnosis for live scope visibility"
+        );
+    }
 }
 
 pub use cli_flag_table::*;

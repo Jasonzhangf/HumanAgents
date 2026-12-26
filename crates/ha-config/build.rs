@@ -423,6 +423,50 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         }
     }
 
+    for r in OPERATION_CONTRACT_TABLE {
+        assert!(
+            r.hot_roles.0 == 0 || r.expose_to_model,
+            "OPERATION_CONTRACT_TABLE `{}` sets non-empty hot_roles without expose_to_model=true (use .expose(...))",
+            r.name
+        );
+        assert!(
+            !r.expose_to_model || r.hot_roles.0 != 0,
+            "OPERATION_CONTRACT_TABLE `{}` sets expose_to_model=true with empty hot_roles (dead .expose(R::NONE))",
+            r.name
+        );
+    }
+    for (tool, expected_roles) in [
+        (
+            "swarm.list",
+            RoleSurfaceMask::CEO
+                .or(RoleSurfaceMask::EXPLICIT)
+                .or(RoleSurfaceMask::IMPLICIT)
+                .or(RoleSurfaceMask::PATROL)
+                .or(RoleSurfaceMask::AUDITOR)
+                .or(RoleSurfaceMask::SUB_AUDITOR)
+                .or(RoleSurfaceMask::TECH_MASTER),
+        ),
+        (
+            "swarm.read",
+            RoleSurfaceMask::CEO
+                .or(RoleSurfaceMask::EXPLICIT)
+                .or(RoleSurfaceMask::IMPLICIT)
+                .or(RoleSurfaceMask::AUDITOR)
+                .or(RoleSurfaceMask::SUB_AUDITOR)
+                .or(RoleSurfaceMask::TECH_MASTER)
+                .or(RoleSurfaceMask::SUB_WORKER)
+                .or(RoleSurfaceMask::SUB_REVIEWER),
+        ),
+        ("swarm.rewire", RoleSurfaceMask::IMPLICIT),
+        ("swarm.post", RoleSurfaceMask::SUB_WORKER),
+    ] {
+        let r = seen.get(tool).expect("swarm visibility contract tool exists");
+        assert!(
+            r.expose_to_model && r.hot_roles.contains(expected_roles),
+            "OPERATION_CONTRACT_TABLE `{tool}` must be exposed on expected role mask"
+        );
+    }
+
     let surfaces: &[(&str, &str, RoleSurfaceMask)] = &[
         ("TOOLS_CEO", "MODEL_TOOLS_CEO", RoleSurfaceMask::CEO),
         ("TOOLS_EXPLICIT", "MODEL_TOOLS_EXPLICIT", RoleSurfaceMask::EXPLICIT),
