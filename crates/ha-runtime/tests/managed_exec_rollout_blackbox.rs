@@ -390,3 +390,169 @@ async fn ask_agent_avoids_duplicate_inbox_when_explicit_waiting_and_wakes_parent
         "parent implicit task must receive direct [子任务请示] wakeup"
     );
 }
+
+#[tokio::test]
+async fn swarm_spawn_wave_barrier_defers_succeeded_siblings_until_last_or_failure() {
+    let (_tmp, rt, proj_id) = make_rt("ha-wave-barrier-");
+    let explicit_key = format!("{proj_id}:explicit");
+    let implicit_key = format!("{proj_id}:implicit");
+
+    let parent_task = rt
+        .create_task(
+            TaskCreateInput {
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                title: "Implicit wave parent".into(),
+                directive: "orchestrate wave".into(),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create parent");
+    let parent_tid = parent_task.snapshot.task_id.clone();
+
+    // Put parent in Waiting (idle, not queued) state so we can observe wakeups.
+    rt.store
+        .append(
+            &rt.store.journal_path(&parent_tid),
+            "task.waiting",
+            BTreeMap::new(),
+        )
+        .unwrap();
+    let parent_snap = rt.store.rebuild_task_snapshot(&parent_tid).unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&parent_tid),
+            "checkpoint",
+            [
+                ("checkpointId".into(), json!("ckpt-parent-wait")),
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("waiting on wave")),
+                ("turnCount".into(), json!(1)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    let parent_snap = rt
+        .store
+        .rebuild_task_snapshot(&parent_tid)
+        .unwrap_or(parent_snap);
+
+    let spawn_res = rt
+        .handle_kernel_tool(
+            &parent_tid,
+            &parent_snap,
+            &implicit_key,
+            &ToolCall {
+                call_id: "c-wave-spawn".into(),
+                name: "swarm.spawn".into(),
+                arguments: call_args(json!({
+                    "title": "Wave 1",
+                    "directive": "run shards",
+                    "role": "worker",
+                    "shards": [
+                        { "title": "Shard A", "directive": "work A" },
+                        { "title": "Shard B", "directive": "work B" }
+                    ]
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.spawn handled");
+    assert!(spawn_res.ok, "swarm.spawn failed: {}", spawn_res.output);
+    let spawned: Value = serde_json::from_str(&spawn_res.output).unwrap();
+    let s1 = spawned["tasks"][0]["taskId"].as_str().unwrap().to_string();
+    let s2 = spawned["tasks"][1]["taskId"].as_str().unwrap().to_string();
+
+    let s1_snap = rt.store.rebuild_task_snapshot(&s1).unwrap();
+    let s2_snap = rt.store.rebuild_task_snapshot(&s2).unwrap();
+    assert_eq!(s1_snap.parent_wake_policy, Some(ha_types::ManagedExecWakePolicy::All));
+    assert_eq!(s2_snap.parent_wake_policy, Some(ha_types::ManagedExecWakePolicy::All));
+
+    // Complete Shard A while Shard B is still live.
+    rt.store
+        .append(
+            &rt.store.journal_path(&s1),
+            "checkpoint",
+            [
+                ("checkpointId".into(), json!("ckpt-s1")),
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("Shard A done")),
+                ("turnCount".into(), json!(1)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&s1),
+            "task.completed",
+            [("summary".into(), json!("Shard A done"))]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+    rt.finalize_turn(&s1, None);
+
+    // Parent must have recorded Shard A's outcome WITHOUT being woken/queued yet.
+    let parent_raw =
+        std::fs::read_to_string(rt.store.journal_path(&parent_tid)).unwrap_or_default();
+    assert!(
+        parent_raw.contains("Shard A") || parent_raw.contains(&s1),
+        "parent journal must buffer Shard A outcome"
+    );
+    let parent_after_s1 = rt.get_task(&parent_tid).unwrap();
+    assert!(
+        !matches!(
+            parent_after_s1.snapshot.status,
+            ha_types::TaskStatus::Queued | ha_types::TaskStatus::Running
+        ),
+        "parent must NOT be woken while Shard B is still live (got {:?})",
+        parent_after_s1.snapshot.status
+    );
+
+    // Now fail Shard B -> parent MUST wake immediately.
+    rt.store
+        .append(
+            &rt.store.journal_path(&s2),
+            "checkpoint",
+            [
+                ("checkpointId".into(), json!("ckpt-s2")),
+                ("outcome".into(), json!("failed")),
+                ("summary".into(), json!("Shard B failed")),
+                ("turnCount".into(), json!(1)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&s2),
+            "task.failed",
+            [
+                ("code".into(), json!("boom")),
+                ("message".into(), json!("Shard B failed")),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    rt.finalize_turn(&s2, None);
+
+    let parent_after_s2 = rt.get_task(&parent_tid).unwrap();
+    assert!(
+        matches!(
+            parent_after_s2.snapshot.status,
+            ha_types::TaskStatus::Queued | ha_types::TaskStatus::Running
+        ),
+        "parent must wake immediately when Shard B settles/fails (got {:?})",
+        parent_after_s2.snapshot.status
+    );
+}

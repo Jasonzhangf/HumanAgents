@@ -304,7 +304,22 @@ pub(crate) async fn await_child_phase1(
     wait_err_prefix: &str,
 ) -> Phase1WaitOutcome {
     match wait_mode {
-        ExecWaitMode::ImmediateAsyncDetach => Phase1WaitOutcome::GraceElapsed,
+        ExecWaitMode::ImmediateAsyncDetach => {
+            let fast_grace = grace_ms.min(ha_operators::fsm::EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS);
+            if fast_grace == 0 {
+                Phase1WaitOutcome::GraceElapsed
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_opt_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,
+                    _ = tokio::time::sleep(Duration::from_millis(fast_grace)) => Phase1WaitOutcome::GraceElapsed,
+                    st = child.wait() => match st {
+                        Ok(s) => Phase1WaitOutcome::Exited(s),
+                        Err(e) => Phase1WaitOutcome::WaitError(format!("{wait_err_prefix}: {e}")),
+                    },
+                }
+            }
+        }
         ExecWaitMode::BoundedSyncOnly => tokio::select! {
             biased;
             _ = wait_for_opt_abort_watch(turn_abort_rx) => Phase1WaitOutcome::TurnAborted,

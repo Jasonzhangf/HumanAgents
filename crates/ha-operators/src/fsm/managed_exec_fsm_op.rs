@@ -10,6 +10,7 @@ use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::parse_gate;
 
 pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 12_000;
+pub const EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS: u64 = 500;
 pub const DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS: u64 = 30_000;
 pub const DEFAULT_MANAGED_EXEC_TIMEOUT_SECS: u64 = 600;
 pub const MAX_MANAGED_EXEC_TIMEOUT_SECS: u64 = 3_600;
@@ -826,6 +827,11 @@ pub fn format_managed_exec_batch_notice(
                 job.timeout_secs, job.job_id
             ));
         }
+        if job.status == ManagedExecStatus::InterruptedByRestart {
+            section.push_str(
+                "\n  重启中断提示：命令因服务重启中断而非业务故障；若为只读校验或幂等命令，请直接重新执行并继续推进，不要调用 ask.agent 阻塞或转交审批。",
+            );
+        }
         if let Some(err) = job.error.as_deref().filter(|s| !s.trim().is_empty()) {
             section.push_str(&format!("\n  错误：{}", clip_preview_chars(err, 800)));
         }
@@ -842,6 +848,9 @@ pub fn format_managed_exec_batch_notice(
         lines.push(section);
     }
     let any_timed_out = jobs.iter().any(|j| j.status == ManagedExecStatus::TimedOut);
+    let any_interrupted_by_restart = jobs
+        .iter()
+        .any(|j| j.status == ManagedExecStatus::InterruptedByRestart);
     if remaining_running > 0 {
         lines.push(format!(
             "说明：当前任务仍有 {remaining_running} 个后台托管命令正在运行（无需循环轮询，全部完成或窗口合并后会自动中断唤醒）；无需重复执行以上已完成命令。"
@@ -849,6 +858,11 @@ pub fn format_managed_exec_batch_notice(
     } else if any_timed_out {
         lines.push(
             "说明：本批存在超时终止命令，请先调用 exec.status(jobId=...) 查询状态与日志尾部，确认原因后再决定调大 timeoutSecs 重跑或收敛。"
+                .to_string(),
+        );
+    } else if any_interrupted_by_restart {
+        lines.push(
+            "说明：本批存在因服务重启中断的托管命令（非业务失败），请直接重跑只读/幂等命令或核对现场后继续，不要为此调用 ask.agent。"
                 .to_string(),
         );
     } else {

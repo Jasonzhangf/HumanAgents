@@ -262,6 +262,40 @@ fn timer_caller_admission_and_managed_exec_kind_labels_cover_all_cases() {
         .unwrap(),
         ExecWaitMode::SyncGraceThenAutoDetach
     );
+
+    use ha_operators::fsm::{
+        format_managed_exec_batch_notice, EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS,
+    };
+    use ha_types::{ManagedExecJobRecord, ManagedExecStatus, ManagedExecWakePolicy};
+    assert_eq!(EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS, 500);
+    let (_, notice) = format_managed_exec_batch_notice(
+        &[ManagedExecJobRecord {
+            job_id: "exec-rst".into(),
+            task_id: "t-1".into(),
+            holder_agent: "proj-a:worker".into(),
+            kind: ManagedExecKind::LocalShell,
+            command: "ffprobe out.mp4".into(),
+            device: None,
+            cwd: ".".into(),
+            purpose: None,
+            status: ManagedExecStatus::InterruptedByRestart,
+            exit_code: None,
+            duration_ms: Some(100),
+            timeout_secs: 600,
+            wake_policy: ManagedExecWakePolicy::Each,
+            log_path: "/tmp/exec-rst.log".into(),
+            output_preview: None,
+            error: Some("restarted".into()),
+            file_changes_recorded: 0,
+            started_at: "2026-12-26T00:00:00Z".into(),
+            finished_at: Some("2026-12-26T00:00:01Z".into()),
+            delivered: false,
+            delivery_event_id: None,
+        }],
+        0,
+    );
+    assert!(notice.contains("重启中断提示"));
+    assert!(notice.contains("ask.agent"));
 }
 
 #[test]

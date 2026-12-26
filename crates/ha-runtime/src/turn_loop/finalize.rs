@@ -584,19 +584,89 @@ impl KernelRuntime {
                                         .then_some("结果已交回验收")
                                 }),
                         );
-                        match self.wake_task_with_correlated_input(
-                            pid,
-                            &notice,
-                            "delegated_task_outcome",
-                            Some(&progress),
-                            "task_outcome",
-                            Some(&delivery_event_id),
-                        ) {
-                            Ok(delivered) => woken = delivered,
-                            Err(error) => eprintln!(
-                                "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
-                                snap.task_id, pid, delivery_event_id
-                            ),
+                        let defer_for_wave_barrier = snap.parent_wake_policy
+                            == Some(ha_types::ManagedExecWakePolicy::All)
+                            && bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                            && {
+                                let st = self.read_scheduler();
+                                let parent_idle = !st.active.contains(pid)
+                                    && !st.queue.iter().any(|q| q == pid)
+                                    && st.tasks.get(pid).is_some_and(|p| {
+                                        !p.archived
+                                            && p.stage != Some(ha_types::TaskStage::Closed)
+                                            && !p.status.is_terminal()
+                                    });
+                                let has_other_live_sibling = st.tasks.values().any(|child| {
+                                    !child.archived
+                                        && child.task_id != snap.task_id
+                                        && child.parent_task_id.as_deref() == Some(pid)
+                                        && !matches!(
+                                            child.stage,
+                                            Some(
+                                                ha_types::TaskStage::Closed
+                                                    | ha_types::TaskStage::ReadyForReview
+                                            )
+                                        )
+                                        && !child.status.is_terminal()
+                                });
+                                parent_idle && has_other_live_sibling
+                            };
+                        if defer_for_wave_barrier {
+                            match self.record_task_input_with_event_id(
+                                pid,
+                                &notice,
+                                "task_outcome",
+                                None,
+                                &[],
+                                false,
+                                Some(&delivery_event_id),
+                            ) {
+                                Ok(appended) => {
+                                    if appended.is_some() {
+                                        let mut upd = BTreeMap::new();
+                                        upd.insert("progressNote".into(), Value::String(progress.clone()));
+                                        if let Err(err) = self.store.append(
+                                            &self.store.journal_path(pid),
+                                            "task.updated",
+                                            upd,
+                                        ) {
+                                            eprintln!(
+                                                "[finalize] wave progressNote append failed for {pid}: {err}"
+                                            );
+                                        }
+                                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
+                                            self.write_scheduler()
+                                                .tasks
+                                                .insert(pid.to_string(), Arc::new(rebuilt));
+                                        }
+                                    }
+                                    self.write_mailbox()
+                                        .pending_wave_wake_parents
+                                        .insert(pid.to_string());
+                                    // Close race if the final sibling settled concurrently.
+                                    self.flush_parent_coalesced_wake_if_last_child(pid);
+                                    woken = true;
+                                }
+                                Err(error) => eprintln!(
+                                    "ERROR: failed to buffer wave outcome {} for parent {} (delivery {}): {error}",
+                                    snap.task_id, pid, delivery_event_id
+                                ),
+                            }
+                        } else {
+                            match self.wake_task_with_correlated_input(
+                                pid,
+                                &notice,
+                                "delegated_task_outcome",
+                                Some(&progress),
+                                "task_outcome",
+                                Some(&delivery_event_id),
+                            ) {
+                                Ok(delivered) => woken = delivered,
+                                Err(error) => eprintln!(
+                                    "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
+                                    snap.task_id, pid, delivery_event_id
+                                ),
+                            }
                         }
                         parent_has_delivery |= self
                             .store

@@ -257,6 +257,7 @@ pub(crate) struct MailboxHubState {
     pub(crate) flushing_user_fifo_agents: HashSet<String>,
     pub(crate) last_notification_wake_at: HashMap<String, Instant>,
     pub(crate) pending_coalesced_wakes: HashMap<String, tokio::task::AbortHandle>,
+    pub(crate) pending_wave_wake_parents: HashSet<String>,
 }
 
 /// L5 Bounded Context: Managed background command jobs, abort/timeout channels,
@@ -554,6 +555,7 @@ impl KernelRuntime {
                 flushing_user_fifo_agents: HashSet::new(),
                 last_notification_wake_at: HashMap::new(),
                 pending_coalesced_wakes: HashMap::new(),
+                pending_wave_wake_parents: HashSet::new(),
             }),
             exec_pool_state: RwLock::new(ManagedExecPoolState {
                 managed_exec_jobs: HashMap::new(),

@@ -219,6 +219,7 @@ impl TaskSnapshotAcc {
                 model_override: None,
                 provider_override_pinned: false,
                 depends_on: Vec::new(),
+                parent_wake_policy: None,
                 dependency_requirements: BTreeMap::new(),
                 accepted_delivery_event_id: None,
                 accepted_delivery_version: None,
@@ -540,6 +541,12 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     on_some(dep_reqs(d), |requirements: std::collections::BTreeMap<_, _>| {
         s.dependency_requirements = requirements
     });
+    on_some(
+        d.get("parentWakePolicy")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<ha_types::ManagedExecWakePolicy>(v).ok()),
+        |policy| s.parent_wake_policy = Some(policy),
+    );
     on_some(
         d.get("requiresManagerAcceptance").and_then(Value::as_bool),
         |required| s.requires_manager_acceptance = required,

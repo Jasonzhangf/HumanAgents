@@ -416,7 +416,8 @@ impl KernelRuntime {
                     is_active_or_scheduled: st.active.contains(&snap.task_id)
                         || st.queue.iter().any(|id| id == &snap.task_id)
                         || st.pending_requeue.contains(&snap.task_id)
-                        || mailbox.pending_coalesced_wakes.contains_key(&snap.task_id),
+                        || mailbox.pending_coalesced_wakes.contains_key(&snap.task_id)
+                        || mailbox.pending_wave_wake_parents.contains(&snap.task_id),
                     is_paused_or_closed_or_design: snap.archived
                         || snap.is_design_member()
                         || snap.stage == Some(TaskStage::Closed)

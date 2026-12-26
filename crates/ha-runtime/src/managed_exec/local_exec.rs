@@ -81,7 +81,12 @@ impl KernelRuntime {
 
         match action {
             AdmittedToolAction::ExecReadonlyPlan { plan, .. } => {
-                if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
+                let effective_grace_ms = if wait_mode == ExecWaitMode::ImmediateAsyncDetach {
+                    grace_ms.min(ha_operators::fsm::EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS)
+                } else {
+                    grace_ms
+                };
+                if wait_mode == ExecWaitMode::ImmediateAsyncDetach && effective_grace_ms == 0 {
                     let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
                     let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
                     let rec = self.build_and_register_managed_job(
@@ -213,7 +218,7 @@ impl KernelRuntime {
                     biased;
                     _ = wait_for_abort_watch(turn_abort_rx) => Err(true),
                     joined = &mut plan_task => Ok(joined),
-                    _ = tokio::time::sleep(Duration::from_millis(grace_ms)) => Err(false),
+                    _ = tokio::time::sleep(Duration::from_millis(effective_grace_ms)) => Err(false),
                 };
                 match phase1 {
                     Ok(Ok((Ok(out), _))) => {
