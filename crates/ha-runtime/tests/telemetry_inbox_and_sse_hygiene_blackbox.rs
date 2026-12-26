@@ -520,6 +520,10 @@ async fn swarm_list_and_read_default_to_compact_mode() {
         lc["subagents"][0].get("availableOperations").is_none(),
         "compact swarm.list subagent must omit availableOperations"
     );
+    assert!(
+        lc["scope"].get("tasks").is_none(),
+        "compact swarm.list must omit duplicate scope.tasks"
+    );
 
     // swarm.list compact=false restores full shape
     let list_full = rt
@@ -545,6 +549,10 @@ async fn swarm_list_and_read_default_to_compact_mode() {
     assert!(
         lf["subagents"][0].get("availableOperations").is_some(),
         "compact=false must restore availableOperations"
+    );
+    assert!(
+        lf["scope"].get("tasks").is_some(),
+        "compact=false must restore scope.tasks"
     );
 
     // swarm.read defaults to compact
@@ -820,4 +828,136 @@ async fn checkpoint_read_defaults_to_compact_and_strips_workspace_fingerprint() 
     let f_arr = rf["checkpoints"].as_array().unwrap();
     assert_eq!(f_arr.len(), 6);
     assert!(f_arr.iter().any(|c| c.get("workspaceFingerprint").is_some_and(|v| !v.is_null())));
+}
+
+#[tokio::test]
+async fn bug_search_defaults_to_compact_and_caps_evidence_and_tickets() {
+    let tmp = TempRunDir::new("bug_search_compact");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "BugCompactProj").unwrap();
+    let proj_id = proj.id;
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Bug compact test".into(),
+                directive: "test compact bug.search".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    let long_ev: Vec<String> = (0..6).map(|i| format!("ev-{i}-{}", "e".repeat(480))).collect();
+    let create_res = rt
+        .handle_kernel_tool(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "bc-1".into(),
+                name: "bug.create".into(),
+                arguments: mk_args(json!({
+                    "projectId": proj_id,
+                    "kind": "bug",
+                    "title": "Oversized bug payload",
+                    "description": "d".repeat(600),
+                    "severity": "p1",
+                    "evidence": long_ev,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("bug.create");
+    assert!(create_res.ok, "bug.create failed: {}", create_res.output);
+    let cv: Value = serde_json::from_str(&create_res.output).unwrap();
+    let bug_id = cv["bug"]["bugId"].as_str().unwrap().to_string();
+
+    for i in 0..7 {
+        let upd_res = rt
+            .handle_kernel_tool(
+                &task.snapshot.task_id,
+                &task.snapshot,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: format!("bu-{i}"),
+                    name: "bug.update".into(),
+                    arguments: mk_args(json!({
+                        "bugId": bug_id,
+                        "linkedTicketId": format!("tkt-{i}"),
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("bug.update");
+        assert!(upd_res.ok, "bug.update {i} failed: {}", upd_res.output);
+    }
+
+    // Default compact=true
+    let compact_res = rt
+        .handle_kernel_tool(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "bs-compact".into(),
+                name: "bug.search".into(),
+                arguments: mk_args(json!({ "projectId": proj_id })),
+            },
+            &[],
+        )
+        .await
+        .expect("bug.search compact");
+    assert!(compact_res.ok, "{}", compact_res.output);
+    let bc: Value = serde_json::from_str(&compact_res.output).unwrap();
+    assert_eq!(bc["total"], 1);
+    let b0 = &bc["bugs"][0];
+    assert!(b0.get("availableOperations").is_none());
+    assert!(b0["description"].as_str().unwrap().chars().count() <= 303);
+    assert!(b0["evidence"].as_array().unwrap().len() <= 3);
+    assert!(b0["evidenceCount"].as_u64().unwrap() >= 6);
+    assert_eq!(b0["linkedTicketIds"].as_array().unwrap().len(), 5);
+    assert_eq!(b0["linkedTicketCount"], 7);
+
+    // compact=false restores full shape
+    let full_res = rt
+        .handle_kernel_tool(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "bs-full".into(),
+                name: "bug.search".into(),
+                arguments: mk_args(json!({ "projectId": proj_id, "compact": false })),
+            },
+            &[],
+        )
+        .await
+        .expect("bug.search full");
+    assert!(full_res.ok, "{}", full_res.output);
+    let bf: Value = serde_json::from_str(&full_res.output).unwrap();
+    let f0 = &bf["bugs"][0];
+    assert!(f0.get("availableOperations").is_some());
+    assert!(f0["evidence"].as_array().unwrap().len() >= 6);
+    assert_eq!(f0["linkedTicketIds"].as_array().unwrap().len(), 7);
 }

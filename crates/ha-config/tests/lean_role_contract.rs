@@ -269,6 +269,12 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
         .find(|p| p.name == "compact")
         .expect("compact param must exist on checkpoint.read");
     assert!(compact_param.desc.contains("workspaceFingerprint"));
+    let bug_search_spec = ha_config::OPERATION_CONTRACT_TABLE
+        .iter()
+        .find(|row| row.name == "bug.search")
+        .expect("bug.search row must exist in OPERATION_CONTRACT_TABLE");
+    assert!(bug_search_spec.params.iter().any(|p| p.name == "compact"));
+    assert!(bug_search_spec.params.iter().any(|p| p.name == "limit"));
 
     for (label, role) in [
         ("explicit", ConsoleAgentRole::Explicit),
