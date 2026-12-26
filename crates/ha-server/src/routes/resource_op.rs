@@ -1405,6 +1405,205 @@ fn op_hot_override_manage((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn op_plugin_stage((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let manifest_res = body
+        .get("manifest")
+        .ok_or_else(|| "plugin.stage requires `manifest`".to_string())
+        .and_then(|v| {
+            serde_json::from_value::<ha_types::PluginManifest>(v.clone())
+                .map_err(|e| format!("invalid `manifest`: {e}"))
+        });
+    let manifest = match manifest_res {
+        Ok(m) => m,
+        Err(err) => return ResourceOpOutcome::Ready(super::json_ok_or_bad_request::<String>(Err(err))),
+    };
+    let mut owned_files: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(bundle_val) = body.get("bundleFiles") {
+        if !bundle_val.is_null() {
+            let Some(obj) = bundle_val.as_object() else {
+                return ResourceOpOutcome::Ready(super::json_ok_or_bad_request::<String>(Err(
+                    "`bundleFiles` must be a string-to-string object".to_string(),
+                )));
+            };
+            for (k, v) in obj {
+                let Some(s) = v.as_str() else {
+                    return ResourceOpOutcome::Ready(super::json_ok_or_bad_request::<String>(Err(
+                        format!("`bundleFiles.{k}` must be a string"),
+                    )));
+                };
+                owned_files.push((k.clone(), s.as_bytes().to_vec()));
+            }
+        }
+    }
+    let refs: Vec<(&str, &[u8])> = owned_files
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    let files_opt = (!refs.is_empty()).then_some(refs.as_slice());
+    ResourceOpOutcome::Ready(
+        match st.runtime.plugin_host.registry.stage_plugin_bundle(&manifest, files_opt) {
+            Ok(entry) => Json(json!({ "ok": true, "entry": entry })).into_response(),
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        },
+    )
+}
+
+fn op_plugin_rehearse((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let action = opt_str(&body, "action").unwrap_or("").trim().to_string();
+        let plugin_id = opt_str(&body, "pluginId")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let trimmed = id.trim();
+                (!trimmed.is_empty() && trimmed != "global").then(|| trimmed.to_string())
+            })
+            .unwrap_or_default();
+        let version = opt_str(&body, "version").unwrap_or("").trim().to_string();
+        if plugin_id.is_empty() || version.is_empty() {
+            return super::json_ok_or_bad_request::<String>(Err(
+                "plugin.rehearse requires non-empty `pluginId` and `version`".into(),
+            ));
+        }
+        match action.as_str() {
+            "begin" => {
+                let smoke = opt_str(&body, "smokeDirective").map(ToString::to_string);
+                match st
+                    .runtime
+                    .plugin_host
+                    .begin_rehearsal(&plugin_id, &version, smoke.as_deref())
+                    .await
+                {
+                    Ok(session) => {
+                        Json(json!({ "ok": true, "action": "begin", "session": session }))
+                            .into_response()
+                    }
+                    Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+                }
+            }
+            "complete" => {
+                let e2e_task_id = opt_str(&body, "e2eTaskId").unwrap_or("").trim().to_string();
+                let Some(e2e_task_passed) = body.get("e2eTaskPassed").and_then(Value::as_bool)
+                else {
+                    return super::json_ok_or_bad_request::<String>(Err(
+                        "action='complete' requires boolean `e2eTaskPassed`".into(),
+                    ));
+                };
+                let error_count = body.get("errorCount").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let latency_p95_ms = body.get("latencyP95Ms").and_then(Value::as_u64).unwrap_or(0);
+                let summary = opt_str(&body, "summary").unwrap_or("").to_string();
+                match st
+                    .runtime
+                    .plugin_host
+                    .complete_rehearsal(
+                        &plugin_id,
+                        &version,
+                        &e2e_task_id,
+                        e2e_task_passed,
+                        error_count,
+                        latency_p95_ms,
+                        &summary,
+                    )
+                    .await
+                {
+                    Ok(outcome) => Json(json!({
+                        "ok": outcome.passed,
+                        "action": "complete",
+                        "outcome": outcome,
+                    }))
+                    .into_response(),
+                    Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+                }
+            }
+            other => super::json_ok_or_bad_request::<String>(Err(format!(
+                "unsupported plugin.rehearse action: '{other}'"
+            ))),
+        }
+    })
+}
+
+fn op_plugin_promote((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let plugin_id = opt_str(&body, "pluginId")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let trimmed = id.trim();
+                (!trimmed.is_empty() && trimmed != "global").then(|| trimmed.to_string())
+            })
+            .unwrap_or_default();
+        let version = opt_str(&body, "version").unwrap_or("").trim().to_string();
+        if plugin_id.is_empty() || version.is_empty() {
+            return super::json_ok_or_bad_request::<String>(Err(
+                "plugin.promote requires non-empty `pluginId` and `version`".into(),
+            ));
+        }
+        let human_confirmed = body
+            .get("humanConfirmed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        match st
+            .runtime
+            .plugin_host
+            .promote_plugin(&plugin_id, &version, human_confirmed)
+            .await
+        {
+            Ok(ha_runtime::plugin_host::PromotePluginOutcome::PromotedToDraining {
+                entry,
+                previous_active,
+            }) => Json(json!({
+                "ok": true,
+                "decision": "promoted",
+                "previousActive": previous_active,
+                "entry": entry,
+            }))
+            .into_response(),
+            Ok(ha_runtime::plugin_host::PromotePluginOutcome::RequiresHumanApproval {
+                entry,
+                reason,
+            }) => Json(json!({
+                "ok": false,
+                "decision": "requires_human_approval",
+                "reason": reason,
+                "entry": entry,
+            }))
+            .into_response(),
+            Ok(ha_runtime::plugin_host::PromotePluginOutcome::RejectedMissingRehearsal {
+                reason,
+            }) => super::json_ok_or_bad_request::<String>(Err(reason)),
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        }
+    })
+}
+
+fn op_plugin_rollback((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let plugin_id = opt_str(&body, "pluginId")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let trimmed = id.trim();
+                (!trimmed.is_empty() && trimmed != "global").then(|| trimmed.to_string())
+            })
+            .unwrap_or_default();
+        if plugin_id.is_empty() {
+            return super::json_ok_or_bad_request::<String>(Err(
+                "plugin.rollback requires non-empty `pluginId`".into(),
+            ));
+        }
+        let reason = opt_str(&body, "reason")
+            .unwrap_or("human UI plugin rollback")
+            .to_string();
+        match st.runtime.plugin_host.rollback_plugin(&plugin_id, &reason).await {
+            Ok(entry) => Json(json!({ "ok": true, "reason": reason, "entry": entry })).into_response(),
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        }
+    })
+}
+
 fn op_connection_route_probe((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     ResourceOpOutcome::Future(Box::pin(async move {
         let target_id = body
@@ -1990,6 +2189,10 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("connection_route.update_policy", "ConnectionRouteState", None, "human_ui_only", op_connection_route_update_policy),
     op_row("connection_route.probe", "ConnectionRouteState", None, "human_ui_only", op_connection_route_probe),
     op_row("hot_override.manage", "HotOverrideAsset", None, "human_ui_only", op_hot_override_manage),
+    op_row("plugin.stage", "DynamicPlugin", None, "human_ui_only", op_plugin_stage),
+    op_row("plugin.rehearse", "DynamicPlugin", None, "human_ui_only", op_plugin_rehearse),
+    op_row("plugin.promote", "DynamicPlugin", None, "human_ui_only", op_plugin_promote),
+    op_row("plugin.rollback", "DynamicPlugin", None, "human_ui_only", op_plugin_rollback),
     op_row("qqbot.qr_start", "Gateway", None, "human_ui_only", op_qqbot_qr_start),
     op_row("qqbot.qr_cancel", "Gateway", None, "human_ui_only", op_qqbot_qr_cancel),
     op_row("qqbot.pair_code", "Gateway", None, "human_ui_only", op_qqbot_pair_code),
@@ -2157,6 +2360,24 @@ mod tests {
             "daemon.rollback",
             "daemon.reverse_rollback",
             "daemon.lkg_promote",
+        ] {
+            assert!(catalog.resolve(route).is_some(), "{route} must resolve in op catalog");
+            assert!(ha_config::HTTP_UI_OP_CONTRACT_TABLE
+                .iter()
+                .any(|r| r.route == route && r.guard == "human_ui_only"));
+            assert!(ha_config::authorize_route_permission("human", "http_api", route).is_ok());
+            assert!(ha_config::authorize_route_permission("cluster_peer", "http_api", route).is_err());
+        }
+    }
+
+    #[test]
+    fn plugin_ops_match_contract_and_permission_matrix() {
+        let catalog = resource_op_catalog();
+        for route in [
+            "plugin.stage",
+            "plugin.rehearse",
+            "plugin.promote",
+            "plugin.rollback",
         ] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve in op catalog");
             assert!(ha_config::HTTP_UI_OP_CONTRACT_TABLE
