@@ -79,7 +79,7 @@ fn build_ego_script(space_name: &str, req: &BrowserOpRequest, screenshot_path: O
     let selector_json = serde_json::to_string(&req.selector).unwrap_or_else(|_| "null".into());
     let text_json = serde_json::to_string(&req.text).unwrap_or_else(|_| "null".into());
     let script_json = serde_json::to_string(&req.script).unwrap_or_else(|_| "null".into());
-    let timeout_ms = req.timeout_ms.unwrap_or(15_000).clamp(1_000, 120_000);
+    let timeout_ms = req.timeout_ms.unwrap_or(30_000).clamp(1_000, 180_000);
     let shot_json = serde_json::to_string(&screenshot_path).unwrap_or_else(|_| "null".into());
     let handlers_js = ha_operators::runtime_policy_tables::build_ego_handlers_js();
 
@@ -415,3 +415,34 @@ impl KernelRuntime {
 mod cdp;
 mod session;
 mod takeover;
+
+#[cfg(test)]
+mod tests {
+    use super::build_ego_script;
+    use ha_operators::browser_bridge_op::{BrowserOpKind, BrowserOpRequest};
+
+    fn dummy_req(timeout_ms: Option<u64>) -> BrowserOpRequest {
+        BrowserOpRequest {
+            request_id: "req-1".into(),
+            session_id: "sess-1".into(),
+            op: BrowserOpKind::Navigate,
+            url: Some("https://example.com".into()),
+            selector: None,
+            text: None,
+            script: None,
+            timeout_ms,
+            reason: None,
+            space_name: None,
+            cdp_port: None,
+            requester_device_id: None,
+        }
+    }
+
+    #[test]
+    fn build_ego_script_defaults_and_clamps_timeout() {
+        let default_js = build_ego_script("ha-test", &dummy_req(None), None);
+        assert!(default_js.contains("const timeoutMs = 30000;"));
+        let clamped_high_js = build_ego_script("ha-test", &dummy_req(Some(250_000)), None);
+        assert!(clamped_high_js.contains("const timeoutMs = 180000;"));
+    }
+}
