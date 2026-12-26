@@ -182,14 +182,8 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         },
     );
     let ak = store.active_agent_key.as_str();
-    let session_has_live_task = store.sse_store.tasks().values().any(|t| {
-        t.status.is_live()
-            && (t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak))
-    }) || store.active_intakes.iter().any(|it| it.agent_key == ak)
-        || store
-            .pending_submission
-            .as_ref()
-            .is_some_and(|p| p.agent_key == ak);
+    let session_has_live_task =
+        store.session_has_live_execution(ak, &store.active_session_id);
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_agent_key: ak,
@@ -810,6 +804,7 @@ mod tests {
 
         store.pending_submission = Some(PendingSubmissionEntry {
             agent_key: "global:ceo".into(),
+            session_id: "main".into(),
             text: "test".into(),
             started_at_hint: "now".into(),
         });

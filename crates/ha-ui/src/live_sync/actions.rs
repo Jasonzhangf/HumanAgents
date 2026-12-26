@@ -1215,6 +1215,8 @@ pub fn ingest_sse_event(
                         store.active_intakes.retain(|i| i.request_id != req_id);
                     });
                     let Some(()) = (!terminal).then_some(()) else { return; };
+                    let ev_sid = str_or(d, "sessionId", "session_id")
+                        .or_else(|| str_or(&val, "sessionId", "session_id"));
                     let project_id =
                         str_or(d, "projectId", "project_id").map(str::to_string);
                     let attempt = d
@@ -1251,11 +1253,15 @@ pub fn ingest_sse_event(
                         when(!ev_ak.is_empty(), || {
                             existing.agent_key = ev_ak.clone();
                         });
+                        on_some(ev_sid, |sid| {
+                            existing.session_id = ha_types::normalize_session_id(Some(sid));
+                        });
                     });
                     when(existing_pos.is_none(), || {
                         store.active_intakes.push(ActiveIntakeEntry {
                             request_id: req_id.to_string(),
                             agent_key: ev_ak.clone(),
+                            session_id: ha_types::normalize_session_id(ev_sid),
                             project_id,
                             stage: stage.clone(),
                             attempt,
