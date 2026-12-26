@@ -296,6 +296,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         model_override: None,
         provider_override_pinned: false,
         depends_on: Vec::new(),
+        parent_wake_policy: None,
         dependency_requirements: BTreeMap::new(),
         accepted_delivery_event_id: None,
         accepted_delivery_version: None,
