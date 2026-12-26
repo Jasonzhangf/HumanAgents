@@ -364,8 +364,8 @@ const SYSTEM: LayerRule = LayerRule {
 pub const TURN_LAYERS: &[LayerRule] = &[
     SYSTEM,
     user(Persona, 0),
-    user(Directive, 0),
     user(Memory, 0),
+    user(Directive, 0),
     user(Checkpoints, 0),
     user(Active, 0),
     user(CheckpointPointer, 0),

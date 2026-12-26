@@ -688,32 +688,15 @@ fn compose_tail_layers_and_diagnosis(
         cmp::eq(goal_patch_mode, GoalPatchProjectionMode::WarmTailPatchPointer),
         (&mut layers, &mut folded.layout),
         |(ly, lay)| {
-            let mut unseen: Vec<&ha_types::GoalPatchEntry> = ctx
-                .snap
-                .goal_patches
-                .iter()
-                .filter(|p| cmp::gt(p.patch_seq, lay.seen_goal_patch_seq))
-                .collect();
-            unseen.sort_by_key(|p| p.patch_seq);
-            mux::mux2_lazy(
-                logic::not(unseen.is_empty()),
-                (unseen, &*lay, ly),
-                |(items, layout_ref, layers_mut)| {
-                    let mut ptr = format!(
-                        "<goal-patch-pointer task-id=\"{}\" base-folded-seq=\"{}\" active-patch-seq=\"{}\" patch-count=\"{}\" cache-mode=\"warm_tail_patch\">\n当前任务目标已收到补充/变更（同一任务，热缓存前缀保持冻结，以下补丁指针指向最新生效目标，与原目标冲突处以最新补丁为准）：",
-                        ctx.snap.task_id,
-                        layout_ref.folded_goal_patch_seq,
-                        ctx.snap.active_goal_patch_seq,
-                        items.len()
-                    );
-                    for p in items {
-                        ptr.push_str(&format!("\n- [Patch #{} @ {}] {}", p.patch_seq, p.ts, p.text));
-                    }
-                    ptr.push_str("\n</goal-patch-pointer>");
-                    layers_mut.put(Layer::GoalPatchPointer, ptr, vec![]);
-                },
-                |_| {},
-            );
+            crate::goal_patch_op::format_warm_tail_goal_patch_pointer(
+                &ctx.snap.task_id,
+                lay.folded_goal_patch_seq,
+                ctx.snap.active_goal_patch_seq,
+                &ctx.snap.goal_patches,
+                lay.seen_goal_patch_seq,
+            )
+            .into_iter()
+            .for_each(|ptr| ly.put(Layer::GoalPatchPointer, ptr, vec![]));
             lay.seen_goal_patch_seq = ctx.snap.active_goal_patch_seq;
         },
         |_| {},

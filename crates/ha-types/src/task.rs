@@ -781,10 +781,36 @@ pub struct TaskProseUpdate {
     pub turn_count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalPatchMode {
+    #[default]
+    Append,
+    Replace,
+}
+
+impl GoalPatchMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Append => "append",
+            Self::Replace => "replace",
+        }
+    }
+
+    pub fn parse_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "replace" | "reset" | "rewrite" | "override" => Self::Replace,
+            _ => Self::Append,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalPatchEntry {
     pub patch_seq: u64,
+    #[serde(default)]
+    pub mode: GoalPatchMode,
     pub text: String,
     pub ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

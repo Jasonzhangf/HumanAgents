@@ -602,6 +602,60 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     })
 }
 
+pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let role_policy = ha_operators::fsm::lookup_role_policy_for_key(
+            ctx.holder,
+            ctx.snap.policy_subagent_role(),
+            ctx.snap.is_design_member(),
+        );
+        let is_implicit = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder)
+            == ha_types::ConsoleAgentRole::Implicit;
+        if !role_policy.can_emit_user_chat && !is_implicit {
+            return err_outcome(
+                AgentErrorCode::RoleToolNotAllowed,
+                "task.update_goal 仅允许交互 Agent、全局 CEO、技术大师或 Implicit 编排器调用。",
+            );
+        }
+        let tid = ctx
+            .args
+            .trimmed("taskId")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.task_id)
+            .to_string();
+        let mode = ha_types::GoalPatchMode::parse_loose(ctx.args.trimmed_or("mode", "append"));
+        let goal = ctx
+            .args
+            .trimmed("goal")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, "task.update_goal 需要非空 goal 参数"))?
+            .to_string();
+        let title = ctx.args.trimmed("title").map(String::from);
+
+        let updated = ctx
+            .rt
+            .amend_task_goal_with_mode(
+                &tid,
+                mode,
+                &goal,
+                title.as_deref(),
+                Vec::new(),
+                None,
+                false,
+            )
+            .await
+            .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e.to_string()))?;
+
+        ok_payload(json!({
+            "ok": true,
+            "taskId": tid,
+            "mode": mode.as_str(),
+            "goalPatchSeq": updated.snapshot.active_goal_patch_seq,
+            "title": updated.snapshot.title,
+        }))
+    })
+}
+
 pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let target_tid = ctx
         .args

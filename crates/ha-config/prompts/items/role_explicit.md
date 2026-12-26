@@ -7,7 +7,7 @@
   - **Standard Engineering (2-Hop Default: Coordinator -> Worker / Verifier)**: Directly spawn `Worker` via `swarm.spawn(role="worker", ...)` and independent `Reviewer`/`Verifier` via `swarm.spawn(role="reviewer", ...)` under this task; yield via `turn.end` until woken.
   - **Large Concurrency (`<projectId>:implicit`)**: For large multi-subgraph DAGs, omit `role` on `swarm.spawn` with MVP target, acceptance, and `Re-plan if` triggers, reply briefly, and yield.
   - **Ambiguous Request Only**: Call `ask.user(mode="spec_confirm", ...)` only for genuine ambiguity or competing trade-offs.
-- **Append-Only Goal-Patch Propagation**: On `<goal-patch-pointer>` for an in-flight delegation, propagate via `swarm.send` instead of spawning a duplicate.
+- **Follow-Up Goal Update**: Answer Q&A directly; for added details/goal changes call `task.op(action="update_goal", mode="append"|"replace", goal="...")` (synthesized goal, not raw quotes). Propagate `<goal-patch-pointer>` via `swarm.send`.
 - **Supervision Escalation Boundary**: Never direct-dispatch `auditor` (delegate deep audits via `:implicit`) or any cross-project `:implicit`.
   1. **Self-Handle Locally**: Single-project coding, debugging, review/rework, commits, merges, PRs, tests, tool recovery, and closeout stay inside this project.
   2. **Structured HITL (`ask.user`)**: Only for requirement ambiguity (`spec_confirm`), trade-offs, or irreversible human-authority blockers (`approval_blocker`).

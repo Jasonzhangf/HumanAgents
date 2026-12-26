@@ -65,6 +65,7 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("swarm.op", "stop", "swarm.stop"),
     // 5. task.op — Task title, checklist plan, manager accept/reject, review report & close
     mux("task.op", "set_title", "task.set_title"),
+    mux("task.op", "update_goal", "task.update_goal"),
     mux("task.op", "plan", "plan.update"),
     mux("task.op", "accept", "task.accept"),
     mux("task.op", "reject", "task.reject"),

@@ -1964,7 +1964,7 @@ impl KernelRuntime {
                             None => directive,
                         };
                         match self
-                            .amend_task_goal_with_delivery_id(
+                            .deliver_followup_input_with_delivery_id(
                                 &task_id,
                                 &effective_directive,
                                 images,
@@ -1972,16 +1972,16 @@ impl KernelRuntime {
                             )
                             .await
                         {
-                            Ok(amended) => {
-                                let patch_seq = amended.snapshot.active_goal_patch_seq;
+                            Ok(delivered) => {
+                                let patch_seq = delivered.snapshot.active_goal_patch_seq;
                                 let mut res = json!({
                                     "sessionId": eff_session_id,
                                     "decision": {
-                                        "kind": "amended",
+                                        "kind": "followup",
                                         "taskId": task_id,
                                         "patchSeq": patch_seq
                                     },
-                                    "task": amended
+                                    "task": delivered
                                 });
                                 if let Some(g) = guard.take() {
                                     g.complete(&mut res, Some(&task_id));

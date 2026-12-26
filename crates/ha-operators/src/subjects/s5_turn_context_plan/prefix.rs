@@ -265,39 +265,7 @@ pub(super) fn format_folded_directive_with_goal_patches(
     patches: &[ha_types::GoalPatchEntry],
     through_seq: u64,
 ) -> String {
-    let active = logic::and(cmp::gt(through_seq, 0), logic::not(patches.is_empty()));
-    mux::mux2_lazy(
-        active,
-        (),
-        |_| {
-            let mut selected: Vec<&ha_types::GoalPatchEntry> = patches
-                .iter()
-                .filter(|p| cmp::le(p.patch_seq, through_seq))
-                .collect();
-            mux::mux2_lazy(
-                selected.is_empty(),
-                &mut selected,
-                |_| base_directive.to_owned(),
-                |items| {
-                    items.sort_by_key(|p| p.patch_seq);
-                    let mut block = format!(
-                        "<folded-goal-patches through-seq=\"{through_seq}\">\n以下补充/变更已合入本任务目标（与原目标冲突处以编号更大的补充为准）："
-                    );
-                    for p in items.iter() {
-                        block.push_str(&format!("\n- [Patch #{} @ {}] {}", p.patch_seq, p.ts, p.text));
-                    }
-                    block.push_str("\n</folded-goal-patches>");
-                    mux::mux2_lazy(
-                        base_directive.trim().is_empty(),
-                        block,
-                        |b| b,
-                        |b| format!("{base_directive}\n\n{b}"),
-                    )
-                },
-            )
-        },
-        |_| base_directive.to_owned(),
-    )
+    crate::goal_patch_op::format_folded_directive(base_directive, patches, through_seq)
 }
 
 fn compose_frozen_prefix_and_handoff(
