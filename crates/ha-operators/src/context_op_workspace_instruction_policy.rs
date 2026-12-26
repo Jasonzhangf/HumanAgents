@@ -13,16 +13,21 @@ pub struct RoleWorkspaceInstructionPolicyRow {
     pub max_mcp_servers: usize,
 }
 
+/// Unbounded character limit sentinel for `AGENTS.md` injection (never truncate rule files).
+pub const AGENTS_MD_UNBOUNDED_CHARS: usize = usize::MAX;
+/// Unbounded skill count sentinel for admitted skills (never silently drop admitted skills).
+pub const SKILLS_UNBOUNDED: usize = usize::MAX;
+
 // @table:decisions object=WorkspaceInstructionPolicy kind=role_scoped_injection module=context_op
 pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPolicyRow] = &[
     RoleWorkspaceInstructionPolicyRow {
         role_id: "ceo",
         inject_global_agents_md: true,
-        inject_project_agents_md: false,
+        inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 6_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 10,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: false,
         max_mcp_servers: 0,
     },
@@ -31,9 +36,9 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 8_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 10,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: false,
         max_mcp_servers: 0,
     },
@@ -42,20 +47,20 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 8_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 8,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: false,
         max_mcp_servers: 0,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "memory",
         inject_global_agents_md: true,
-        inject_project_agents_md: false,
+        inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 6_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 6,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: false,
         max_mcp_servers: 0,
     },
@@ -64,9 +69,9 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 6_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 8,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: true,
         max_mcp_servers: 16,
     },
@@ -75,9 +80,9 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 8,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: true,
         max_mcp_servers: 16,
     },
@@ -86,9 +91,9 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 8,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: true,
         max_mcp_servers: 16,
     },
@@ -97,9 +102,9 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 12,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: true,
         max_mcp_servers: 16,
     },
@@ -108,9 +113,9 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 16,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: true,
         max_mcp_servers: 16,
     },
@@ -119,25 +124,28 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 16_000,
-        filter_global_skills_by_routed: true,
-        max_skills: 12,
+        agents_md_max_chars: AGENTS_MD_UNBOUNDED_CHARS,
+        filter_global_skills_by_routed: false,
+        max_skills: SKILLS_UNBOUNDED,
         inject_mcp_catalog: true,
         max_mcp_servers: 16,
     },
 ];
 
-// Compile-time invariant: every role must inject Global AGENTS.md with a non-zero budget
-// and never statically inject host browser env into the byte-0 system prompt prefix.
+// Compile-time invariant: every role must inject full Global & Project AGENTS.md without truncation,
+// expose all non-builtin global skills without silent caps, and never statically inject host browser env.
 const _: () = {
     let mut i = 0;
     while i < ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE.len() {
         let row = &ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE[i];
         assert!(
             row.inject_global_agents_md
-                && row.agents_md_max_chars > 0
+                && row.inject_project_agents_md
+                && row.agents_md_max_chars == AGENTS_MD_UNBOUNDED_CHARS
+                && !row.filter_global_skills_by_routed
+                && row.max_skills == SKILLS_UNBOUNDED
                 && !row.inject_local_browser_env,
-            "ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must inject Global AGENTS.md (agents_md_max_chars > 0) and keep inject_local_browser_env=false"
+            "ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must inject unbounded Global & Project AGENTS.md, keep global skills unfiltered/unbounded, and keep inject_local_browser_env=false"
         );
         i += 1;
     }

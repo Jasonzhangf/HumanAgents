@@ -3,7 +3,7 @@ use crate::context_op_browser_probe::*;
 
 pub use crate::context_op_workspace_instruction_policy::{
     lookup_role_workspace_instruction_policy, RoleWorkspaceInstructionPolicyRow,
-    ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+    AGENTS_MD_UNBOUNDED_CHARS, ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE, SKILLS_UNBOUNDED,
 };
 
 
@@ -191,6 +191,9 @@ pub fn scan_workspace_instructions_from_disk_with_options(
 pub(crate) fn cap_text(raw: &str, max_chars: usize) -> Option<String> {
     if max_chars == 0 || raw.is_empty() {
         return None;
+    }
+    if max_chars == usize::MAX {
+        return Some(raw.to_string());
     }
     let count = raw.chars().count();
     if count <= max_chars {

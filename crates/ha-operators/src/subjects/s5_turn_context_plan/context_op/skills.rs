@@ -254,43 +254,101 @@ fn frontmatter_lines(raw: &str) -> Vec<&str> {
         .unwrap_or_else(|| raw.lines().take(32).collect())
 }
 
+fn is_yaml_block_scalar_marker(val: &str) -> bool {
+    matches!(val, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+}
+
 pub fn parse_skill_frontmatter_metadata(raw: &str) -> SkillFrontmatterMeta {
     let init = SkillFrontmatterMeta {
         description: String::new(),
         disable_model_invocation: false,
         user_invocable: true,
     };
-    frontmatter_lines(raw).into_iter().fold(init, |mut acc, line| {
-        let trimmed = line.trim();
-        let parsed = trimmed.split_once(':');
-        let updated = parsed.map(|(k, v)| {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            let is_desc = cmp::eq(key.as_str(), "description") && acc.description.is_empty();
-            acc.description = is_desc
-                .then(|| val.trim_matches('"').trim_matches('\'').to_string())
-                .unwrap_or_else(|| acc.description.clone());
-            let flag_rule = lut::lookup_unique(SKILL_FRONTMATTER_BOOL_KEY_TABLE, |(k, _)| *k == key)
-                .ok()
-                .map(|(_, field)| *field);
-            let bool_val = parse_frontmatter_bool(val);
-            flag_rule.zip(bool_val).iter().for_each(|(field, b)| {
-                acc.disable_model_invocation = logic::or(
-                    logic::and(cmp::eq(*field, SkillFrontmatterBoolField::DisableModelInvocation), *b),
-                    logic::or(
-                        logic::and(cmp::eq(*field, SkillFrontmatterBoolField::AllowImplicitInvocation), logic::not(*b)),
-                        logic::and(cmp::eq(*field, SkillFrontmatterBoolField::UserInvocable), acc.disable_model_invocation),
-                    ),
-                );
-                acc.user_invocable = logic::or(
-                    logic::and(cmp::eq(*field, SkillFrontmatterBoolField::UserInvocable), *b),
-                    logic::and(cmp::ne(*field, SkillFrontmatterBoolField::UserInvocable), acc.user_invocable),
-                );
-            });
-            acc.clone()
-        });
-        updated.unwrap_or(acc)
-    })
+    frontmatter_lines(raw)
+        .into_iter()
+        .fold((init, false), |(acc, collecting_desc), line| {
+            let trimmed = line.trim();
+            let is_indented = logic::or(line.starts_with(' '), line.starts_with('\t'));
+            let is_blank = trimmed.is_empty();
+            let keep_collecting = logic::and(collecting_desc, logic::or(is_indented, is_blank));
+            mux::mux2_lazy(
+                keep_collecting,
+                acc,
+                |mut a| {
+                    let appended = logic::not(is_blank).then(|| {
+                        let sep = mux::mux2(a.description.is_empty(), "", " ");
+                        format!("{}{sep}{trimmed}", a.description)
+                    });
+                    a.description = appended.unwrap_or(a.description);
+                    (a, true)
+                },
+                |mut a| {
+                    let updated = trimmed.split_once(':').map(|(k, v)| {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val = v.trim();
+                        let is_desc_key = logic::and(
+                            cmp::eq(key.as_str(), "description"),
+                            a.description.is_empty(),
+                        );
+                        let is_block_marker =
+                            logic::or(val.is_empty(), is_yaml_block_scalar_marker(val));
+                        let is_quoted = logic::or(
+                            logic::and(val.starts_with('"'), val.ends_with('"')),
+                            logic::and(val.starts_with('\''), val.ends_with('\'')),
+                        );
+                        let inline_desc = logic::and(is_desc_key, logic::not(is_block_marker));
+                        a.description = inline_desc
+                            .then(|| val.trim_matches('"').trim_matches('\'').to_string())
+                            .unwrap_or_else(|| a.description.clone());
+                        let flag_rule = lut::lookup_unique(
+                            SKILL_FRONTMATTER_BOOL_KEY_TABLE,
+                            |(k, _)| *k == key,
+                        )
+                        .ok()
+                        .map(|(_, field)| *field);
+                        let bool_val = parse_frontmatter_bool(val);
+                        flag_rule.zip(bool_val).iter().for_each(|(field, b)| {
+                            a.disable_model_invocation = logic::or(
+                                logic::and(
+                                    cmp::eq(*field, SkillFrontmatterBoolField::DisableModelInvocation),
+                                    *b,
+                                ),
+                                logic::or(
+                                    logic::and(
+                                        cmp::eq(
+                                            *field,
+                                            SkillFrontmatterBoolField::AllowImplicitInvocation,
+                                        ),
+                                        logic::not(*b),
+                                    ),
+                                    logic::and(
+                                        cmp::eq(*field, SkillFrontmatterBoolField::UserInvocable),
+                                        a.disable_model_invocation,
+                                    ),
+                                ),
+                            );
+                            a.user_invocable = logic::or(
+                                logic::and(
+                                    cmp::eq(*field, SkillFrontmatterBoolField::UserInvocable),
+                                    *b,
+                                ),
+                                logic::and(
+                                    cmp::ne(*field, SkillFrontmatterBoolField::UserInvocable),
+                                    a.user_invocable,
+                                ),
+                            );
+                        });
+                        let next_collecting = logic::and(
+                            is_desc_key,
+                            logic::or(is_block_marker, logic::not(is_quoted)),
+                        );
+                        (a.clone(), next_collecting)
+                    });
+                    updated.unwrap_or_else(|| (a, false))
+                },
+            )
+        })
+        .0
 }
 
 fn normalize_skill_trigger_token(token: &str) -> Option<String> {

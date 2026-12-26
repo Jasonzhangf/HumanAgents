@@ -565,8 +565,13 @@ fn compute_agent_context_budget(
     };
     // Provider inputTokens covers system + tools + checkpoints + active live messages.
     // The active live-turn slice is the residual, never the whole input token count.
-    let ws_bd = include_workspace_breakdown
-        .then(|| rt.inspect_workspace_instructions(proj.effective_cwd.as_deref()));
+    let ws_bd = include_workspace_breakdown.then(|| {
+        rt.inspect_workspace_instructions_for_role(
+            proj.role,
+            latest.and_then(|t| t.snapshot.policy_subagent_role()),
+            proj.effective_cwd.as_deref(),
+        )
+    });
     let (agents_md_tokens, skills_tokens) = ws_bd
         .as_ref()
         .map(|b| (b.agents_md_tokens, b.skills_tokens))

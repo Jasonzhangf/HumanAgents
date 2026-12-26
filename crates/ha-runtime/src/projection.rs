@@ -2079,6 +2079,24 @@ impl KernelRuntime {
         ha_operators::context_op::inspect_workspace_instructions(cwd)
     }
 
+    pub fn inspect_workspace_instructions_for_role(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
+        cwd: Option<&str>,
+    ) -> ha_operators::context_op::WorkspaceInstructionsBreakdown {
+        let profile = ha_config::prompt_profile(role, subagent_role);
+        let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
+        let raw_scan = self.load_cached_workspace_instructions_scan(cwd);
+        ha_operators::context_op::inspect_workspace_instructions_from_scan(
+            ha_operators::context_op::ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            profile.id,
+            &raw_scan,
+            routed_skills,
+        )
+        .expect("static role workspace instruction policy lookup must succeed")
+    }
+
     pub fn authoritative_status_projection(
         &self,
     ) -> ha_operators::status_projection_op::AuthoritativeStatusProjection {
