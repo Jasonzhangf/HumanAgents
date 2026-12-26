@@ -1,9 +1,157 @@
 use ha_types::{
-    CheckpointData, CompressedCheckpoint, JournalSink, KernelError, TaskSnapshot, TaskStage,
+    CheckpointData, CompressedCheckpoint, JournalSink, KernelError, MessageRole, ModelMessage,
+    TaskSnapshot, TaskStage,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
+
+pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 3;
+pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
+
+#[derive(Debug, Clone, Default)]
+pub struct RetainedSaveTail {
+    pub retained_steps: usize,
+    pub messages: Vec<ModelMessage>,
+    pub goal_anchor_preserved: bool,
+}
+
+fn assistant_tool_calls_fully_paired(msg: &ModelMessage, tool_results: &[ModelMessage]) -> bool {
+    if msg.tool_calls.is_empty() {
+        return true;
+    }
+    msg.tool_calls.iter().all(|tc| {
+        tool_results
+            .iter()
+            .any(|res| res.tool_call_id.as_deref() == Some(tc.call_id.as_str()))
+    })
+}
+
+/// Slices the recent completed conversation steps to retain across an active `checkpoint.save`
+/// compaction while keeping tool-call pairing intact and preserving the latest user goal anchor
+/// when it differs from `base_directive` and is not already present in the retained tail.
+pub fn slice_agent_save_retained_tail(
+    messages: &[ModelMessage],
+    frozen_len: usize,
+    completed_end: usize,
+    max_steps: usize,
+    max_tail_tokens: usize,
+    latest_user_goal: Option<&str>,
+    base_directive: &str,
+) -> RetainedSaveTail {
+    let start = frozen_len.min(messages.len());
+    let end = completed_end.min(messages.len()).max(start);
+    let live = &messages[start..end];
+
+    let mut groups: Vec<Vec<ModelMessage>> = Vec::new();
+    let mut i = 0;
+    while i < live.len() {
+        match live[i].role {
+            MessageRole::Tool => {
+                // Skip orphan tool messages with no preceding assistant call.
+                i += 1;
+            }
+            MessageRole::User => {
+                if live[i].content.starts_with(ACTIVE_GOAL_ANCHOR_TAG) {
+                    // Do not stack previous goal anchor wrappers; re-emit a single fresh one below.
+                    i += 1;
+                    continue;
+                }
+                let mut group = vec![live[i].clone()];
+                i += 1;
+                if i < live.len() && live[i].role == MessageRole::Assistant {
+                    let assistant = live[i].clone();
+                    i += 1;
+                    let mut tool_results = Vec::new();
+                    while i < live.len() && live[i].role == MessageRole::Tool {
+                        tool_results.push(live[i].clone());
+                        i += 1;
+                    }
+                    if assistant_tool_calls_fully_paired(&assistant, &tool_results) {
+                        group.push(assistant);
+                        group.extend(tool_results);
+                    }
+                }
+                groups.push(group);
+            }
+            MessageRole::Assistant => {
+                let assistant = live[i].clone();
+                i += 1;
+                let mut tool_results = Vec::new();
+                while i < live.len() && live[i].role == MessageRole::Tool {
+                    tool_results.push(live[i].clone());
+                    i += 1;
+                }
+                if assistant_tool_calls_fully_paired(&assistant, &tool_results) {
+                    let mut group = Vec::with_capacity(1 + tool_results.len());
+                    group.push(assistant);
+                    group.extend(tool_results);
+                    groups.push(group);
+                }
+            }
+            MessageRole::System => {
+                i += 1;
+            }
+        }
+    }
+
+    let keep_from = groups.len().saturating_sub(max_steps);
+    let mut kept_groups = groups.split_off(keep_from);
+
+    if max_tail_tokens > 0 {
+        while kept_groups.len() > 1 {
+            let flat: Vec<ModelMessage> = kept_groups.iter().flatten().cloned().collect();
+            let est =
+                crate::wasm_chips::budget::estimate_messages_tokens_wasm(0, &flat, None)
+                    .unwrap_or(0);
+            if est <= max_tail_tokens {
+                break;
+            }
+            kept_groups.remove(0);
+        }
+    }
+
+    let mut retained: Vec<ModelMessage> = kept_groups.into_iter().flatten().collect();
+
+    let goal_anchor_preserved = match latest_user_goal.map(str::trim).filter(|s| !s.is_empty()) {
+        None => !base_directive.trim().is_empty(),
+        Some(goal) => {
+            if goal == base_directive.trim() {
+                true
+            } else {
+                let already_present = retained
+                    .iter()
+                    .any(|m| m.role == MessageRole::User && m.content.contains(goal));
+                if !already_present {
+                    retained.insert(
+                        0,
+                        ModelMessage {
+                            role: MessageRole::User,
+                            content: format!(
+                                "{ACTIVE_GOAL_ANCHOR_TAG}\n当前项目/任务最新用户目标（清场后保留，以最新用户指令为准）：\n{goal}\n</active-goal-anchor>"
+                            ),
+                            images: Vec::new(),
+                            tool_calls: Vec::new(),
+                            tool_call_id: None,
+                        },
+                    );
+                }
+                true
+            }
+        }
+    };
+
+    let retained_steps = retained
+        .iter()
+        .filter(|m| m.role == MessageRole::Assistant)
+        .count();
+
+    RetainedSaveTail {
+        retained_steps,
+        messages: retained,
+        goal_anchor_preserved,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CommitCheckpointInput {

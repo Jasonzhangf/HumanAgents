@@ -367,14 +367,19 @@ pub use output_cap_policy_op::{
     TRUNCATION_RECOVERY_POLICY_TABLE,
 };
 pub use repeat_tool_guard_op::{
-    canonicalize_tool_arguments, classify_repeat_tool, evaluate_repeat_tool_call,
-    evaluate_role_step_responsibility_reminder, evaluate_worker_readonly_exploration_streak,
+    canonicalize_tool_arguments, classify_repeat_tool, evaluate_proactive_compaction_nudge,
+    evaluate_repeat_tool_call, evaluate_role_step_responsibility_reminder,
+    evaluate_worker_readonly_exploration_streak, format_context_watermark_segment,
     format_execution_slot_name, format_live_children_digest, format_swarm_slot_occupancy_tag,
-    format_tool_round_execution_footer, format_tool_round_execution_footer_with_slots,
+    format_tool_round_execution_footer, format_tool_round_execution_footer_with_context,
+    format_tool_round_execution_footer_with_slots, ContextWatermarkTelemetry, ContextWatermarkTier,
     ReadonlyExplorationState, RepeatChainAction, RepeatReminderTier, RepeatToolChain,
-    RepeatToolClass, REPEAT_ARG_PREVIEW_MAX_CHARS, REPEAT_TOOL_CLASS_TABLE,
+    RepeatToolClass, CONTEXT_WATERMARK_POLICY_TABLE, CONTEXT_WATERMARK_SUGGEST_PERCENT,
+    CONTEXT_WATERMARK_URGENT_PERCENT, REPEAT_ARG_PREVIEW_MAX_CHARS, REPEAT_TOOL_CLASS_TABLE,
     REPEAT_TOOL_THRESHOLD_TABLE, REPEAT_TOOL_TRANSITION_TABLE, ROLE_STEP_REMINDER_POLICY_TABLE,
-    ROLE_STEP_REMINDER_THRESHOLD, WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE,
+    ROLE_STEP_REMINDER_THRESHOLD, WORKER_PROACTIVE_SAVE_MIN_PERCENT,
+    WORKER_PROACTIVE_SAVE_STEP_NUDGE, WORKER_PROACTIVE_SAVE_STEP_THRESHOLD,
+    WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE,
 };
 
 pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;

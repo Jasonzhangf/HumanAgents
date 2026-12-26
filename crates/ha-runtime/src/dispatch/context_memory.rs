@@ -495,6 +495,46 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .map(|cwd| ctx.rt.capture_workspace_fingerprint(&cwd));
     let dirty_count = fp.as_ref().map(|f| f.dirty_files.len()).unwrap_or(0);
 
+    let latest_user_goal = entries.iter().rev().find_map(|entry| {
+        if entry.kind != "task.input" {
+            return None;
+        }
+        let spec = ha_operators::subjects::s5_turn_context_plan::task_input_spec(entry).ok()?;
+        if !spec.is_human_origin {
+            return None;
+        }
+        let text =
+            ha_operators::subjects::s5_turn_context_plan::context_op::history::extract_clean_human_input_text(entry)
+                .trim();
+        (!text.is_empty()).then_some(text)
+    });
+    let live_slice = ctx.pre_save_messages.unwrap_or(&[]);
+    let max_steps = ctx
+        .rt
+        .config
+        .compact_keep_recent_steps
+        .min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS);
+    let max_tail_tokens = (ctx.rt.config.context_window_tokens / 4).max(4_096);
+    let retained = ha_operators::checkpoint_op::slice_agent_save_retained_tail(
+        live_slice,
+        0,
+        live_slice.len(),
+        max_steps,
+        max_tail_tokens,
+        latest_user_goal,
+        &snap.directive,
+    );
+    let recovery = if retained.messages.is_empty() {
+        None
+    } else {
+        Some(
+            ctx.rt
+                .store
+                .persist_checkpoint_tail(ctx.task_id, retained.retained_steps, &retained.messages)
+                .map_err(|e| format!("保存保留轮次失败：{e}"))?,
+        )
+    };
+
     let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(
         ha_operators::checkpoint_op::CommitCheckpointInput {
             outcome: "continued".into(),
@@ -509,7 +549,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 artifacts: Vec::new(),
                 file_changes: ctx.turn_file_changes.to_vec(),
             }),
-            recovery_state: None,
+            recovery_state: recovery.clone(),
         },
     );
     prepared.set_title(title);
@@ -520,9 +560,17 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         Some(journal_to_seq),
         fp,
     );
-    let saved_ckpt = prepared
-        .commit(&ctx.rt.store, ctx.task_id, None)
-        .map_err(|e| e.to_string())?;
+    let saved_ckpt = match prepared.commit(&ctx.rt.store, ctx.task_id, None) {
+        Ok(ckpt) => ckpt,
+        Err(err) => {
+            if let Some(ref rec) = recovery {
+                if let Err(cleanup) = ctx.rt.store.discard_checkpoint_tail(ctx.task_id, rec) {
+                    return Err(format!("写入 Checkpoint 失败：{err}，清理保留轮次失败：{cleanup}"));
+                }
+            }
+            return Err(err.to_string());
+        }
+    };
 
     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(ctx.task_id) {
         let mut st = ctx.rt.write_scheduler();
@@ -553,6 +601,9 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         "journalToSeq": journal_to_seq,
         "workspaceDirtyFilesCount": dirty_count,
         "liveContextResetScheduled": true,
+        "retainedSteps": retained.retained_steps,
+        "retainedMessagesCount": retained.messages.len(),
+        "goalAnchorPreserved": retained.goal_anchor_preserved,
     }))
 }
 

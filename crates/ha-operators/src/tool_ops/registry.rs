@@ -1,7 +1,8 @@
 // @chip:circuit-pure
 use crate::tool_ops::vdag_op::{is_high_density_mux_operator, HIGH_DENSITY_OP_LOWERING_TABLE};
 use ha_config::{
-    allowed_swarm_roles_for_mask, compile_param_schema, compile_param_schema_l1_for_mask,
+    allowed_swarm_roles_for_mask, compile_param_schema, compile_param_schema_for_mask,
+    compile_param_schema_l1_for_mask,
     lookup_op_contract, OpExecClass, RoleSurfaceMask, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::{ConsoleAgentRole, ToolDefinition, ToolResult};
@@ -42,7 +43,9 @@ fn project_tool_definition_for_mask(
     mask: RoleSurfaceMask,
     is_active_ceo_node: bool,
 ) -> Option<ToolDefinition> {
-    let mut parameters = compile_param_schema_l1_for_mask(row.params, mask);
+    let mut parameters = (row.name == "checkpoint.op")
+        .then(|| compile_param_schema_for_mask(row.params, mask))
+        .unwrap_or_else(|| compile_param_schema_l1_for_mask(row.params, mask));
     let is_mux = is_high_density_mux_operator(row.name);
     let mux_actions = is_mux.then(|| allowed_mux_actions_for_mask(row.name, mask, is_active_ceo_node));
     mux_actions
