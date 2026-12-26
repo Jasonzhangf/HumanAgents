@@ -958,18 +958,30 @@ fn render_live_thinking_block(
 }
 
 fn render_live_inline_telemetry_html(
+    task: &TaskSnapshot,
     tele: Option<&TaskLiveTelemetry>,
-    detail: &TaskDetailView,
+    detail: Option<&TaskDetailView>,
 ) -> String {
     let started_at = tele
         .map(|t| t.started_at.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| (!detail.started_at.is_empty()).then_some(detail.started_at.as_str()))
+        .or_else(|| {
+            detail
+                .map(|d| d.started_at.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| (!task.created_at.trim().is_empty()).then_some(task.created_at.trim()))
         .unwrap_or("");
     let last_activity_at = tele
         .map(|t| t.last_activity_at.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| (!detail.last_activity_at.is_empty()).then_some(detail.last_activity_at.as_str()))
+        .or_else(|| {
+            detail
+                .map(|d| d.last_activity_at.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| (!task.updated_at.trim().is_empty()).then_some(task.updated_at.trim()))
+        .or_else(|| (!task.created_at.trim().is_empty()).then_some(task.created_at.trim()))
         .unwrap_or("");
     let mut items: Vec<String> = Vec::new();
     if !started_at.is_empty() {
@@ -1047,31 +1059,33 @@ fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
 ) -> String {
-    let Some(detail) = vm.task_details.get(&task.task_id) else {
-        return String::new();
-    };
-    let prose = detail.live_prose.trim();
+    let detail = vm.task_details.get(&task.task_id);
+    let prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
     let live_stream_raw = vm
         .task_live_reasoning_stream
         .get(&task.task_id)
         .map(String::as_str)
         .unwrap_or("");
     let streaming_reasoning = !live_stream_raw.trim().is_empty();
-    let thinking_merged = merge_live_thinking(&detail.live_thinking, live_stream_raw);
+    let detail_thinking = detail.map(|d| d.live_thinking.as_str()).unwrap_or("");
+    let thinking_merged = merge_live_thinking(detail_thinking, live_stream_raw);
     let thinking = thinking_merged.trim();
-    let steps = &detail.live_steps;
+    let empty_steps: &[crate::store::LiveJournalStep] = &[];
+    let steps = detail.map(|d| d.live_steps.as_slice()).unwrap_or(empty_steps);
     let last_step = steps.last();
     let transient_err = steps
         .iter()
         .rev()
         .find(|s| s.status == "transient_error")
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
-    let empty_turn = prose.is_empty()
+    let waiting_question = detail.and_then(|d| d.waiting_question.as_ref());
+    let empty_turn = !task.status.is_live()
+        && prose.is_empty()
         && thinking.is_empty()
         && steps.is_empty()
         && transient_err.is_none()
         && task.pending_ask.is_none()
-        && detail.waiting_question.is_none();
+        && waiting_question.is_none();
     mux::mux2_lazy(
         empty_turn,
         (),
@@ -1101,7 +1115,7 @@ fn render_live_inline_turn_html(
                     resolved_choice: None,
                 })
                 .or_else(|| {
-                    detail.waiting_question.as_ref().map(|wq| {
+                    waiting_question.map(|wq| {
                         let opts = steps
                             .iter()
                             .rev()
@@ -1177,15 +1191,34 @@ fn render_live_inline_turn_html(
                         running_step.or(latest_visible_step),
                         |step| step.title.clone(),
                         || {
-                            let detail_headline = detail.latest_headline.trim();
+                            let detail_headline = detail
+                                .map(|d| d.latest_headline.trim())
+                                .unwrap_or("");
                             let generic_model_progress =
                                 detail_headline.starts_with("请求模型推理");
+                            let status_fallback = mux::mux2_lazy(
+                                is_running,
+                                (),
+                                |_| "正在请求模型推理…".to_string(),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        matches!(
+                                            task.status,
+                                            ha_types::TaskStatus::Created
+                                                | ha_types::TaskStatus::Queued
+                                        ),
+                                        (),
+                                        |_| "排队等待执行…".to_string(),
+                                        |_| task_status_short_label(task).to_string(),
+                                    )
+                                },
+                            );
                             let fallback = mux::mux2_lazy(
                                 detail_headline.is_empty()
                                     || detail_headline == "继续处理任务中"
                                     || generic_model_progress,
                                 (),
-                                |_| task_status_short_label(task).to_string(),
+                                |_| status_fallback,
                                 |_| detail_headline.to_string(),
                             );
                             mux::mux2_lazy(
@@ -1226,6 +1259,7 @@ fn render_live_inline_turn_html(
         |_| escape_html(task.title.trim()),
     );
     let telemetry_html = render_live_inline_telemetry_html(
+        task,
         vm.task_live_telemetry.get(&task.task_id),
         detail,
     );
@@ -1721,8 +1755,9 @@ fn render_pending_submission_row(vm: &StreamCanvasViewModel<'_>) -> String {
     mux::mux_opt_lazy(
         vm.pending_submission,
         |pend| {
+            let spinner = render_live_step_svg("spinner", true);
             format!(
-                r#"<div class="v2-live-intake-row"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">正在解析并路由</span></span><span class="v2-live-head-right"><button type="button" class="v2-live-stop-link" data-bop="runtime:{}:stop_agent">停止</button></span></div><div class="v2-live-intake-preview">{}</div></div>"#,
+                r#"<div class="v2-live-intake-row"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-stream-icon">{spinner}</span><span class="v2-live-stream-title is-shimmer">正在发送并等待响应…</span></span><span class="v2-live-head-right"><button type="button" class="v2-live-stop-link" data-bop="runtime:{}:stop_agent">停止</button></span></div><div class="v2-live-intake-preview">{}</div></div>"#,
                 escape_html(vm.active_agent_key),
                 escape_html(&pend.text)
             )
@@ -3222,7 +3257,9 @@ mod tests {
         assert!(!proj_html.contains("v2-task-dock"));
         assert!(!proj_html.contains("[Worker]"));
         assert!(!proj_html.contains("(explicit)"));
-        assert!(!proj_html.contains("v2-live-stream"));
+        assert!(proj_html.contains("v2-live-stream"), "active live task must always render inline progress: {proj_html}");
+        assert!(proj_html.contains("v2-live-breathe-dot"), "{proj_html}");
+        assert!(proj_html.contains("v2-live-step-svg is-spinning"), "{proj_html}");
 
         store
             .apply_action(UiV2Action::DrillTask {
@@ -3618,5 +3655,58 @@ mod tests {
         assert!(!html.contains(r#"data-focus-worker="task-stopped""#), "{html}");
         assert!(!html.contains(r#"data-focus-worker="task-succeeded""#), "{html}");
         assert!(!html.contains(r#"data-focus-worker="task-offline""#), "{html}");
+    }
+
+    #[test]
+    fn submit_prompt_renders_immediate_spinner_breathe_and_stop_control() {
+        let mut store = UiV2AppStore::new(390);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        store.live_sync_enabled = true;
+        store
+            .apply_action(UiV2Action::SubmitPrompt {
+                text: "测试发消息动画".into(),
+                mode: None,
+                agent_mode: None,
+            })
+            .unwrap();
+        let html = render_borderless_stream_chip(&store).unwrap();
+        assert!(html.contains("v2-live-breathe-dot"), "{html}");
+        assert!(html.contains("v2-live-step-svg is-spinning"), "{html}");
+        assert!(html.contains("正在发送并等待响应…"), "{html}");
+        assert!(html.contains("stop_agent"), "{html}");
+    }
+
+    #[test]
+    fn live_running_task_renders_animation_even_without_details_or_steps() {
+        let mut store = UiV2AppStore::new(390);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let mut task = test_live_task("task-ttft-none", "查询最新科技新闻", ha_types::TaskStatus::Running);
+        task.created_at = "2026-12-26T02:42:24.774Z".into();
+        task.updated_at = "2026-12-26T02:42:24.774Z".into();
+        let _outcome = store.sse_store.upsert_task_snapshot(None, task);
+
+        let html_no_detail = render_borderless_stream_chip(&store).unwrap();
+        assert!(html_no_detail.contains(r#"data-live-turn-task="task-ttft-none""#), "{html_no_detail}");
+        assert!(html_no_detail.contains("v2-live-breathe-dot"), "{html_no_detail}");
+        assert!(html_no_detail.contains("v2-live-step-svg is-spinning"), "{html_no_detail}");
+        assert!(html_no_detail.contains("v2-live-stream-title is-shimmer"), "{html_no_detail}");
+        assert!(html_no_detail.contains("正在请求模型推理…"), "{html_no_detail}");
+        assert!(html_no_detail.contains(r#"data-live-started-at="2026-12-26T02:42:24.774Z""#), "{html_no_detail}");
+        assert!(html_no_detail.contains(r#"data-task-act="stop" data-tid="task-ttft-none""#), "{html_no_detail}");
+
+        store.task_details.insert(
+            "task-ttft-none".into(),
+            crate::store::TaskDetailView {
+                task_id: "task-ttft-none".into(),
+                ..Default::default()
+            },
+        );
+        let html_empty_detail = render_borderless_stream_chip(&store).unwrap();
+        assert!(html_empty_detail.contains(r#"data-live-turn-task="task-ttft-none""#), "{html_empty_detail}");
+        assert!(html_empty_detail.contains("v2-live-step-svg is-spinning"), "{html_empty_detail}");
+        assert!(html_empty_detail.contains("正在请求模型推理…"), "{html_empty_detail}");
+        assert!(html_empty_detail.contains(r#"data-live-started-at="2026-12-26T02:42:24.774Z""#), "{html_empty_detail}");
     }
 }

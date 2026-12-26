@@ -31,23 +31,6 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::mux;
 use std::collections::BTreeMap;
 
-const SERVER_SUB_TABS: &[TabOption<'static>] = &[
-    TabOption { key: "providers", label: "Provider 与角色路由" },
-    TabOption { key: "mcp", label: "MCP 插件池" },
-    TabOption { key: "channels", label: "QQ Bot 网关" },
-    TabOption { key: "safety", label: "权限与密码保险箱" },
-    TabOption { key: "ota", label: "无感 OTA 与回滚" },
-];
-
-const SERVER_SUB_TABS_ANDROID_LOCAL: &[TabOption<'static>] = &[
-    TabOption { key: "providers", label: "Provider 与角色路由" },
-    TabOption { key: "mcp", label: "MCP 插件池" },
-    TabOption { key: "channels", label: "QQ Bot 网关" },
-    TabOption { key: "safety", label: "权限与密码保险箱" },
-    TabOption { key: "ota", label: "无感 OTA 与回滚" },
-    TabOption { key: "mobile", label: "本机能力" },
-];
-
 fn is_connected_to_local_android(store: &UiV2AppStore) -> bool {
     is_android_local_host_mode(&store.bootstrap)
         && (store.conn.profile == ConnProfileKind::Localhost
@@ -3561,5 +3544,49 @@ mod tests {
         let exec_html = render_dual_layer_settings_chip(&store).unwrap();
         assert!(exec_html.contains("Linux alpine aarch64"));
         assert!(exec_html.contains("shell=proot"));
+    }
+
+    #[test]
+    fn route_nav_settings_client_hydrates_sandbox_storage_and_providers() {
+        let mut store = UiV2AppStore::new(390);
+        store.live_sync_enabled = true;
+        use crate::ops::{ClientBootstrap, ClientCapabilities, ClientPlatform};
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+        };
+        store.pending_http_effects.clear();
+        store
+            .apply_action(crate::store::UiV2Action::Route {
+                action_key: "nav.settings.client".into(),
+            })
+            .unwrap();
+        let tags: Vec<&str> = store
+            .pending_http_effects
+            .iter()
+            .map(|e| e.tag.as_str())
+            .collect();
+        for required in [
+            "providers_config",
+            "android_storage_policy",
+            "sandbox_status",
+            "zterm_status",
+            "vscreen_status",
+        ] {
+            assert!(
+                tags.contains(&required),
+                "nav.settings.client must hydrate {required}; got {tags:?}"
+            );
+        }
     }
 }
