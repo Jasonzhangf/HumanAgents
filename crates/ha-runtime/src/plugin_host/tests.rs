@@ -487,3 +487,288 @@ fn legacy_overrides_compat_import_is_idempotent_and_readonly() {
     let after_json = fs::read_to_string(&legacy_path).expect("re-read legacy state.json");
     assert_eq!(after_json, original_json);
 }
+
+fn write_mode_reporting_stdio_sidecar(dir: &Path, plugin_id: &str, version: &str) -> PathBuf {
+    let script = dir.join(format!("mode_{plugin_id}_{version}.py"));
+    let body = r#"#!/usr/bin/env python3
+import json, os, sys
+
+plugin_id = os.environ.get("HA_PLUGIN_ID", "")
+version = os.environ.get("HA_PLUGIN_VERSION", "")
+rehearsal_mode = os.environ.get("HA_PLUGIN_REHEARSAL_MODE", "")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    if method == "plugin.health":
+        res = {
+            "ok": True,
+            "pluginId": plugin_id,
+            "version": version,
+            "protocolVersion": 1,
+            "ready": True,
+            "detail": rehearsal_mode,
+        }
+    elif method == "env":
+        res = {
+            "rehearsalMode": rehearsal_mode,
+            "dataDir": os.environ.get("HA_PLUGIN_DATA_DIR", ""),
+            "version": version,
+        }
+    elif method == "plugin.shutdown":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}}) + "\n")
+        sys.stdout.flush()
+        break
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}) + "\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#;
+    fs::write(&script, body).expect("write mode-reporting stdio sidecar script");
+    script
+}
+
+#[tokio::test]
+async fn rehearsal_orchestrator_routes_vnext_promotes_medium_and_gates_high_risk() {
+    let tmp = TempTestDir::new("ph-rehearsal-e2e");
+    let host = PluginHost::new(tmp.path());
+
+    let v1_script = write_mode_reporting_stdio_sidecar(tmp.path(), "calc-tool", "1.0.0");
+    let v2_script = write_mode_reporting_stdio_sidecar(tmp.path(), "calc-tool", "2.0.0");
+    let v1 = manifest_for("calc-tool", "1.0.0", PluginKind::Tool, PluginTransport::SidecarStdio, &v1_script);
+    let v2 = manifest_for("calc-tool", "2.0.0", PluginKind::Tool, PluginTransport::SidecarStdio, &v2_script);
+
+    host.registry.bootstrap_lkg_version(&v1).expect("bootstrap v1");
+    host.sidecar.spawn_sidecar(&v1, tmp.path(), None).await.expect("spawn v1");
+    host.registry.stage_plugin_bundle(&v2, None).expect("stage v2");
+
+    // 1. begin_rehearsal isolates vNext under rehearsal:calc-tool:2.0.0 while prod stays on v1.
+    let session = host
+        .begin_rehearsal("calc-tool", "2.0.0", Some("smoke-env"))
+        .await
+        .expect("begin rehearsal");
+    assert_eq!(session.rehearsal_project_id, "rehearsal:calc-tool:2.0.0");
+    assert!(session.sidecar_spawned);
+    assert_eq!(session.rehearsal_mode, "dry_run_sink");
+    assert!(Path::new(&session.workspace_dir).is_dir());
+    assert!(Path::new(&session.sessions_dir).is_dir());
+    assert_eq!(
+        session.health_reply.as_ref().and_then(|r| r.detail.as_deref()),
+        Some("dry_run_sink")
+    );
+    assert_eq!(
+        host.resolve_slot_for_project("rehearsal:calc-tool:2.0.0", "calc-tool")
+            .expect("resolve rehearsal"),
+        ResolvedPluginSlot::RehearsalCandidate { version: "2.0.0".to_string() }
+    );
+    assert_eq!(
+        host.resolve_slot_for_project("prod-main", "calc-tool")
+            .expect("resolve prod"),
+        ResolvedPluginSlot::ActiveSlot { version: "1.0.0".to_string() }
+    );
+
+    // 2. complete_rehearsal with passed=true & error_count=0 persists receipt & ReadyToPromote.
+    let outcome = host
+        .complete_rehearsal(
+            "calc-tool",
+            "2.0.0",
+            "task-rehearsal-calc-2",
+            true,
+            0,
+            18,
+            "deterministic smoke passed",
+        )
+        .await
+        .expect("complete rehearsal pass");
+    assert!(outcome.passed);
+    assert!(outcome.sidecar_healthy);
+    assert_eq!(outcome.crash_count, 0);
+    assert!(outcome.route_unbound);
+    assert_eq!(outcome.entry.status, PluginLifecycleStatus::ReadyToPromote);
+    assert!(host.registry.receipt_path(&outcome.receipt.receipt_id).is_file());
+    let receipts = host
+        .list_rehearsal_receipts(Some("calc-tool"), 10)
+        .expect("list receipts");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].receipt_id, outcome.receipt.receipt_id);
+
+    // 3. Risk-tiered promote: Medium auto-promotes to Observing and drains v1.
+    let promoted = host
+        .promote_plugin("calc-tool", "2.0.0", false)
+        .await
+        .expect("promote medium plugin");
+    match promoted {
+        PromotePluginOutcome::PromotedToDraining { entry, previous_active } => {
+            assert_eq!(previous_active.as_deref(), Some("1.0.0"));
+            assert_eq!(entry.status, PluginLifecycleStatus::Observing);
+            assert_eq!(entry.active_version.as_deref(), Some("2.0.0"));
+            assert!(entry.draining_version.is_none());
+        }
+        other => panic!("expected auto-promotion for Medium plugin, got {other:?}"),
+    }
+    assert_eq!(
+        host.sidecar.running_slots(),
+        vec![("calc-tool".to_string(), "2.0.0".to_string())]
+    );
+
+    // Stop v2 cleanly.
+    host.sidecar
+        .drain_and_stop("calc-tool", "2.0.0", Duration::from_secs(2))
+        .await
+        .expect("stop v2");
+
+    // 4. High-risk EdgeGateway honors external_channel_rehearsal_mode and requires human approval.
+    let qq_script = write_mode_reporting_stdio_sidecar(tmp.path(), "qq-gw", "0.2.0");
+    let qq_manifest = manifest_for(
+        "qq-gw",
+        "0.2.0",
+        PluginKind::EdgeGateway,
+        PluginTransport::SidecarStdio,
+        &qq_script,
+    );
+    host.registry.stage_plugin_bundle(&qq_manifest, None).expect("stage qq");
+    let qq_session = host
+        .begin_rehearsal("qq-gw", "0.2.0", None)
+        .await
+        .expect("begin qq rehearsal");
+    assert_eq!(qq_session.rehearsal_mode, "loopback_mock");
+    assert_eq!(
+        qq_session.health_reply.as_ref().and_then(|r| r.detail.as_deref()),
+        Some("loopback_mock")
+    );
+    let qq_outcome = host
+        .complete_rehearsal("qq-gw", "0.2.0", "task-qq-1", true, 0, 11, "loopback ok")
+        .await
+        .expect("complete qq rehearsal");
+    assert!(qq_outcome.passed);
+    assert_eq!(qq_outcome.entry.status, PluginLifecycleStatus::ReadyToPromote);
+
+    let needs_approval = host
+        .promote_plugin("qq-gw", "0.2.0", false)
+        .await
+        .expect("promote qq unconfirmed");
+    assert!(matches!(needs_approval, PromotePluginOutcome::RequiresHumanApproval { .. }));
+    assert_eq!(
+        host.registry.get_entry("qq-gw").unwrap().unwrap().status,
+        PluginLifecycleStatus::ReadyToPromote
+    );
+
+    let approved = host
+        .promote_plugin("qq-gw", "0.2.0", true)
+        .await
+        .expect("promote qq confirmed");
+    assert!(matches!(approved, PromotePluginOutcome::PromotedToDraining { .. }));
+    assert_eq!(
+        host.registry.get_entry("qq-gw").unwrap().unwrap().status,
+        PluginLifecycleStatus::Observing
+    );
+
+    host.sidecar
+        .drain_and_stop("qq-gw", "0.2.0", Duration::from_secs(2))
+        .await
+        .expect("stop qq");
+}
+
+#[tokio::test]
+async fn rehearsal_complete_fails_closed_on_errors_or_failed_task_and_blocks_promote() {
+    let tmp = TempTestDir::new("ph-rehearsal-fail");
+    let host = PluginHost::new(tmp.path());
+
+    let script = write_mode_reporting_stdio_sidecar(tmp.path(), "flaky-tool", "2.0.0");
+    let manifest = manifest_for(
+        "flaky-tool",
+        "2.0.0",
+        PluginKind::Tool,
+        PluginTransport::SidecarStdio,
+        &script,
+    );
+    host.registry.stage_plugin_bundle(&manifest, None).expect("stage flaky");
+
+    // Case A: error_count > 0 fails deterministic gate.
+    host.begin_rehearsal("flaky-tool", "2.0.0", None).await.expect("begin A");
+    let fail_a = host
+        .complete_rehearsal("flaky-tool", "2.0.0", "task-err", true, 2, 40, "two errors")
+        .await
+        .expect("complete A");
+    assert!(!fail_a.passed);
+    assert!(!fail_a.receipt.deterministic_checks_passed);
+    assert_eq!(fail_a.entry.status, PluginLifecycleStatus::RolledBack);
+    assert!(fail_a.route_unbound);
+    assert!(host.sidecar.running_slots().is_empty());
+    assert!(matches!(
+        host.promote_plugin("flaky-tool", "2.0.0", true).await.expect("eval promote A"),
+        PromotePluginOutcome::RejectedMissingRehearsal { .. }
+    ));
+
+    // Case B: e2e_task_passed == false fails deterministic gate even with 0 errors.
+    host.begin_rehearsal("flaky-tool", "2.0.0", None).await.expect("begin B");
+    let fail_b = host
+        .complete_rehearsal("flaky-tool", "2.0.0", "task-fail", false, 0, 15, "e2e failed")
+        .await
+        .expect("complete B");
+    assert!(!fail_b.passed);
+    assert!(!fail_b.receipt.e2e_task_passed);
+    assert_eq!(fail_b.entry.status, PluginLifecycleStatus::RolledBack);
+    assert!(host.sidecar.running_slots().is_empty());
+    assert!(matches!(
+        host.promote_plugin("flaky-tool", "2.0.0", true).await.expect("eval promote B"),
+        PromotePluginOutcome::RejectedMissingRehearsal { .. }
+    ));
+}
+
+#[test]
+fn reconcile_legacy_overrides_on_boot_imports_and_materializes_manifests_idempotently() {
+    let tmp = TempTestDir::new("ph-reconcile-boot");
+    let overrides_dir = tmp.path().join("overrides");
+    fs::create_dir_all(&overrides_dir).expect("create overrides dir");
+
+    let mut legacy = HotOverrideRegistryState::default();
+    let mut skill = HotOverrideEntryState::new(HotOverrideKind::Skill, "doc-sum", 10);
+    skill.status = HotOverrideStatus::Active;
+    skill.active_version = Some("v1".to_string());
+    skill.last_known_good_version = Some("v1".to_string());
+    legacy.entries.insert("skill:doc-sum".to_string(), skill);
+
+    let mut prompt = HotOverrideEntryState::new(HotOverrideKind::Prompt, "explicit", 20);
+    prompt.status = HotOverrideStatus::Verifying;
+    prompt.active_version = Some("v2".to_string());
+    legacy.entries.insert("prompt:explicit".to_string(), prompt);
+
+    let mut tool = HotOverrideEntryState::new(HotOverrideKind::Tool, "ext-lint", 30);
+    tool.status = HotOverrideStatus::Active;
+    tool.active_version = Some("v3".to_string());
+    tool.last_known_good_version = Some("v2".to_string());
+    legacy.entries.insert("tool:ext-lint".to_string(), tool);
+
+    let legacy_path = overrides_dir.join("state.json");
+    let original_json = serde_json::to_string_pretty(&legacy).expect("serialize");
+    fs::write(&legacy_path, &original_json).expect("write legacy state");
+
+    let host = PluginHost::new(tmp.path());
+    let first = host.reconcile_legacy_overrides_on_boot().expect("first boot sync");
+    assert!(first.source_found);
+    assert_eq!(first.imported, 3);
+    assert_eq!(first.skipped, 0);
+    assert!(first.warnings.is_empty(), "warnings: {:?}", first.warnings);
+
+    // Manifests materialized in ~/.humanagent/plugins/ SSOT.
+    assert!(host.registry.manifest_path("override.skill.doc-sum", "v1").is_file());
+    assert!(host.registry.manifest_path("override.prompt.explicit", "v2").is_file());
+    assert!(host.registry.manifest_path("override.tool.ext-lint", "v3").is_file());
+    assert!(host.registry.manifest_path("override.tool.ext-lint", "v2").is_file());
+
+    // Second run is strictly idempotent.
+    let second = host.reconcile_legacy_overrides_on_boot().expect("second boot sync");
+    assert_eq!(second.imported, 0);
+    assert_eq!(second.skipped, 3);
+
+    // Legacy file untouched.
+    let after_json = fs::read_to_string(&legacy_path).expect("re-read legacy state");
+    assert_eq!(after_json, original_json);
+}

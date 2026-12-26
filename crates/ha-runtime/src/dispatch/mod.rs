@@ -19,6 +19,7 @@ mod edge_tools;
 mod escalation_comm;
 mod mcp_tools;
 mod patrol_timer;
+mod plugin_rsi;
 #[path = "task/close_turn.rs"]
 mod task_close_turn;
 #[path = "task/create.rs"]
@@ -252,6 +253,12 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("tech_master.evolution_retrospective", "TechMasterEvolution", None, "tech_master_only_evolution_retrospective", sync_tool!(tech_master_evolution::op_tech_master_evolution_retrospective)),
     kt_op("tech_master.override_manage", "HotOverrideAsset", None, "tech_master_only_override_manage", sync_tool!(tech_master_evolution::op_tech_master_override_manage)),
     kt_op("tech_master.override_telemetry", "HotOverrideAsset", None, "tech_master_only_override_telemetry", sync_tool!(tech_master_evolution::op_tech_master_override_telemetry)),
+    // Dynamic Plugin RSI Host (Layer-2 cold; isolated to TechMaster, SubTechMaster & CEO) (5)
+    kt_op("plugin.inspect", "DynamicPlugin", None, "plugin_rsi_read", sync_tool!(plugin_rsi::op_plugin_inspect)),
+    kt_op("plugin.stage", "DynamicPlugin", None, "plugin_rsi_stage", sync_tool!(plugin_rsi::op_plugin_stage)),
+    kt_op("plugin.rehearse", "DynamicPlugin", None, "plugin_rsi_rehearse", async_tool!(plugin_rsi::op_plugin_rehearse)),
+    kt_op("plugin.promote", "DynamicPlugin", None, "plugin_rsi_promote", async_tool!(plugin_rsi::op_plugin_promote)),
+    kt_op("plugin.rollback", "DynamicPlugin", None, "plugin_rsi_rollback", async_tool!(plugin_rsi::op_plugin_rollback)),
 ]);
 
 /// Returns the single ontology-bound `Catalog` for kernel runtime tools.

@@ -523,6 +523,9 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     }
 
     let runtime = KernelRuntime::new(cfg.clone(), false);
+    if let Err(err) = runtime.plugin_host.reconcile_legacy_overrides_on_boot() {
+        eprintln!("[ha-server][main] plugin_host legacy override reconciliation failed: {err}");
+    }
     let tier_profile = runtime.power_tier_profile();
     #[cfg(feature = "bundled-plugins")]
     ha_plugins::install_default_plugins(&runtime);

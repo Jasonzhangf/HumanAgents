@@ -967,10 +967,10 @@
     "counts": {
       "acpMethods": 10,
       "events": 81,
-      "httpUiOps": 125,
-      "modelTools": 124,
-      "operations": 245,
-      "permissions": 209,
+      "httpUiOps": 129,
+      "modelTools": 129,
+      "operations": 250,
+      "permissions": 212,
       "toolDisplay": 126
     },
     "events": [
@@ -7919,6 +7919,359 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "plugin.inspect",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Inspect unified dynamic plugin registry state, live Sidecar health, rehearsal routes, and recent rehearsal receipts.",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "limit": {
+                "description": "Max rehearsal receipts to return (default: 20)",
+                "type": "integer"
+              },
+              "pluginId": {
+                "description": "Optional plugin ID filter",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "humanConfirmed": {
+                  "type": "boolean"
+                },
+                "pluginId": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pluginId",
+                "version"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.promote",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.promote",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "pluginId": {
+                "description": "Registered plugin ID",
+                "type": "string"
+              },
+              "version": {
+                "description": "Candidate version with valid RehearsalReceipt",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "version"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_promote",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "begin",
+                    "complete"
+                  ],
+                  "type": "string"
+                },
+                "e2eTaskId": {
+                  "type": "string"
+                },
+                "e2eTaskPassed": {
+                  "type": "boolean"
+                },
+                "errorCount": {
+                  "type": "integer"
+                },
+                "latencyP95Ms": {
+                  "type": "integer"
+                },
+                "pluginId": {
+                  "type": "string"
+                },
+                "smokeDirective": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "pluginId",
+                "version"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.rehearse",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.rehearse",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with deterministic receipt gating.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Rehearsal phase",
+                "enum": [
+                  "begin",
+                  "complete"
+                ],
+                "type": "string"
+              },
+              "e2eTaskId": {
+                "description": "Executed E2E rehearsal task ID for action='complete'",
+                "type": "string"
+              },
+              "e2eTaskPassed": {
+                "description": "Deterministic E2E task result for action='complete'",
+                "type": "boolean"
+              },
+              "errorCount": {
+                "description": "Observed error count during rehearsal for action='complete'",
+                "type": "integer"
+              },
+              "latencyP95Ms": {
+                "description": "Observed p95 latency in milliseconds for action='complete'",
+                "type": "integer"
+              },
+              "pluginId": {
+                "description": "Registered plugin ID",
+                "type": "string"
+              },
+              "smokeDirective": {
+                "description": "Optional smoke directive override for action='begin'",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Concise rehearsal summary for action='complete'",
+                "type": "string"
+              },
+              "version": {
+                "description": "Staged candidate version",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "pluginId",
+              "version"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_rehearse",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "pluginId": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pluginId"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.rollback",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.rollback",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Roll back a dynamic plugin to its recorded LKG version, respawning LKG if needed and draining the failed version.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "pluginId": {
+                "description": "Registered plugin ID",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Rollback reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_rollback",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "bundleFiles": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "manifest": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "manifest"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.stage",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.stage",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Validate and stage an immutable dynamic plugin version bundle under ~/.humanagent/plugins/<id>/versions/<ver>/.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "bundleFiles": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Optional map of relative path -> UTF-8 file content",
+                "type": "object"
+              },
+              "manifest": {
+                "description": "Canonical PluginManifest JSON object",
+                "type": "object"
+              }
+            },
+            "required": [
+              "manifest"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_stage",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "policy.manage",
         "modelTool": {
           "backend": "kernel_runtime",
@@ -13534,6 +13887,13 @@
         "channel": "http_api",
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
+        "target": "plugin.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
         "target": "mcp.*"
       },
       {
@@ -13682,6 +14042,13 @@
         "effect": "allow",
         "guard": "http_query_readonly_gate",
         "target": "patrol.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "plugin.*"
       },
       {
         "actor": "human",
@@ -13906,6 +14273,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "plan.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "plugin.*"
       },
       {
         "actor": "any",
@@ -15982,6 +16356,21 @@
         "limit"
       ],
       "route": "hot_override.telemetry"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DynamicPlugin",
+      "params": [],
+      "route": "plugin.list"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DynamicPlugin",
+      "params": [
+        "pluginId",
+        "limit"
+      ],
+      "route": "plugin.rehearsal_receipts"
     }
   ],
   "roleSegmentAliases": {

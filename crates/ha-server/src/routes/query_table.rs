@@ -596,6 +596,31 @@ fn q_hot_override_status((st, _q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || st.runtime.hot_override_status_json())
 }
 
+fn q_plugin_list((st, _q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || match st.runtime.plugin_host.status_json() {
+        Ok(v) => v,
+        Err(err) => json!({ "ok": false, "error": err }),
+    })
+}
+
+fn q_plugin_rehearsal_receipts((st, q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || {
+        let plugin_id = opt_q(&q, "pluginId").map(ToString::to_string);
+        let limit = opt_q(&q, "limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50)
+            .clamp(1, 200);
+        match st
+            .runtime
+            .plugin_host
+            .list_rehearsal_receipts(plugin_id.as_deref(), limit)
+        {
+            Ok(receipts) => json!({ "ok": true, "receipts": receipts }),
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
+    })
+}
+
 fn q_hot_override_telemetry((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let action = opt_q(&q, "action").unwrap_or("audit_watched").to_string();
@@ -684,6 +709,8 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("connection_route.status", "ConnectionRouteState", None, "readonly_query", &["nodeId"], q_connection_route_status),
     q_row("hot_override.status", "HotOverrideAsset", None, "readonly_query", &[], q_hot_override_status),
     q_row("hot_override.telemetry", "HotOverrideAsset", None, "readonly_query", &["action", "kind", "id", "taskId", "sinceHours", "onlyFailures", "limit"], q_hot_override_telemetry),
+    q_row("plugin.list", "DynamicPlugin", None, "readonly_query", &[], q_plugin_list),
+    q_row("plugin.rehearsal_receipts", "DynamicPlugin", None, "readonly_query", &["pluginId", "limit"], q_plugin_rehearsal_receipts),
 ];
 
 const fn compile_resource_query_catalog_rows(
@@ -804,6 +831,16 @@ mod route_permission_tests {
     fn daemon_release_and_snapshot_queries_match_permission_matrix() {
         let catalog = resource_query_catalog();
         for route in ["daemon.releases", "daemon.snapshots"] {
+            assert!(catalog.resolve(route).is_some(), "{route} must resolve");
+            assert!(ha_config::authorize_route_permission("human", "http_query", route).is_ok());
+            assert!(ha_config::authorize_route_permission("cluster_peer", "http_query", route).is_err());
+        }
+    }
+
+    #[test]
+    fn plugin_queries_match_permission_matrix() {
+        let catalog = resource_query_catalog();
+        for route in ["plugin.list", "plugin.rehearsal_receipts"] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve");
             assert!(ha_config::authorize_route_permission("human", "http_query", route).is_ok());
             assert!(ha_config::authorize_route_permission("cluster_peer", "http_query", route).is_err());
