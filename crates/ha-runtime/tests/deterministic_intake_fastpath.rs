@@ -97,6 +97,9 @@ fn build_real_provider_runtime(root: &TempDataRoot, base_url: &str) -> Arc<Kerne
             timeout_ms: Some(10_000),
             first_response_timeout_ms: 10_000,
             max_tokens: 1024,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
         },
     );
     cfg.default_provider_id = Some("test-mock".to_string());

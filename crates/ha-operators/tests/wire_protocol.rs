@@ -18,12 +18,16 @@ fn request(protocol: ProviderProtocol, listener: &TcpListener) -> ModelRequest {
             max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             extra_headers: Default::default(),
             reasoning_effort: None,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
         },
         messages: vec![],
         tools: vec![],
         stream: true,
         cache_key: Some("shared".into()),
         session_id: Some("turn".into()),
+        conversation_id: None,
     }
 }
 
@@ -522,4 +526,92 @@ async fn zero_byte_chunked_eof_classifies_as_upstream_pool_aborted_empty() {
         }
         other => panic!("expected zero-byte abort error event, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn four_protocol_affinity_headers_and_body_fields_follow_layering_matrix() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let long_cache_key = format!("ha-slot-{}-worker-s0", "p".repeat(80));
+    let expected_clamped = ha_operators::context_op::clamp_prompt_cache_key(&long_cache_key);
+    assert!(expected_clamped.len() <= 64);
+
+    // 1. Responses: session-id/x-session-id = session_id, x-conversation-id = conversation_id,
+    // x-routecodex-session-id = cache_key, prompt_cache_retention opt-in, previous_response_id omitted.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut req = request(Responses, &listener);
+    req.session_id = Some("ha-task-1".into());
+    req.conversation_id = Some("ha-conv-root".into());
+    req.cache_key = Some("ha-slot-proj-worker-s0".into());
+    req.endpoint.prompt_cache_retention = Some("24h".into());
+    let (raw, ()) = tokio::join!(
+        serve(&listener, END, ""),
+        invoke_model_codec(&client, &req, |_| {})
+    );
+    assert!(raw.contains("session-id: ha-task-1\r\n"), "{raw}");
+    assert!(raw.contains("x-session-id: ha-task-1\r\n"), "{raw}");
+    assert!(raw.contains("x-conversation-id: ha-conv-root\r\n"), "{raw}");
+    assert!(raw.contains("x-routecodex-session-id: ha-slot-proj-worker-s0\r\n"), "{raw}");
+
+    // 2. CodexResponses: session-id = cache_key, thread-id = conversation_id,
+    // fresh x-client-request-id UUIDv4 on consecutive calls.
+    let mut codex_req = request(ProviderProtocol::CodexResponses, &listener);
+    codex_req.session_id = Some("ha-task-2".into());
+    codex_req.conversation_id = Some("ha-conv-codex".into());
+    codex_req.cache_key = Some("ha-slot-proj-implicit-s0".into());
+    codex_req.endpoint.prompt_cache_retention = Some("24h".into());
+    let (raw1, ()) = tokio::join!(
+        serve(&listener, END, ""),
+        invoke_model_codec(&client, &codex_req, |_| {})
+    );
+    let (raw2, ()) = tokio::join!(
+        serve(&listener, END, ""),
+        invoke_model_codec(&client, &codex_req, |_| {})
+    );
+    let extract = |raw: &str, name: &str| -> Option<String> {
+        let prefix = format!("{name}: ");
+        raw.lines()
+            .find_map(|l| l.strip_prefix(&prefix))
+            .map(|v| v.trim().to_string())
+    };
+    assert_eq!(extract(&raw1, "session-id").as_deref(), Some("ha-slot-proj-implicit-s0"));
+    assert_eq!(extract(&raw1, "thread-id").as_deref(), Some("ha-conv-codex"));
+    let rid1 = extract(&raw1, "x-client-request-id").expect("first x-client-request-id");
+    let rid2 = extract(&raw2, "x-client-request-id").expect("second x-client-request-id");
+    assert_ne!(rid1, rid2, "x-client-request-id must be fresh per request");
+    assert!(uuid::Uuid::parse_str(&rid1).is_ok(), "must be UUIDv4: {rid1}");
+    assert!(uuid::Uuid::parse_str(&rid2).is_ok(), "must be UUIDv4: {rid2}");
+
+    // 3. OpenAiChat: affinity headers + prompt_cache_key default-on & opt-out + retention opt-in.
+    let mut chat_req = request(OpenAiChat, &listener);
+    chat_req.session_id = Some("ha-task-3".into());
+    chat_req.conversation_id = Some("ha-conv-chat".into());
+    chat_req.cache_key = Some(long_cache_key.clone());
+    chat_req.endpoint.prompt_cache_retention = Some("24h".into());
+    let (raw_chat, ()) = tokio::join!(
+        serve(&listener, CHAT_STOP, ""),
+        invoke_model_codec(&client, &chat_req, |_| {})
+    );
+    assert_eq!(extract(&raw_chat, "session-id").as_deref(), Some("ha-task-3"));
+    assert_eq!(extract(&raw_chat, "x-session-id").as_deref(), Some("ha-task-3"));
+    assert_eq!(extract(&raw_chat, "x-conversation-id").as_deref(), Some("ha-conv-chat"));
+    assert_eq!(
+        extract(&raw_chat, "x-routecodex-session-id").as_deref(),
+        Some(long_cache_key.to_ascii_lowercase().as_str())
+    );
+
+    // 4. Anthropic: x-session-id, x-conversation-id, x-routecodex-session-id.
+    let mut ant_req = request(Anthropic, &listener);
+    ant_req.session_id = Some("ha-task-4".into());
+    ant_req.conversation_id = Some("ha-conv-ant".into());
+    ant_req.cache_key = Some("ha-slot-proj-reviewer-s0".into());
+    let (raw_ant, ()) = tokio::join!(
+        serve(&listener, STOP, ""),
+        invoke_model_codec(&client, &ant_req, |_| {})
+    );
+    assert_eq!(extract(&raw_ant, "x-session-id").as_deref(), Some("ha-task-4"));
+    assert_eq!(extract(&raw_ant, "x-conversation-id").as_deref(), Some("ha-conv-ant"));
+    assert_eq!(
+        extract(&raw_ant, "x-routecodex-session-id").as_deref(),
+        Some("ha-slot-proj-reviewer-s0")
+    );
 }

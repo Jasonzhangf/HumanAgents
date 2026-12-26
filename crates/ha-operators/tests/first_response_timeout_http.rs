@@ -195,6 +195,9 @@ async fn run_http_case(
         max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
     };
     let request = ModelRequest {
         endpoint,
@@ -209,6 +212,7 @@ async fn run_http_case(
         stream: streaming,
         cache_key: None,
         session_id: None,
+        conversation_id: None,
     };
     let client = reqwest::Client::new();
     let mut events = Vec::new();
@@ -382,6 +386,9 @@ async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout()
                 max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: BTreeMap::new(),
                 reasoning_effort: None,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
             },
             messages: vec![ModelMessage {
                 role: MessageRole::User,
@@ -394,6 +401,7 @@ async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout()
             stream: true,
             cache_key: None,
             session_id: None,
+            conversation_id: None,
         };
         let client = reqwest::Client::new();
         let mut events = Vec::new();
@@ -479,6 +487,9 @@ async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
                 max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: BTreeMap::new(),
                 reasoning_effort: None,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
             },
             messages: vec![ModelMessage {
                 role: MessageRole::User,
@@ -491,6 +502,7 @@ async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
             stream: true,
             cache_key: None,
             session_id: None,
+            conversation_id: None,
         };
         let client = reqwest::Client::new();
         let mut events = Vec::new();

@@ -2206,6 +2206,7 @@ impl KernelRuntime {
                     stream: true,
                     cache_key: intake_cache_key.clone(),
                     session_id: intake_session_id.clone(),
+                    conversation_id: None,
                 };
                 let Some(congestion_permit) = self
                     .acquire_provider_congestion_permit(&live_provider_id, agent_key, intake_abort_rx)
@@ -2480,6 +2481,7 @@ impl KernelRuntime {
                 stream: true,
                 cache_key: intake_cache_key.clone(),
                 session_id: intake_session_id.clone(),
+                conversation_id: None,
             };
             let rep_res = self
                 .invoke_model_single_turn_with_options(

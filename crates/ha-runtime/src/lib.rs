@@ -363,6 +363,10 @@ pub struct KernelRuntime {
     // Cross-module ledger caches & edge/control fields (flat `pub(crate)` for zero-breakage)
     pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
     pub(crate) live_turn_cache_cap: usize,
+    pub(crate) cache_slot_pool:
+        std::sync::Mutex<ha_operators::cache_slot_op::CacheSlotPoolState>,
+    pub(crate) sticky_turn_states:
+        std::sync::Mutex<ha_operators::cache_slot_op::StickyTurnStateTable>,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
     pub(crate) latest_usage_input_tokens: RwLock<HashMap<(String, String), u64>>,
     pub(crate) tickets_cache: ha_store::IncrementalJsonlFoldCache<
@@ -577,6 +581,12 @@ impl KernelRuntime {
             boot_id: format!("boot-{}", uuid::Uuid::new_v4().simple()),
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
             live_turn_cache_cap,
+            cache_slot_pool: std::sync::Mutex::new(
+                ha_operators::cache_slot_op::CacheSlotPoolState::default(),
+            ),
+            sticky_turn_states: std::sync::Mutex::new(
+                ha_operators::cache_slot_op::StickyTurnStateTable::default(),
+            ),
             task_live_stats: RwLock::new(HashMap::new()),
             latest_usage_input_tokens: RwLock::new(HashMap::new()),
             tickets_cache: ha_store::IncrementalJsonlFoldCache::new(),

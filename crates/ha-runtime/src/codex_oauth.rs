@@ -724,6 +724,15 @@ impl KernelRuntime {
                     .unwrap_or(ha_config::DEFAULT_MAX_OUTPUT_TOKENS),
                 extra_headers,
                 reasoning_effort: None,
+                send_prompt_cache_key: stored_entry
+                    .as_ref()
+                    .and_then(|entry| entry.send_prompt_cache_key),
+                prompt_cache_retention: stored_entry
+                    .as_ref()
+                    .and_then(|entry| entry.prompt_cache_retention.clone()),
+                anthropic_cache_ttl: stored_entry
+                    .as_ref()
+                    .and_then(|entry| entry.anthropic_cache_ttl.clone()),
             }
         } else if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Agy {
             let model = req
@@ -836,6 +845,15 @@ impl KernelRuntime {
                     .unwrap_or(ha_config::DEFAULT_MAX_OUTPUT_TOKENS),
                 extra_headers,
                 reasoning_effort: None,
+                send_prompt_cache_key: stored_entry
+                    .as_ref()
+                    .and_then(|entry| entry.send_prompt_cache_key),
+                prompt_cache_retention: stored_entry
+                    .as_ref()
+                    .and_then(|entry| entry.prompt_cache_retention.clone()),
+                anthropic_cache_ttl: stored_entry
+                    .as_ref()
+                    .and_then(|entry| entry.anthropic_cache_ttl.clone()),
             }
         };
 
@@ -853,6 +871,7 @@ impl KernelRuntime {
             stream: true,
             cache_key: None,
             session_id: None,
+            conversation_id: None,
         };
 
         let probe_provider_id = req

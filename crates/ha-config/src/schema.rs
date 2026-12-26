@@ -79,6 +79,12 @@ pub struct ProviderPoolEntry {
     pub first_response_timeout_ms: u64,
     #[serde(default = "default_max_output_tokens")]
     pub max_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_prompt_cache_key: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_retention: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_cache_ttl: Option<String>,
 }
 
 fn default_first_response_timeout_ms() -> u64 {

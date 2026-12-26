@@ -455,21 +455,30 @@ impl KernelRuntime {
         self.append_inbox_notices(holder, tool_policy.allowed_names, &mut layout.inbox, &mut messages);
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
 
-        // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role
-        // `prompt_cache_key` so sequential & concurrent plans/reviews warm and hit the same
-        // upstream sticky KV-cache prefix; stateful execution tasks isolate by `task_id`.
+        // Layered three-ID KV-cache strategy:
+        // - `conversation_id`: root task tree lineage (`ha-conv-<root_task_id>`)
+        // - `session_id`: single task instance (`ha-task-<task_id>`)
+        // - `cache_key`: dynamic lease slot (`ha-slot-<proj>-<role>-s<k>`)
         let policy_subagent_role = snap.policy_subagent_role();
         let profile = ha_config::prompt_profile(role, policy_subagent_role);
-        let task_cache_scope = (!(policy_subagent_role.is_some() && profile.shared_subagent_cache))
-            .then_some(task_id);
-        let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
-            snap.project_id.as_deref(),
-            role,
-            policy_subagent_role,
-            "turn",
-            task_cache_scope,
+        let project_scope = snap
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let root_task_id = self.resolve_swarm_root_task_id(task_id);
+        let conversation_id = Some(ha_operators::cache_slot_op::build_conversation_id(
+            &root_task_id,
         ));
-        let session_id = Some(format!("ha-task-{task_id}"));
+        let session_id = Some(ha_operators::cache_slot_op::build_task_session_id(task_id));
+        let slot_now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let slot_receipt = self
+            .cache_slot_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .acquire_or_renew(task_id, project_scope, profile.id, slot_now_ms);
+        let cache_key = Some(slot_receipt.cache_key);
         let debug_path = self.agent_debug_trace_path(holder);
         messages = self
             .run_stream_loop(
@@ -488,12 +497,16 @@ impl KernelRuntime {
                 is_ceo_emergency_pool,
                 cache_key,
                 session_id,
+                conversation_id,
                 debug_path,
                 role,
                 &mut layout,
                 initial_prompt,
             )
             .await;
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.release_cache_slot_if_terminal(task_id, &rebuilt);
+        }
         Some(crate::LiveTurnContext {
             inbox: Some(layout.inbox),
             holder: holder.clone(),

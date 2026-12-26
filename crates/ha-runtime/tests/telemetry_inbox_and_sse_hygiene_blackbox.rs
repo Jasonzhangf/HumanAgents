@@ -335,6 +335,9 @@ async fn runtime_turn_sends_zero_turn_telemetry_and_settles_claimed_inbox_on_wai
         timeout_ms: None,
         first_response_timeout_ms: 45_000,
         max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
     })
     .expect("upsert provider");
     rt.update_provider_defaults(

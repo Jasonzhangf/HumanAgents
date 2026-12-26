@@ -46,8 +46,9 @@ impl KernelRuntime {
         used_failover: bool,
         mut tried_providers: std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
-        cache_key: Option<String>,
+        mut cache_key: Option<String>,
         session_id: Option<String>,
+        conversation_id: Option<String>,
         debug_path: PathBuf,
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
@@ -77,8 +78,19 @@ impl KernelRuntime {
             crate::stats::classify_task_agent_and_role(holder, snap);
         let stat_project_id =
             resolve_stream_stat_project_id_pure(holder, snap.project_id.as_deref());
+        let slot_project_scope = snap
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let slot_role_tag = ha_config::prompt_profile(role, snap.policy_subagent_role()).id;
 
-        let mut codec = ha_operators::ModelCodecSession::default();
+        let mut codec = self.seed_codec_session_for_endpoint(
+            &endpoint,
+            cache_key.as_deref(),
+            session_id.as_deref(),
+        );
         let mut backend_request: Option<(&'static str, crate::plugins::PreparedExecutionRequest)> = None;
         let result: Result<(), String> = async {
             loop {
@@ -175,6 +187,7 @@ impl KernelRuntime {
                                         task_id, snap, holder, abort_rx, tools, &messages,
                                         &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
                                         turn, &mut tried_providers, &turn_file_changes,
+                                        cache_key.as_deref(), session_id.as_deref(),
                                         &stat_project_id, stat_agent_cat, stat_work_role,
                                         call_latency_ms, err,
                                     ).await?
@@ -193,6 +206,7 @@ impl KernelRuntime {
                             stream: true,
                             cache_key: cache_key.clone(),
                             session_id: session_id.clone(),
+                            conversation_id: conversation_id.clone(),
                         };
                         let prep_result = (|| -> Result<ModelRequest, RetryError> {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
@@ -265,7 +279,7 @@ impl KernelRuntime {
                                 self.fail_context_preparation(task_id, &reason, &turn_file_changes);
                                 ControlFlow::Break(())
                             }
-                            Ok(req) => {
+                            Ok(mut req) => {
                                 let prepared_route = route_stream_step(
                                     task_id, turn, StreamStepStage::Prepared, *abort_rx.borrow(),
                                 )?;
@@ -287,9 +301,57 @@ impl KernelRuntime {
                                                 &req_ts,
                                                 Some(&format!("请求模型推理（{}）", endpoint.model)),
                                             );
+                                            let renew_ms =
+                                                chrono::Utc::now().timestamp_millis().max(0) as u64;
+                                            let receipt = self
+                                                .cache_slot_pool
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .acquire_or_renew(
+                                                    task_id,
+                                                    slot_project_scope,
+                                                    slot_role_tag,
+                                                    renew_ms,
+                                                );
+                                            if cache_key.as_deref() != Some(receipt.cache_key.as_str()) {
+                                                cache_key = Some(receipt.cache_key);
+                                                req.cache_key = cache_key.clone();
+                                                codec = self.seed_codec_session_for_endpoint(
+                                                    &req.endpoint,
+                                                    cache_key.as_deref(),
+                                                    session_id.as_deref(),
+                                                );
+                                            }
+                                            let attempt_sticky_key = sticky_turn_key_for_attempt(
+                                                &req.endpoint,
+                                                req.cache_key.as_deref(),
+                                                req.session_id.as_deref(),
+                                            );
+                                            let attempt_ttl_ms =
+                                                ha_operators::cache_slot_op::sticky_turn_state_ttl_ms(
+                                                    req.endpoint.prompt_cache_retention.as_deref(),
+                                                );
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(task_id, &mut codec, req, abort_rx).await;
                                             drop(permit);
+                                            if let (Some(key), Some(action)) =
+                                                (attempt_sticky_key, codec.last_turn_state_action())
+                                            {
+                                                let now_ms = chrono::Utc::now()
+                                                    .timestamp_millis()
+                                                    .max(0)
+                                                    as u64;
+                                                self.sticky_turn_states
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .apply_action(
+                                                        key,
+                                                        action,
+                                                        codec.turn_state_update(),
+                                                        attempt_ttl_ms,
+                                                        now_ms,
+                                                    );
+                                            }
                                             let call_latency_ms = call_started.elapsed().as_millis() as u64;
                                             match attempt_res {
                                                 None => {
@@ -333,7 +395,9 @@ impl KernelRuntime {
                                                             task_id, snap, holder, ws_root, abort_rx, tool_policy,
                                                             &mut messages, &mut prompt, &mut endpoint,
                                                             &mut resolved_provider_id, &mut resolved_key_id, turn,
-                                                            &mut tried_providers, is_ceo_emergency_pool, &debug_path,
+                                                            &mut tried_providers, is_ceo_emergency_pool,
+                                                            cache_key.as_deref(), session_id.as_deref(),
+                                                            &debug_path,
                                                             role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
                                                             &mut tool_progress, &mut last_failed_tool,
                                                             &mut consecutive_tool_failures, &mut repeat_tool_chain,
@@ -392,6 +456,7 @@ impl KernelRuntime {
                                                             task_id, snap, holder, abort_rx, tools, &messages,
                                                             &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
                                                             turn, &mut tried_providers, &turn_file_changes,
+                                                            cache_key.as_deref(), session_id.as_deref(),
                                                             &stat_project_id, stat_agent_cat, stat_work_role,
                                                             call_latency_ms, err,
                                                         ).await?;
@@ -437,7 +502,11 @@ impl KernelRuntime {
                 } = post_route.route
                 {
                     if reset_codec_session {
-                        codec = ha_operators::ModelCodecSession::default();
+                        codec = self.seed_codec_session_for_endpoint(
+                            &endpoint,
+                            cache_key.as_deref(),
+                            session_id.as_deref(),
+                        );
                     }
                     if reset_backend_request {
                         backend_request = None;
@@ -529,6 +598,8 @@ impl KernelRuntime {
         turn: &mut TurnStepCounters,
         tried_providers: &mut std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
+        cache_key: Option<&str>,
+        session_id: Option<&str>,
         debug_path: &std::path::Path,
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
@@ -679,7 +750,7 @@ impl KernelRuntime {
                 .settle_pending_checkpoint_rotation_response(
                     task_id, snap, holder, abort_rx, tool_policy, messages, prompt,
                     endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers,
-                    is_ceo_emergency_pool, role, layout, turn_file_changes,
+                    is_ceo_emergency_pool, cache_key, session_id, role, layout, turn_file_changes,
                     compaction_pressure_state, pending_rotation, rotated_this_step, &text,
                 )
                 .await;
@@ -705,6 +776,7 @@ impl KernelRuntime {
                 Some(&format!("切换备用模型（{}）", fb_ep.model)),
             );
             tried_providers.insert(fb_pid.clone());
+            self.invalidate_sticky_turn_state(endpoint, cache_key, session_id);
             *endpoint = fb_ep;
             *resolved_provider_id = fb_pid;
             *resolved_key_id = fb_key;
@@ -877,6 +949,8 @@ impl KernelRuntime {
         turn: &mut TurnStepCounters,
         tried_providers: &mut std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
+        cache_key: Option<&str>,
+        session_id: Option<&str>,
         role: ConsoleAgentRole,
         layout: &mut super::super::context::TurnLayout,
         turn_file_changes: &mut [FileChangeRecord],
@@ -931,6 +1005,7 @@ impl KernelRuntime {
                     Some(&format!("切换备用模型（{}）", fb_ep.model)),
                 );
                 tried_providers.insert(fb_pid.clone());
+                self.invalidate_sticky_turn_state(endpoint, cache_key, session_id);
                 *endpoint = fb_ep;
                 *resolved_provider_id = fb_pid;
                 *resolved_key_id = fb_key;
@@ -1029,6 +1104,8 @@ impl KernelRuntime {
         turn: &mut TurnStepCounters,
         tried_providers: &mut std::collections::HashSet<String>,
         turn_file_changes: &[FileChangeRecord],
+        cache_key: Option<&str>,
+        session_id: Option<&str>,
         stat_project_id: &str,
         stat_agent_cat: &str,
         stat_work_role: &str,
@@ -1135,6 +1212,7 @@ impl KernelRuntime {
                     &fo_entry.ts,
                     Some(&format!("切换备用模型（{}）", fb_ep.model)),
                 );
+                self.invalidate_sticky_turn_state(endpoint, cache_key, session_id);
                 *endpoint = fb_ep;
                 *resolved_provider_id = fb_pid;
                 *resolved_key_id = fb_key;
@@ -1175,4 +1253,63 @@ fn route_stream_step(
             aborted,
         },
     )
+}
+
+fn sticky_turn_key_for_attempt(
+    endpoint: &ha_types::ModelEndpointConfig,
+    cache_key: Option<&str>,
+    session_id: Option<&str>,
+) -> Option<ha_operators::cache_slot_op::StickyTurnKey> {
+    let key_id = cache_key.or(session_id)?.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    Some(ha_operators::cache_slot_op::StickyTurnKey {
+        endpoint_url: endpoint.base_url.clone(),
+        protocol: endpoint.protocol,
+        model: endpoint.model.clone(),
+        prompt_cache_key: key_id.to_string(),
+    })
+}
+
+impl KernelRuntime {
+    fn seed_codec_session_for_endpoint(
+        &self,
+        endpoint: &ha_types::ModelEndpointConfig,
+        cache_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> ha_operators::ModelCodecSession {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let seeded = sticky_turn_key_for_attempt(endpoint, cache_key, session_id).and_then(|key| {
+            self.sticky_turn_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key, now_ms)
+                .map(ToString::to_string)
+        });
+        ha_operators::ModelCodecSession::with_turn_state(seeded)
+    }
+
+    fn invalidate_sticky_turn_state(
+        &self,
+        endpoint: &ha_types::ModelEndpointConfig,
+        cache_key: Option<&str>,
+        session_id: Option<&str>,
+    ) {
+        if let Some(key) = sticky_turn_key_for_attempt(endpoint, cache_key, session_id) {
+            let action = ha_operators::cache_slot_op::evaluate_sticky_turn_action(
+                ha_operators::cache_slot_op::StickyTurnOutcomeInput {
+                    is_2xx: false,
+                    has_non_empty_header: false,
+                    is_failover: true,
+                    has_transport_or_sse_error: false,
+                },
+            );
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            self.sticky_turn_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .apply_action(key, action, None, 0, now_ms);
+        }
+    }
 }

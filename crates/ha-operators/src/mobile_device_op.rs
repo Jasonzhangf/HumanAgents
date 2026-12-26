@@ -1000,12 +1000,19 @@ pub fn classify_a11y_action(action: &str) -> Result<MobileActionClass, String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidSearchEngineRow {
+    pub engine: &'static str,
+    pub display_name: &'static str,
+    pub url_template: &'static str,
+}
+
 // @table:config object=AndroidSearchEngine module=mobile_device_op
-pub const ANDROID_SEARCH_ENGINE_TABLE: &[(&str, &str)] = &[
-    ("bing", "https://www.bing.com/search?q={q}"),
-    ("duckduckgo", "https://duckduckgo.com/?q={q}"),
-    ("baidu", "https://www.baidu.com/s?wd={q}"),
-    ("google", "https://www.google.com/search?q={q}"),
+pub const ANDROID_SEARCH_ENGINE_TABLE: &[AndroidSearchEngineRow] = &[
+    AndroidSearchEngineRow { engine: "bing", display_name: "Bing", url_template: "https://www.bing.com/search?q={q}" },
+    AndroidSearchEngineRow { engine: "duckduckgo", display_name: "DuckDuckGo", url_template: "https://duckduckgo.com/?q={q}" },
+    AndroidSearchEngineRow { engine: "baidu", display_name: "Baidu", url_template: "https://www.baidu.com/s?wd={q}" },
+    AndroidSearchEngineRow { engine: "google", display_name: "Google", url_template: "https://www.google.com/search?q={q}" },
 ];
 
 /// Resolves an Android on-device WebView search engine preset (defaults to `bing`).
@@ -1015,8 +1022,8 @@ pub fn resolve_android_search_engine(engine: Option<&str>) -> Result<(&'static s
         .filter(|s| !s.is_empty())
         .unwrap_or("bing")
         .to_ascii_lowercase();
-    match appsdk_table_engine::find_rule(ANDROID_SEARCH_ENGINE_TABLE, |r| r.0 == key) {
-        Ok(Some(row)) => Ok((row.0, row.1)),
+    match appsdk_table_engine::find_rule(ANDROID_SEARCH_ENGINE_TABLE, |r| r.engine == key) {
+        Ok(Some(row)) => Ok((row.engine, row.url_template)),
         Ok(None) => Err(format!(
             "unsupported search engine '{key}'; use bing|duckduckgo|baidu|google"
         )),
