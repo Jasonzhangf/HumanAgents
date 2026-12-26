@@ -203,12 +203,21 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         )
                         .await
                         .map_err(|e| e.to_string())?;
+                    let snap = &steered.snapshot;
                     return ok_payload(json!({
                         "sent": true,
                         "steered": true,
                         "deliveryMode": "steer",
                         "taskId": target_tid,
-                        "task": steered,
+                        "task": {
+                            "taskId": snap.task_id,
+                            "title": snap.title,
+                            "status": snap.status,
+                            "stage": snap.stage,
+                            "ownerEpoch": snap.owner_epoch,
+                            "activeCheckpointId": snap.active_checkpoint_id,
+                            "updatedAt": snap.updated_at,
+                        },
                     }));
                 }
                 ha_operators::fsm::SwarmSendTaskAction::QueueBehindActiveTurn
@@ -1197,3 +1206,141 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 }
 
 use pipeline_runtime::operators::parse_gate;
+
+#[cfg(test)]
+mod tests {
+    use crate::{CreateTrustLevel, TaskCreateInput};
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_types::{agent_key_for_project, ConsoleAgentRole, SubagentRole, ToolCall};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn swarm_send_steer_returns_compact_task_receipt() {
+        let base_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        std::fs::create_dir_all(&base_tmp).expect("create temp root");
+        let tmp = tempfile::tempdir_in(&base_tmp).expect("create tempdir");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).expect("create ws");
+        std::fs::write(ws_dir.join("a.txt"), "hello").expect("write a.txt");
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "SwarmSendCompactProj").unwrap();
+        let proj_id = proj.id;
+        let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Steer parent".into(),
+                    directive: "orchestrate child".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create parent");
+
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Steer child".into(),
+                    directive: "child work".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create child");
+
+        let mk_args = |v: Value| -> BTreeMap<String, Value> {
+            v.as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, val)| (k.clone(), val.clone()))
+                .collect()
+        };
+
+        let save_res = rt
+            .handle_kernel_tool(
+                &child.snapshot.task_id,
+                &child.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "cs-steer".into(),
+                    name: "checkpoint.save".into(),
+                    arguments: mk_args(json!({
+                        "title": "Before steer",
+                        "conclusion": "Checkpoint captured",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("checkpoint.save");
+        assert!(save_res.ok, "checkpoint.save failed: {}", save_res.output);
+
+        let mut start_data = BTreeMap::new();
+        start_data.insert("holder".into(), json!(explicit_key));
+        rt.store
+            .append(
+                &rt.store.journal_path(&child.snapshot.task_id),
+                "task.started",
+                start_data,
+            )
+            .expect("append task.started");
+        let rebuilt = rt
+            .store
+            .rebuild_task_snapshot(&child.snapshot.task_id)
+            .expect("rebuild child snapshot");
+        rt.cache_task_snapshot(&child.snapshot.task_id, rebuilt);
+        rt.write_scheduler()
+            .active
+            .insert(child.snapshot.task_id.clone());
+
+        let steer_res = rt
+            .handle_kernel_tool(
+                &parent.snapshot.task_id,
+                &parent.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "ss-steer".into(),
+                    name: "swarm.send".into(),
+                    arguments: mk_args(json!({
+                        "taskId": child.snapshot.task_id,
+                        "message": "adjust scope",
+                        "deliveryMode": "steer",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("swarm.send steer");
+        assert!(steer_res.ok, "swarm.send steer failed: {}", steer_res.output);
+        let v: Value = serde_json::from_str(&steer_res.output).unwrap();
+        assert_eq!(v["sent"], true, "got: {v}");
+        assert_eq!(v["steered"], true, "got: {v}");
+        assert_eq!(v["deliveryMode"], "steer", "got: {v}");
+        assert_eq!(v["task"]["taskId"], child.snapshot.task_id);
+        assert!(v["task"].get("ownerEpoch").is_some());
+        assert!(v["task"].get("checkpoints").is_none());
+        assert!(v["task"].get("accountedDeliverySources").is_none());
+        assert!(v["task"].get("availableOperations").is_none());
+        assert!(v["task"].get("workspaceFingerprint").is_none());
+    }
+}
