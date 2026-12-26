@@ -898,7 +898,7 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar{transition:none !impo
 .ha-ui-v2-shell.v1-replica > .sidebar-resizer:hover::after,.ha-ui-v2-shell.v1-replica > .sidebar-resizer.is-dragging::after{width:2px;background:color-mix(in srgb, var(--text) 55%, transparent)}
 .ha-ui-v2-shell.v1-replica > .sidebar.collapsed ~ .sidebar-resizer{display:none !important}
 .ha-ui-v2-shell.v1-replica .ha-space-index{flex:0 0 auto;height:auto;gap:6px}
-.ha-ui-v2-shell.v1-replica .ha-space-index > *,.ha-ui-v2-shell.v1-replica .proj-node,.ha-ui-v2-shell.v1-replica .proj-children,.ha-ui-v2-shell.v1-replica .tree-children,.ha-ui-v2-shell.v1-replica .tree-branch{flex:0 0 auto;min-height:0}
+.ha-ui-v2-shell.v1-replica .ha-space-index > *:not(.sb-scroll),.ha-ui-v2-shell.v1-replica .proj-node,.ha-ui-v2-shell.v1-replica .proj-children,.ha-ui-v2-shell.v1-replica .tree-children,.ha-ui-v2-shell.v1-replica .tree-branch{flex:0 0 auto;min-height:0}
 .ha-ui-v2-shell.v1-replica .ha-space-index .section-head{flex-wrap:nowrap;min-width:0;padding:3px 2px 5px;margin-bottom:4px;gap:4px}
 .ha-ui-v2-shell.v1-replica .ha-space-index .section-head > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ha-ui-v2-shell.v1-replica .ha-space-index .section-head .subtle-btn{flex:0 0 auto;white-space:nowrap;font-size:10.5px;padding:2px 6px}
@@ -2451,6 +2451,7 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 
 /* Always reset sidebar outer padding when V3 sessions sidebar fills it */
 .ha-ui-v2-shell.v1-replica > .sidebar:has(.ha-sessions-sidebar){
+  height:100%;max-height:100dvh;min-height:0;
   padding:0 !important;overflow:hidden !important;display:flex;flex-direction:column;
 }
 
@@ -2521,8 +2522,8 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 #ha-scope-menu[hidden]{display:none !important}
 
 /* Sidebar V3: Fixed Search + Pinned CEO + Local Filter + History Cap + Footer */
-.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar{
-  height:100%;flex:1 1 auto;min-height:0;overflow:hidden;
+.ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar{
+  height:100%;max-height:100%;flex:1 1 0%;min-height:0;overflow:hidden;
   display:flex;flex-direction:column;gap:0;padding:0;
   background:var(--surface);border-right:1px solid var(--edge);
 }
@@ -2554,8 +2555,8 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
 }
 .ha-sessions-sidebar .sb-new-btn:hover{border-color:var(--edge-strong);color:var(--text)}
 
-.ha-sessions-sidebar .sb-scroll{
-  flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+.ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar > .sb-scroll{
+  flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
   padding:2px 8px 12px;-webkit-overflow-scrolling:touch;
 }
 .ha-sessions-sidebar .sb-ceo-pin{
