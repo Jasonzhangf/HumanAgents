@@ -3,6 +3,18 @@ name = "ha-plugins"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "ha-plugin-agy"
+path = "src/bin/ha-plugin-agy.rs"
+
+[[bin]]
+name = "ha-plugin-pi"
+path = "src/bin/ha-plugin-pi.rs"
+
+[[bin]]
+name = "ha-plugin-qqbot"
+path = "src/bin/ha-plugin-qqbot.rs"
+
 [dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }
 appsdk-table-engine.workspace = true

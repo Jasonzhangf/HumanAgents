@@ -165,6 +165,7 @@ pub fn build_router_with_options(
     ui_root: Option<PathBuf>,
     auth_policy: Arc<dyn auth::AuthPolicy>,
 ) -> Router {
+    #[cfg(feature = "bundled-plugins")]
     ha_plugins::install_default_plugins(&runtime);
     runtime.restore_and_spawn_patrol_jobs();
     let state = AppState {

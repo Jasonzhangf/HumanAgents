@@ -9,6 +9,7 @@
 //! - [`compat_import`]: one-time idempotent read-only import from legacy `overrides/state.json`.
 
 pub mod compat_import;
+pub mod discovery;
 pub mod registry;
 pub mod routing;
 pub mod sidecar;
@@ -16,6 +17,7 @@ pub mod sidecar;
 mod tests;
 
 pub use compat_import::{import_legacy_hot_overrides, CompatImportReport};
+pub use discovery::{DiscoveredSidecarPlugin, SidecarDiscoveryReport, SidecarPluginDiscovery};
 pub use registry::{PluginRegistry, PromotePluginOutcome};
 pub use routing::ResolvedPluginSlot;
 pub use sidecar::{SidecarHost, SidecarSlotKey};

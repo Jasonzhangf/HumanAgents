@@ -11,6 +11,7 @@ pub mod hot_override;
 pub mod patrol_jobs;
 pub mod pi_backend;
 pub mod qqbot;
+pub mod sidecar_server;
 
 use ha_runtime::KernelRuntime;
 use std::sync::Arc;
