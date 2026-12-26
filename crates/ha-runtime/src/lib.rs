@@ -3,6 +3,7 @@
 //! Domain contracts, pure operators, and journal storage remain in their own crates;
 //! edge adapters reach orchestration through `KernelRuntime`.
 pub mod plugins;
+pub mod plugin_host;
 use std::path::PathBuf;
 mod boot_graph;
 mod boot_recovery;
@@ -352,6 +353,7 @@ pub struct KernelRuntime {
     pub mcp_manager: Arc<mcp::McpClientManager>,
     pub cua_bridge: Arc<cua_bridge::CuaBridgeManager>,
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
+    pub plugin_host: Arc<plugin_host::PluginHost>,
     pub(crate) plugins: plugins::RuntimePluginRegistry,
     pub(crate) config_state: RwLock<RuntimeConfigState>,
     pub(crate) workspaces_state: RwLock<WorkspaceRegistryState>,
@@ -509,6 +511,7 @@ impl KernelRuntime {
                 chrono::Utc::now().timestamp_millis().max(0) as u64,
             ),
         );
+        let plugin_host = Arc::new(plugin_host::PluginHost::new(&config.data_root));
         let runtime = Arc::new(Self {
             config,
             store,
@@ -516,6 +519,7 @@ impl KernelRuntime {
             mcp_manager,
             cua_bridge,
             connection_routes,
+            plugin_host,
             plugins: plugins::RuntimePluginRegistry::new(),
             config_state: RwLock::new(RuntimeConfigState {
                 project_overrides: saved_overrides,

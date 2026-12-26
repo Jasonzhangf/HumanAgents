@@ -1,0 +1,242 @@
+//! Canonical ontology types, manifest contracts, rehearsal receipts, registry state,
+//! and Sidecar JSON-RPC wire types for HumanAgent RSI dynamic plugins.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Supported dynamic plugin classes managed by the unified plugin host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginKind {
+    ExecutionBackend,
+    EdgeGateway,
+    Tool,
+    Skill,
+    Prompt,
+    WasmOperator,
+    Patrol,
+}
+
+/// Risk classification governing promotion authority and human approval gates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRiskTier {
+    Low,
+    Medium,
+    High,
+    Kernel,
+}
+
+/// Runtime loading transport used to isolate and execute a plugin version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTransport {
+    SidecarUds,
+    SidecarStdio,
+    DeclarativeBundle,
+    WasmSandbox,
+}
+
+/// Canonical lifecycle state for a dynamic plugin slot under `PLUGIN_LIFECYCLE_TRANSITIONS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginLifecycleStatus {
+    #[default]
+    Staged,
+    Rehearsing,
+    ReadyToPromote,
+    Draining,
+    Observing,
+    Lkg,
+    RolledBack,
+    Quarantined,
+}
+
+/// Canonical Sidecar JSON-RPC protocol version.
+pub const PLUGIN_PROTOCOL_VERSION: u32 = 1;
+/// Default graceful drain timeout for Sidecar hot-swap (ms).
+pub const DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS: u64 = 15_000;
+/// Default health handshake timeout for Sidecar startup (ms).
+pub const DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS: u64 = 5_000;
+
+/// Standard Sidecar JSON-RPC 2.0 application error codes.
+pub const SIDECAR_RPC_ERR_TIMEOUT: i64 = -32001;
+pub const SIDECAR_RPC_ERR_DRAINING: i64 = -32002;
+pub const SIDECAR_RPC_ERR_REHEARSAL_ISOLATION: i64 = -32003;
+
+fn default_drain_timeout_ms() -> u64 {
+    DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS
+}
+
+fn default_health_timeout_ms() -> u64 {
+    DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS
+}
+
+fn default_protocol_version() -> u32 {
+    PLUGIN_PROTOCOL_VERSION
+}
+
+/// Declarative `plugin.manifest.json` contract for a versioned plugin bundle.
+/// Contains zero custom SHA-256 file hashes (forbidden by HumanAgent `AGENTS.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginManifest {
+    pub plugin_id: String,
+    pub version: String,
+    pub kind: PluginKind,
+    pub risk_tier: PluginRiskTier,
+    pub transport: PluginTransport,
+    pub entrypoint: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rehearsal_smoke_directive: Option<String>,
+    /// Required for `EdgeGateway` / external-side-effect plugins (`"loopback_mock"` | `"dry_run_sink"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_channel_rehearsal_mode: Option<String>,
+    #[serde(default = "default_drain_timeout_ms")]
+    pub drain_timeout_ms: u64,
+    #[serde(default = "default_health_timeout_ms")]
+    pub health_timeout_ms: u64,
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: u32,
+}
+
+/// Version-bound deterministic rehearsal receipt required prior to plugin promotion.
+/// Contains zero custom SHA-256 file hashes (forbidden by HumanAgent `AGENTS.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RehearsalReceipt {
+    pub receipt_id: String,
+    pub plugin_id: String,
+    pub version: String,
+    pub rehearsal_project_id: String,
+    pub rehearsal_task_id: String,
+    pub deterministic_checks_passed: bool,
+    pub e2e_task_passed: bool,
+    pub crash_count: u32,
+    pub error_count: u32,
+    pub latency_p95_ms: u64,
+    pub verified_at_ms: u64,
+    pub summary: String,
+}
+
+/// Per-plugin lifecycle record persisted inside `~/.humanagent/plugins/state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEntryState {
+    pub plugin_id: String,
+    pub kind: PluginKind,
+    pub risk_tier: PluginRiskTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lkg_version: Option<String>,
+    #[serde(default)]
+    pub staged_versions: Vec<String>,
+    pub status: PluginLifecycleStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_started_ms: Option<u64>,
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_receipt: Option<RehearsalReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draining_version: Option<String>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+/// Project-scoped routing binding sending one rehearsal project to a candidate version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RehearsalProjectRoute {
+    pub project_id: String,
+    pub plugin_id: String,
+    pub candidate_version: String,
+    pub created_at_ms: u64,
+}
+
+/// Single authoritative persisted state for `~/.humanagent/plugins/state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRegistryState {
+    #[serde(default)]
+    pub plugins: BTreeMap<String, PluginEntryState>,
+    #[serde(default)]
+    pub rehearsal_routes: BTreeMap<String, RehearsalProjectRoute>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+/// Newline-delimited JSON-RPC 2.0 request sent to a Sidecar plugin process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarRpcRequest {
+    pub jsonrpc: String,
+    pub id: u64,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+impl SidecarRpcRequest {
+    pub fn new(id: u64, method: impl Into<String>, params: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+/// Structured JSON-RPC 2.0 error payload returned by a Sidecar plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarRpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// Newline-delimited JSON-RPC 2.0 response received from a Sidecar plugin process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarRpcResponse {
+    pub jsonrpc: String,
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<SidecarRpcError>,
+}
+
+/// Unsolicited newline-delimited JSON-RPC 2.0 notification emitted by a Sidecar plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarRpcNotification {
+    pub jsonrpc: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+/// Canonical payload returned by the Sidecar `plugin.health` handshake RPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarHealthReply {
+    pub ok: bool,
+    pub plugin_id: String,
+    pub version: String,
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
