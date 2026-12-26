@@ -27,10 +27,19 @@ test('shipped V2 WASM top entry is Session/Board, Board is reachable, and sideba
   const boot = callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
   assert.equal(boot.ok, true);
   const shell = boot.payload.shellHtml;
-  const tabs = shell.split('class="pc-primary-tabs"')[1]?.split('</div>')[0] || '';
-  assert.ok(tabs.includes('class="tool-tab-label">Session</span>'), 'top tab is Session');
-  assert.ok(tabs.includes('class="tool-tab-label">Board</span>'), 'top tab is Board');
-  assert.ok(!tabs.includes('Overview'), 'old tabs do not return to the primary row');
+  assert.ok(shell.includes('id="btn-scope-trigger"'), 'V3 single-row topbar exposes scope menu trigger');
+  assert.ok(!shell.includes('id="toolbar-row-2"'), 'legacy second toolbar row is removed');
+  const scopeOpen = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_scope_menu' },
+    include_shell_html: true,
+  });
+  assert.equal(scopeOpen.ok, true);
+  const scopeHtml = scopeOpen.payload.shellHtml;
+  const scopeMenu = scopeHtml.split('id="ha-scope-menu"')[1]?.split('</div></div>')[0] || '';
+  assert.ok(scopeMenu.includes('data-goto-panel="session"'), 'scope menu exposes Session');
+  assert.ok(scopeMenu.includes('data-goto-panel="board"'), 'scope menu exposes Board');
+  assert.ok(!scopeMenu.includes('Overview'), 'old tabs do not return to the scope menu');
   for (const old of ['>Overview<', '>Graph<', '>Design<', '>Bugs<', '>History<']) {
     assert.ok(!shell.includes(old), `old top tab ${old} stays removed`);
   }
@@ -111,18 +120,15 @@ test('shipped V2 WASM session keeps interactive pane default and exposes workers
   assert.ok(workers.payload.shellHtml.includes('session-stat-grid') && workers.payload.shellHtml.includes('session-overview-list'), 'workers overview shows stats and worker rows');
 });
 
-test('shipped V2 WASM freshness expands while DEBUG stays out of DOM until enabled', async () => {
+test('shipped V2 WASM DEBUG strip stays out of DOM until enabled', async () => {
   const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
   const ex = instance.exports;
   callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
   const base = callWasm(ex, { cmd: 'render_surface', surface: 'c1' }).payload.html;
-  assert.ok(base.includes('data-freshness='), 'global freshness pill renders');
-  assert.ok(!base.includes('class="ha-freshness-panel"'), 'freshness details stay collapsed by default');
+  assert.ok(base.includes('ha-topbar-single'), 'V3 single-row topbar renders');
   const noDebug = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'set_debug_mode', on: false }, include_shell_html: true }).payload.shellHtml;
   assert.ok(!noDebug.includes('ha-debug-strip'), 'DEBUG strip stays out of DOM when disabled');
 
-  const fresh = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'toggle_freshness' }, include_shell_html: true }).payload.shellHtml;
-  assert.ok(fresh.includes('class="ha-freshness-panel"'), 'freshness panel expands');
   const debug = callWasm(ex, { cmd: 'dispatch_action', action: { act: 'set_debug_mode', on: true }, include_shell_html: true }).payload.shellHtml;
   assert.ok(debug.includes('ha-debug-strip'), 'DEBUG strip renders when enabled');
 });
@@ -155,7 +161,7 @@ test('session stream region wraps subview tabs and panes so incremental shell up
   callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true });
   const sessionHtml = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   const regionAt = sessionHtml.indexOf('id="ha-stream-region"');
-  const toolbarAt = sessionHtml.indexOf('class="session-view-toolbar"');
+  const toolbarAt = sessionHtml.indexOf('class="session-view-toolbar');
   const scrollAt = sessionHtml.indexOf('id="ha-stream-scroll"');
   assert.ok(regionAt >= 0, 'session stream region wrapper exists');
   assert.ok(toolbarAt > regionAt, 'subview toolbar lives inside stream region');

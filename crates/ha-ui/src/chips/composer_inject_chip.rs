@@ -13,8 +13,8 @@ use crate::micro_chips::{
     render_sec_label_spaced, render_selected_mcp_pills_bar, BentoTileSpec, ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
-    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_storage_bridge_client, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{QueuedPromptEntry, SlashSkillRow, TargetTaskRef, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
@@ -142,6 +142,8 @@ pub struct ComposerDockViewModel<'a> {
     pub turbo_enabled: bool,
     pub allowed_paths_count: usize,
     pub composer_more_open: bool,
+    pub composer_plus_open: bool,
+    pub is_android_bridge: bool,
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
@@ -213,6 +215,8 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         turbo_enabled: store.provider_model.turbo_enabled,
         allowed_paths_count: store.allowed_paths.len(),
         composer_more_open: store.folds.is_open("composer_more"),
+        composer_plus_open: store.composer_plus_open,
+        is_android_bridge: is_storage_bridge_client(&store.bootstrap),
     })
 }
 
@@ -332,8 +336,26 @@ fn emit_composer_quick_toolbar(
         },
         |_| String::new(),
     );
+    let plus_cls = mux::mux2(vm.composer_plus_open, " is-open", "");
+    let plus_aria = mux::mux2(vm.composer_plus_open, "true", "false");
     format!(
-        r#"<button type="button" class="composer-icon-btn" data-bridge-pick="pick_photo" title="上传或粘贴截图" aria-label="添加图片">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_label}" aria-label="当前模型：{model_label}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button>{advanced}<span hidden data-composer-img-label="{img_label}"></span>"#,
+        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_label}" aria-label="当前模型：{model_label}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button>{advanced}<span hidden data-composer-img-label="{img_label}"></span>"#,
+    )
+}
+
+fn emit_composer_plus_popover(vm: &ComposerDockViewModel<'_>) -> String {
+    let slot_title = mux::mux2(
+        vm.is_android_bridge,
+        "本机能力扩展槽（Android）",
+        "能力与快捷入口",
+    );
+    let tiles_html = mux::mux2(
+        vm.is_android_bridge,
+        r#"<button type="button" class="cap-tile" data-open-drawer="mobile_exec"><span class="cap-tile-lbl">手机执行</span><span class="cap-tile-sub">屏幕 / Shell / 浏览器</span></button><button type="button" class="cap-tile" data-android-cmd="openPermissionSetup"><span class="cap-tile-lbl">系统权限</span><span class="cap-tile-sub">无障碍 / Shizuku</span></button><button type="button" class="cap-tile" data-android-cmd="openFileBrowser" data-android-tab="workspace"><span class="cap-tile-lbl">文件与存储</span><span class="cap-tile-sub">工作区 / 挂载目录</span></button>"#,
+        r#"<button type="button" class="cap-tile" data-open-drawer="mobile_exec"><span class="cap-tile-lbl">手机执行</span><span class="cap-tile-sub">屏幕 / Shell / 浏览器</span></button><button type="button" class="cap-tile" data-open-drawer="allowed_paths"><span class="cap-tile-lbl">允许目录</span><span class="cap-tile-sub">免审批边界</span></button><button type="button" class="cap-tile" data-route="nav.settings.client"><span class="cap-tile-lbl">远端节点</span><span class="cap-tile-sub">连接与主机</span></button>"#,
+    );
+    format!(
+        r#"<div class="popover is-open" id="ha-composer-plus-pop" role="menu" aria-label="能力与注入"><div class="pop-title"><span>{slot_title}</span></div><div class="cap-grid">{tiles_html}</div><div class="pop-title" style="padding-top:4px;"><span>注入与附件</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-bridge-pick="pick_photo"><span>上传或粘贴截图</span><span class="muted">图片</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="prefill-skill"><span>调用 Skill ($)</span><span class="muted">技能指令</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mcp_picker"><span>MCP 工具服务器</span><span class="muted">按需挂载</span></button></div></div>"#
     )
 }
 
@@ -496,6 +518,13 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             )
         },
         String::new,
+    ));
+
+    out.push_str(&mux::mux2_lazy(
+        vm.composer_plus_open,
+        &vm,
+        emit_composer_plus_popover,
+        |_| String::new(),
     ));
 
     out.push_str(&mux::mux2_lazy(
@@ -723,6 +752,22 @@ mod tests {
         assert!(!dock.contains("class=\"bottom-origin-dock\""));
         assert!(dock.contains("data-open-drawer=\"model_picker\""));
         assert!(dock.contains("id=\"ha-composer-send\""));
+        assert!(dock.contains("id=\"btn-composer-plus\""));
+        assert!(!dock.contains("id=\"ha-composer-plus-pop\""));
+
+        store.apply_action(UiV2Action::ToggleComposerPlus).unwrap();
+        let plus_desktop = render_composer_dock_chip(&store).unwrap();
+        assert!(plus_desktop.contains("id=\"ha-composer-plus-pop\""));
+        assert!(plus_desktop.contains(r#"data-open-drawer="mobile_exec""#));
+        assert!(plus_desktop.contains(r#"data-open-drawer="allowed_paths""#));
+        assert!(plus_desktop.contains(r#"data-ui-act="prefill-skill""#));
+        assert!(plus_desktop.contains(r#"data-open-drawer="mcp_picker""#));
+
+        store.bootstrap.platform = crate::ops::ClientPlatform::Android;
+        let plus_android = render_composer_dock_chip(&store).unwrap();
+        assert!(plus_android.contains(r#"data-open-drawer="mobile_exec""#));
+        assert!(plus_android.contains(r#"data-android-cmd="openPermissionSetup""#));
+        assert!(plus_android.contains(r#"data-android-cmd="openFileBrowser""#));
 
         let drawer = render_composer_inject_drawer_chip(&store);
         assert!(drawer.contains("相册与截图直传"));

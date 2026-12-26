@@ -929,9 +929,21 @@ pub(crate) fn hydrate_chat_history(
                 || ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
             )
         });
-    on_some(val.get("sessions").and_then(Value::as_array), |arr| { store
+    on_some(val.get("sessions").and_then(Value::as_array), |arr| {
+        let mut merged = parse_session_summary_list(arr);
+        let seen: std::collections::HashSet<String> =
+            merged.iter().map(|s| s.session_id.clone()).collect();
+        on_some(store.sessions_by_agent.get(agent_key), |prev| {
+            merged.extend(
+                prev.iter()
+                    .filter(|old| old.archived && !seen.contains(&old.session_id))
+                    .cloned(),
+            );
+        });
+        store
             .sessions_by_agent
-            .insert(agent_key.to_string(), parse_session_summary_list(arr)); });
+            .insert(agent_key.to_string(), merged);
+    });
     when(agent_key == store.active_agent_key, || { store.active_session_id = resolved_sid.clone();
         when(!store.is_ceo_agent_key(agent_key), || { store
                 .active_session_by_agent

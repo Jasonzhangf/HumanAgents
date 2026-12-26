@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="967045c40418b3d7" />
+  <meta name="ha-ui-build-id" content="70193c850164393d" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -662,7 +662,68 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab'];
+    let globalSearchDebounceTimer = 0;
+    const localSearchDebounceTimers = new Map();
+    function inferShellTier(widthPx) {
+      const w = Number(widthPx) || window.innerWidth || 1280;
+      if (w < 600) return 'compact';
+      if (w < 1024) return 'foldable';
+      if (w < 1440) return 'desktop';
+      return 'wide';
+    }
+    function syncShellTierAttr(shellEl, explicitTier) {
+      if (!shellEl) return;
+      const tier = (typeof explicitTier === 'string' && explicitTier) ? explicitTier : inferShellTier(window.innerWidth);
+      if (shellEl.getAttribute('data-shell-tier') !== tier) {
+        shellEl.setAttribute('data-shell-tier', tier);
+      }
+    }
+    function syncRootOverlayNodes(existingShell, htmlStr) {
+      if (!existingShell) return;
+      const tpl = document.createElement('template');
+      tpl.innerHTML = String(htmlStr || '').trim();
+      const overlayIds = ['ha-l3-danger-modal', 'ha-global-search-modal'];
+      const anchor = existingShell.querySelector('#ha-left-space-slot');
+      const activeEl = document.activeElement;
+      const wasSearchFocused = Boolean(activeEl && activeEl.id === 'ha-global-search-input');
+      const selStart = wasSearchFocused && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+      const selEnd = wasSearchFocused && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+      for (const id of overlayIds) {
+        const cur = existingShell.querySelector(`#${id}`);
+        const nxt = tpl.content.querySelector(`#${id}`);
+        if (!nxt) {
+          if (cur) cur.remove();
+        } else if (cur) {
+          morphInto(cur, nxt);
+        } else if (anchor) {
+          existingShell.insertBefore(nxt, anchor);
+        } else {
+          existingShell.appendChild(nxt);
+        }
+      }
+      if (wasSearchFocused) {
+        const restored = document.getElementById('ha-global-search-input');
+        if (restored) {
+          restored.focus();
+          if (selStart !== null && selEnd !== null && typeof restored.setSelectionRange === 'function') {
+            try { restored.setSelectionRange(selStart, selEnd); } catch {}
+          }
+        }
+      }
+    }
+    function focusGlobalSearchInputLater() {
+      requestAnimationFrame(() => {
+        const inp = document.getElementById('ha-global-search-input');
+        if (inp) {
+          inp.focus();
+          const len = inp.value.length;
+          if (typeof inp.setSelectionRange === 'function') {
+            try { inp.setSelectionRange(len, len); } catch {}
+          }
+        }
+      });
+    }
     function morphKeyOf(node) {
       if (!node || node.nodeType !== 1) return null;
       if (node.id) return `#${node.id}`;
@@ -854,6 +915,11 @@
       const nextShell = tpl.content.firstElementChild;
       if (!nextShell) return;
       existingShell.className = nextShell.className;
+      syncShellTierAttr(existingShell, nextShell.getAttribute('data-shell-tier'));
+      syncRootOverlayNodes(
+        existingShell,
+        `${nextShell.querySelector('#ha-l3-danger-modal')?.outerHTML || ''}${nextShell.querySelector('#ha-global-search-modal')?.outerHTML || ''}`,
+      );
 
       const curBackdrop = existingShell.querySelector('.ha-overlay-backdrop');
       const nxtBackdrop = nextShell.querySelector('.ha-overlay-backdrop');
@@ -1110,6 +1176,7 @@
         existingShell.className = diff.shellClass;
         domTouched = true;
       }
+      syncShellTierAttr(existingShell, diff.shellTier);
 
       if (typeof diff.backdropHidden === 'boolean') {
         const curBackdrop = existingShell.querySelector('.ha-overlay-backdrop');
@@ -1121,19 +1188,8 @@
       }
 
       if (typeof diff.dangerHtml === 'string') {
-        const curDanger = existingShell.querySelector('#ha-l3-danger-modal');
-        if (!diff.dangerHtml) {
-          if (curDanger) { curDanger.remove(); domTouched = true; }
-        } else {
-          const tpl = document.createElement('template');
-          tpl.innerHTML = diff.dangerHtml.trim();
-          const nxtDanger = tpl.content.firstElementChild;
-          if (nxtDanger) {
-            if (curDanger) morphInto(curDanger, nxtDanger);
-            else existingShell.insertBefore(nxtDanger, existingShell.querySelector('#ha-left-space-slot'));
-            domTouched = true;
-          }
-        }
+        syncRootOverlayNodes(existingShell, diff.dangerHtml);
+        domTouched = true;
       }
 
       const curLeft = document.getElementById('ha-left-space-slot');
@@ -1148,11 +1204,23 @@
             mergeDeferredDiff({ leftHtml: diff.leftHtml });
             deferredAny = true;
           } else {
+            const localPid = activeEl && activeEl.getAttribute ? activeEl.getAttribute('data-project-local-search') : null;
+            const localSelStart = localPid && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+            const localSelEnd = localPid && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
             const tpl = document.createElement('template');
             tpl.innerHTML = diff.leftHtml;
             morphChildren(curLeft, tpl.content);
             scrollState.lastHtml.leftHtml = diff.leftHtml;
             if (curLeft.scrollTop !== leftTop) curLeft.scrollTop = leftTop;
+            if (localPid) {
+              const restored = curLeft.querySelector(`[data-project-local-search="${localPid}"]`);
+              if (restored) {
+                restored.focus();
+                if (localSelStart !== null && localSelEnd !== null && typeof restored.setSelectionRange === 'function') {
+                  try { restored.setSelectionRange(localSelStart, localSelEnd); } catch {}
+                }
+              }
+            }
             domTouched = true;
           }
         }
@@ -1261,6 +1329,18 @@
                   domTouched = true;
                 } else if (curPopup && nxtPopup && curPopup.innerHTML !== nxtPopup.innerHTML) {
                   morphInto(curPopup, nxtPopup);
+                  domTouched = true;
+                }
+                const curPlus = curDock.querySelector('#ha-composer-plus-pop');
+                const nxtPlus = nxtDock.querySelector('#ha-composer-plus-pop');
+                if (!curPlus && nxtPlus) {
+                  curDock.insertBefore(nxtPlus, curDock.firstChild);
+                  domTouched = true;
+                } else if (curPlus && !nxtPlus) {
+                  curPlus.remove();
+                  domTouched = true;
+                } else if (curPlus && nxtPlus && curPlus.innerHTML !== nxtPlus.innerHTML) {
+                  morphInto(curPlus, nxtPlus);
                   domTouched = true;
                 }
               }
@@ -1700,6 +1780,9 @@
       } else if (res.payload.shellDiff) {
         uiUpdated = applyShellDiff(res.payload.shellDiff, isUserAction);
       }
+      if (res.payload.projection && res.payload.projection.tier) {
+        syncShellTierAttr(rootEl.querySelector('.ha-ui-v2-shell'), res.payload.projection.tier);
+      }
       if (res.payload.patches) applyDomPatches(res.payload.patches);
       if (Array.isArray(res.payload.bridgeCommands)) {
         for (const cmd of res.payload.bridgeCommands) postNativeBridge(cmd);
@@ -2116,11 +2199,43 @@
         return;
       }
 
+      if (ev.target && ev.target.id === 'ha-global-search-modal') {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'close_global_search' }, true);
+      }
+
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-mobile-exec-tab], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       const ds = btn.dataset;
+
+      if (ds.searchScope) {
+        ev.preventDefault();
+        dispatchAction({ act: 'set_global_search_scope', scope: ds.searchScope }, true);
+        focusGlobalSearchInputLater();
+        return;
+      }
+      if (ds.searchKind) {
+        ev.preventDefault();
+        dispatchAction({ act: 'set_global_search_kind', kind: ds.searchKind }, true);
+        focusGlobalSearchInputLater();
+        return;
+      }
+      if (ds.searchHitSession) {
+        ev.preventDefault();
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'select_search_hit',
+          agent_key: ds.searchHitAgent || '',
+          session_id: ds.searchHitSession,
+          project_id: ds.searchHitProject || null,
+        }, true);
+      }
+      if (ds.mobileExecTab) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'set_mobile_exec_tab', tab: ds.mobileExecTab }, true);
+      }
 
       if (ds.androidCmd) {
         ev.preventDefault();
@@ -2354,6 +2469,24 @@
           if (!cmd) return;
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'sandbox', target_id: 'local', op: 'run_exec', arg1: cmd, arg2: '', arg3: '' });
+        }
+        if (f === 'a11y-launch') {
+          const pkg = valOf('input-a11y-launch-pkg');
+          if (!pkg) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'a11y', target_id: 'local', op: 'launch_app', arg1: pkg, arg2: '', arg3: '' });
+        }
+        if (f === 'android-browser-search') {
+          const q = valOf('input-android-browser-query');
+          if (!q) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'android_browser', target_id: 'local', op: 'search', arg1: q, arg2: '', arg3: '' });
+        }
+        if (f === 'android-browser-open') {
+          const url = valOf('input-android-browser-query');
+          if (!url) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'android_browser', target_id: 'local', op: 'open', arg1: url, arg2: '', arg3: '' });
         }
         if (f === 'mcp-upsert') {
           const name = valOf('input-mcp-name');
@@ -2903,6 +3036,58 @@
           blurDrawerInputOnUserCommit();
           return void toggleRealVoiceInput();
         }
+        if (ds.uiAct === 'open-global-search') {
+          blurDrawerInputOnUserCommit();
+          dispatchAction({ act: 'open_global_search', scope: 'all' }, true);
+          focusGlobalSearchInputLater();
+          return;
+        }
+        if (ds.uiAct === 'open-project-search') {
+          blurDrawerInputOnUserCommit();
+          dispatchAction({ act: 'open_global_search', scope: 'current' }, true);
+          focusGlobalSearchInputLater();
+          return;
+        }
+        if (ds.uiAct === 'close-global-search') {
+          return void dispatchAction({ act: 'close_global_search' }, true);
+        }
+        if (ds.uiAct === 'toggle-search-body') {
+          dispatchAction({ act: 'toggle_global_search_body' }, true);
+          focusGlobalSearchInputLater();
+          return;
+        }
+        if (ds.uiAct === 'toggle-scope-menu') {
+          return void dispatchAction({ act: 'toggle_scope_menu' }, true);
+        }
+        if (ds.uiAct === 'toggle-composer-plus') {
+          return void dispatchAction({ act: 'toggle_composer_plus' }, true);
+        }
+        if (ds.uiAct === 'toggle-project-history') {
+          const pid = ds.projectId || '';
+          if (pid) dispatchAction({ act: 'toggle_project_history_expand', project_id: pid }, true);
+          return;
+        }
+        if (ds.uiAct === 'clear-project-local-search') {
+          const pid = ds.projectId || '';
+          if (pid) {
+            dispatchAction({ act: 'set_project_local_search', project_id: pid, query: '' }, true);
+            const inp = rootEl.querySelector(`[data-project-local-search="${pid}"]`);
+            if (inp) inp.focus();
+          }
+          return;
+        }
+        if (ds.uiAct === 'prefill-skill') {
+          dispatchAction({ act: 'close_transient_popovers' }, true);
+          const inp = document.getElementById('ha-composer-input');
+          if (inp) {
+            const nextVal = inp.value ? `${inp.value.trimEnd()} $` : '$';
+            inp.value = nextVal;
+            resizeComposerInput(inp);
+            inp.focus();
+            dispatchAction({ act: 'composer_input', text: nextVal }, true);
+          }
+          return;
+        }
         const map = {
           'close-overlays': { act: 'close_overlays' },
           'exit-drill': { act: 'exit_drill' },
@@ -2972,6 +3157,28 @@
           include_shell_diff: needUi,
         });
         processWasmResponse(res, false, true);
+        return;
+      }
+      if (ev.target && ev.target.id === 'ha-global-search-input') {
+        const val = ev.target.value;
+        clearTimeout(globalSearchDebounceTimer);
+        globalSearchDebounceTimer = setTimeout(() => {
+          dispatchAction({ act: 'set_global_search_query', query: val }, true);
+        }, 180);
+        return;
+      }
+      const projLocalInp = ev.target && ev.target.closest ? ev.target.closest('[data-project-local-search]') : null;
+      if (projLocalInp) {
+        const pid = projLocalInp.getAttribute('data-project-local-search') || '';
+        const val = projLocalInp.value;
+        if (pid) {
+          const prev = localSearchDebounceTimers.get(pid);
+          if (prev) clearTimeout(prev);
+          localSearchDebounceTimers.set(pid, setTimeout(() => {
+            localSearchDebounceTimers.delete(pid);
+            dispatchAction({ act: 'set_project_local_search', project_id: pid, query: val }, true);
+          }, 120));
+        }
         return;
       }
       const filterInp = ev.target && ev.target.closest ? ev.target.closest('[data-session-filter-input]') : null;
@@ -3062,12 +3269,50 @@
       }
     });
 
+    rootEl.addEventListener('submit', (ev) => {
+      const form = ev.target && ev.target.closest ? ev.target.closest('form[data-bop-form]') : null;
+      if (!form) return;
+      const f = form.dataset.bopForm || '';
+      if (f === 'a11y-launch') {
+        ev.preventDefault();
+        const pkg = valOf('input-a11y-launch-pkg');
+        if (!pkg) return;
+        blurDrawerInputOnUserCommit();
+        dispatchAction({ act: 'backend_op', resource: 'a11y', target_id: 'local', op: 'launch_app', arg1: pkg, arg2: '', arg3: '' });
+      } else if (f === 'android-browser-search') {
+        ev.preventDefault();
+        const q = valOf('input-android-browser-query');
+        if (!q) return;
+        blurDrawerInputOnUserCommit();
+        dispatchAction({ act: 'backend_op', resource: 'android_browser', target_id: 'local', op: 'search', arg1: q, arg2: '', arg3: '' });
+      }
+    });
+
     window.addEventListener('keydown', (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && String(ev.key || '').toLowerCase() === 'k' && !ev.isComposing) {
+        ev.preventDefault();
+        dispatchAction({ act: 'open_global_search', scope: 'all' }, true);
+        focusGlobalSearchInputLater();
+        return;
+      }
       if (ev.key !== 'Escape' || ev.isComposing) return;
       const lb = document.getElementById('ha-v2-lightbox');
       if (lb && !lb.hasAttribute('hidden')) {
         ev.preventDefault();
         lb.hidden = true;
+        return;
+      }
+      const searchModal = document.getElementById('ha-global-search-modal');
+      if (searchModal && searchModal.classList.contains('is-open')) {
+        ev.preventDefault();
+        dispatchAction({ act: 'close_global_search' }, true);
+        return;
+      }
+      const scopeMenu = document.getElementById('ha-scope-menu');
+      const plusPop = document.getElementById('ha-composer-plus-pop');
+      if ((scopeMenu && !scopeMenu.hasAttribute('hidden')) || (plusPop && !plusPop.hasAttribute('hidden'))) {
+        ev.preventDefault();
+        dispatchAction({ act: 'close_transient_popovers' }, true);
         return;
       }
       const activeEl = document.activeElement;
@@ -3079,6 +3324,29 @@
         dispatchAction({ act: 'close_overlays' }, true);
       }
     });
+
+    let edgeSwipeStart = null;
+    window.addEventListener('touchstart', (ev) => {
+      if (window.innerWidth >= 600 || !ev.touches || ev.touches.length !== 1) {
+        edgeSwipeStart = null;
+        return;
+      }
+      const t = ev.touches[0];
+      edgeSwipeStart = t.clientX < 28 ? { x: t.clientX, y: t.clientY } : null;
+    }, { passive: true });
+    window.addEventListener('touchend', (ev) => {
+      if (!edgeSwipeStart || window.innerWidth >= 600 || !ev.changedTouches || !ev.changedTouches.length) {
+        edgeSwipeStart = null;
+        return;
+      }
+      const t = ev.changedTouches[0];
+      const dx = t.clientX - edgeSwipeStart.x;
+      const dy = Math.abs(t.clientY - edgeSwipeStart.y);
+      edgeSwipeStart = null;
+      if (dx > 64 && dy < 56) {
+        dispatchAction({ act: 'route', action_key: 'nav.left_spaces' }, true);
+      }
+    }, { passive: true });
 
     let resizeTimer = null;
     window.addEventListener('resize', () => {

@@ -206,6 +206,7 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     rp("http_client", "http_gateway", "/api/tasks/{id}/journal", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/api/chat", "allow", "explicit_or_ceo_intake_gate"),
     rp("http_client", "http_gateway", "/api/chat/history", "allow", "auth_middleware_readonly"),
+    rp("http_client", "http_gateway", "/api/chat/sessions/search", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/", "allow", "static_ui_public"),
     rp("http_client", "http_gateway", "/updates/{file}", "allow", "static_ui_public"),
     rp("external_acp", "acp_jsonrpc", "initialize", "allow", "acp_readonly_handshake"),

@@ -153,6 +153,7 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[(&'static str, HttpRouteMount)] = &[
     http_route("/api/tasks/{id}/journal", || get(routes::api::get_journal)),
     http_route("/api/chat", || post(routes::api::post_chat)),
     http_route("/api/chat/history", || get(routes::api::get_chat_history)),
+    http_route("/api/chat/sessions/search", || get(routes::api::get_chat_sessions_search)),
     // Static UI bundle
     http_route("/", || get(routes::ui::serve_index)),
     http_route("/updates/{file}", || get(routes::ui::serve_update_artifact)),

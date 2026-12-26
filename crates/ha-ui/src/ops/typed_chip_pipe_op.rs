@@ -261,6 +261,14 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
         },
         description: "打开工作空间管理与注册入口",
     },
+    UiRouteRow {
+        action_key: "nav.mobile_exec",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::MobileExec,
+            panel_tab: "",
+        },
+        description: "拉出手机端控制与执行抽屉（屏幕 / 沙箱 / 浏览器）",
+    },
     UiRouteRow { action_key: "nav.settings.client", target: RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount), description: "打开第 1 层：App 端连接地址与登录账号", },
     UiRouteRow { action_key: "nav.settings.server", target: RouteTarget::Settings(SettingsLayer::RemoteServerAndProviders), description: "打开第 2 层：远端服务器 Provider 池、QQ Bot、权限与无感 OTA", },
 ];
@@ -329,6 +337,14 @@ mod tests {
             RouteTarget::Drawer {
                 kind: DrawerKind::ProjectOrGlobalPanel,
                 panel_tab: "workspaces",
+            }
+        );
+        let r_mexec = resolve_ui_v2_route("nav.mobile_exec").unwrap();
+        assert_eq!(
+            r_mexec.target,
+            RouteTarget::Drawer {
+                kind: DrawerKind::MobileExec,
+                panel_tab: "",
             }
         );
     }

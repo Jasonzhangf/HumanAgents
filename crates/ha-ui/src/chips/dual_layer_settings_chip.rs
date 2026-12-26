@@ -2075,8 +2075,13 @@ fn render_proot_sandbox_card(store: &UiV2AppStore) -> String {
         badge.dot_cls,
         badge.label,
     ));
+    let exec_details_open = mux::mux2(
+        sb.exec_in_flight || sb.last_exec.is_some(),
+        " open",
+        "",
+    );
     out.push_str(&format!(
-        r#"<details class="group-box" style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：在本地 Linux 环境内执行命令</summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-sandbox-exec-cmd">命令</label><input type="text" id="input-sandbox-exec-cmd" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="sandbox-exec" style="background:var(--text);color:var(--bg);font-weight:650;">{run_lbl}</button></div>{exec_output_html}</div></div></details>"#
+        r#"<details class="group-box"{exec_details_open} style="margin-top:6px;"><summary style="cursor:pointer;padding:10px 12px;font-size:12px;color:var(--text-2);">高级：在本地 Linux 环境内执行命令</summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-sandbox-exec-cmd">命令</label><input type="text" id="input-sandbox-exec-cmd" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{cmd_esc}" placeholder="输入命令（如 uname -a）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="sandbox-exec" style="background:var(--text);color:var(--bg);font-weight:650;">{run_lbl}</button></div>{exec_output_html}</div></div></details>"#
     ));
     out
 }
@@ -2412,6 +2417,137 @@ fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
         r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:6px;">后台虚拟屏预览{busy_lbl}</div>{preview_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="vscreen:local:create">创建</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:observe">观察</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:destroy">销毁</button><button type="button" class="mini-pill-action" data-bop="vscreen:local:toggle_takeover">{takeover_lbl}</button></div></div></div>"#
     ));
     out
+}
+
+fn render_mobile_exec_image_preview(b64_opt: Option<&str>, alt: &str) -> String {
+    mux::mux_opt_lazy(
+        b64_opt.filter(|s| !s.trim().is_empty()),
+        |b64| {
+            let trimmed = b64.trim();
+            let mime = mux::mux2(trimmed.starts_with("iVBOR"), "png", "jpeg");
+            format!(
+                r#"<img class="mobile-exec-preview" src="data:image/{mime};base64,{}" alt="{}" style="display:block;width:100%;max-height:240px;object-fit:contain;border-radius:8px;margin-top:8px;background:color-mix(in srgb, var(--overlay) 45%, transparent);" />"#,
+                escape_html(trimmed),
+                escape_html(alt),
+            )
+        },
+        String::new,
+    )
+}
+
+fn render_mobile_exec_screen_tab(store: &UiV2AppStore) -> String {
+    let me = &store.mobile_exec;
+    let mut out = render_vscreen_security_card(store);
+    let a11y_lbl = mux::mux2(me.a11y_connected, "connected", "未连接");
+    let a11y_dot = mux::mux2(me.a11y_connected, "status-dot is-ok", "status-dot is-muted");
+    let shizuku_lbl = mux::mux2(me.a11y_shizuku_ready, "就绪", "未就绪");
+    let fg_lbl = mux::mux2(
+        me.a11y_foreground_pkg.trim().is_empty(),
+        "—",
+        me.a11y_foreground_pkg.as_str(),
+    );
+    let last_msg_html = mux::mux2_lazy(
+        !me.a11y_last_action_msg.trim().is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div style="margin-top:4px;font-size:11px;color:var(--text-2);word-break:break-word;">{}</div>"#,
+                escape_html(&me.a11y_last_action_msg),
+            )
+        },
+        |_| String::new(),
+    );
+    let preview_html =
+        render_mobile_exec_image_preview(me.a11y_screenshot_b64.as_deref(), "无障碍截屏预览");
+    let launch_val = escape_html(&me.launch_pkg_input);
+    out.push_str(&render_sec_label("无障碍快捷操控", a11y_lbl));
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:5px;"><span class="{a11y_dot}"></span><strong>无障碍</strong> {a11y_lbl}</span><span style="color:var(--text-3);">Shizuku: {shizuku_lbl}</span><span style="color:var(--text-3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">前台: {}</span></div>{last_msg_html}{preview_html}<div class="mobile-exec-controls" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="a11y:local:status">刷新状态</button><button type="button" class="mini-pill-action" data-bop="a11y:local:screenshot">截屏预览</button><button type="button" class="mini-pill-action" data-bop="a11y:local:back">返回</button><button type="button" class="mini-pill-action" data-bop="a11y:local:home">主页</button><button type="button" class="mini-pill-action" data-bop="a11y:local:recents">最近任务</button></div><form data-bop-form="a11y-launch" style="display:flex;gap:6px;margin-top:10px;align-items:center;"><input type="text" id="input-a11y-launch-pkg" class="mono-input" style="margin-top:0;flex:1;min-width:0;font-family:var(--mono);" value="{launch_val}" placeholder="输入应用包名（如 com.android.settings）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /><button type="submit" class="mini-pill-action" style="flex-shrink:0;background:var(--text);color:var(--bg);font-weight:600;">启动应用</button></form></div></div>"#,
+        escape_html(fg_lbl),
+    ));
+    out
+}
+
+fn render_mobile_exec_browser_tab(store: &UiV2AppStore) -> String {
+    let me = &store.mobile_exec;
+    let bridge_btn = mux::mux2(
+        is_storage_bridge_client(&store.bootstrap),
+        r#"<button type="button" class="mini-pill-action" data-android-cmd="openBrowser">原生全屏打开</button>"#,
+        "",
+    );
+    let last_msg_html = mux::mux2_lazy(
+        !me.browser_last_msg.trim().is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<div style="margin-top:4px;font-size:11px;color:var(--text-2);word-break:break-word;">{}</div>"#,
+                escape_html(&me.browser_last_msg),
+            )
+        },
+        |_| String::new(),
+    );
+    let query_val = escape_html(&me.browser_query_input);
+    let mut results_html = String::new();
+    for hit in &me.browser_results {
+        let title_esc = escape_html(mux::mux2(
+            hit.title.trim().is_empty(),
+            hit.url.as_str(),
+            hit.title.as_str(),
+        ));
+        let url_esc = escape_html(&hit.url);
+        let snip_html = mux::mux2_lazy(
+            !hit.snippet.trim().is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<div style="font-size:11px;color:var(--text-2);margin-top:3px;line-height:1.45;">{}</div>"#,
+                    escape_html(&hit.snippet),
+                )
+            },
+            |_| String::new(),
+        );
+        results_html.push_str(&format!(
+            r#"<div class="group-box mobile-exec-browser-hit" style="margin-top:6px;"><div class="mono-field-row" style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;"><div style="min-width:0;flex:1;"><div style="font-size:12.5px;font-weight:600;color:var(--text);word-break:break-word;">{title_esc}</div><div style="font-size:10.5px;color:var(--text-3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{url_esc}</div>{snip_html}</div><button type="button" class="mini-pill-action" style="flex-shrink:0;" data-bop="android_browser:local:open" data-bop-arg1="{url_esc}">打开</button></div></div>"#
+        ));
+    }
+    let preview_html =
+        render_mobile_exec_image_preview(me.browser_screenshot_b64.as_deref(), "内置浏览器预览");
+    let mut out = render_sec_label("内置浏览器", &format!("{} 标签", me.browser_tab_count));
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;"><span>当前打开标签：<strong>{}</strong></span><div style="display:inline-flex;gap:6px;flex-shrink:0;">{bridge_btn}<button type="button" class="text-link-mini" data-bop="android_browser:local:status">刷新</button></div></div>{last_msg_html}<form data-bop-form="android-browser-search" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center;"><input type="text" id="input-android-browser-query" class="mono-input" style="margin-top:0;flex:1;min-width:160px;" value="{query_val}" placeholder="输入搜索关键词或网址 https://…" autocomplete="off" /><button type="submit" class="mini-pill-action" style="flex-shrink:0;background:var(--text);color:var(--bg);font-weight:600;">搜索</button><button type="button" class="mini-pill-action" style="flex-shrink:0;" data-bop-form="android-browser-open">打开网址</button></form>{preview_html}</div></div>{results_html}"#,
+        me.browser_tab_count,
+    ));
+    out
+}
+
+/// First-class `手机执行` (Mobile Exec) L3 drawer combining Screen/VScreen/A11y, PRoot Shell, and Browser.
+pub(crate) fn render_mobile_exec_drawer(store: &UiV2AppStore) -> String {
+    let active = store.mobile_exec.active_tab.as_str();
+    let mut tabs_html = String::from(
+        r#"<div class="mobile-exec-tabs" role="tablist" aria-label="手机执行标签页">"#,
+    );
+    for (key, label) in [
+        ("screen", "屏幕与操控"),
+        ("shell", "本机 Shell"),
+        ("browser", "内置浏览器"),
+    ] {
+        let is_act = active == key || (key == "screen" && active != "shell" && active != "browser");
+        let cls = mux::mux2(is_act, "tool-tab active is-active", "tool-tab");
+        tabs_html.push_str(&format!(
+            r#"<button type="button" class="{cls}" role="tab" aria-selected="{is_act}" data-mobile-exec-tab="{key}">{label}</button>"#
+        ));
+    }
+    tabs_html.push_str("</div>");
+
+    let body = mux::priority_mux_lazy(
+        store,
+        [
+            (active == "shell", render_proot_sandbox_card),
+            (active == "browser", render_mobile_exec_browser_tab),
+        ],
+        render_mobile_exec_screen_tab,
+    );
+    format!(r#"<div class="mobile-exec-drawer">{tabs_html}{body}</div>"#)
 }
 
 fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {
@@ -3588,5 +3724,49 @@ mod tests {
                 "nav.settings.client must hydrate {required}; got {tags:?}"
             );
         }
+    }
+
+    #[test]
+    fn mobile_exec_drawer_renders_screen_shell_and_browser_tabs() {
+        let mut store = UiV2AppStore::new(390);
+        store.mobile_exec.a11y_connected = true;
+        store.mobile_exec.a11y_shizuku_ready = true;
+        store.mobile_exec.a11y_foreground_pkg = "com.android.settings".into();
+        store.mobile_exec.a11y_last_action_msg = "已连接".into();
+        store.mobile_exec.a11y_screenshot_b64 = Some("iVBORw0KGgo=".into());
+
+        let screen_html = render_mobile_exec_drawer(&store);
+        assert!(screen_html.contains(r#"data-mobile-exec-tab="screen""#));
+        assert!(screen_html.contains(r#"data-bop="a11y:local:status""#));
+        assert!(screen_html.contains(r#"data-bop="a11y:local:screenshot""#));
+        assert!(screen_html.contains(r#"data-bop="a11y:local:back""#));
+        assert!(screen_html.contains(r#"data-bop="a11y:local:home""#));
+        assert!(screen_html.contains(r#"data-bop="a11y:local:recents""#));
+        assert!(screen_html.contains(r#"data-bop-form="a11y-launch""#));
+        assert!(screen_html.contains(r#"id="input-a11y-launch-pkg""#));
+        assert!(screen_html.contains("data:image/png;base64,iVBORw0KGgo="));
+        assert!(screen_html.contains("com.android.settings"));
+
+        store.mobile_exec.active_tab = "shell".into();
+        let shell_html = render_mobile_exec_drawer(&store);
+        assert!(shell_html.contains(r#"id="input-sandbox-exec-cmd""#));
+
+        store.mobile_exec.active_tab = "browser".into();
+        store.mobile_exec.browser_tab_count = 3;
+        store.mobile_exec.browser_last_msg = "搜索完成".into();
+        store.mobile_exec.browser_screenshot_b64 = Some("/9j/4AAQ".into());
+        store.mobile_exec.browser_results.push(crate::store::AndroidBrowserSearchResult {
+            title: "Example".into(),
+            url: "https://example.com".into(),
+            snippet: "A sample result".into(),
+        });
+        store.bootstrap.platform = crate::ops::ClientPlatform::Android;
+        let browser_html = render_mobile_exec_drawer(&store);
+        assert!(browser_html.contains(r#"data-bop-form="android-browser-search""#));
+        assert!(browser_html.contains(r#"data-bop-form="android-browser-open""#));
+        assert!(browser_html.contains(r#"id="input-android-browser-query""#));
+        assert!(browser_html.contains(r#"data-android-cmd="openBrowser""#));
+        assert!(browser_html.contains(r#"data-bop="android_browser:local:open" data-bop-arg1="https://example.com""#));
+        assert!(browser_html.contains("data:image/jpeg;base64,/9j/4AAQ"));
     }
 }

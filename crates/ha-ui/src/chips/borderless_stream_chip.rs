@@ -2769,7 +2769,7 @@ fn session_task_status(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &
     task_effective_status_short_label(task, rt)
 }
 
-fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
+fn session_subview_counts(vm: &StreamCanvasViewModel<'_>) -> (usize, usize) {
     let working_count = vm
         .session_worker_tasks
         .iter()
@@ -2780,6 +2780,11 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
         .iter()
         .filter(|t| t.parent_task_id.is_none() && session_task_is_overview_live(vm, t))
         .count();
+    (orchestrator_count, working_count)
+}
+
+fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
+    let (orchestrator_count, working_count) = session_subview_counts(vm);
     let rows = [
         ("interactive", "交互 Agent", None::<usize>),
         ("orchestrator", "编排", Some(orchestrator_count)),
@@ -3024,11 +3029,17 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(9600);
     out.push_str(r#"<div class="session-stream-region" id="ha-stream-region">"#);
     let show_session_views = vm.scene != PrimaryScene::ImplicitReadonlyDrill;
+    let (orchestrator_cnt, workers_cnt) = session_subview_counts(&vm);
+    let toolbar_cls = mux::mux2(
+        orchestrator_cnt == 0 && workers_cnt == 0 && vm.session_subview == "interactive",
+        "session-view-toolbar is-idle-collapsed",
+        "session-view-toolbar",
+    );
     mux::mux2_lazy(
         show_session_views,
         (),
         |_| {
-            out.push_str(r#"<div class="session-view-toolbar">"#);
+            out.push_str(&format!(r#"<div class="{toolbar_cls}">"#));
             out.push_str(&render_session_subview_tabs(&vm));
             out.push_str("</div>");
         },
@@ -3708,5 +3719,25 @@ mod tests {
         assert!(html_empty_detail.contains("v2-live-step-svg is-spinning"), "{html_empty_detail}");
         assert!(html_empty_detail.contains("正在请求模型推理…"), "{html_empty_detail}");
         assert!(html_empty_detail.contains(r#"data-live-started-at="2026-12-26T02:42:24.774Z""#), "{html_empty_detail}");
+    }
+
+    #[test]
+    fn session_view_toolbar_collapses_when_idle_interactive_and_expands_with_live_tasks() {
+        let mut store = UiV2AppStore::new(390);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        store.session_subview = "interactive".into();
+
+        let idle_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(idle_html.contains(r#"class="session-view-toolbar is-idle-collapsed""#));
+        assert!(idle_html.contains(r#"class="session-view-tabs""#));
+
+        let _outcome = store
+            .sse_store
+            .upsert_task_snapshot(None, test_live_task("task-live", "执行中", ha_types::TaskStatus::Running));
+        let busy_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(busy_html.contains(r#"class="session-view-toolbar""#));
+        assert!(!busy_html.contains("is-idle-collapsed"));
     }
 }

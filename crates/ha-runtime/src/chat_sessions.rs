@@ -16,7 +16,7 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use pipeline_runtime::operators::parse_gate;
@@ -60,6 +60,55 @@ fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out.trim().to_string()
+}
+
+fn find_case_insensitive_char_range(haystack: &str, needle_lower: &str) -> Option<(usize, usize)> {
+    if needle_lower.is_empty() {
+        return None;
+    }
+    let needle_chars: Vec<char> = needle_lower.chars().collect();
+    let hay_lower_chars: Vec<(usize, char)> = haystack
+        .chars()
+        .enumerate()
+        .flat_map(|(idx, ch)| ch.to_lowercase().map(move |lc| (idx, lc)))
+        .collect();
+    if needle_chars.len() > hay_lower_chars.len() {
+        return None;
+    }
+    for start in 0..=(hay_lower_chars.len() - needle_chars.len()) {
+        if (0..needle_chars.len()).all(|k| hay_lower_chars[start + k].1 == needle_chars[k]) {
+            let char_start = hay_lower_chars[start].0;
+            let char_end = hay_lower_chars[start + needle_chars.len() - 1].0 + 1;
+            return Some((char_start, char_end));
+        }
+    }
+    None
+}
+
+fn extract_body_snippet(content: &str, query_lower: &str, radius_chars: usize) -> Option<String> {
+    if query_lower.is_empty() {
+        return None;
+    }
+    let single = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !single.to_lowercase().contains(query_lower) {
+        return None;
+    }
+    let (match_start, match_end) = find_case_insensitive_char_range(&single, query_lower)?;
+    let chars: Vec<char> = single.chars().collect();
+    let total = chars.len();
+    let win_start = match_start.saturating_sub(radius_chars);
+    let win_end = match_end.saturating_add(radius_chars).min(total);
+    let mut snippet = String::new();
+    if win_start > 0 {
+        snippet.push('…');
+    }
+    for ch in &chars[win_start..win_end] {
+        snippet.push(*ch);
+    }
+    if win_end < total {
+        snippet.push('…');
+    }
+    Some(snippet)
 }
 
 pub(crate) fn load_chat_session_ledger(data_root: &Path) -> ChatSessionLedger {
@@ -726,5 +775,355 @@ impl KernelRuntime {
         st.tasks
             .get(tid)
             .and_then(|t| t.session_id.clone())
+    }
+
+    fn find_body_hit_snippet(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        query_lower: &str,
+    ) -> Option<String> {
+        let snap = self.load_folded_chat_snapshot_for_session(Some(agent_key), Some(session_id));
+        let full_entries;
+        let entries: &[ha_types::JournalEntry] = if snap.total_effective_len > snap.tail_entries.len() {
+            let path = self.chat_path_for_session(Some(agent_key), Some(session_id));
+            let raw = self.store.replay(&path);
+            full_entries = Self::fold_effective_chat_entries(raw);
+            &full_entries
+        } else {
+            &snap.tail_entries
+        };
+        for entry in entries.iter().rev() {
+            if entry.kind != "chat.message" {
+                continue;
+            }
+            let Some(content) = entry.data.get("content").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(snippet) = extract_body_snippet(content, query_lower, 36) {
+                return Some(snippet);
+            }
+        }
+        None
+    }
+
+    pub fn search_chat_sessions(
+        &self,
+        query: &str,
+        project_id: Option<&str>,
+        state_filter: &str,
+        include_body: bool,
+        limit: usize,
+    ) -> Value {
+        let q_trimmed = query.trim();
+        let q_lower = q_trimmed.to_lowercase();
+        let pid_filter = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let normalized_state = match state_filter.trim().to_ascii_lowercase().as_str() {
+            "active" => "active",
+            "history" => "history",
+            _ => "all",
+        };
+        let clamped_limit = limit.clamp(1, 200);
+
+        let records: Vec<ChatSessionRecord> = {
+            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            ledger
+                .sessions
+                .values()
+                .filter(|rec| pid_filter.is_none_or(|p| rec.project_id == p))
+                .cloned()
+                .collect()
+        };
+
+        struct SearchHit {
+            exact_title: bool,
+            title_match: bool,
+            updated_at: String,
+            agent_key: String,
+            session_id: String,
+            payload: Value,
+        }
+
+        let mut live_cache: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut hits: Vec<SearchHit> = Vec::new();
+
+        for rec in records {
+            let live_slots = live_cache
+                .entry(rec.agent_key.clone())
+                .or_insert_with(|| self.live_session_slots_for_agent(&rec.agent_key));
+            let has_live_task = live_slots.contains(&rec.session_id);
+            let is_active = !rec.archived && has_live_task;
+            match normalized_state {
+                "active" if !is_active => continue,
+                "history" if is_active => continue,
+                _ => {}
+            }
+
+            let title_lower = rec.title.to_lowercase();
+            let preview_lower = rec
+                .last_message_preview
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase();
+            let exact_title = !q_lower.is_empty() && title_lower == q_lower;
+            let title_match = !q_lower.is_empty() && title_lower.contains(&q_lower);
+            let preview_match = !q_lower.is_empty() && preview_lower.contains(&q_lower);
+            let meta_matched = q_lower.is_empty()
+                || title_match
+                || preview_match
+                || rec.project_id.to_lowercase().contains(&q_lower)
+                || rec.agent_key.to_lowercase().contains(&q_lower);
+
+            let (matched_in_body, snippet) = if meta_matched {
+                let snip = if preview_match {
+                    rec.last_message_preview
+                        .as_deref()
+                        .and_then(|p| extract_body_snippet(p, &q_lower, 36))
+                        .or_else(|| rec.last_message_preview.clone())
+                } else {
+                    rec.last_message_preview.clone()
+                };
+                (false, snip)
+            } else if include_body && !q_lower.is_empty() {
+                match self.find_body_hit_snippet(&rec.agent_key, &rec.session_id, &q_lower) {
+                    Some(snip) => (true, Some(snip)),
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+
+            hits.push(SearchHit {
+                exact_title,
+                title_match,
+                updated_at: rec.updated_at.clone(),
+                agent_key: rec.agent_key.clone(),
+                session_id: rec.session_id.clone(),
+                payload: json!({
+                    "sessionId": rec.session_id,
+                    "agentKey": rec.agent_key,
+                    "projectId": rec.project_id,
+                    "title": rec.title,
+                    "archived": rec.archived,
+                    "hasLiveTask": has_live_task,
+                    "updatedAt": rec.updated_at,
+                    "preview": rec.last_message_preview,
+                    "snippet": snippet,
+                    "matchedInBody": matched_in_body,
+                }),
+            });
+        }
+
+        hits.sort_by(|a, b| {
+            b.exact_title
+                .cmp(&a.exact_title)
+                .then_with(|| b.title_match.cmp(&a.title_match))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.agent_key.cmp(&b.agent_key))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+
+        let total = hits.len();
+        hits.truncate(clamped_limit);
+        let hit_values: Vec<Value> = hits.into_iter().map(|h| h.payload).collect();
+
+        json!({
+            "ok": true,
+            "query": q_trimmed,
+            "scope": pid_filter.unwrap_or("all"),
+            "state": normalized_state,
+            "includeBody": include_body,
+            "total": total,
+            "hits": hit_values,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    fn make_test_runtime(name: &str) -> (std::sync::Arc<KernelRuntime>, PathBuf) {
+        let dir = PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/ha-chat-search-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        (rt, dir)
+    }
+
+    fn seed_session(
+        rt: &KernelRuntime,
+        agent_key: &str,
+        session_id: &str,
+        title: &str,
+        preview: Option<&str>,
+        updated_at: &str,
+        archived: bool,
+    ) {
+        let rec = ChatSessionRecord {
+            session_id: session_id.to_string(),
+            agent_key: agent_key.to_string(),
+            project_id: project_id_from_agent_key(agent_key).to_string(),
+            role: "explicit".to_string(),
+            is_main: is_main_session_id(session_id),
+            is_sub_session: false,
+            title: title.to_string(),
+            created_at: updated_at.to_string(),
+            updated_at: updated_at.to_string(),
+            last_message_preview: preview.map(ToString::to_string),
+            message_count: 1,
+            archived,
+        };
+        let mut ledger = rt.chat_sessions.write().unwrap();
+        ledger
+            .sessions
+            .insert(session_ledger_key(agent_key, session_id), rec);
+        save_chat_session_ledger(&rt.config.data_root, &ledger).unwrap();
+    }
+
+    fn append_chat_msg(rt: &KernelRuntime, agent_key: &str, session_id: &str, role: &str, content: &str) {
+        let mut data = BTreeMap::new();
+        data.insert("role".into(), Value::String(role.into()));
+        data.insert("content".into(), Value::String(content.into()));
+        rt.store
+            .append(
+                &rt.chat_path_for_session(Some(agent_key), Some(session_id)),
+                "chat.message",
+                data,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn search_covers_multi_project_single_project_and_over_12_archived_sessions() {
+        let (rt, dir) = make_test_runtime("multi-archived");
+
+        for i in 0..18 {
+            let sid = format!("arch-{i:02}");
+            let proj = if i < 12 { "proj-alpha" } else { "proj-beta" };
+            let ak = format!("{proj}:explicit");
+            let ts = format!("2026-12-01T10:{i:02}:00Z");
+            seed_session(
+                &rt,
+                &ak,
+                &sid,
+                &format!("Sprint Audit {i:02}"),
+                Some("contains needle token"),
+                &ts,
+                true,
+            );
+        }
+
+        // All projects returns all 18 archived sessions (no 12-item cap)
+        let all_res = rt.search_chat_sessions("NEEDLE", None, "all", false, 50);
+        assert_eq!(all_res["ok"], true);
+        assert_eq!(all_res["scope"], "all");
+        assert_eq!(all_res["state"], "all");
+        assert_eq!(all_res["total"], 18);
+        assert_eq!(all_res["hits"].as_array().unwrap().len(), 18);
+
+        // Explicit "all" project behaves identically; limit truncates hits while preserving total
+        let limited = rt.search_chat_sessions("needle", Some("all"), "history", false, 5);
+        assert_eq!(limited["total"], 18);
+        assert_eq!(limited["hits"].as_array().unwrap().len(), 5);
+        assert_eq!(limited["hits"][0]["sessionId"], "arch-17");
+
+        // Single-project filter scopes to proj-alpha only (12 hits)
+        let alpha = rt.search_chat_sessions("audit", Some("proj-alpha"), "all", false, 50);
+        assert_eq!(alpha["scope"], "proj-alpha");
+        assert_eq!(alpha["total"], 12);
+        assert!(alpha["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["projectId"] == "proj-alpha"));
+
+        // No live tasks exist, so state="active" returns 0
+        let active = rt.search_chat_sessions("needle", None, "active", false, 50);
+        assert_eq!(active["state"], "active");
+        assert_eq!(active["total"], 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_respects_include_body_with_utf8_safe_snippet_and_full_history() {
+        let (rt, dir) = make_test_runtime("body-utf8");
+        let ak = "proj-utf8:explicit";
+        let sid = "sess-deep";
+
+        seed_session(
+            &rt,
+            ak,
+            sid,
+            "常规会话标题",
+            Some("只是普通预览文本"),
+            "2026-12-10T08:00:00Z",
+            true,
+        );
+
+        // Put target UTF-8 phrase at the beginning (older than the 200-message tail window)
+        let prefix = "前置多字节中文文本".repeat(8);
+        let suffix = "后续表情🚀和中文收尾说明".repeat(8);
+        append_chat_msg(
+            &rt,
+            ak,
+            sid,
+            "user",
+            &format!("{prefix}\n核心关键词 Alpha-令牌-99\n{suffix}"),
+        );
+        for i in 0..210 {
+            append_chat_msg(&rt, ak, sid, "assistant", &format!("filler message {i}"));
+        }
+
+        // include_body=false MUST skip body-only matches
+        let skip = rt.search_chat_sessions("alpha-令牌-99", Some("proj-utf8"), "all", false, 20);
+        assert_eq!(skip["includeBody"], false);
+        assert_eq!(skip["total"], 0);
+        assert!(skip["hits"].as_array().unwrap().is_empty());
+
+        // include_body=true finds the message even beyond the 200-entry tail window
+        let hit = rt.search_chat_sessions("alpha-令牌-99", Some("proj-utf8"), "all", true, 20);
+        assert_eq!(hit["includeBody"], true);
+        assert_eq!(hit["total"], 1);
+        let row = &hit["hits"][0];
+        assert_eq!(row["sessionId"], sid);
+        assert_eq!(row["matchedInBody"], true);
+        let snippet = row["snippet"].as_str().expect("body snippet must be string");
+        assert!(snippet.contains("Alpha-令牌-99"), "snippet={snippet}");
+        assert!(!snippet.contains('\n'), "snippet must be single-line: {snippet}");
+        assert!(snippet.starts_with('…') && snippet.ends_with('…'), "snippet={snippet}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_orders_exact_title_before_partial_title_and_updated_at_desc() {
+        let (rt, dir) = make_test_runtime("sort");
+        seed_session(&rt, "p1:explicit", "s-body", "Other", Some("deploy"), "2026-12-20T00:00:00Z", false);
+        seed_session(&rt, "p1:explicit", "s-sub-new", "Deploy checklist", None, "2026-12-19T00:00:00Z", false);
+        seed_session(&rt, "p1:explicit", "s-sub-old", "Deploy notes", None, "2026-12-18T00:00:00Z", false);
+        seed_session(&rt, "p1:explicit", "s-exact", "deploy", None, "2026-12-01T00:00:00Z", false);
+
+        let res = rt.search_chat_sessions("Deploy", None, "all", false, 10);
+        let ids: Vec<&str> = res["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["sessionId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["s-exact", "s-sub-new", "s-sub-old", "s-body"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

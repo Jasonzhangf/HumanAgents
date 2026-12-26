@@ -674,9 +674,25 @@ pub fn ingest_http_response(
         when(tag == "chat_send", || {
             store.pending_submission = None;
         });
+        when(tag == "chat_sessions_search", || {
+            store.global_search_loading = false;
+        });
         let detail = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
+        when(tag == "op:a11y.action", || {
+            store.mobile_exec.a11y_last_action_msg = detail
+                .clone()
+                .unwrap_or_else(|| format!("操作失败 (HTTP {status_code})"));
+        });
+        when(
+            matches!(tag, "op:android_browser.search" | "op:android_browser.op"),
+            || {
+                store.mobile_exec.browser_last_msg = detail
+                    .clone()
+                    .unwrap_or_else(|| format!("浏览器操作失败 (HTTP {status_code})"));
+            },
+        );
         when(tag == "op:zterm.login", || {
             store.zterm_state.auth_error = detail
                 .clone()
@@ -699,11 +715,24 @@ pub fn ingest_http_response(
                 message: format!("请求失败 (HTTP {status_code})"),
             });
         });
-        store.remote_flags.status_notice = Some(mux_opt_lazy(
-            detail,
-            |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
-            || format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"),
-        ));
+        when(tag == "a11y_status", || {
+            store.mobile_exec.a11y_connected = false;
+            store.mobile_exec.a11y_shizuku_ready = false;
+            store.mobile_exec.a11y_last_action_msg = "Android 无障碍桥接未就绪".to_string();
+        });
+        when(tag == "android_browser_status", || {
+            store.mobile_exec.browser_last_msg = "Android 内置浏览器桥接未就绪".to_string();
+        });
+        when(
+            !matches!(tag, "a11y_status" | "android_browser_status"),
+            || {
+                store.remote_flags.status_notice = Some(mux_opt_lazy(
+                    detail,
+                    |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
+                    || format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"),
+                ));
+            },
+        );
     });
     let Some(()) = (!status_error).then_some(()) else { return; };
 
@@ -774,6 +803,12 @@ pub fn ingest_http_response(
     );
     when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
     when(tag.starts_with("op:vscreen."), || hydrate_vscreen_op_result(store, tag, &val));
+    when(tag == "chat_sessions_search", || hydrate_chat_sessions_search(store, &val));
+    when(tag == "a11y_status", || hydrate_a11y_status(store, &val));
+    when(tag == "op:a11y.action", || hydrate_a11y_action_result(store, &val));
+    when(tag == "android_browser_status", || hydrate_android_browser_status(store, &val));
+    when(tag == "op:android_browser.search", || hydrate_android_browser_search(store, &val));
+    when(tag == "op:android_browser.op", || hydrate_android_browser_op(store, &val));
     when(tag == "daemon_permissions", || {
         hydrate_daemon_permissions(store, &val)
     });

@@ -30,8 +30,8 @@ test('cross-client bootstrap protocol v1 contract adherence', () => {
   const androidStoreContent = fs.readFileSync(androidStorePath, 'utf8');
   const androidBridgeContent = fs.readFileSync(androidBridgePath, 'utf8');
   assert.match(androidStoreContent, /DEFAULT_PORT\s*=\s*10086/, 'Android EndpointStore must define default port 10086');
-  assert.match(androidBridgeContent, /protocolVersion["']?\s*[:=]\s*1/, 'Android native bridge must declare protocolVersion 1');
-  assert.match(androidBridgeContent, /platform["']?\s*:\s*"android"/, 'macOS native bridge must specify platform android');
+  assert.match(androidBridgeContent, /(?:protocolVersion["']?\s*[:=]\s*1|put\(\s*"protocolVersion"\s*,\s*1\s*\))/, 'Android native bridge must declare protocolVersion 1');
+  assert.match(androidBridgeContent, /(?:platform["']?\s*:\s*"android"|put\(\s*"platform"\s*,\s*"android"\s*\))/, 'Android native bridge must specify platform android');
   assert.match(androidBridgeContent, /activeEndpoint/, 'Android native bridge must include activeEndpoint');
 
   // 4. Harmony client bootstrap (clients/harmony/entry/src/main/ets/client/)
