@@ -1250,7 +1250,9 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             let ticket = ctx.rt.get_structured_ticket(tkt_id).ok_or_else(|| {
                 err_text(
                     AgentErrorCode::ResourceNotFound,
-                    &format!("unknown ticket: {tkt_id}"),
+                    &format!(
+                        "unknown ticket: {tkt_id}（该 ticketId 不存在，请勿重复重试此 ID；请先调用 ledger.op(action=\"ticket_list\") 查看真实工单列表）"
+                    ),
                 )
             })?;
             let linked_task = ticket

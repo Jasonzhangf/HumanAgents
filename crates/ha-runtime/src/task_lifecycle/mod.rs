@@ -1673,6 +1673,20 @@ pub fn admit_task_close_tool_via_chip(
         (false, None, Vec::new(), Vec::new(), None, None)
     };
 
+    let explicit_delivery_outcome = raw_delivery_outcome
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective_raw_delivery_outcome = explicit_delivery_outcome.or_else(|| {
+        (!closing_self)
+            .then(|| {
+                target_snap
+                    .as_ref()
+                    .and_then(|s| s.delivery_outcome)
+                    .map(|d| d.as_str())
+            })
+            .flatten()
+    });
+
     let mut ctx = CloseTurnContext {
         target_task: target_snap,
         live_child_ids,
@@ -1694,7 +1708,7 @@ pub fn admit_task_close_tool_via_chip(
         user_reply,
         raw_stop_reason,
         raw_next_step,
-        raw_delivery_outcome,
+        raw_delivery_outcome: effective_raw_delivery_outcome,
         checkpoint_title: None,
         should_rollback: false,
         explicit_verdict: None,

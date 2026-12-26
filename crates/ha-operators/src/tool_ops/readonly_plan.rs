@@ -1000,19 +1000,22 @@ pub async fn run_readonly_plan(
             )
             .trim()
             .to_string();
-            if seg.link == ShellLink::Pipe {
-                // A broken pipe stage has no defined downstream value to feed, so the list stops.
-                return Err(match index {
+            let rendered = {
+                let base = match index {
                     Some(i) => {
                         format!("Command failed (exit code {code}):\nsegment {i}: {combined}")
                     }
                     None => format!("Command failed (exit code {code}):\n{combined}"),
-                });
-            }
-            let rendered = match index {
-                Some(i) => format!("Command failed (exit code {code}):\nsegment {i}: {combined}"),
-                None => format!("Command failed (exit code {code}):\n{combined}"),
+                };
+                match super::tool_error_hints::shell_missing_tool_hint(code, &combined) {
+                    Some(hint) => format!("{base}\nHint: {hint}"),
+                    None => base,
+                }
             };
+            if seg.link == ShellLink::Pipe {
+                // A broken pipe stage has no defined downstream value to feed, so the list stops.
+                return Err(rendered);
+            }
             match seg.link {
                 // `;` and `&&`: a failure is the list's result; `&&` additionally blocks its
                 // right-hand side through `chain_failed`.

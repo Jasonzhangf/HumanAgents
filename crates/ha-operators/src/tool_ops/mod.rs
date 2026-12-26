@@ -9,9 +9,13 @@ mod registry;
 mod safety_guard;
 pub(crate) mod shell_semantic;
 pub mod shell_snapshot;
+pub mod tool_error_hints;
 pub mod vdag_op;
 mod tool_output_inline_limit;
 pub use fs_batch::{execute_fs_native_batch_tool, is_fs_native_batch_tool};
+pub use tool_error_hints::{
+    format_read_text_io_error, format_shell_command_failure, shell_missing_tool_hint,
+};
 
 use crate::subjects::s5_tool_sandbox::{
     s5_tool_sandbox_plan, AdmittedToolAction, AdmittedToolExecution, ToolSandboxContext,
@@ -345,7 +349,14 @@ pub async fn execute_admitted_tool_operator_with_cancel(
             }
             match fs::read_to_string(&resolved_path) {
                 Ok(text) => Ok(text),
-                Err(e) => return io_failure(call, &format!("read {}", resolved_path.display()), e),
+                Err(e) => {
+                    let msg = tool_error_hints::format_read_text_io_error(
+                        raw_path.to_string_lossy().as_ref(),
+                        &resolved_path,
+                        &e,
+                    );
+                    return io_failure_with_message(call, e.kind(), msg);
+                }
             }
         }
         AdmittedToolAction::WriteFile {
@@ -500,9 +511,9 @@ pub async fn execute_admitted_tool_operator_with_cancel(
                             .trim()
                             .to_string();
                             let process_error = (!status.success()).then(|| {
-                                format!(
-                                    "Command failed (exit code {}):\n{combined}",
-                                    status.code().unwrap_or(-1)
+                                tool_error_hints::format_shell_command_failure(
+                                    status.code().unwrap_or(-1),
+                                    &combined,
                                 )
                             });
                             file_changes = Vec::new();
@@ -587,12 +598,19 @@ pub async fn execute_admitted_tool_operator_with_cancel(
     }
 }
 
-fn io_failure(call: &ToolCall, action: &str, error: std::io::Error) -> ToolResult {
-    let message = format!("{action}: {error}");
-    match error.kind() {
+fn io_failure_with_message(
+    call: &ToolCall,
+    kind: std::io::ErrorKind,
+    message: String,
+) -> ToolResult {
+    match kind {
         std::io::ErrorKind::PermissionDenied => denied_result(call, &message),
         _ => fail_result(call, &message),
     }
+}
+
+fn io_failure(call: &ToolCall, action: &str, error: std::io::Error) -> ToolResult {
+    io_failure_with_message(call, error.kind(), format!("{action}: {error}"))
 }
 
 #[cfg(test)]
@@ -870,5 +888,105 @@ mod android_storage_enforcement_tests {
         fs::write(&tmp, "#!/bin/sh\n").unwrap();
         assert_eq!(resolve_android_exec_shell(Some(tmp.as_os_str())), Some(tmp.clone()));
         drop(fs::remove_file(&tmp));
+    }
+
+    #[tokio::test]
+    async fn read_file_and_read_batch_hint_read_image_on_binary_png() {
+        let base = if Path::new("/Volumes/extension/tmp").exists() {
+            Path::new("/Volumes/extension/tmp/humanagent").to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        let ws = base.join(format!("ha-img-hint-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&ws).unwrap();
+        let png_path = ws.join("shot.png");
+        fs::write(&png_path, b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x01").unwrap();
+
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t-img-hint",
+            agent_key: None,
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: false,
+            android_storage_policy: None,
+        };
+
+        let single = run_tool_operator_with_cancel(&ctx, &make_call("read_file", "shot.png"), None, None).await;
+        assert!(!single.ok, "binary png read_file must fail");
+        assert!(
+            single.output.contains("read_image(path=\"shot.png\")"),
+            "expected read_image hint from read_file, got: {}",
+            single.output
+        );
+
+        let batch_call = ToolCall {
+            call_id: "c-batch".to_string(),
+            name: "fs.read_batch".to_string(),
+            arguments: [(
+                "paths".to_string(),
+                serde_json::json!(["shot.png"]),
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let batch = run_tool_operator_with_cancel(&ctx, &batch_call, None, None).await;
+        assert!(!batch.ok, "binary png fs.read_batch must fail");
+        assert!(
+            batch.output.contains("read_image(path=\"shot.png\")"),
+            "expected read_image hint from fs.read_batch, got: {}",
+            batch.output
+        );
+
+        drop(fs::remove_dir_all(&ws));
+    }
+
+    #[tokio::test]
+    async fn exec_command_apply_patch_exit_127_hints_native_edit_tools() {
+        let base = if Path::new("/Volumes/extension/tmp").exists() {
+            Path::new("/Volumes/extension/tmp/humanagent").to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        let ws = base.join(format!("ha-ap-hint-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&ws).unwrap();
+
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t-ap-hint",
+            agent_key: None,
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: false,
+            android_storage_policy: None,
+        };
+
+        let call = ToolCall {
+            call_id: "c-ap".to_string(),
+            name: "exec_command".to_string(),
+            arguments: [(
+                "command".to_string(),
+                serde_json::json!("apply_patch <<'EOF'\n*** Begin Patch\n*** End Patch\nEOF"),
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let res = run_tool_operator_with_cancel(&ctx, &call, None, Some(10_000)).await;
+        assert!(!res.ok, "apply_patch command must fail with exit 127");
+        assert!(
+            res.output.contains("edit_file") && res.output.contains("fs.multi_edit"),
+            "expected native edit tool hint, got: {}",
+            res.output
+        );
+
+        drop(fs::remove_dir_all(&ws));
     }
 }

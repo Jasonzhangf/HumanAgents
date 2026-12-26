@@ -163,8 +163,8 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         code_str: "HA-ERR-GATE-008",
         category: AgentErrorCategory::CouplingGate,
         title: "结构化交付结果未达已验证交付",
-        why: "当前任务或工单的结构化交付结果不是 verified_delivered，不可按成功交付结案",
-        next_step: "若代码改动已完成请先经独立只读 Reviewer 验收后以 verified_delivered 结案；若受阻或未完成，请通过 task.op(action=\"close\", outcome=\"stopped\"|\"failed\") 如实关闭，或调用 user.op(action=\"ask\") 交由人类裁决",
+        why: "当前任务或工单的结构化交付结果不是 verified_delivered，不可按 outcome=\"succeeded\" 结案",
+        next_step: "若是关闭未完成/仅排查/待复测的子任务，请直接改用 task.close(taskId=..., outcome=\"stopped\"|\"failed\", summary=\"...\")（勿再重复传 succeeded）；若已完成且已向用户交付，可直接关闭自身主会话 task.close(taskId=\"\", outcome=\"succeeded\", summary=\"...\", userReply=\"...\") 自动级联收口已交付子任务；若需人工拍板，请调用 ask.user",
     },
     AgentErrorSpec {
         code: AgentErrorCode::LiveChildrenBlockClose,
@@ -204,7 +204,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::InputValidation,
         title: "目标对象不存在",
         why: "指定的 taskId / ticketId / bugId / projectId / machine 在当前真源中不存在",
-        next_step: "先通过 swarm.op(action=\"list\")、swarm.op(action=\"read\") 或 ledger.op(action=\"bug_search\") 核实有效 ID 后重试",
+        next_step: "切勿重复重试该不存在的 ID；请先调用 swarm.list 或 ledger.op(action=\"bug_search\"|\"ticket_list\") 核实当前真实存在的有效 ID 后再操作",
     },
     AgentErrorSpec {
         code: AgentErrorCode::OperationFailed,

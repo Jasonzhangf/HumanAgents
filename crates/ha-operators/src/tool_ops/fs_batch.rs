@@ -201,7 +201,13 @@ fn exec_read_batch(
         }
         let content = match fs::read_to_string(&resolved) {
             Ok(t) => t,
-            Err(e) => return batch_io_failure(call, &format!("read {}", resolved.display()), e),
+            Err(e) => {
+                let msg = super::tool_error_hints::format_read_text_io_error(raw, &resolved, &e);
+                return match e.kind() {
+                    std::io::ErrorKind::PermissionDenied => denied_result(call, &msg),
+                    _ => fail_result(call, &msg),
+                };
+            }
         };
         let body = if start_line.is_some() || end_line.is_some() {
             let lines: Vec<&str> = content.lines().collect();
