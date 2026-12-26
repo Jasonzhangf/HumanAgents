@@ -66,7 +66,17 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.sandbox_state = PRootSandboxState::default();
     store.zterm_state = ZTermRemoteState::default();
     store.vscreen_state = VScreenStatusState::default();
+    store.mobile_exec = crate::store::MobileExecUiState::default();
     store.browser_state = BrowserLiveState::default();
+    store.global_search_open = false;
+    store.global_search_query.clear();
+    store.global_search_hits.clear();
+    store.global_search_loading = false;
+    store.project_local_search.clear();
+    store.expanded_history_projects.clear();
+    store.search_highlight_session_id = None;
+    store.scope_menu_open = false;
+    store.composer_plus_open = false;
     store.startup_gate_reason = None;
 
     store.active_project_id.clear();
@@ -297,6 +307,47 @@ pub fn queue_skills_hydration(store: &mut UiV2AppStore) {
 pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_mcp_hydration(store);
+}
+
+pub fn queue_session_search(store: &mut UiV2AppStore) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
+    let q_enc = urlencode_component(store.global_search_query.trim());
+    let state_param = match store.global_search_kind.trim().to_ascii_lowercase().as_str() {
+        "active" => "active",
+        "history" | "archived" => "history",
+        _ => "all",
+    };
+    let include_body = mux2_lazy(
+        store.global_search_include_body,
+        || "true",
+        || "false",
+    );
+    let pid_opt = (store.global_search_scope == "current")
+        .then(|| store.active_project_id.trim())
+        .filter(|s| !s.is_empty());
+    let pid_qs = mux_opt_lazy(
+        pid_opt,
+        |pid| format!("&projectId={}", urlencode_component(pid)),
+        String::new,
+    );
+    store.global_search_loading = true;
+    push_get_effect(
+        store,
+        "chat_sessions_search",
+        &format!(
+            "api/chat/sessions/search?q={q_enc}{pid_qs}&state={state_param}&includeBody={include_body}&limit=80"
+        ),
+    );
+}
+
+pub fn on_mobile_exec_opened(store: &mut UiV2AppStore) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
+    queue_vscreen_hydration(store);
+    push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
+    when(is_storage_bridge_client(&store.bootstrap), || {
+        push_get_effect(store, "a11y_status", "api/android/a11y/status");
+        push_get_effect(store, "android_browser_status", "api/android/browser/status");
+    });
 }
 
 pub fn on_context_drawer_opened(store: &mut UiV2AppStore) {

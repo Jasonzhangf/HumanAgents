@@ -13,14 +13,15 @@
 use crate::chips::{
     render_allowed_paths_drawer_chip, render_borderless_stream_chip, render_ceo_pulse_ckpt_chip,
     render_composer_dock_chip, render_composer_inject_drawer_chip,
-    render_dual_layer_settings_chip, render_mcp_picker_drawer_chip,
-    render_model_picker_drawer_chip, render_project_global_panels_chip, render_space_index_chip,
+    render_dual_layer_settings_chip, render_global_search_modal, render_mcp_picker_drawer_chip,
+    render_mobile_exec_drawer, render_model_picker_drawer_chip, render_project_global_panels_chip,
+    render_space_index_chip,
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::ops::{
-    escape_html, is_storage_bridge_client, lookup_remote_auth_issue_meta, ui_l0_dom_projection,
-    ui_l0_view_guard, DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard,
+    DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -137,6 +138,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
             (kind == DrawerKind::AllowedPaths, |_| "免审批工作目录管理"),
             (kind == DrawerKind::ContextLayers, |_| "上下文管理 · 请求与分层解析"),
             (kind == DrawerKind::CeoPulseApprovals, |_| "待审批收件箱"),
+            (kind == DrawerKind::MobileExec, |_| "手机执行"),
             (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
             (kind == DrawerKind::HtmlPreview, |_| "HTML 沙箱预览"),
             (kind == DrawerKind::MarkdownPreview, |_| "文档在线阅读"),
@@ -177,6 +179,9 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
             (kind == DrawerKind::CeoPulseApprovals, |(_, store)| {
                 render_ceo_pulse_ckpt_chip(store)
             }),
+            (kind == DrawerKind::MobileExec, |(_, store)| {
+                Ok(render_mobile_exec_drawer(store))
+            }),
             (kind == DrawerKind::DualLayerSettings, |(_, store)| {
                 render_dual_layer_settings_chip(store)
             }),
@@ -185,28 +190,38 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
     )
 }
 
-fn render_top_view_tabs_bar(active_tab: &str) -> String {
-    let mut bar = String::from(
-        r#"<nav class="group toolbar-nav-group" aria-label="主入口"><div class="pc-tabs-row" role="tablist" aria-label="主视图"><div class="pc-primary-tabs">"#,
+fn render_scope_menu(
+    store: &UiV2AppStore,
+    proj_label: &str,
+    total_pending_cnt: usize,
+    live_drill_tid: Option<&str>,
+) -> String {
+    let proj_esc = escape_html(proj_label);
+    let sess_cur = mux::mux2(store.active_center_tab != "board", "当前", "切换");
+    let board_cur = mux::mux2(store.active_center_tab == "board", "当前", "L3 ›");
+    let appr_meta = mux::mux2_lazy(
+        total_pending_cnt > 0,
+        total_pending_cnt,
+        |n| format!("{n} 待处理 ›"),
+        |_| "空闲 ›".to_string(),
     );
-    for (key, label, icon) in [
-        ("session", "Session", IconId::AgentExplicit),
-        ("board", "Board", IconId::PanelOverview),
-    ] {
-        let is_act = active_tab == key
-            || (key == "session" && active_tab.is_empty());
-        let cls = mux::mux2(
-            is_act,
-            "tool-tab session-nav-tab active",
-            "tool-tab session-nav-tab",
-        );
-        let ic = render_icon_svg(icon, 15, DotSemantic::None);
-        bar.push_str(&format!(
-            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}" title="{label}" aria-label="{label}">{ic}<span class="tool-tab-label">{label}</span></button>"#
-        ));
-    }
-    bar.push_str("</div></div></nav>");
-    bar
+    let limit = store.provider_model.context_limit_tokens;
+    let ctx_pct = mux::mux2_lazy(
+        limit == 0,
+        limit,
+        |_| 0,
+        |limit| {
+            (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
+        },
+    );
+    let trace_attr = mux::mux_opt_lazy(
+        live_drill_tid,
+        |tid| format!(r#"data-drill-task="{}""#, escape_html(tid)),
+        || r#"data-route="nav.ceo_pulse""#.to_string(),
+    );
+    format!(
+        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button></div></div>"#
+    )
 }
 
 fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots, String> {
@@ -220,52 +235,62 @@ fn step_assemble_slots_opts(
     let store = plan.store;
     let proj = plan.projection;
 
-    let _left_trigger = mux::mux2_lazy(
-        proj.show_top_left_trigger,
-        store,
-        |store| {
-            let space_dot = mux::mux2(
-                store.remote_flags.global_paused,
-                DotSemantic::Abnormal,
-                store.conn.status_dot(),
-            );
-            format!(
-                r#"<button type="button" class="top-corner-pill" id="btn-tl-spaces" data-route="nav.left_spaces" aria-label="切换项目与工作空间">{}</button>"#,
-                render_icon_svg(IconId::SpaceMenu, 18, space_dot)
+    let total_pending_cnt = store.total_projected_approval_count();
+    let live_tasks: Vec<_> = store
+        .sse_store
+        .tasks()
+        .values()
+        .filter(|t| {
+            t.status.is_live()
+                && !t.archived
+                && !matches!(
+                    store.task_runtime_status.get(&t.task_id).copied(),
+                    Some(ha_types::AgentRuntimeStatus::Offline)
+                )
+        })
+        .collect();
+    let active_worker_cnt = live_tasks.len();
+    let live_drill_tid = live_tasks.first().map(|t| t.task_id.as_str());
+    let conflict_paused = store.vscreen_state.conflict_paused;
+    let show_busy_pill = active_worker_cnt > 0 || total_pending_cnt > 0 || conflict_paused;
+
+    let proj_display = mux::mux2_lazy(
+        store.scene == PrimaryScene::CeoOriginHome,
+        (),
+        |_| "CEO".to_string(),
+        |_| store.project_display_name(Some(&store.active_project_id), None),
+    );
+    let header_title = mux::mux2_lazy(
+        store.active_center_tab == "board",
+        (),
+        |_| "Board".to_string(),
+        |_| proj_display.clone(),
+    );
+    let scope_sub_raw = mux::mux2_lazy(
+        store.active_center_tab == "board",
+        (),
+        |_| proj_display.clone(),
+        |_| {
+            mux::mux2_lazy(
+                store.scene == PrimaryScene::ProjectExplicitSession,
+                (),
+                |_| store.session_display_label(&store.active_agent_key),
+                |_| String::new(),
             )
         },
-        |store| {
-            let active_lbl = store.session_display_label(&store.active_agent_key);
-            format!(
-                r#"<div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><strong style="color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div>"#,
-                escape_html(&active_lbl)
-            )
-        },
+    );
+    let scope_sub_html = mux::mux2_lazy(
+        !scope_sub_raw.is_empty() && scope_sub_raw != header_title,
+        (),
+        |_| format!(r#"<span class="scope-sub">· {}</span>"#, escape_html(&scope_sub_raw)),
+        |_| String::new(),
     );
 
-    let total_pending_cnt = store.total_projected_approval_count();
-    let header_title = mux::mux2(
-        store.active_center_tab == "board",
-        "Board",
-        "Session",
-    );
     let gear_dot = mux::mux2(
         store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false),
         DotSemantic::Abnormal,
         DotSemantic::None,
     );
-    let approval_btn = mux::mux2_lazy(
-        total_pending_cnt > 0,
-        total_pending_cnt,
-        |n| {
-            let ic = render_icon_svg(IconId::PanelInbox, 15, DotSemantic::Abnormal);
-            format!(
-                r#"<button type="button" class="subtle-btn ha-l1-approval" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="待审批 · {n}" aria-label="待审批 · {n}">{ic}<span class="approval-count">{n}</span></button>"#
-            )
-        },
-        |_| String::new(),
-    );
-
     let ota_btn = mux::mux_opt_lazy(
         store.remote_flags.ota_staged_version.as_deref(),
         |ver| {
@@ -277,107 +302,88 @@ fn step_assemble_slots_opts(
         String::new,
     );
     let header_title_esc = escape_html(&header_title);
-    let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
-    let header_approval_html = mux::mux2_owned(
-        total_pending_cnt > 0,
-        approval_btn.clone(),
-        String::new(),
-    );
     let mobile_space_btn = mux::mux2_lazy(
         proj.show_top_left_trigger,
         (),
         |_| {
+            let space_dot = mux::mux2(
+                store.remote_flags.global_paused,
+                DotSemantic::Abnormal,
+                store.conn.status_dot(),
+            );
             format!(
-                r#"<button type="button" class="subtle-btn sidebar-toggle-btn" id="btn-tl-spaces" data-route="nav.left_spaces" aria-label="切换项目与工作空间">{}</button>"#,
-                render_icon_svg(IconId::SpaceMenu, 15, store.conn.status_dot())
+                r#"<button type="button" class="subtle-btn sidebar-toggle-btn icon-only-btn" id="btn-tl-spaces" data-route="nav.left_spaces" aria-label="切换项目与工作空间">{}</button>"#,
+                render_icon_svg(IconId::SpaceMenu, 16, space_dot)
             )
         },
         |_| String::new(),
     );
-    let probe_state = store.conn.last_probe_ok;
-    let freshness_offline = probe_state == Some(false);
-    let freshness_waiting = probe_state.is_none();
-    let fresh_attr = mux::mux2(
-        freshness_offline,
-        "offline",
-        mux::mux2(freshness_waiting, "degraded", "live"),
-    );
-    let active_host_badge = store
-        .hosts
-        .iter()
-        .find(|h| h.host_id == store.conn.connected_host_id)
-        .or_else(|| store.hosts.iter().find(|h| h.is_self))
-        .map(|h| {
-            let role_tag = mux::mux2(h.is_self, "本机", "远端");
-            let name = h.display_name.trim();
-            let unnamed = name.is_empty() || name.eq_ignore_ascii_case("localhost");
-            mux::mux2_owned(
-                unnamed,
-                role_tag.to_string(),
-                format!("{name} · {role_tag}"),
-            )
-        });
-    let fresh_label = mux::mux2_lazy(
-        freshness_offline,
+    let busy_pill_html = mux::mux2_lazy(
+        show_busy_pill,
         (),
-        |_| "离线 · 已降级".to_string(),
         |_| {
-            mux::mux2_lazy(
-                freshness_waiting,
+            let dot_cls = mux::priority_mux(
+                [
+                    (conflict_paused, "dot warn"),
+                    (total_pending_cnt > 0, "dot wait"),
+                ],
+                "dot breathe is-success",
+            );
+            let target_attr = mux::mux2_lazy(
+                total_pending_cnt > 0,
                 (),
-                |_| "等待同步".to_string(),
-                |_| active_host_badge.clone().unwrap_or_else(|| "全局在线".to_string()),
-            )
-        },
-    );
-    let fresh_dot = mux::mux2(
-        freshness_offline,
-        "dot alert",
-        mux::mux2(freshness_waiting, "dot wait", "dot live"),
-    );
-    let latency_text = store
-        .conn
-        .last_probe_latency_ms
-        .map(|ms| format!("{ms} ms"))
-        .unwrap_or_else(|| "—".to_string());
-    let sync_text = mux::mux2(
-        freshness_offline,
-        "离线 · 使用最近缓存",
-        mux::mux2(store.live_hydrating, "同步中", "已同步"),
-    );
-    let endpoint_profile = store.conn.profile.label();
-    let freshness_panel = mux::mux2_lazy(
-        store.freshness_open,
-        (),
-        |_| {
+                |_| r#"data-open-drawer="approvals""#.to_string(),
+                |_| {
+                    mux::mux2_lazy(
+                        conflict_paused,
+                        (),
+                        |_| r#"data-open-drawer="mobile_exec""#.to_string(),
+                        |_| {
+                            mux::mux_opt_lazy(
+                                live_drill_tid,
+                                |tid| format!(r#"data-drill-task="{}""#, escape_html(tid)),
+                                || r#"data-open-drawer="approvals""#.to_string(),
+                            )
+                        },
+                    )
+                },
+            );
+            let short_lbl = mux::mux2_owned(
+                conflict_paused,
+                format!("{active_worker_cnt}·{total_pending_cnt}!"),
+                format!("{active_worker_cnt}·{total_pending_cnt}"),
+            );
+            let workers_part = mux::mux2_owned(
+                active_worker_cnt > 0,
+                format!("{active_worker_cnt} Workers"),
+                String::new(),
+            );
+            let pending_part = mux::mux2_owned(
+                total_pending_cnt > 0,
+                format!("待审批 · {total_pending_cnt}"),
+                String::new(),
+            );
+            let conflict_part = mux::mux2(conflict_paused, "冲突暂停", "");
+            let full_lbl = [workers_part.as_str(), pending_part.as_str(), conflict_part]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let full_esc = escape_html(&full_lbl);
             format!(
-                r#"<div class="ha-freshness-panel" id="ha-freshness-panel" role="dialog" aria-label="数据新鲜度明细"><div class="ha-freshness-row"><span>连接状态</span><b><span class="{fresh_dot}" aria-hidden="true"></span>{fresh_label}</b></div><div class="ha-freshness-row"><span>接入方式</span><b>{profile}</b></div><div class="ha-freshness-row"><span>响应延迟</span><b>{latency}</b></div><div class="ha-freshness-row"><span>实时同步</span><b>{sync}</b></div><div class="ha-freshness-row"><span>待处理</span><b>{pending}</b></div></div>"#,
-                profile = escape_html(endpoint_profile),
-                latency = escape_html(&latency_text),
-                sync = escape_html(sync_text),
-                pending = total_pending_cnt,
+                r#"<button type="button" class="busy-pill tabular" id="ha-busy-pill" {target_attr} title="{full_esc}" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
             )
         },
         |_| String::new(),
     );
-    let fresh_html = format!(
-        r#"<div class="ha-freshness-wrap"><button type="button" class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" data-ui-act="toggle-freshness" aria-expanded="{expanded}" aria-controls="ha-freshness-panel" title="全局数据新鲜度 · {fresh_label}"><span class="fresh-dot" aria-hidden="true"></span><span class="fresh-label">{fresh_label}</span><span class="fresh-caret" aria-hidden="true">▾</span></button>{freshness_panel}</div>"#,
-        expanded = store.freshness_open,
-        fresh_label = escape_html(&fresh_label),
-    );
-    let workspace_focus_html = mux::mux2_lazy(
-        store.scene == PrimaryScene::ProjectExplicitSession,
+    let scope_expanded = store.scope_menu_open;
+    let scope_menu_html = mux::mux2_lazy(
+        scope_expanded,
         (),
-        |_| {
-            let name = store.project_display_name(Some(&store.active_project_id), None);
-            format!(
-                r#"<span class="ha-workspace-focus" id="ha-workspace-focus" data-workspace-id="{}">{}</span>"#,
-                escape_html(&store.active_project_id),
-                escape_html(&name)
-            )
-        },
+        |_| render_scope_menu(store, &proj_display, total_pending_cnt, live_drill_tid),
         |_| String::new(),
     );
+
     let pending_items = store.synthesized_and_inbox_approvals();
     let l2_bar_html = pending_items
         .iter()
@@ -429,7 +435,7 @@ fn step_assemble_slots_opts(
                 .unwrap_or_default()
         },
     );
-    let danger_modal_html = mux::mux2_lazy(
+    let mut danger_modal_html = mux::mux2_lazy(
         !danger_title.is_empty(),
         (),
         |_| {
@@ -441,15 +447,14 @@ fn step_assemble_slots_opts(
         },
         |_| String::new(),
     );
+    // Append global search modal at root level (outside sidebar & header stacking contexts).
+    danger_modal_html.push_str(&render_global_search_modal(store));
+
+    let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
-    let android_quick_btns = mux::mux2(
-        is_storage_bridge_client(&store.bootstrap),
-        r#"<div class="ha-android-quick-bar"><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-perms" data-android-cmd="openPermissionSetup" title="本机权限与 Root 授权" aria-label="权限">权限</button><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-browser" data-android-cmd="openBrowser" title="打开本机浏览器" aria-label="浏览器">浏览器</button><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-files" data-android-cmd="openFileBrowser" data-android-tab="workspace" title="打开本地文件" aria-label="文件">文件</button></div>"#,
-        "",
-    );
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{header_approval_html}{fresh_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}{android_quick_btns}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;
@@ -535,9 +540,10 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     );
 
     let (left_compat_cls, left_open_cls) = shell_left_classes(proj);
+    let tier_str = proj.tier.as_str();
     let stage_class = "stage";
     Ok(format!(
-        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}{}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" data-sidebar-resizer="1" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖拽调整宽度，双击重置"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
+        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" data-shell-tier="{tier_str}" style="background:var(--bg);color:var(--text);">{backdrop_html}{}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" data-sidebar-resizer="1" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖拽调整宽度，双击重置"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
         slots.danger_modal_html,
         slots.left_space_html,
         slots.top_chrome_html,
@@ -662,20 +668,50 @@ mod tests {
 
     #[test]
     fn projects_mobile_medium_overlay_and_widescreen_docked_split_with_v1_switcher_and_zero_blue() {
-        let mut mobile = UiV2AppStore::new(392);
+        let mut mobile = UiV2AppStore::new(390);
         let m_html = render_app_shell_chip(&mobile).unwrap();
         assert!(m_html.contains("is-mobile-four-corner"));
+        assert!(m_html.contains(r#"data-shell-tier="compact""#));
+        assert!(!m_html.contains("toolbar-row-2"));
+        assert!(!m_html.contains("ha-android-quick-bar"));
+        assert!(m_html.contains(r#"class="toolbar-row ha-topbar-single""#));
+        assert!(m_html.contains(r#"id="btn-scope-trigger""#));
+        assert!(m_html.contains(r#"id="btn-open-search""#));
         assert!(
             m_html.contains(r#"class="sidebar-backdrop ha-overlay-backdrop" data-ui-act="close-overlays" hidden"#),
             "closed shell backdrop must still carry data-ui-act=\"close-overlays\" so DOM patch sync never drops tap-outside exit"
         );
         assert!(m_html.contains("id=\"btn-tl-spaces\""));
         assert!(m_html.contains("id=\"btn-tr-settings\""));
+        assert!(m_html.contains("id=\"btn-theme-toggle\""));
         assert!(!m_html.contains("切回 V1") && !m_html.contains("data-switch-ui-v1"));
         assert!(!m_html.contains("CEO · 2"));
         assert!(m_html.contains(">CEO<"));
         assert!(!m_html.to_ascii_lowercase().contains("3b82f6"));
         assert!(!m_html.contains("ha-debug-strip"));
+        assert!(!m_html.contains("id=\"ha-scope-menu\""));
+
+        // Idle CEO mock has pending approvals so busy pill shows; clearing approvals & tasks hides it.
+        let idle_html_busy = m_html.clone();
+        assert!(idle_html_busy.contains("id=\"ha-busy-pill\""));
+        let mut truly_idle = UiV2AppStore::new(390);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut truly_idle);
+        let truly_idle_html = render_app_shell_chip(&truly_idle).unwrap();
+        assert!(!truly_idle_html.contains("id=\"ha-busy-pill\""));
+        truly_idle.vscreen_state.conflict_paused = true;
+        let conflict_html = render_app_shell_chip(&truly_idle).unwrap();
+        assert!(conflict_html.contains("id=\"ha-busy-pill\""));
+        assert!(conflict_html.contains("冲突暂停"));
+
+        // Scope menu toggle renders perspective items.
+        mobile.apply_action(UiV2Action::ToggleScopeMenu).unwrap();
+        let scope_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(scope_html.contains("id=\"ha-scope-menu\""));
+        assert!(scope_html.contains(r#"data-center-tab="session""#));
+        assert!(scope_html.contains(r#"data-center-tab="board""#));
+        assert!(scope_html.contains(r#"data-open-drawer="mobile_exec""#));
+        assert!(scope_html.contains(r#"data-ui-act="open-project-search""#));
+        mobile.apply_action(UiV2Action::ToggleScopeMenu).unwrap();
 
         mobile
             .apply_action(UiV2Action::SetDebugMode { on: true })
@@ -699,41 +735,57 @@ mod tests {
         assert!(settings_html.contains("连接与节点"));
         assert!(settings_html.contains("模型与 Provider"));
 
-        // 16:9 tablet (800px): left project sidebar remains docked instead of collapsing to a sheet.
+        // MobileExec drawer routes to render_mobile_exec_drawer with title 手机执行.
         mobile
-            .apply_action(UiV2Action::Resize {
-                viewport_width_px: 800,
+            .apply_action(UiV2Action::Route {
+                action_key: "nav.mobile_exec".to_string(),
             })
             .unwrap();
-        let tablet_html = render_app_shell_chip(&mobile).unwrap();
-        assert!(tablet_html.contains("is-two-col"));
-        assert!(tablet_html.contains("ha-left-column is-docked"));
-        assert!(!tablet_html.contains("btn-tl-spaces"));
+        let mexec_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(mexec_html.contains("手机执行"));
+        assert!(mexec_html.contains(r#"data-mobile-exec-tab="screen""#));
+        assert!(mexec_html.contains(r#"data-mobile-exec-tab="shell""#));
+        assert!(mexec_html.contains(r#"data-mobile-exec-tab="browser""#));
 
-        // Medium desktop (960px): 2-col with right overlay so center stream is never crushed
+        // Foldable (768px): left project sidebar docked, right drawer overlay.
         mobile
             .apply_action(UiV2Action::Resize {
-                viewport_width_px: 960,
+                viewport_width_px: 768,
             })
             .unwrap();
-        let med_html = render_app_shell_chip(&mobile).unwrap();
-        assert!(med_html.contains("is-two-col"));
-        assert!(med_html.contains("ha-adaptive-drawer is-right-overlay"));
+        let foldable_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(foldable_html.contains(r#"data-shell-tier="foldable""#));
+        assert!(foldable_html.contains("is-two-col"));
+        assert!(foldable_html.contains("ha-left-column is-docked"));
+        assert!(foldable_html.contains("ha-adaptive-drawer is-right-overlay"));
+        assert!(!foldable_html.contains("btn-tl-spaces"));
 
-        // Widescreen desktop (1440px): docked 3-column layout
+        // Desktop (1280px): 2-col with right overlay so center stream is never crushed.
         mobile
             .apply_action(UiV2Action::Resize {
-                viewport_width_px: 1440,
+                viewport_width_px: 1280,
+            })
+            .unwrap();
+        let desktop_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(desktop_html.contains(r#"data-shell-tier="desktop""#));
+        assert!(desktop_html.contains("is-two-col"));
+        assert!(desktop_html.contains("ha-adaptive-drawer is-right-overlay"));
+
+        // Wide desktop (1512px): docked 3-column layout when drawer open.
+        mobile
+            .apply_action(UiV2Action::Resize {
+                viewport_width_px: 1512,
             })
             .unwrap();
         let d_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(d_html.contains(r#"data-shell-tier="wide""#));
         assert!(d_html.contains("is-three-col"));
         assert!(d_html.contains("ha-left-column is-docked"));
         assert!(d_html.contains("ha-adaptive-drawer is-right-docked"));
         // Tapping outside left sheet or bottom drawer via CloseOverlays exits cleanly.
         mobile
             .apply_action(UiV2Action::Resize {
-                viewport_width_px: 392,
+                viewport_width_px: 390,
             })
             .unwrap();
         mobile

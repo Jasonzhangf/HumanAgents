@@ -9,15 +9,19 @@ const CSS_BASE = fs.readFileSync(path.join(ROOT, 'crates/ha-ui/tokens/ui-v2.styl
 const SHIPPED_CSS = fs.readFileSync(path.join(ROOT, 'docs/ui/v2/styles.css'), 'utf8');
 const DRAWER_OP = fs.readFileSync(path.join(ROOT, 'crates/ha-ui/src/ops/drawer_sheet_op.rs'), 'utf8');
 
-test('WASM shell and CSS share one mobile/desktop breakpoint so foldables never reserve a hidden sidebar column', () => {
-  const m = DRAWER_OP.match(/DESKTOP_DOCK_BREAKPOINT_PX:\s*u32\s*=\s*(\d+)/);
-  assert.ok(m, 'drawer_sheet_op must declare DESKTOP_DOCK_BREAKPOINT_PX');
-  const desktopMin = Number(m[1]);
-  const mobileMax = desktopMin - 1;
-  assert.equal(desktopMin, 720);
-  assert.match(CSS_BASE, new RegExp(`@media \\(max-width:${mobileMax}px\\)\\{[^\\n]*\\.sidebar\\{position:fixed`));
-  assert.match(CSS_BASE, new RegExp(`@media \\(min-width:${desktopMin}px\\) and \\(max-width:1024px\\)\\{\\.sidebar\\{`));
-  assert.doesNotMatch(CSS_BASE, /max-width:759px|max-width:720px|min-width:760px\) and \(max-width:1024px\)/);
-  assert.doesNotMatch(SHIPPED_CSS, /max-width:759px|max-width:720px|min-width:760px\) and \(max-width:1024px\)/);
+test('WASM shell and CSS share the V3 4-tier responsive breakpoints (compact/foldable/desktop/wide)', () => {
+  const foldableM = DRAWER_OP.match(/FOLDABLE_SPLIT_BREAKPOINT_PX:\s*u32\s*=\s*(\d+)/);
+  const desktopM = DRAWER_OP.match(/DESKTOP_DOCK_BREAKPOINT_PX:\s*u32\s*=\s*(\d+)/);
+  const wideM = DRAWER_OP.match(/DESKTOP_THREE_COL_BREAKPOINT_PX:\s*u32\s*=\s*(\d+)/);
+  assert.ok(foldableM, 'drawer_sheet_op must declare FOLDABLE_SPLIT_BREAKPOINT_PX');
+  assert.ok(desktopM, 'drawer_sheet_op must declare DESKTOP_DOCK_BREAKPOINT_PX');
+  assert.ok(wideM, 'drawer_sheet_op must declare DESKTOP_THREE_COL_BREAKPOINT_PX');
+  assert.equal(Number(foldableM[1]), 600);
+  assert.equal(Number(desktopM[1]), 1024);
+  assert.equal(Number(wideM[1]), 1440);
+  for (const tier of ['compact', 'foldable', 'desktop', 'wide']) {
+    assert.match(CSS_BASE, new RegExp(`data-shell-tier="${tier}"`));
+    assert.match(SHIPPED_CSS, new RegExp(`data-shell-tier="${tier}"`));
+  }
   assert.ok(checkStyles(), 'shipped styles.css must be regenerated from the token and base CSS sources');
 });

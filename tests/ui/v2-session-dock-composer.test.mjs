@@ -107,9 +107,17 @@ test('V2 session dock gives executor icons full-size animation, popover details,
   assert.ok(html.includes('data-session-subview="workers"'), 'workers tab renders');
   assert.ok(!html.includes('v2-task-dock'), 'old top executor dock is gone');
 
-  // Top navigation keeps readable text labels; composer is one compact row.
-  assert.ok(html.includes('data-goto-panel="session"'), 'top view exposes Session');
-  assert.ok(html.includes('data-goto-panel="board"'), 'top view exposes Board');
+  // Top navigation exposes Session/Board inside the V3 scope menu; composer is one compact row.
+  const scopeOpen = callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_scope_menu' },
+    include_shell_html: true,
+  }).payload.shellHtml;
+  assert.ok(scopeOpen.includes('id="ha-scope-menu"'), 'scope menu opens from topbar');
+  assert.ok(scopeOpen.includes('data-goto-panel="session"'), 'scope menu exposes Session');
+  assert.ok(scopeOpen.includes('data-goto-panel="board"'), 'scope menu exposes Board');
+  // Close scope menu so subsequent checks observe default closed shell state.
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'toggle_scope_menu' } });
   for (const old of ['Overview', 'Graph', 'Design', 'Bugs', 'History', 'Memory']) {
     assert.ok(!html.includes(`>${old}<`), `old top nav label ${old} is removed`);
   }

@@ -118,6 +118,7 @@ fn drawer_kind_wire(k: DrawerKind) -> &'static str {
         DrawerKind::ChangesDiff => "changes_diff",
         DrawerKind::ProjectOrGlobalPanel => "project_or_global_panel",
         DrawerKind::DualLayerSettings => "dual_layer_settings",
+        DrawerKind::MobileExec => "mobile_exec",
     }
 }
 
@@ -222,7 +223,9 @@ impl WasmUiResponse {
         let p = &self.payload;
         if let Some(proj) = p.projection {
             comma(&mut out);
-            out.push_str("\"projection\":{\"formFactor\":");
+            out.push_str("\"projection\":{\"tier\":");
+            push_json_str(&mut out, proj.tier.as_str());
+            out.push_str(",\"formFactor\":");
             push_json_str(&mut out, form_factor_name(proj));
             out.push_str(if proj.left_space_docked {
                 ",\"leftSpaceDocked\":true"

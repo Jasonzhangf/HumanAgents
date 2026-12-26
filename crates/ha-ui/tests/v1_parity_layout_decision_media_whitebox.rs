@@ -55,7 +55,7 @@ fn whitebox_human_decision_renders_inline_while_internal_reviewer_escalation_sta
         "cmd": "dispatch_action",
         "action": {
             "act": "ingest_http_response",
-            "tag": "state_snapshot",
+            "tag": "workspaces",
             "status_code": 200,
             "content_type": "application/json",
             "body": snapshot.to_string()
@@ -380,45 +380,92 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         "top bar must show current session identity instead of a global CEO shortcut: {shell}"
     );
 
-    // 1. Left Sidebar is Sessions-only: CEO and projects with flat session rows.
+    // 1. Left Sidebar is Sessions-only: pinned CEO row and projects with flat session rows.
     let c2 = render_surface_html("c2");
     assert!(
         c2.contains("ha-sessions-sidebar")
             && c2.contains("Sessions")
+            && c2.contains("sb-ceo-pin")
             && c2.contains("CEO")
-            && c2.contains(r#"data-select-project=""#)
-            && c2.contains(r#"data-toggle-fold="space_proj:"#)
+            && c2.contains(r#"data-select-project="global""#)
             && !c2.contains(">GLOBAL<")
             && !c2.contains("+ Workspace"),
-        "left sidebar lists sessions per project without the old global/workspace tree: {c2}"
+        "left sidebar lists pinned CEO and sessions without the old global/workspace tree: {c2}"
     );
     assert!(
         c2.matches("class=\"space-foot").count() <= 1,
         "left sidebar must not waste bottom-left area with duplicate stacked footers: {c2}"
     );
+    let snap = json!({
+        "workspaces": [
+            {
+                "id": "ws-alpha",
+                "name": "核心底座",
+                "cwd": "/Volumes/extension/code/humanagent",
+                "projects": [
+                    {
+                        "id": "proj-alpha",
+                        "name": "Alpha",
+                        "cwd": "/Volumes/extension/code/alpha",
+                        "agents": [
+                            { "key": "proj-alpha:explicit", "role": "explicit", "name": "交互 Agent" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    let snap_out = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": snap.to_string()
+        }
+    }));
+    assert_eq!(snap_out["ok"], true);
+    let c2_with_proj = render_surface_html("c2");
+    assert!(
+        c2_with_proj.contains(r#"data-select-project="proj-alpha""#)
+            && c2_with_proj.contains(r#"data-toggle-fold="space_proj:proj-alpha""#),
+        "left sidebar must render project selection and fold controls once hydrated: {c2_with_proj}"
+    );
 
-    // 2. Top Toolbar: only Session and Board as primary entries.
+    // 2. Top Toolbar: Session and Board live inside the single-row scope menu popover.
+    let scope_open = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_scope_menu" },
+        "include_shell_html": true
+    }));
+    let scope_shell = scope_open["payload"]["shellHtml"].as_str().unwrap_or("");
     for tab_label in ["Session", "Board"] {
         assert!(
-            shell.contains(tab_label),
-            "expected top navigation toolbar to expose '{tab_label}', got shell: {shell}"
+            scope_shell.contains(tab_label),
+            "expected scope menu popover to expose '{tab_label}', got shell: {scope_shell}"
         );
     }
     for removed_label in [">Overview<", ">Graph<", ">Design<", ">Bugs<", ">History<", ">Stats<", ">Access<", "切回 V1", "data-switch-ui-v1"] {
         assert!(
-            !shell.contains(removed_label),
-            "top navigation toolbar must not expose removed project tab '{removed_label}': {shell}"
+            !scope_shell.contains(removed_label),
+            "top navigation toolbar must not expose removed project tab '{removed_label}': {scope_shell}"
         );
     }
+    let scope_closed = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_scope_menu" }
+    }));
+    assert_eq!(scope_closed["ok"], true);
 
-    // 3. Composer Quick-Button Redistribution: high-value buttons directly exposed on bottom bar, no `bottom-origin-dock` "面板" junk drawer button.
+    // 3. Composer Quick-Button Redistribution: unified + slot, model picker, context ring, and send directly on bottom bar.
     let c4 = render_surface_html("c4");
     assert!(
         !c4.contains("class=\"bottom-origin-dock\""),
         "composer must remove wasteful bottom-origin-dock: {c4}"
     );
     for expected_attr in [
-        "data-bridge-pick=\"pick_photo\"",
+        "id=\"btn-composer-plus\"",
         "data-open-drawer=\"model_picker\"",
         "data-open-drawer=\"context\"",
         "id=\"ha-composer-send\"",
@@ -432,6 +479,23 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         !c4.contains("data-bridge-pick=\"toggle_voice\""),
         "unimplemented voice button must not render in composer: {c4}"
     );
+    let plus_open = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_composer_plus" },
+        "include_shell_html": true
+    }));
+    let plus_shell = plus_open["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        plus_shell.contains("id=\"ha-composer-plus-pop\"")
+            && plus_shell.contains("data-bridge-pick=\"pick_photo\"")
+            && plus_shell.contains("data-open-drawer=\"mcp_picker\""),
+        "expected composer + popover to expose photo upload and MCP picker, got: {plus_shell}"
+    );
+    let plus_closed = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_composer_plus" }
+    }));
+    assert_eq!(plus_closed["ok"], true);
     let advanced = dispatch(json!({
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "composer_more" },

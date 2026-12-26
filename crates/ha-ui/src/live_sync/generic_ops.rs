@@ -2385,4 +2385,108 @@ pub fn on_generic_backend_op(
             );
         },
     );
+    when(resource == "a11y", || {
+        when(op == "status", || {
+            store.remote_flags.status_notice = Some("正在刷新无障碍与 Shizuku 状态...".to_string());
+            when(store.live_sync_enabled, || {
+                push_get_effect(store, "a11y_status", "api/android/a11y/status");
+            });
+        });
+        when(matches!(op, "back" | "home" | "recents"), || {
+            store.mobile_exec.a11y_last_action_msg = format!("正在执行 {op}...");
+            when(store.live_sync_enabled, || {
+                let body = format!(
+                    "{{\"action\":\"global_action\",\"globalAction\":{}}}",
+                    q(op)
+                );
+                push_post_raw(
+                    store,
+                    "op:a11y.action",
+                    "api/android/a11y/action",
+                    "a11y.action",
+                    body,
+                );
+            });
+        });
+        when(op == "screenshot", || {
+            store.mobile_exec.a11y_last_action_msg = "正在截取当前屏幕...".to_string();
+            when(store.live_sync_enabled, || {
+                push_post_raw(
+                    store,
+                    "op:a11y.action",
+                    "api/android/a11y/action",
+                    "a11y.action",
+                    "{\"action\":\"screenshot\",\"maxWidth\":720,\"quality\":75}".to_string(),
+                );
+            });
+        });
+        when(op == "launch_app", || {
+            let pkg = arg1.trim();
+            when(!pkg.is_empty(), || {
+                store.mobile_exec.launch_pkg_input = pkg.to_string();
+                store.mobile_exec.a11y_last_action_msg = format!("正在启动 {pkg}...");
+                when(store.live_sync_enabled, || {
+                    let body = format!(
+                        "{{\"action\":\"launch_app\",\"packageName\":{}}}",
+                        q(pkg)
+                    );
+                    push_post_raw(
+                        store,
+                        "op:a11y.action",
+                        "api/android/a11y/action",
+                        "a11y.action",
+                        body,
+                    );
+                });
+            });
+        });
+    });
+    when(resource == "android_browser", || {
+        when(op == "status", || {
+            store.mobile_exec.browser_last_msg = "正在刷新本机浏览器状态...".to_string();
+            when(store.live_sync_enabled, || {
+                push_get_effect(
+                    store,
+                    "android_browser_status",
+                    "api/android/browser/status",
+                );
+            });
+        });
+        when(op == "search", || {
+            let query = arg1.trim();
+            when(!query.is_empty(), || {
+                store.mobile_exec.browser_query_input = query.to_string();
+                store.mobile_exec.browser_last_msg = format!("正在搜索「{query}」...");
+                when(store.live_sync_enabled, || {
+                    let body = format!("{{\"query\":{}}}", q(query));
+                    push_post_raw(
+                        store,
+                        "op:android_browser.search",
+                        "api/android/browser/search",
+                        "android_browser.search",
+                        body,
+                    );
+                });
+            });
+        });
+        when(op == "open", || {
+            let url = arg1.trim();
+            when(!url.is_empty(), || {
+                store.mobile_exec.browser_last_msg = format!("正在打开 {url}...");
+                when(store.live_sync_enabled, || {
+                    let body = format!(
+                        "{{\"op\":\"navigate\",\"action\":\"navigate\",\"url\":{}}}",
+                        q(url)
+                    );
+                    push_post_raw(
+                        store,
+                        "op:android_browser.op",
+                        "api/android/browser/op",
+                        "android_browser.op",
+                        body,
+                    );
+                });
+            });
+        });
+    });
 }

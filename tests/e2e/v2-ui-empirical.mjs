@@ -123,10 +123,13 @@ try {
   await page.waitForSelector('#ha-composer-input', { timeout: 15000 });
   assert.equal(wasmResponses.at(-1), 200, 'browser must load /v2/ha_ui.wasm with HTTP 200');
 
-  // Redesign contract: semantic-token themes, global freshness pill, theme toggle.
-  const freshness = page.locator('#ha-global-freshness');
-  await freshness.waitFor({ state: 'visible', timeout: 10000 });
-  assert.ok(['live', 'degraded'].includes(await freshness.getAttribute('data-freshness')), 'global freshness pill must expose live/degraded state');
+  // Redesign contract: V3 single-row topbar, 4-tier shell attribute, semantic-token themes, theme toggle.
+  await page.locator('#btn-scope-trigger').waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(
+    await page.locator('.ha-ui-v2-shell').getAttribute('data-shell-tier'),
+    'wide',
+    '1440px desktop viewport must project wide tier',
+  );
   const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await page.click('#btn-theme-toggle');
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light', 'theme toggle must switch to light');
@@ -474,16 +477,45 @@ try {
     .map((el) => el.outerHTML));
   assert.deepEqual(staleWaitingLabels, [], 'no non-clickable 待确认/待审批 label may remain after approvals drain');
 
-  // Workspace proof through the V2 browser UI: open the interactive directory picker, browse into TMP_ROOT, and add a real folder with one click.
-  const wsDir = join(TMP_ROOT, `v2e2e-ws-${stamp}`);
-  mkdirSync(wsDir, { recursive: true });
+  // V3 navigation & capability proofs: scope menu -> Board -> Session, Cmd+K global search modal,
+  // + capability slot -> Mobile Exec L3 drawer.
+  await page.click('#btn-scope-trigger');
+  await page.locator('#ha-scope-menu').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('#ha-scope-menu [data-goto-panel="board"]').click();
+  await page.waitForSelector('.ha-board-page', { timeout: 10000 });
+  assert.equal(await page.locator('.ha-board-lane').count(), 5, 'Board view must render 5 lanes');
+  await page.click('#btn-scope-trigger');
+  await page.locator('#ha-scope-menu [data-goto-panel="session"]').click();
+  await page.waitForSelector('#ha-composer-input', { timeout: 10000 });
+
+  await page.click('#btn-open-search');
+  await page.locator('#ha-global-search-modal').waitFor({ state: 'visible', timeout: 10000 });
+  const searchRes = await fetch(`${baseUrl}/api/chat/sessions/search?q=&includeBody=false`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(searchRes.status, 200, 'GET /api/chat/sessions/search must return HTTP 200');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('ha-global-search-modal'), null, { timeout: 10000 });
+
+  await page.click('#btn-composer-plus');
+  await page.locator('#ha-composer-plus-pop').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('#ha-composer-plus-pop [data-open-drawer="mobile_exec"]').click();
+  await page.locator('#ha-active-drawer .mobile-exec-tabs').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#ha-active-drawer');
+    return !el || el.hasAttribute('hidden');
+  }, null, { timeout: 10000 });
+
+  // Workspace proof through the V2 browser UI: open the interactive directory picker, browse into an isolated parent dir, and add a real folder with one click.
+  const wsParent = join(TMP_ROOT, `v2e2e-parent-${stamp}`);
   const wsName = `v2e2e-ws-${stamp}`;
+  const wsDir = join(wsParent, wsName);
+  mkdirSync(wsDir, { recursive: true });
   const newWsBtn = page.locator('[data-goto-panel="workspaces"]').first();
   await newWsBtn.waitFor({ state: 'visible', timeout: 10000 });
   assert.match(await newWsBtn.innerText(), /New Workspace/, 'sidebar New Workspace button must display clear label');
   await newWsBtn.click();
   await page.waitForSelector('.ws-dir-list', { timeout: 10000 });
-  await page.fill('#input-ws-cwd', TMP_ROOT);
+  await page.fill('#input-ws-cwd', wsParent);
   await page.locator('[data-ui-act="browse-workspace-cwd"]').first().click();
   await page.waitForSelector(`[data-quick-add-ws="${wsDir}"]`, { timeout: 10000 });
   await page.fill('#input-ws-dir-filter', wsName);
@@ -499,32 +531,17 @@ try {
     await new Promise((r) => setTimeout(r, 120));
   }
   assert.ok(createdWs.id, 'created workspace must get an id');
-  assert.equal(await page.locator('.ws-dir-list').innerText().then((t) => t.includes('已添加')), true, 'added folder must show 已添加 pill');
+  await page.waitForFunction(
+    () => (document.querySelector('.ws-dir-list')?.innerText || '').includes('已添加'),
+    null,
+    { timeout: 10000 },
+  );
   assert.equal(await page.evaluate(() => document.body.innerText.includes('已注册工作空间管理')), false, 'workspaces panel must not render redundant existing workspace CRUD list');
-  rmSync(wsDir, { recursive: true, force: true });
+  rmSync(wsParent, { recursive: true, force: true });
 
-  // Sidebar panel navigation must render each projected panel inside the V2 stage without page errors.
-  const panelMarkers = {
-    history: /当前作用域暂无已完成任务历史|已完成与已归档任务|请向我确认输出格式/,
-    memory: /触发长期记忆全量对账与冲突归并/,
-    overview: /当前活跃会话/,
-    stats: /立即执行全部 Provider 实时探活/,
-    nodes: /远程节点监控/,
-    workspaces: /选择目录添加工作区/,
-  };
-  for (const [panel, marker] of Object.entries(panelMarkers)) {
-    await page.locator(`[data-goto-panel="${panel}"]`).first().click();
-    await page.waitForFunction(
-      (key) => document.querySelector('#ha-stream-scroll')?.getAttribute('data-center-stage-tab') === key,
-      panel,
-      { timeout: 10000 },
-    );
-    const panelText = await page.locator('#ha-stream-scroll').innerText();
-    assert.match(panelText, marker, `panel "${panel}" did not render its expected content: ${panelText.slice(0, 160)}`);
-  }
-
-  // Debug mode is behind explicit settings toggle and reveals raw developer details only when enabled.
+  // Debug mode is behind explicit settings toggle (OpenMinis 2-level -> Appearance) and reveals raw developer details only when enabled.
   await page.click('#btn-tr-settings');
+  await page.locator('#ha-active-drawer [data-server-tab="appearance"]').first().click();
   const debugToggle = page.locator('#ha-debug-toggle');
   await debugToggle.waitFor({ state: 'visible', timeout: 10000 });
   await debugToggle.click();
@@ -537,11 +554,17 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.debug), 'off', 'debug toggle must disable debug mode');
   await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
 
-  // Narrow-screen contract: shell, freshness and theme toggle remain available.
+  // Narrow-screen contract: compact tier, single-row header, space trigger, and theme toggle remain available.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.ha-ui-v2-shell', { timeout: 15000 });
-  await page.waitForSelector('#ha-global-freshness', { state: 'visible', timeout: 10000 });
+  assert.equal(
+    await page.locator('.ha-ui-v2-shell').getAttribute('data-shell-tier'),
+    'compact',
+    '390px viewport must project compact tier',
+  );
+  await page.waitForSelector('#btn-tl-spaces', { state: 'visible', timeout: 10000 });
+  await page.waitForSelector('#btn-scope-trigger', { state: 'visible', timeout: 10000 });
   await page.screenshot({ path: join(evidenceDir, 'v2_ui_mobile.png'), fullPage: false });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.reload({ waitUntil: 'domcontentloaded' });

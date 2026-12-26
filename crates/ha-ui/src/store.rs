@@ -23,7 +23,7 @@ use ha_types::{TaskSnapshot, TaskStatus};
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -621,6 +621,62 @@ impl Default for VScreenStatusState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionSearchHit {
+    pub session_id: String,
+    pub agent_key: String,
+    pub project_id: String,
+    pub title: String,
+    pub archived: bool,
+    pub has_live_task: bool,
+    pub updated_at: String,
+    pub preview: String,
+    pub snippet: String,
+    pub matched_in_body: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AndroidBrowserSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileExecUiState {
+    pub active_tab: String,
+    pub a11y_connected: bool,
+    pub a11y_shizuku_ready: bool,
+    pub a11y_foreground_pkg: String,
+    pub a11y_last_action_msg: String,
+    pub a11y_screenshot_b64: Option<String>,
+    pub launch_pkg_input: String,
+    pub browser_query_input: String,
+    pub browser_results: Vec<AndroidBrowserSearchResult>,
+    pub browser_screenshot_b64: Option<String>,
+    pub browser_tab_count: usize,
+    pub browser_last_msg: String,
+}
+
+impl Default for MobileExecUiState {
+    fn default() -> Self {
+        Self {
+            active_tab: "screen".to_string(),
+            a11y_connected: false,
+            a11y_shizuku_ready: false,
+            a11y_foreground_pkg: String::new(),
+            a11y_last_action_msg: String::new(),
+            a11y_screenshot_b64: None,
+            launch_pkg_input: String::new(),
+            browser_query_input: String::new(),
+            browser_results: Vec::new(),
+            browser_screenshot_b64: None,
+            browser_tab_count: 0,
+            browser_last_msg: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserLiveState {
     pub device: String,
@@ -986,6 +1042,38 @@ pub enum UiV2Action {
     NoteLiveConnection {
         ok: bool,
     },
+    OpenGlobalSearch {
+        scope: Option<String>,
+    },
+    CloseGlobalSearch,
+    SetGlobalSearchQuery {
+        query: String,
+    },
+    SetGlobalSearchScope {
+        scope: String,
+    },
+    SetGlobalSearchKind {
+        kind: String,
+    },
+    ToggleGlobalSearchBody,
+    SetProjectLocalSearch {
+        project_id: String,
+        query: String,
+    },
+    ToggleProjectHistoryExpand {
+        project_id: String,
+    },
+    SelectSearchHit {
+        agent_key: String,
+        session_id: String,
+        project_id: Option<String>,
+    },
+    ToggleScopeMenu,
+    ToggleComposerPlus,
+    CloseTransientPopovers,
+    SetMobileExecTab {
+        tab: String,
+    },
 }
 
 impl UiV2Action {
@@ -1093,6 +1181,7 @@ impl UiV2Action {
                     "context" | "context_layers" => DrawerKind::ContextLayers,
                     "paths_modal" | "allowed_paths" => DrawerKind::AllowedPaths,
                     "approvals" | "ceo_pulse_approvals" => DrawerKind::CeoPulseApprovals,
+                    "mobile_exec" => DrawerKind::MobileExec,
                     _ => DrawerKind::ChangesDiff,
                 };
                 Ok(Self::OpenPreview {
@@ -1262,6 +1351,48 @@ impl UiV2Action {
             "note_live_connection" => Ok(Self::NoteLiveConnection {
                 ok: v.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(true),
             }),
+            "open_global_search" => Ok(Self::OpenGlobalSearch {
+                scope: v
+                    .get("scope")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            }),
+            "close_global_search" => Ok(Self::CloseGlobalSearch),
+            "set_global_search_query" => Ok(Self::SetGlobalSearchQuery {
+                query: str_field("query"),
+            }),
+            "set_global_search_scope" => Ok(Self::SetGlobalSearchScope {
+                scope: str_field("scope"),
+            }),
+            "set_global_search_kind" => Ok(Self::SetGlobalSearchKind {
+                kind: str_field("kind"),
+            }),
+            "toggle_global_search_body" => Ok(Self::ToggleGlobalSearchBody),
+            "set_project_local_search" => Ok(Self::SetProjectLocalSearch {
+                project_id: str_field("project_id"),
+                query: str_field("query"),
+            }),
+            "toggle_project_history_expand" => Ok(Self::ToggleProjectHistoryExpand {
+                project_id: str_field("project_id"),
+            }),
+            "select_search_hit" => Ok(Self::SelectSearchHit {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+                project_id: v
+                    .get("project_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            }),
+            "toggle_scope_menu" => Ok(Self::ToggleScopeMenu),
+            "toggle_composer_plus" => Ok(Self::ToggleComposerPlus),
+            "close_transient_popovers" => Ok(Self::CloseTransientPopovers),
+            "set_mobile_exec_tab" => Ok(Self::SetMobileExecTab {
+                tab: str_field("tab"),
+            }),
             other => Err(format!("未知 UI V2 动作 `{other}`")),
         }
     }
@@ -1278,6 +1409,18 @@ pub struct UiV2AppStore {
     pub sessions_by_agent: BTreeMap<String, Vec<ChatSessionSummary>>,
     pub active_session_by_agent: BTreeMap<String, String>,
     pub session_filter_query: String,
+    pub global_search_open: bool,
+    pub global_search_query: String,
+    pub global_search_scope: String,
+    pub global_search_kind: String,
+    pub global_search_include_body: bool,
+    pub global_search_hits: Vec<SessionSearchHit>,
+    pub global_search_loading: bool,
+    pub project_local_search: BTreeMap<String, String>,
+    pub expanded_history_projects: BTreeSet<String>,
+    pub search_highlight_session_id: Option<String>,
+    pub scope_menu_open: bool,
+    pub composer_plus_open: bool,
     pub active_drill_task_id: Option<String>,
     pub session_subview: String,
     pub active_worker_focus: String,
@@ -1374,6 +1517,7 @@ pub struct UiV2AppStore {
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
     pub vscreen_state: VScreenStatusState,
+    pub mobile_exec: MobileExecUiState,
     pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
     pub live_sync_enabled: bool,
@@ -1419,6 +1563,18 @@ impl UiV2AppStore {
             sessions_by_agent: BTreeMap::new(),
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
+            global_search_open: false,
+            global_search_query: String::new(),
+            global_search_scope: "all".to_string(),
+            global_search_kind: "all".to_string(),
+            global_search_include_body: false,
+            global_search_hits: Vec::new(),
+            global_search_loading: false,
+            project_local_search: BTreeMap::new(),
+            expanded_history_projects: BTreeSet::new(),
+            search_highlight_session_id: None,
+            scope_menu_open: false,
+            composer_plus_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
             active_worker_focus: String::new(),
@@ -1515,6 +1671,7 @@ impl UiV2AppStore {
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
             vscreen_state: VScreenStatusState::default(),
+            mobile_exec: MobileExecUiState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1855,6 +2012,18 @@ impl UiV2AppStore {
             sessions_by_agent: BTreeMap::new(),
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
+            global_search_open: false,
+            global_search_query: String::new(),
+            global_search_scope: "all".to_string(),
+            global_search_kind: "all".to_string(),
+            global_search_include_body: false,
+            global_search_hits: Vec::new(),
+            global_search_loading: false,
+            project_local_search: BTreeMap::new(),
+            expanded_history_projects: BTreeSet::new(),
+            search_highlight_session_id: None,
+            scope_menu_open: false,
+            composer_plus_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
             active_worker_focus: String::new(),
@@ -1954,6 +2123,7 @@ impl UiV2AppStore {
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
             vscreen_state: VScreenStatusState::default(),
+            mobile_exec: MobileExecUiState::default(),
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -2744,6 +2914,13 @@ impl UiV2AppStore {
         self.folds.close_with_prefix("live_turn_steps:");
     }
 
+    fn close_transient_popovers(&mut self) {
+        self.scope_menu_open = false;
+        self.composer_plus_open = false;
+        self.slash_menu_open = false;
+        self.skill_menu_open = false;
+    }
+
     pub fn apply_action(&mut self, action: UiV2Action) -> Result<Vec<DomPatch>, String> {
         let mut patches = Vec::new();
         match action {
@@ -2822,9 +2999,14 @@ impl UiV2AppStore {
                         if kind == DrawerKind::ContextLayers {
                             live_sync::on_context_drawer_opened(self);
                         }
+                        if kind == DrawerKind::MobileExec {
+                            live_sync::on_mobile_exec_opened(self);
+                        }
+                        self.close_transient_popovers();
                         self.drawer.open_drawer(kind, false);
                     }
                     RouteTarget::Settings(layer) => {
+                        self.close_transient_popovers();
                         self.drawer.open_settings(layer);
                         live_sync::on_settings_opened(self);
                     }
@@ -2866,6 +3048,7 @@ impl UiV2AppStore {
                 self.editing_turn_id = None;
                 self.editing_turn_draft.clear();
                 self.more_menu_turn_id = None;
+                self.close_transient_popovers();
                 self.sync_active_provider_model_from_scope();
                 live_sync::on_project_selected(self, clean_id, &explicit_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
@@ -3015,9 +3198,11 @@ impl UiV2AppStore {
                     self.collapse_live_folds();
                     self.drawer.close_overlays();
                 } else if norm == "approvals" {
+                    self.close_transient_popovers();
                     self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
                     live_sync::on_panel_opened(self, "inbox");
                 } else {
+                    self.close_transient_popovers();
                     if self.scene == PrimaryScene::ImplicitReadonlyDrill
                         || self.active_drill_task_id.is_some()
                     {
@@ -3106,17 +3291,20 @@ impl UiV2AppStore {
             }
             UiV2Action::OpenPreview { kind, target } => {
                 self.preview_target = target.clone();
+                self.close_transient_popovers();
                 if kind == DrawerKind::MarkdownPreview {
                     self.markdown_preview_title = target.clone();
                     self.markdown_preview_content = "正在从守护进程读取文档内容...".to_string();
                     live_sync::on_markdown_preview_opened(self, &target);
                 }
+                if kind == DrawerKind::MobileExec {
+                    live_sync::on_mobile_exec_opened(self);
+                }
                 self.drawer.open_drawer(kind, false);
             }
             UiV2Action::CloseOverlays => {
                 self.drawer.close_overlays();
-                self.slash_menu_open = false;
-                self.skill_menu_open = false;
+                self.close_transient_popovers();
                 self.selected_context_layer = None;
                 self.selected_context_live_msg = None;
             }
@@ -3228,10 +3416,12 @@ impl UiV2AppStore {
                 _ => return Err(format!("未知批量提交域 `{domain}`")),
             },
             UiV2Action::SetSettingsLayer { layer } => {
+                self.close_transient_popovers();
                 self.drawer.open_settings(layer);
                 live_sync::on_settings_opened(self);
             }
             UiV2Action::SetServerSettingsTab { tab } => {
+                self.close_transient_popovers();
                 self.drawer.settings_server_tab = tab;
                 self.drawer
                     .open_settings(SettingsLayer::RemoteServerAndProviders);
@@ -4086,6 +4276,107 @@ impl UiV2AppStore {
                 if ok {
                     self.auth_issue = None;
                 }
+            }
+            UiV2Action::OpenGlobalSearch { scope } => {
+                self.close_transient_popovers();
+                self.global_search_open = true;
+                if let Some(s) = scope {
+                    let norm = match s.trim().to_ascii_lowercase().as_str() {
+                        "current" => "current",
+                        _ => "all",
+                    };
+                    self.global_search_scope = norm.to_string();
+                }
+                live_sync::queue_session_search(self);
+            }
+            UiV2Action::CloseGlobalSearch => {
+                self.global_search_open = false;
+                self.global_search_loading = false;
+            }
+            UiV2Action::SetGlobalSearchQuery { query } => {
+                self.global_search_query = query;
+                live_sync::queue_session_search(self);
+            }
+            UiV2Action::SetGlobalSearchScope { scope } => {
+                self.global_search_scope = match scope.trim().to_ascii_lowercase().as_str() {
+                    "current" => "current".to_string(),
+                    _ => "all".to_string(),
+                };
+                live_sync::queue_session_search(self);
+            }
+            UiV2Action::SetGlobalSearchKind { kind } => {
+                self.global_search_kind = match kind.trim().to_ascii_lowercase().as_str() {
+                    "active" => "active".to_string(),
+                    "history" | "archived" => "history".to_string(),
+                    _ => "all".to_string(),
+                };
+                live_sync::queue_session_search(self);
+            }
+            UiV2Action::ToggleGlobalSearchBody => {
+                self.global_search_include_body = !self.global_search_include_body;
+                live_sync::queue_session_search(self);
+            }
+            UiV2Action::SetProjectLocalSearch { project_id, query } => {
+                let pid = project_id.trim();
+                if !pid.is_empty() {
+                    if query.trim().is_empty() {
+                        self.project_local_search.remove(pid);
+                    } else {
+                        self.project_local_search.insert(pid.to_string(), query);
+                    }
+                }
+            }
+            UiV2Action::ToggleProjectHistoryExpand { project_id } => {
+                let pid = project_id.trim();
+                if !pid.is_empty() {
+                    if !self.expanded_history_projects.remove(pid) {
+                        self.expanded_history_projects.insert(pid.to_string());
+                    }
+                }
+            }
+            UiV2Action::SelectSearchHit {
+                agent_key,
+                session_id,
+                project_id,
+            } => {
+                self.global_search_open = false;
+                self.global_search_loading = false;
+                self.close_transient_popovers();
+                let norm_sid = ha_types::normalize_session_id(Some(&session_id));
+                if let Some(pid) = project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "global")
+                {
+                    self.active_project_id = pid.to_string();
+                    self.folds.open(format!("space_proj:{pid}"));
+                }
+                self.search_highlight_session_id = Some(norm_sid.clone());
+                let res = self.apply_action(UiV2Action::SelectChatSession {
+                    agent_key,
+                    session_id: norm_sid,
+                });
+                return res;
+            }
+            UiV2Action::ToggleScopeMenu => {
+                let next = !self.scope_menu_open;
+                self.close_transient_popovers();
+                self.scope_menu_open = next;
+            }
+            UiV2Action::ToggleComposerPlus => {
+                let next = !self.composer_plus_open;
+                self.close_transient_popovers();
+                self.composer_plus_open = next;
+            }
+            UiV2Action::CloseTransientPopovers => {
+                self.close_transient_popovers();
+            }
+            UiV2Action::SetMobileExecTab { tab } => {
+                self.mobile_exec.active_tab = match tab.trim().to_ascii_lowercase().as_str() {
+                    "shell" => "shell".to_string(),
+                    "browser" => "browser".to_string(),
+                    _ => "screen".to_string(),
+                };
             }
         }
         Ok(patches)

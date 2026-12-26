@@ -322,14 +322,16 @@ mod tests {
         assert!(ceo_drawer.contains("ZTerm 申请访问本机目录"));
         assert!(ceo_drawer.contains("需要读取构建产物"));
 
-        // Inside `zterm` project: top bar shows `待审批 · 1`, inline card renders in stream!
+        // Inside `zterm` project: top bar busy pill surfaces pending approval count, inline card renders in stream!
         store
             .apply_action(crate::store::UiV2Action::SelectProject {
                 project_id: "zterm".to_string(),
             })
             .unwrap();
         let proj_shell = crate::chips::render_app_shell_chip(&store).unwrap();
-        assert!(proj_shell.contains("待审批 · 1"));
+        assert!(proj_shell.contains("id=\"ha-busy-pill\""));
+        assert!(proj_shell.contains("1 待审批"));
+        assert!(proj_shell.contains("data-open-drawer=\"approvals\""));
         assert!(proj_shell.contains("ha-inline-scene-approvals"));
         assert!(proj_shell.contains("ZTerm 申请访问本机目录"));
         assert!(proj_shell.contains("需要读取构建产物"));

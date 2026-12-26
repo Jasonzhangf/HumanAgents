@@ -1241,6 +1241,40 @@ pub async fn get_chat_history(
 }
 
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionsSearchQuery {
+    q: Option<String>,
+    project_id: Option<String>,
+    state: Option<String>,
+    include_body: Option<bool>,
+    limit: Option<usize>,
+}
+
+pub async fn get_chat_sessions_search(
+    State(st): State<AppState>,
+    Query(q): Query<ChatSessionsSearchQuery>,
+) -> Response {
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let res = tokio::task::spawn_blocking(move || {
+        rt.search_chat_sessions(
+            q.q.as_deref().unwrap_or(""),
+            q.project_id.as_deref(),
+            q.state.as_deref().unwrap_or("all"),
+            q.include_body.unwrap_or(false),
+            q.limit.unwrap_or(50),
+        )
+    })
+    .await;
+    match res {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("chat session search worker failed: {err}"),
+        ),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct SteerBody {
     directive: String,

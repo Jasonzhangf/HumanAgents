@@ -696,7 +696,17 @@ impl KernelRuntime {
         }
 
         // Step 4: Local loopback call to vscreen-server (127.0.0.1:10087) with X-HA-VScreen-Token.
+        let forward_body = strip_target_device_field(body);
+        let is_display0 = display_id.is_none() || display_id == Some(0);
         let Some(token) = self.read_vscreen_token() else {
+            if is_display0 {
+                if let Some(fb) = self
+                    .try_display0_a11y_fallback(action, &forward_body, is_remote_caller)
+                    .await
+                {
+                    return fb;
+                }
+            }
             return (
                 503,
                 json!({
@@ -709,7 +719,6 @@ impl KernelRuntime {
                 }),
             );
         };
-        let forward_body = strip_target_device_field(body);
         match vscreen_request_json(
             &self.client,
             &VScreenHttpRequest {
@@ -730,29 +739,48 @@ impl KernelRuntime {
             Err(err) => {
                 // Display 0 fallback: when local VScreen server (10087) is unreachable and target
                 // display is unset or Display 0, route cleanly through Accessibility bridge (10088).
-                let is_display0 = display_id.is_none() || display_id == Some(0);
                 if is_display0 {
-                    if let Some(a11y_payload) = map_vscreen_to_a11y_payload(action, &forward_body) {
-                        let (fb_status, mut fb_val) = self
-                            .call_android_bridge(
-                                reqwest::Method::POST,
-                                "/a11y/action",
-                                Some(&a11y_payload),
-                                VSCREEN_DEFAULT_TIMEOUT_MS,
-                            )
-                            .await;
-                        if let Some(obj) = fb_val.as_object_mut() {
-                            obj.entry("channel".to_string())
-                                .or_insert_with(|| json!("accessibility_fallback"));
-                        }
-                        if fb_status < 500 {
-                            return (fb_status, enrich_vscreen_ok_payload(fb_val, &sec, None));
-                        }
+                    if let Some(fb) = self
+                        .try_display0_a11y_fallback(action, &forward_body, is_remote_caller)
+                        .await
+                    {
+                        return fb;
                     }
                 }
                 (502, json!({ "ok": false, "error": err }))
             }
         }
+    }
+
+    async fn try_display0_a11y_fallback(
+        self: &Arc<Self>,
+        action: MobileActionClass,
+        forward_body: &Value,
+        is_remote_caller: bool,
+    ) -> Option<(u16, Value)> {
+        let mut a11y_payload = map_vscreen_to_a11y_payload(action, forward_body)?;
+        if let Some(obj) = a11y_payload.as_object_mut() {
+            for key in ["packageName", "activity", "humanConfirmed"] {
+                if !obj.contains_key(key) {
+                    if let Some(val) = forward_body.get(key) {
+                        obj.insert(key.to_string(), val.clone());
+                    }
+                }
+            }
+        }
+        // Route through `android_a11y_action` so Display 0 foreground-package lookup and
+        // `global_action: lock_screen` hard-deny run identically to direct A11y calls.
+        let (fb_status, mut fb_val) = self
+            .android_a11y_action(a11y_payload, is_remote_caller)
+            .await;
+        if fb_status >= 500 {
+            return None;
+        }
+        if let Some(obj) = fb_val.as_object_mut() {
+            obj.entry("channel".to_string())
+                .or_insert_with(|| json!("accessibility_fallback"));
+        }
+        Some((fb_status, fb_val))
     }
 
     fn android_bridge_base_url() -> String {

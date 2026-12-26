@@ -1245,3 +1245,259 @@ pub(crate) fn hydrate_sandbox_exec_result(store: &mut UiV2AppStore, val: &Value)
     };
     sb.last_exec = Some(res);
 }
+
+pub(crate) fn hydrate_chat_sessions_search(store: &mut UiV2AppStore, val: &Value) {
+    store.global_search_loading = false;
+    let arr_opt = val
+        .get("hits")
+        .or_else(|| val.get("results"))
+        .or_else(|| val.get("items"))
+        .or_else(|| val.get("sessions"))
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array());
+    let Some(arr) = arr_opt else {
+        store.global_search_hits.clear();
+        return;
+    };
+    let mut hits = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(sid) = str_or(item, "sessionId", "session_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let agent_key = str_or(item, "agentKey", "agent_key")
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let project_id = str_or(item, "projectId", "project_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                ha_types::project_id_from_agent_key(agent_key.trim()).to_string()
+            });
+        let title = str_or(item, "title", "name")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(sid)
+            .to_string();
+        let archived = item
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_live_task = item
+            .get("hasLiveTask")
+            .or_else(|| item.get("has_live_task"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let updated_at = str_or(item, "updatedAt", "updated_at")
+            .unwrap_or("")
+            .to_string();
+        let preview = str_or(item, "preview", "lastMessagePreview")
+            .or_else(|| item.get("last_message_preview").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        let snippet = item
+            .get("snippet")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let matched_in_body = item
+            .get("matchedInBody")
+            .or_else(|| item.get("matched_in_body"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        hits.push(crate::store::SessionSearchHit {
+            session_id: sid.to_string(),
+            agent_key,
+            project_id,
+            title,
+            archived,
+            has_live_task,
+            updated_at,
+            preview,
+            snippet,
+            matched_in_body,
+        });
+    }
+    store.global_search_hits = hits;
+}
+
+pub(crate) fn hydrate_a11y_status(store: &mut UiV2AppStore, val: &Value) {
+    let me = &mut store.mobile_exec;
+    on_some(val.get("connected").and_then(Value::as_bool), |c| {
+        me.a11y_connected = c;
+    });
+    on_some(val.get("shizukuReady").and_then(Value::as_bool), |r| {
+        me.a11y_shizuku_ready = r;
+    });
+    on_some(val.get("foregroundPackage").and_then(Value::as_str), |pkg| {
+        me.a11y_foreground_pkg = pkg.trim().to_string();
+    });
+    on_some(val.get("error").and_then(Value::as_str), |err| {
+        me.a11y_last_action_msg = err.trim().to_string();
+    });
+}
+
+pub(crate) fn hydrate_a11y_action_result(store: &mut UiV2AppStore, val: &Value) {
+    let me = &mut store.mobile_exec;
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    on_some(val.get("foregroundPackage").and_then(Value::as_str), |pkg| {
+        let trimmed = pkg.trim();
+        when(!trimmed.is_empty(), || {
+            me.a11y_foreground_pkg = trimmed.to_string();
+        });
+    });
+    on_some(
+        val.get("screenshotJpegBase64")
+            .or_else(|| val.get("dataBase64"))
+            .or_else(|| val.get("screenshot"))
+            .and_then(Value::as_str),
+        |raw_b64| {
+            let clean = strip_jpeg_data_url_prefix(raw_b64);
+            when(!clean.is_empty(), || {
+                me.a11y_screenshot_b64 = Some(clean);
+            });
+        },
+    );
+    let msg = str_or(val, "error", "blockedReason")
+        .or_else(|| val.get("message").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            mux2_lazy(
+                ok,
+                || {
+                    val.get("packageName")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|p| format!("已启动 {p}"))
+                        .unwrap_or_else(|| "操作已执行".to_string())
+                },
+                || "操作未成功".to_string(),
+            )
+        });
+    me.a11y_last_action_msg = msg;
+}
+
+pub(crate) fn hydrate_android_browser_status(store: &mut UiV2AppStore, val: &Value) {
+    let me = &mut store.mobile_exec;
+    on_some(
+        val.get("tabCount")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok()),
+        |cnt| {
+            me.browser_tab_count = cnt;
+        },
+    );
+    on_some(
+        str_or(val, "activeUrl", "url").map(str::trim),
+        |url| {
+            when(!url.is_empty(), || {
+                let title = str_or(val, "activeTitle", "title").unwrap_or("").trim();
+                me.browser_last_msg = mux2_lazy(
+                    title.is_empty(),
+                    || url.to_string(),
+                    || format!("{title} · {url}"),
+                );
+            });
+        },
+    );
+    on_some(val.get("error").and_then(Value::as_str), |err| {
+        me.browser_last_msg = err.trim().to_string();
+    });
+}
+
+pub(crate) fn hydrate_android_browser_search(store: &mut UiV2AppStore, val: &Value) {
+    let me = &mut store.mobile_exec;
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    on_some(val.get("results").and_then(Value::as_array), |arr| {
+        let mut parsed = Vec::with_capacity(arr.len());
+        for r in arr {
+            let url = r
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let title = r
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(&url)
+                .trim()
+                .to_string();
+            let snippet = r
+                .get("snippet")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            when(!url.is_empty() || !title.is_empty(), || {
+                parsed.push(crate::store::AndroidBrowserSearchResult {
+                    title,
+                    url,
+                    snippet,
+                });
+            });
+        }
+        me.browser_results = parsed;
+    });
+    let cnt = me.browser_results.len();
+    me.browser_last_msg = str_or(val, "error", "message")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            mux2_lazy(
+                ok,
+                || format!("已返回 {cnt} 条结果"),
+                || "搜索未成功".to_string(),
+            )
+        });
+}
+
+pub(crate) fn hydrate_android_browser_op(store: &mut UiV2AppStore, val: &Value) {
+    let me = &mut store.mobile_exec;
+    let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    on_some(
+        val.get("tabCount")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok()),
+        |cnt| {
+            me.browser_tab_count = cnt;
+        },
+    );
+    on_some(
+        val.get("screenshotJpegBase64")
+            .or_else(|| val.get("dataBase64"))
+            .and_then(Value::as_str),
+        |raw_b64| {
+            let clean = strip_jpeg_data_url_prefix(raw_b64);
+            when(!clean.is_empty(), || {
+                me.browser_screenshot_b64 = Some(clean);
+            });
+        },
+    );
+    let url = str_or(val, "url", "finalUrl").unwrap_or("").trim();
+    let title = val.get("title").and_then(Value::as_str).unwrap_or("").trim();
+    me.browser_last_msg = str_or(val, "error", "message")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            mux2_lazy(
+                ok,
+                || {
+                    mux2_lazy(
+                        title.is_empty(),
+                        || mux2_lazy(url.is_empty(), || "已打开页面".to_string(), || format!("已打开 {url}")),
+                        || format!("已打开 {title}"),
+                    )
+                },
+                || "页面操作未成功".to_string(),
+            )
+        });
+}

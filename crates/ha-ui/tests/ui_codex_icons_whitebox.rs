@@ -102,12 +102,30 @@ fn all_rendered_codex_icons_use_24x24_hollow_stroke_svg_without_legacy_labels() 
         "settings button must be icon-only with sys_gear"
     );
     assert!(
-        html.contains(r#"class="tool-tab-label">Session</span>"#)
-            && html.contains(r#"class="tool-tab-label">Board</span>"#)
-            && html.contains(r#"data-icon="agent_explicit""#)
-            && html.contains(r#"data-icon="p_overview""#),
-        "top view tabs must be Session and Board with Codex icons"
+        html.contains(r#"id="btn-scope-trigger""#)
+            && html.contains(r#"id="btn-open-search""#)
+            && html.contains(r#"data-icon="tool_search""#),
+        "single-row top bar must expose scope trigger and search button with Codex icon"
     );
+    let scope_open = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_scope_menu" },
+        "include_shell_html": true
+    }));
+    let scope_html = scope_open["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        scope_html.contains(r#"id="ha-scope-menu""#)
+            && scope_html.contains(r#"data-center-tab="session""#)
+            && scope_html.contains(r#"data-center-tab="board""#)
+            && scope_html.contains(r#"data-open-drawer="mobile_exec""#)
+            && scope_html.contains(r#"data-ui-act="open-project-search""#),
+        "scope menu popover must expose Session, Board, Mobile Exec, and project search entries: {scope_html}"
+    );
+    let closed = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_scope_menu" }
+    }));
+    assert_eq!(closed["ok"], true);
     assert!(
         html.contains(r#"data-icon="agent_ceo""#)
             && html.contains(r#"data-icon="act_folder""#)

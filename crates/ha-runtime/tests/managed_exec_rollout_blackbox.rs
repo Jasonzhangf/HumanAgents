@@ -294,7 +294,7 @@ async fn ask_agent_avoids_duplicate_inbox_when_explicit_waiting_and_wakes_parent
         )
         .unwrap();
     let explicit_tid = explicit_task.snapshot.task_id;
-    let _ = rt
+    let _parked = rt
         .escalate_task_blocked_with_options(
             &explicit_tid,
             ha_types::ApprovalKind::Feedback,
