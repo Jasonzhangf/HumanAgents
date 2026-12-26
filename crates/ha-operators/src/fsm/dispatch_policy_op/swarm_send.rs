@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use ha_types::circuit_ops::mux2_lazy;
 use super::*;
+use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
 use pipeline_runtime::operators::parse_gate;
 
 pub enum SwarmRedelivery<'a> {
@@ -132,6 +133,37 @@ pub fn validate_swarm_send_task_scope(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplicitLeafSteerVerdict {
+    Allow,
+    DenyCrossLevelLeafSteer,
+}
+
+// @table:decisions id=swarm_send.explicit_leaf_steer_boundary object=ExplicitLeafSteerBoundary hit=unique
+pub const EXPLICIT_LEAF_STEER_BOUNDARY_TABLE: &[FlagRow<ExplicitLeafSteerVerdict, 4>] = &[
+    FlagRow { when: [IS, NOT, IS, NOT], out: ExplicitLeafSteerVerdict::DenyCrossLevelLeafSteer },
+    FlagRow { when: [NOT, ANY, ANY, ANY], out: ExplicitLeafSteerVerdict::Allow },
+    FlagRow { when: [IS, IS, ANY, ANY], out: ExplicitLeafSteerVerdict::Allow },
+    FlagRow { when: [IS, NOT, NOT, ANY], out: ExplicitLeafSteerVerdict::Allow },
+    FlagRow { when: [IS, NOT, IS, IS], out: ExplicitLeafSteerVerdict::Allow },
+];
+
+pub fn evaluate_explicit_leaf_steer_boundary(
+    caller_is_explicit: bool,
+    caller_is_subagent: bool,
+    target_is_subagent: bool,
+    caller_directly_owns_target: bool,
+) -> ExplicitLeafSteerVerdict {
+    FlagRowPolicy { rules: EXPLICIT_LEAF_STEER_BOUNDARY_TABLE }
+        .decide([
+            caller_is_explicit,
+            caller_is_subagent,
+            target_is_subagent,
+            caller_directly_owns_target,
+        ])
+        .expect("exhaustive unique ExplicitLeafSteerBoundary table")
+}
+
 /// Pure pre-write admission check for `swarm.send(taskId=...)` (shared with Direction B's
 /// `dispatch/escalation_comm.rs`).
 ///
@@ -153,6 +185,23 @@ pub fn evaluate_swarm_send_task_admission(
 ) -> Result<SwarmSendTaskAction, String> {
     validate_swarm_send_task_scope(caller_holder, caller_is_subagent, target_snap)?;
     let caller_role = ConsoleAgentRole::from_agent_key(caller_holder);
+    let directly_owns_target = target_snap.parent_task_id.as_deref() == Some(caller_task_id)
+        || target_snap.creator_id.as_deref() == Some(caller_holder);
+    let leaf_verdict = evaluate_explicit_leaf_steer_boundary(
+        caller_role == ConsoleAgentRole::Explicit,
+        caller_is_subagent,
+        target_snap.subagent_role.is_some(),
+        directly_owns_target,
+    );
+    let Some(()) = (leaf_verdict == ExplicitLeafSteerVerdict::Allow).then_some(()) else {
+        return Err(format_agent_error(
+            AgentErrorCode::CrossProjectAccessDenied,
+            &format!(
+                "分层监督边界红线：Explicit 禁止越级直接 steer/干预非其直接创建的叶 Worker 子任务（{}）。请改向其直属协调者（implicit）发送指令。",
+                target_snap.task_id
+            ),
+        ));
+    };
     let caller_can_force = lookup_role_scope_and_tool(resolve_role_profile_id(
         caller_role,
         None,
@@ -160,9 +209,7 @@ pub fn evaluate_swarm_send_task_admission(
         false,
     ))
     .can_force_reopen_or_resume;
-    let is_manager = caller_can_force
-        || target_snap.parent_task_id.as_deref() == Some(caller_task_id)
-        || target_snap.creator_id.as_deref() == Some(caller_holder);
+    let is_manager = caller_can_force || directly_owns_target;
 
     let Some(()) = (!(target_snap.archived && !is_manager)).then_some(()) else {
         return Err(format_agent_error(

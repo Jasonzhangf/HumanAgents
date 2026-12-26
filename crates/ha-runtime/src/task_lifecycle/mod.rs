@@ -176,7 +176,8 @@ impl Drop for ActiveTaskGuard {
                             match commit_queue_transition(&self.rt, &mut st, &self.task_id) {
                                 Ok(queued) => (queued, None),
                                 Err(err) => {
-                                    self.rt.report_admission_error(
+                                    self.rt.report_admission_error_locked(
+                                        &mut st,
                                         &self.task_id,
                                         StartFailure::Requeue,
                                         &err,
@@ -195,7 +196,8 @@ impl Drop for ActiveTaskGuard {
                     match commit_queue_transition(&self.rt, &mut st, &self.task_id) {
                         Ok(queued) => (queued, None),
                         Err(err) => {
-                            self.rt.report_admission_error(
+                            self.rt.report_admission_error_locked(
+                                &mut st,
                                 &self.task_id,
                                 StartFailure::Requeue,
                                 &err,
@@ -310,7 +312,12 @@ impl KernelRuntime {
                     }
                     Err(err) => {
                         st.pending_requeue.remove(parent_task_id);
-                        self.report_admission_error(parent_task_id, StartFailure::Requeue, &err);
+                        self.report_admission_error_locked(
+                            &mut st,
+                            parent_task_id,
+                            StartFailure::Requeue,
+                            &err,
+                        );
                         false
                     }
                 }
@@ -345,7 +352,12 @@ impl KernelRuntime {
                     }
                     Err(err) => {
                         st.pending_requeue.remove(task_id);
-                        self.report_admission_error(task_id, StartFailure::Requeue, &err);
+                        self.report_admission_error_locked(
+                            &mut st,
+                            task_id,
+                            StartFailure::Requeue,
+                            &err,
+                        );
                         false
                     }
                 }
@@ -395,7 +407,12 @@ impl KernelRuntime {
                             }
                             Err(err) => {
                                 st.pending_requeue.remove(&tid);
-                                rt.report_admission_error(&tid, StartFailure::Requeue, &err);
+                                rt.report_admission_error_locked(
+                                    &mut st,
+                                    &tid,
+                                    StartFailure::Requeue,
+                                    &err,
+                                );
                                 false
                             }
                         }
@@ -448,9 +465,11 @@ impl KernelRuntime {
             // Never auto-freeze or throttle inference based on provider health.
             let effective_max =
                 ha_operators::fsm::evaluate_effective_worker_concurrency(self.effective_max_concurrency());
-            let (picked_with_abort, failed_dep_blocks, preempt_txs) = {
+            let (picked_with_abort, failed_dep_blocks, preempt_txs, backoff_wakes) = {
                 let cfg = self.read_config();
                 let mut st = self.write_scheduler();
+                let mut backoff_wakes: Vec<(String, std::time::Duration)> = Vec::new();
+                let now_inst = Instant::now();
                 let is_control_plane_role = |key: &str| {
                     ha_operators::fsm::lookup_role_policy_for_key(key, None, false)
                         .is_control_plane_slot
@@ -508,7 +527,7 @@ impl KernelRuntime {
                 }
                 let at_worker_cap = worker_active_count >= effective_max;
                 if st.queue.is_empty() {
-                    (None, Vec::new(), Vec::new())
+                    (None, Vec::new(), Vec::new(), backoff_wakes)
                 } else {
                     let mut failed_dep_blocks: Vec<(
                         String,
@@ -524,6 +543,15 @@ impl KernelRuntime {
                             || st.active.contains(tid)
                         {
                             continue;
+                        }
+                        if let Some(&(_, until)) = st.task_error_backoff.get(tid) {
+                            if until > now_inst {
+                                let remaining = until.duration_since(now_inst);
+                                if !st.backoff_wake_scheduled.contains(tid) {
+                                    backoff_wakes.push((tid.clone(), remaining));
+                                }
+                                continue;
+                            }
                         }
                         let Some(snap) = st.tasks.get(tid) else {
                             continue;
@@ -757,9 +785,27 @@ impl KernelRuntime {
                         }
                         Some((tid, epoch, abort_rx, done_notify))
                     });
-                    (picked, failed_dep_blocks, preempt_txs)
+                    backoff_wakes.retain(|(wtid, _)| st.backoff_wake_scheduled.insert(wtid.clone()));
+                    (picked, failed_dep_blocks, preempt_txs, backoff_wakes)
                 }
             };
+            if !backoff_wakes.is_empty() {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    for (wtid, delay) in backoff_wakes {
+                        let rt = Arc::clone(self);
+                        handle.spawn(async move {
+                            tokio::time::sleep(delay).await;
+                            rt.write_scheduler().backoff_wake_scheduled.remove(&wtid);
+                            rt.drain_queue();
+                        });
+                    }
+                } else {
+                    let mut st = self.write_scheduler();
+                    for (wtid, _) in backoff_wakes {
+                        st.backoff_wake_scheduled.remove(&wtid);
+                    }
+                }
+            }
             for tx in preempt_txs {
                 if let Err(_closed) = tx.send(true) {}
             }

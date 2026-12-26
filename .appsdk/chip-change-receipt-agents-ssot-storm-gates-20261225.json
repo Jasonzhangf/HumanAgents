@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-agents-ssot-storm-gates-20261225",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0176",
+  "root_cause_layer": "permission",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/dispatch_policy_op/swarm_send.rs",
+    "crates/ha-operators/src/fsm/error_storm_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-agents-storm-gates cargo test --offline -p ha-operators --test agents_ssot_storm_gates_whitebox -- --quiet",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\nagy_readonly_settings_allows_readonly_probe_commands_and_denies_writes --- FAILED\nexplicit_cannot_direct_steer_implicit_owned_leaf_worker --- FAILED\n\nfailures:\n\n---- agy_readonly_settings_allows_readonly_probe_commands_and_denies_writes stdout ----\n\nthread 'agy_readonly_settings_allows_readonly_probe_commands_and_denies_writes' (154905194) panicked at crates/ha-operators/tests/agents_ssot_storm_gates_whitebox.rs:136:5:\ndeny=[\"write_file(*)\", \"command(*)\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- explicit_cannot_direct_steer_implicit_owned_leaf_worker stdout ----\n\nthread 'explicit_cannot_direct_steer_implicit_owned_leaf_worker' (154905195) panicked at crates/ha-operators/tests/agents_ssot_storm_gates_whitebox.rs:58:5:\nexplicit must NOT directly steer implicit-owned leaf Worker, got: Ok(SteerRunning)\n\n\nfailures:\n    agy_readonly_settings_allows_readonly_probe_commands_and_denies_writes\n    explicit_cannot_direct_steer_implicit_owned_leaf_worker\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-agents-ssot-storm-gates-20261225/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s\n     Running tests/agents_ssot_storm_gates_whitebox.rs (/Volumes/extension/tmp/humanagent/target-agents-storm-gates/debug/deps/agents_ssot_storm_gates_whitebox-5e8534696a15f6ca)\nerror: test failed, to rerun pass `-p ha-operators --test agents_ssot_storm_gates_whitebox`\n",
+    "ran_at": "2026-12-26T07:03:58Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-agents-storm-gates cargo test --offline -p ha-runtime --test agents_ssot_storm_gates_blackbox -- --quiet",
+    "exit_code": 101,
+    "stdout_tail": "a-agents-ssot-storm-agents-ssot-05928666e0c14dcea5c471f5add17755/data/skills/internal-collaboration-ticket/SKILL.md`\n- internal-tools: Durable Agent tool catalog: Progressive Disclosure, Sync-to-Async offloading, Context Checkpoints, Structured HITL, and Invalid Action Masking. — `/Volumes/extension/tmp/humanagent/ha-agents-ssot-storm-agents-ssot-05928666e0c14dcea5c471f5add17755/data/skills/internal-tools/SKILL.md`\n- web-search: Three-tier zero-cost web search and extraction pipeline (structured APIs, markdown fetch, local browser) with hot-override support. — `/Volumes/extension/tmp/humanagent/ha-agents-ssot-storm-agents-ssot-05928666e0c14dcea5c471f5add17755/data/skills/web-search/SKILL.md`\n- zterm-file-delivery: 通过 ZTerm 内置工具向手机/桌面终端投递文件、管理共享 File Hub（T2S）与执行目录增量同步；生图创作见 image-generation。 — `/Volumes/extension/tmp/humanagent/ha-agents-ssot-storm-agents-ssot-05928666e0c14dcea5c471f5add17755/data/skills/zterm-file-delivery/SKILL.md`\n\n\nfailures:\n    explicit_direct_steer_on_implicit_leaf_worker_rejected_end_to_end\n    worktree_task_loads_agents_md_strictly_from_main_repo_not_worktree\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/agents_ssot_storm_gates_blackbox.rs (/Volumes/extension/tmp/humanagent/target-agents-storm-gates/debug/deps/agents_ssot_storm_gates_blackbox-a46cc49186810aa0)\nerror: test failed, to rerun pass `-p ha-runtime --test agents_ssot_storm_gates_blackbox`\n",
+    "ran_at": "2026-12-26T07:03:58Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-agents-storm-gates cargo test --offline -p ha-operators --test agents_ssot_storm_gates_whitebox -- --quiet",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "-20261225/crates/ha-operators)\nwarning: calls to `std::mem::drop` with a value that implements `Copy` does nothing\n   --> crates/ha-operators/tests/agents_ssot_storm_gates_whitebox.rs:263:9\n    |\n263 |            drop(tracker.record_error(\n    |   _________^    -\n    |  |______________|\n264 | ||             ErrorStormDomain::TaskAdmission,\n265 | ||             &format!(\"task-{i}\"),\n266 | ||             1_000 + i as u64,\n267 | ||         ));\n    | ||_________-^\n    | |__________|\n    |            argument has type `ErrorStormOutcome`\n    |\n    = note: `#[warn(dropping_copy_types)]` on by default\nhelp: use `let _ = ...` to ignore the expression or result\n    |\n263 ~         let _ = tracker.record_error(\n264 |             ErrorStormDomain::TaskAdmission,\n265 |             &format!(\"task-{i}\"),\n266 |             1_000 + i as u64,\n267 ~         );\n    |\n\nwarning: `ha-operators` (test \"agents_ssot_storm_gates_whitebox\") generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.82s\n     Running tests/agents_ssot_storm_gates_whitebox.rs (/Volumes/extension/tmp/humanagent/target-agents-storm-gates/debug/deps/agents_ssot_storm_gates_whitebox-5e8534696a15f6ca)\n",
+    "ran_at": "2026-12-26T07:29:08Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-agents-storm-gates cargo test --offline -p ha-runtime --test agents_ssot_storm_gates_blackbox -- --quiet",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\n..\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s\n\n",
+    "stderr_tail": "   Compiling rustix v1.1.6\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-agents-ssot-storm-gates-20261225/crates/ha-runtime)\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\n   Compiling tempfile v3.27.0\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-agents-ssot-storm-gates-20261225/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.85s\n     Running tests/agents_ssot_storm_gates_blackbox.rs (/Volumes/extension/tmp/humanagent/target-agents-storm-gates/debug/deps/agents_ssot_storm_gates_blackbox-da2ef072c76f3d53)\n",
+    "ran_at": "2026-12-26T07:29:46Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 566,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 160,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 440,
+    "permissions": 259,
+    "sealed_refs": 8,
+    "indexed_files": 268,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-26T07:29:49Z",
+  "bug_bound_at": "2026-12-26T07:03:58Z",
+  "verified_at": "2026-12-26T07:29:49Z"
+}

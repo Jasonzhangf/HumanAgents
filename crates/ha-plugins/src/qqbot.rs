@@ -1334,6 +1334,10 @@ impl QqbotHostExt for KernelRuntime {
             let mut last_seq: Option<u64> = None;
             let mut force_refresh_token = false;
             let mut reconnect_attempt: usize = 0;
+            let mut gateway_err_streak: u32 = 0;
+            let mut gateway_last_emit_ms: u64 = 0;
+            let mut ws_closed_streak: u32 = 0;
+            let mut ws_last_emit_ms: u64 = 0;
             let mut seen_ids: VecDeque<String> = VecDeque::with_capacity(512);
             let mut seen_set: HashSet<String> = HashSet::with_capacity(512);
             let batches: Arc<Mutex<HashMap<String, PendingBatch>>> =
@@ -1449,7 +1453,19 @@ impl QqbotHostExt for KernelRuntime {
                         }
                     },
                     Err(e) => {
-                        eprintln!("[qqbot-rust] /gateway error: {e}");
+                        gateway_err_streak = gateway_err_streak.saturating_add(1);
+                        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                        let elapsed_ms = now_ms.saturating_sub(gateway_last_emit_ms);
+                        if ha_operators::fsm::evaluate_error_storm_log_throttle(
+                            gateway_err_streak,
+                            elapsed_ms,
+                        ) == ha_operators::fsm::ErrorStormLogDisposition::Emit
+                        {
+                            gateway_last_emit_ms = now_ms;
+                            eprintln!(
+                                "[qqbot-rust] /gateway error (streak={gateway_err_streak}): {e}"
+                            );
+                        }
                         let d = ha_operators::qqbot_op::qq_gateway_error_delay_ms(
                             reconnect_attempt,
                             &e,
@@ -1465,6 +1481,7 @@ impl QqbotHostExt for KernelRuntime {
                 let mut ws = match WssClient::connect(&gw_url).await {
                     Ok(w) => {
                         reconnect_attempt = 0;
+                        gateway_err_streak = 0;
                         w
                     }
                     Err(e) => {
@@ -1498,7 +1515,20 @@ impl QqbotHostExt for KernelRuntime {
                             let frame = match frame_res {
                                 Ok(f) => f,
                                 Err(e) => {
-                                    eprintln!("[qqbot-rust] ws read closed: {e}");
+                                    ws_closed_streak = ws_closed_streak.saturating_add(1);
+                                    let now_ms =
+                                        chrono::Utc::now().timestamp_millis().max(0) as u64;
+                                    let elapsed_ms = now_ms.saturating_sub(ws_last_emit_ms);
+                                    if ha_operators::fsm::evaluate_error_storm_log_throttle(
+                                        ws_closed_streak,
+                                        elapsed_ms,
+                                    ) == ha_operators::fsm::ErrorStormLogDisposition::Emit
+                                    {
+                                        ws_last_emit_ms = now_ms;
+                                        eprintln!(
+                                            "[qqbot-rust] ws read closed (streak={ws_closed_streak}): {e}"
+                                        );
+                                    }
                                     break;
                                 }
                             };
@@ -1523,6 +1553,7 @@ impl QqbotHostExt for KernelRuntime {
                                     break;
                                 }
                                 WsFrame::Text(raw) => {
+                                    ws_closed_streak = 0;
                                     let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
                                         continue;
                                     };

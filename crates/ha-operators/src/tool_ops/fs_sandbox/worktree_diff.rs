@@ -7,6 +7,62 @@ pub(crate) fn path_mtime_nanos(p: &Path) -> Option<u128> {
         .map(|d| d.as_nanos())
 }
 
+/// Resolves the canonical main repository root for `dir` when it lies inside a Git
+/// repository (main working tree or linked `git worktree`). Returns `None` if no `.git`
+/// marker is found along `dir`'s ancestors.
+pub fn resolve_git_main_repo_root(dir: &Path) -> Option<PathBuf> {
+    for ancestor in dir.ancestors() {
+        let dot_git = ancestor.join(".git");
+        if dot_git.is_dir() {
+            return Some(fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf()));
+        }
+        if dot_git.is_file() {
+            let raw = fs::read_to_string(&dot_git).ok()?;
+            let gitdir_line = raw
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+                .trim();
+            let gitdir_raw = Path::new(gitdir_line);
+            let gitdir_abs = if gitdir_raw.is_absolute() {
+                gitdir_raw.to_path_buf()
+            } else {
+                ancestor.join(gitdir_raw)
+            };
+            let gitdir_canon = fs::canonicalize(&gitdir_abs).unwrap_or(gitdir_abs);
+            let commondir_path = gitdir_canon.join("commondir");
+            if let Ok(common_raw) = fs::read_to_string(&commondir_path) {
+                let trimmed = common_raw.trim();
+                if !trimmed.is_empty() {
+                    let common_p = Path::new(trimmed);
+                    let common_abs = if common_p.is_absolute() {
+                        common_p.to_path_buf()
+                    } else {
+                        gitdir_canon.join(common_p)
+                    };
+                    let common_canon = fs::canonicalize(&common_abs).unwrap_or(common_abs);
+                    if let Some(main_root) = common_canon.parent() {
+                        return Some(main_root.to_path_buf());
+                    }
+                }
+            }
+            // Fallback when `commondir` is absent: `<main>/.git/worktrees/<name>`.
+            let mut cur: Option<&Path> = Some(gitdir_canon.as_path());
+            while let Some(p) = cur {
+                if p.file_name().and_then(|n| n.to_str()) == Some("worktrees") {
+                    if let Some(dot_git_dir) = p.parent() {
+                        if let Some(main_root) = dot_git_dir.parent() {
+                            return Some(main_root.to_path_buf());
+                        }
+                    }
+                }
+                cur = p.parent();
+            }
+            return Some(fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf()));
+        }
+    }
+    None
+}
+
 /// Discovers all registered linked Git worktree roots belonging to `ws_root` by reading
 /// `<git_common_dir>/worktrees/*/gitdir` directly, memoized by `(.git mtime, worktrees mtime)`.
 pub fn discover_linked_git_worktree_roots(ws_root: &Path) -> Vec<String> {

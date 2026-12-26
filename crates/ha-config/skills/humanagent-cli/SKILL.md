@@ -123,6 +123,8 @@ humanagent workspace show humanagent --json
 humanagent bug list --project humanagent
 humanagent bug show BUG-proj-787818a8-0001 --json
 humanagent bug dispatch BUG-proj-787818a8-0001 --actor external-agent
+humanagent bug close BUG-proj-787818a8-0001 --resolution "已修复并验证（PR #123）"
+# 兼容写法：仅传 --note 时 CLI 自动将其 trimmed 文本同步填入 resolution（discard 除外）
 humanagent bug close BUG-proj-787818a8-0001 --note "已修复并验证"
 humanagent bug reopen BUG-proj-787818a8-0001 --reason "问题复现"
 ```
