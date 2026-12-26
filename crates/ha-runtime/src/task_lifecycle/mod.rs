@@ -258,6 +258,7 @@ impl KernelRuntime {
         if let Some(handle) = st.pending_coalesced_wakes.remove(task_id) {
             handle.abort();
         }
+        st.pending_wave_wake_parents.remove(task_id);
     }
 
     /// Tail-child flush: when the last live child settles or enters ReadyForReview,
@@ -267,10 +268,10 @@ impl KernelRuntime {
         parent_task_id: &str,
     ) {
         let should_flush = {
-            let has_pending = self
-                .read_mailbox()
-                .pending_coalesced_wakes
-                .contains_key(parent_task_id);
+            let mailbox = self.read_mailbox();
+            let has_pending = mailbox.pending_coalesced_wakes.contains_key(parent_task_id)
+                || mailbox.pending_wave_wake_parents.contains(parent_task_id);
+            drop(mailbox);
             has_pending
                 && !self.read_scheduler().tasks.values().any(|child| {
                     !child.archived

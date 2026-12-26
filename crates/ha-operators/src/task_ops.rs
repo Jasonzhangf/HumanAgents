@@ -407,6 +407,7 @@ pub struct TaskCreateInput {
     pub provider_id: Option<String>,
     pub model_override: Option<String>,
     pub depends_on: Vec<String>,
+    pub parent_wake_policy: Option<ha_types::ManagedExecWakePolicy>,
     pub dependency_requirements: BTreeMap<String, ha_types::DependencyRequirement>,
     pub requires_manager_acceptance: bool,
     pub write_scope: Vec<String>,
@@ -698,6 +699,11 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if !input.depends_on.is_empty() {
             m.insert("dependsOn".into(), Value::Array(input.depends_on.iter().cloned().map(Value::String).collect()));
+        }
+        if let Some(policy) = input.parent_wake_policy {
+            if let Ok(v) = serde_json::to_value(policy) {
+                m.insert("parentWakePolicy".into(), v);
+            }
         }
         if !input.dependency_requirements.is_empty() {
             let requirements = input.dependency_requirements.iter().map(|(task_id, requirement)| {

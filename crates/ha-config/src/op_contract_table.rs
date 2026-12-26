@@ -801,6 +801,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt_for("ticketId", Str, "", R::MGR_PATROL),
     opt("bugIds", StrArray, ""),
     opt("providerId", Str, ""),
+    opt("wakePolicy", StrEnum(&["each", "all"]), ""),
     opt_for("forkFromTaskId", Str, "", R::IMPLICIT),
     opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::IMPLICIT),
 ];
@@ -842,7 +843,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Alias: file.edit. `oldText` must match exact existing text including whitespace."),
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
         "Run shell (>12s detaches; default timeout 600s, max 3600s).",
-        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Total timeout seconds (15..3600, default 600; use managed=true for immediate detach)."), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
+        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Hard kill limit secs (15..3600, default 600; never lower to detach—use managed=true)."), opt("managed", Bool, "Detach after 500ms fast-fail check."), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
         .with_group(G::Workspace).with_hot(R::NONE)
         .with_l2("Alias: shell. Commands >12s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs (do NOT pass timeoutSecs=5 to detach; use managed=true). Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),

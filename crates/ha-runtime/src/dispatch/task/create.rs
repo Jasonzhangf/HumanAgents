@@ -87,9 +87,29 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let shard_policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
             &ctx.rt.get_project_concurrency(Some(target_pid)),
         );
-        if let Some(shard_calls) =
+        if let Some(mut shard_calls) =
             expand_swarm_spawn_shards_with_policy(ctx.call, &shard_policy)?
         {
+            let parent_explicit_wake = ctx
+                .call
+                .arguments
+                .get("wakePolicy")
+                .or_else(|| ctx.call.arguments.get("wake_policy"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if shard_calls.len() > 1 {
+                let default_wake = parent_explicit_wake.unwrap_or_else(|| "all".to_string());
+                for sc in &mut shard_calls {
+                    if !sc.arguments.contains_key("wakePolicy")
+                        && !sc.arguments.contains_key("wake_policy")
+                    {
+                        sc.arguments
+                            .insert("wakePolicy".into(), Value::String(default_wake.clone()));
+                    }
+                }
+            }
             let mut results = Vec::with_capacity(shard_calls.len());
             for shard_call in &shard_calls {
                 let shard_ctx = KernelToolCtx {
@@ -315,6 +335,16 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
             }))
         }
         AdmittedSwarmSpawnPlan::CreateTask(mut plan) => {
+            if let Some(raw_wake) = ctx
+                .args
+                .opt_str_any(&["wakePolicy", "wake_policy"])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let parsed = ha_operators::fsm::parse_managed_exec_wake_policy(Some(raw_wake))
+                    .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+                plan.task_input.parent_wake_policy = Some(parsed);
+            }
             for bid in &plan.auto_reopen_bug_ids {
                 ctx.rt
                     .reopen_bug(

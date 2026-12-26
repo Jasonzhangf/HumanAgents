@@ -170,8 +170,8 @@ pub use managed_exec_fsm_op::{
     ManagedExecPendingRule, ManagedExecStatusPolicy,
     TurnEndManagedExecGateAction, TurnEndManagedExecGateFacts, DEFAULT_EXEC_SYNC_GRACE_MS,
     DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS, DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
-    MANAGED_EXEC_PENDING_TABLE, MANAGED_EXEC_STATUS_POLICY_TABLE,
-    MAX_MANAGED_EXEC_TIMEOUT_SECS, MIN_MANAGED_EXEC_TIMEOUT_SECS,
+    EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS, MANAGED_EXEC_PENDING_TABLE,
+    MANAGED_EXEC_STATUS_POLICY_TABLE, MAX_MANAGED_EXEC_TIMEOUT_SECS, MIN_MANAGED_EXEC_TIMEOUT_SECS,
 };
 pub use memory_approval_fsm_op::{
     enabled_memory_approval_operations, evaluate_memory_approval_transition,

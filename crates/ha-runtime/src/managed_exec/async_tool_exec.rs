@@ -202,6 +202,28 @@ impl KernelRuntime {
 
         match wait_mode {
             ExecWaitMode::ImmediateAsyncDetach => {
+                let t0 = std::time::Instant::now();
+                let mut work_handle = tokio::spawn(work);
+                let fast_grace =
+                    grace_ms.min(ha_operators::fsm::EXPLICIT_MANAGED_FAST_FAIL_GRACE_MS);
+                if fast_grace > 0 {
+                    match tokio::time::timeout(Duration::from_millis(fast_grace), &mut work_handle)
+                        .await
+                    {
+                        Ok(Ok(res)) => return res,
+                        Ok(Err(join_err)) => {
+                            return Err(err_text(
+                                AgentErrorCode::OperationFailed,
+                                &format!(
+                                    "managed async tool `{}` panicked/cancelled: {join_err}",
+                                    req.command_label
+                                ),
+                            ));
+                        }
+                        Err(_elapsed) => {}
+                    }
+                }
+                let detached_after_ms = t0.elapsed().as_millis() as u64;
                 let (job_id, log_path) = self.alloc_managed_job_id_and_log_path();
                 let (job_abort_tx, job_abort_rx) = watch::channel(false);
                 let (timeout_tx, timeout_rx) = watch::channel(timeout_secs_for_record);
@@ -224,8 +246,6 @@ impl KernelRuntime {
                     job_abort_tx,
                     Some(timeout_tx),
                 );
-                let t0 = std::time::Instant::now();
-                let work_handle = tokio::spawn(work);
                 spawn_detached_watcher(
                     Arc::clone(self),
                     job_id,
@@ -242,7 +262,7 @@ impl KernelRuntime {
                     self.managed_exec_coalesce_window_ms(),
                     grace_ms,
                     false,
-                    0,
+                    detached_after_ms,
                     None,
                     None,
                 );
@@ -581,5 +601,36 @@ mod tests {
         let rec = rt.read_exec_pool().managed_exec_jobs.get(&job_id).cloned().unwrap();
         assert_eq!(rec.status, ManagedExecStatus::Succeeded);
         assert!(rec.output_preview.unwrap_or_default().contains("s-resume"));
+    }
+
+    #[tokio::test]
+    async fn explicit_managed_fast_fails_synchronously_without_background_job() {
+        let (_tmp, rt, task_id, holder) = make_test_rt("ha-me-fastfail-", 5_000);
+        let res = rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: &task_id,
+                    holder: &holder,
+                    kind: ManagedExecKind::BrowserOp,
+                    command_label: "browser.op(bad)".into(),
+                    device: None,
+                    cwd: "browser".into(),
+                    purpose: Some("fastfail".into()),
+                    explicit_managed: true,
+                    wake_policy: ManagedExecWakePolicy::Each,
+                    default_timeout_secs: 60,
+                    explicit_timeout_secs: None,
+                },
+                async {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    Err("missing binary".to_string())
+                },
+            )
+            .await;
+        assert_eq!(res.unwrap_err(), "missing binary");
+        assert!(
+            rt.read_exec_pool().managed_exec_jobs.is_empty(),
+            "fast-failing explicit_managed tool must not register a background job"
+        );
     }
 }

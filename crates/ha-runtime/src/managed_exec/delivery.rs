@@ -453,7 +453,7 @@ impl KernelRuntime {
                     rec.status = ManagedExecStatus::InterruptedByRestart;
                     rec.finished_at = Some(now_str.clone());
                     rec.error = Some(
-                        "后台托管命令因服务重启中断，子进程已随旧守护进程退出，请核实状态后决定是否重新执行。"
+                        "后台托管命令因服务重启中断，子进程已随旧守护进程退出（非业务逻辑故障）。若是只读或幂等命令，请直接重跑并继续验证，勿为此调用 ask.agent 阻塞任务。"
                             .to_string(),
                     );
                     mutated = true;
