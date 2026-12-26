@@ -19,8 +19,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 fn temp_home(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ha-cua-test-{tag}-{}",
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
+        "ha-cua-test-{tag}-{}",
         std::process::id()
     ));
     if dir.exists() {
