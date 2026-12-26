@@ -18,10 +18,99 @@ pub use document::{
 };
 pub use snapshot::snapshot_after_checkpoint;
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+pub(crate) const DEFAULT_SEQ_CACHE_CAPACITY: usize = 4096;
+pub(crate) const DEFAULT_FILE_META_CACHE_CAPACITY: usize = 4096;
+pub(crate) const DEFAULT_SNAPSHOT_CACHE_CAPACITY: usize = 2048;
+
+/// Bounded map that evicts the oldest ~25% of entries by recency clock when full,
+/// avoiding periodic full-cache clear storms under long-running multi-task workloads.
+pub(crate) struct BoundedLruMap<K, V> {
+    entries: HashMap<K, (u64, V)>,
+    clock: u64,
+    capacity: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> BoundedLruMap<K, V> {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    pub(crate) fn get<Q: ?Sized>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq,
+    {
+        let tick = self.next_tick();
+        self.entries.get_mut(key).map(|(last_used, value)| {
+            *last_used = tick;
+            &*value
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peek<Q: ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq,
+    {
+        self.entries.get(key).map(|(_, value)| value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key<Q: ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq,
+    {
+        self.entries.contains_key(key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn remove<Q: ?Sized>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq,
+    {
+        self.entries.remove(key).map(|(_, value)| value)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        if self.entries.len() >= self.capacity && !self.entries.contains_key(&key) {
+            let evict_count = (self.capacity / 4).max(1).min(self.entries.len());
+            let mut ages: Vec<(u64, K)> = self
+                .entries
+                .iter()
+                .map(|(k, (ts, _))| (*ts, k.clone()))
+                .collect();
+            ages.select_nth_unstable_by_key(evict_count - 1, |(ts, _)| *ts);
+            for (_, victim) in ages.into_iter().take(evict_count) {
+                self.entries.remove(&victim);
+            }
+        }
+        let tick = self.next_tick();
+        self.entries.insert(key, (tick, value));
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileMeta {
@@ -63,9 +152,9 @@ impl FileMeta {
 pub struct JsonlStore {
     root_dir: PathBuf,
     path_locks: ha_types::WeakPathLockMap,
-    seq_cache: Mutex<HashMap<PathBuf, u64>>,
-    pub(crate) snapshot_cache: Mutex<HashMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
-    file_meta_cache: Mutex<HashMap<PathBuf, FileMeta>>,
+    seq_cache: Mutex<BoundedLruMap<PathBuf, u64>>,
+    pub(crate) snapshot_cache: Mutex<BoundedLruMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
+    file_meta_cache: Mutex<BoundedLruMap<PathBuf, FileMeta>>,
     pub(crate) archive_index_cache: Mutex<Option<archive_pack::ArchivePackIndex>>,
 }
 
@@ -78,9 +167,9 @@ impl JsonlStore {
         Self {
             root_dir,
             path_locks: ha_types::WeakPathLockMap::new(),
-            seq_cache: Mutex::new(HashMap::new()),
-            snapshot_cache: Mutex::new(HashMap::new()),
-            file_meta_cache: Mutex::new(HashMap::new()),
+            seq_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SEQ_CACHE_CAPACITY)),
+            snapshot_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SNAPSHOT_CACHE_CAPACITY)),
+            file_meta_cache: Mutex::new(BoundedLruMap::new(DEFAULT_FILE_META_CACHE_CAPACITY)),
             archive_index_cache: Mutex::new(None),
         }
     }
@@ -93,6 +182,31 @@ impl JsonlStore {
         self.root_dir.join("tasks").join(task_id)
     }
 
+}
+
+#[cfg(test)]
+mod bounded_lru_tests {
+    use super::BoundedLruMap;
+
+    #[test]
+    fn bounded_lru_evicts_oldest_quarter_and_preserves_hot_entries() {
+        let mut map = BoundedLruMap::new(8);
+        for i in 0..8 {
+            map.insert(format!("k{i}"), i);
+        }
+        // Touch k0 and k1 so they become the most recently used entries.
+        assert_eq!(map.get("k0"), Some(&0));
+        assert_eq!(map.get("k1"), Some(&1));
+
+        // Inserting k8 when full (cap=8) must evict 2 oldest (k2, k3), keeping hot k0/k1.
+        map.insert("k8".into(), 8);
+        assert_eq!(map.len(), 7);
+        assert!(map.contains_key("k0"));
+        assert!(map.contains_key("k1"));
+        assert!(!map.contains_key("k2"));
+        assert!(!map.contains_key("k3"));
+        assert!(map.contains_key("k8"));
+    }
 }
 
 

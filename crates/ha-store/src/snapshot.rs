@@ -2071,9 +2071,6 @@ impl JsonlStore {
                         c.dev == dev && c.ino == ino && c.committed_offset > committed_offset
                     });
                     when(!already_newer, || {
-                        when(cache.len() >= 2048 && !cache.contains_key(&path), || {
-                            cache.clear()
-                        });
                         cache.insert(
                             path.clone(),
                             CachedTaskSnapshotAcc {

@@ -8,8 +8,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const MAX_SEQ_CACHE_ENTRIES: usize = 4096;
-
 /// Borrowed only inside with_task_journal. All writes share the same task
 /// lock, including a lease CAS followed by the start receipt.
 struct LockedTaskJournal<'a> {
@@ -490,9 +488,6 @@ impl JsonlStore {
 
     fn insert_seq_cache(&self, file_path: &Path, seq: u64) {
         let mut cache = self.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= MAX_SEQ_CACHE_ENTRIES && !cache.contains_key(file_path) {
-            cache.clear();
-        }
         cache.insert(file_path.to_path_buf(), seq);
     }
 
@@ -510,7 +505,7 @@ impl JsonlStore {
             let mut external_modified = true;
             if let Ok(meta) = file.metadata() {
                 let current_meta = crate::FileMeta::from_metadata(&meta);
-                let meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+                let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(cached_meta) = meta_map.get(path) {
                     if *cached_meta == current_meta {
                         external_modified = false;
@@ -524,9 +519,6 @@ impl JsonlStore {
                 if let Ok(meta) = file.metadata() {
                     let current_meta = crate::FileMeta::from_metadata(&meta);
                     let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
-                    if meta_map.len() >= MAX_SEQ_CACHE_ENTRIES && !meta_map.contains_key(path) {
-                        meta_map.clear();
-                    }
                     meta_map.insert(path.to_path_buf(), current_meta);
                 }
             }
@@ -709,7 +701,7 @@ impl JsonlStore {
     #[cfg(test)]
     pub(crate) fn get_file_meta(&self, path: &Path) -> Option<crate::FileMeta> {
         let meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
-        meta_map.get(path).copied()
+        meta_map.peek(path).copied()
     }
 }
 
@@ -733,7 +725,7 @@ mod tests {
         // Verify seq_cache and file_meta are populated
         {
             let seq_map = store.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(seq_map.get(&path), Some(&1));
+            assert_eq!(seq_map.peek(&path), Some(&1));
         }
         let meta_before = store.get_file_meta(&path);
         assert!(meta_before.is_some());

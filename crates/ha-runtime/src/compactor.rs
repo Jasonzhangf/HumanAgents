@@ -42,11 +42,13 @@ pub struct CompactionReport {
     pub backups_moved: usize,
     pub debug_bytes_reclaimed: u64,
     pub bytes_saved_estimate: u64,
+    #[serde(skip)]
+    pub packed_task_ids: Vec<String>,
 }
 
 impl Default for CompactionReport {
     fn default() -> Self {
-        Self { data_root: String::new(), days: 7, dry_run: false, archive_root: String::new(), tickets_before_lines: 0, tickets_after_lines: 0, tickets_archived_lines: 0, bugs_before_lines: 0, bugs_after_lines: 0, bugs_archived_lines: 0, usage_before_lines: 0, usage_after_lines: 0, usage_archived_lines: 0, tasks_packed: 0, task_files_packed: 0, task_bytes_packed: 0, evidence_files_packed: 0, evidence_bytes_packed: 0, backups_moved: 0, debug_bytes_reclaimed: 0, bytes_saved_estimate: 0, }
+        Self { data_root: String::new(), days: 7, dry_run: false, archive_root: String::new(), tickets_before_lines: 0, tickets_after_lines: 0, tickets_archived_lines: 0, bugs_before_lines: 0, bugs_after_lines: 0, bugs_archived_lines: 0, usage_before_lines: 0, usage_after_lines: 0, usage_archived_lines: 0, tasks_packed: 0, task_files_packed: 0, task_bytes_packed: 0, evidence_files_packed: 0, evidence_bytes_packed: 0, backups_moved: 0, debug_bytes_reclaimed: 0, bytes_saved_estimate: 0, packed_task_ids: Vec::new(), }
     }
 }
 
@@ -569,6 +571,7 @@ fn compact_tasks(
         report.task_bytes_packed += bytes;
         if !dry_run {
             fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
+            report.packed_task_ids.push(task_id);
         }
     }
     Ok(())
@@ -861,7 +864,77 @@ impl crate::KernelRuntime {
                 .usage_ledger_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = crate::stats::UsageLedgerIncrementalCache::default();
+
+            if !report.packed_task_ids.is_empty() {
+                let mut evicted = Vec::new();
+                {
+                    let mut st = self.write_scheduler();
+                    for tid in &report.packed_task_ids {
+                        let is_live = st.active.contains(tid)
+                            || st.queue.iter().any(|q| q == tid)
+                            || st.pending_requeue.contains(tid);
+                        if !is_live && st.tasks.remove(tid).is_some() {
+                            evicted.push(tid.clone());
+                        }
+                    }
+                }
+                if !evicted.is_empty() {
+                    self.bump_tasks_version();
+                    for tid in &evicted {
+                        self.store.invalidate_path_caches(&self.store.journal_path(tid));
+                    }
+                }
+            }
         }
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::{task_close_op, TaskCreateInput};
+
+    #[test]
+    fn run_compaction_evicts_packed_closed_tasks_from_scheduler_memory_and_keeps_archive_readable() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-compactor-evict-")
+            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .expect("create compactor test tempdir");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Compact Evict Task".into(),
+                    directive: "Close and compact".into(),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id;
+        let closed = task_close_op(&rt.store, &tid, "admin", &[], "succeeded", Some("done"))
+            .expect("close task");
+        rt.apply_closed_task(&tid, closed, false);
+        assert!(rt.read_scheduler().tasks.contains_key(&tid));
+
+        let report = rt.run_compaction(0, None, false).expect("run compaction");
+        assert!(report.tasks_packed >= 1);
+        assert!(
+            !rt.read_scheduler().tasks.contains_key(&tid),
+            "packed closed task must be evicted from in-memory scheduler.tasks"
+        );
+        let archived_snap = rt
+            .store
+            .rebuild_task_snapshot(&tid)
+            .expect("archived task snapshot must remain transparently readable via pack index");
+        assert_eq!(archived_snap.task_id, tid);
+        assert_eq!(archived_snap.stage, Some(ha_types::TaskStage::Closed));
     }
 }
