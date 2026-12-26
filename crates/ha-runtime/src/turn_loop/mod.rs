@@ -372,12 +372,18 @@ mod storm_tests {
 
     #[tokio::test]
     async fn admission_error_storm_throttles_applies_backoff_and_trips_circuit_breaker() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "ha-storm-breaker-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-storm-breaker-")
+            .tempdir_in(temp_root)
+            .expect("create storm test tempdir");
+        let dir = tmp.path().to_path_buf();
         let ws_dir = dir.join("ws");
-        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir(&ws_dir).expect("create ws dir");
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -438,17 +444,22 @@ mod storm_tests {
             "8 consecutive admission failures must trip circuit breaker and fail task"
         );
 
-        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[tokio::test]
     async fn drain_queue_defers_task_under_active_backoff() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "ha-backoff-defer-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-backoff-defer-")
+            .tempdir_in(temp_root)
+            .expect("create storm test tempdir");
+        let dir = tmp.path().to_path_buf();
         let ws_dir = dir.join("ws");
-        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir(&ws_dir).expect("create ws dir");
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -476,7 +487,7 @@ mod storm_tests {
             .unwrap();
         let tid = task.snapshot.task_id.clone();
 
-        let _ = rt.record_task_error_backoff(&tid);
+        drop(rt.record_task_error_backoff(&tid));
         rt.write_scheduler().queue.push_back(tid.clone());
         rt.drain_queue();
 
@@ -495,7 +506,6 @@ mod storm_tests {
         );
         drop(st);
 
-        drop(std::fs::remove_dir_all(&dir));
     }
 }
 

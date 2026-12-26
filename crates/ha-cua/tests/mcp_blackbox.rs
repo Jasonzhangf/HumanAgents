@@ -113,7 +113,7 @@ fn mcp_stdio_end_to_end() {
     let caps = recv_id(&mut reader, 4);
     assert_eq!(caps["result"]["isError"], false);
     let caps_json: Value = serde_json::from_str(caps["result"]["content"][0]["text"].as_str().expect("caps")).expect("json");
-    assert_eq!(caps_json["platform"], "macos");
+    assert_eq!(caps_json["platform"], std::env::consts::OS);
     assert!(caps_json["permissions"]["accessibility"].is_boolean());
     assert!(caps_json["permissions"]["screenRecording"].is_boolean());
 
