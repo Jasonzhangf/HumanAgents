@@ -566,13 +566,20 @@ async fn swarm_list_and_read_default_to_compact_mode() {
     assert!(rc.get("swarmRole").is_some());
     assert!(rc.get("status").is_some());
     assert!(rc.get("liveObservation").is_some());
+    assert!(rc["liveObservation"].get("children").is_none());
+    assert_eq!(rc["liveObservation"]["childrenTotal"], 1);
+    assert_eq!(rc["childrenTotal"], 1);
     assert!(rc.get("availableOperations").is_none());
     assert!(rc.get("checkpoints").is_none());
     assert!(rc.get("checkpointCount").is_some());
     assert!(rc.get("recentTranscript").is_none());
     assert!(rc.get("accountedDeliverySources").is_none());
+    assert!(rc.get("consumedDeliveryIds").is_none());
+    assert!(rc.get("proseUpdates").is_none());
     assert!(rc["directive"].as_str().unwrap().chars().count() <= 1503);
     assert!(rc["children"][0].get("availableOperations").is_none());
+    assert!(rc["children"][0].get("interactiveMode").is_none());
+    assert!(rc["children"][0].get("boardLane").is_none());
     assert_eq!(rc["children"][0]["taskId"], child.snapshot.task_id);
 
     // swarm.read compact=false restores full shape
@@ -594,4 +601,87 @@ async fn swarm_list_and_read_default_to_compact_mode() {
     assert!(rf.get("availableOperations").is_some());
     assert!(rf.get("checkpoints").is_some());
     assert!(rf["children"][0].get("availableOperations").is_some());
+    assert!(rf["liveObservation"].get("children").is_some());
+
+    // Create 16 terminal children (total = 1 active + 16 terminal = 17)
+    for idx in 0..16 {
+        let tc = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("Terminal child {idx}"),
+                    directive: "done".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    parent_task_id: Some(root.snapshot.task_id.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create terminal child");
+        let close_res = rt
+            .handle_kernel_tool(
+                &root.snapshot.task_id,
+                &root.snapshot,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: format!("tc-close-{idx}"),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": tc.snapshot.task_id,
+                        "outcome": "stopped",
+                        "summary": "closed for compact cap test",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("close terminal child");
+        assert!(close_res.ok, "close terminal child {idx} failed: {}", close_res.output);
+    }
+
+    let read_capped = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-3".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": root.snapshot.task_id })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read capped compact");
+    let rcap: Value = serde_json::from_str(&read_capped.output).unwrap();
+    assert_eq!(rcap["childrenTotal"], 17);
+    assert_eq!(rcap["liveObservation"]["childrenTotal"], 17);
+    assert!(rcap["liveObservation"].get("children").is_none());
+    let capped_kids = rcap["children"].as_array().unwrap();
+    assert_eq!(capped_kids.len(), 16, "compact must keep 1 active + 15 terminal children");
+    assert!(
+        capped_kids.iter().any(|k| k["taskId"] == child.snapshot.task_id),
+        "compact must retain active child"
+    );
+
+    let read_uncapped = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-4".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": root.snapshot.task_id, "compact": false })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read uncapped full");
+    let rfull: Value = serde_json::from_str(&read_uncapped.output).unwrap();
+    assert_eq!(rfull["children"].as_array().unwrap().len(), 17);
+    assert_eq!(rfull["liveObservation"]["children"].as_array().unwrap().len(), 17);
 }
