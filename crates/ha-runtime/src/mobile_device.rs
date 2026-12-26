@@ -1015,9 +1015,14 @@ mod tests {
     use ha_operators::mobile_device_op::MobileSecurityMode;
 
     fn make_test_runtime(name: &str) -> (Arc<KernelRuntime>, tempfile::TempDir) {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
         let tmp = tempfile::Builder::new()
             .prefix(&format!("ha-mobile-pdp-{name}-"))
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(temp_root)
             .expect("create mobile pdp test tempdir");
         let dir = tmp.path().to_path_buf();
         let cfg = resolve_kernel_config(Some(ConfigOverrides {

@@ -954,8 +954,13 @@ mod tests {
 
     #[test]
     fn persist_screenshot_writes_png_and_sets_screenshot_path() {
-        let root = PathBuf::from(format!(
-            "/Volumes/extension/tmp/humanagent/ha-cua-shot-test-{}",
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let root = temp_root.join(format!(
+            "ha-cua-shot-test-{}",
             std::process::id()
         ));
         if root.exists() {

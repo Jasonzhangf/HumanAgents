@@ -25,8 +25,13 @@ fn recv_id(reader: &mut impl BufRead, expected_id: u64) -> Value {
 
 #[test]
 fn mcp_stdio_end_to_end() {
-    let home = PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ha-cua-mcp-e2e-{}",
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+    let home = temp_root.join(format!(
+        "ha-cua-mcp-e2e-{}",
         std::process::id()
     ));
     if home.exists() {

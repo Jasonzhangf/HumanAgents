@@ -2008,9 +2008,14 @@ mod tests {
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
     fn make_isolated_runtime() -> (Arc<KernelRuntime>, tempfile::TempDir) {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
         let tmp = tempfile::Builder::new()
             .prefix("ha-zterm-rt-test-")
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(temp_root)
             .expect("create zterm runtime test tempdir");
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(tmp.path().to_path_buf()),

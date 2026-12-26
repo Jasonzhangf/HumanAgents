@@ -7,7 +7,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 fn make_store(label: &str) -> (std::path::PathBuf, ha_store::JsonlStore) {
-    let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+    let dir = temp_root.join(format!(
         "tool-idem-{label}-{}",
         uuid::Uuid::new_v4().simple()
     ));

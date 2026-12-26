@@ -1822,9 +1822,14 @@ mod checkpoint_version_transition_tests {
 
     #[test]
     fn implicit_wakeup_injects_live_children_digest_in_dynamic_tail() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
         let tmp = tempfile::Builder::new()
             .prefix("ha-implicit-live-children-")
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(temp_root)
             .expect("create implicit live children tempdir");
         let dir = tmp.path().to_path_buf();
         let ws_dir = dir.join("ws");
