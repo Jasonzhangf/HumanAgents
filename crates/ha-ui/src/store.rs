@@ -2966,19 +2966,39 @@ impl UiV2AppStore {
                     other => other.to_string(),
                 };
                 if norm == "session" {
+                    if self.scene == PrimaryScene::ImplicitReadonlyDrill
+                        || self.active_drill_task_id.is_some()
+                    {
+                        self.active_drill_task_id = None;
+                        self.scene = if self.active_agent_key == self.ceo_agent_key {
+                            PrimaryScene::CeoOriginHome
+                        } else {
+                            PrimaryScene::ProjectExplicitSession
+                        };
+                    }
                     self.active_center_tab = "session".to_string();
-                self.session_subview = "interactive".to_string();
-                self.active_worker_focus.clear();
-                self.collapse_live_folds();
-                    self.drawer.drawer_open = false;
+                    self.session_subview = "interactive".to_string();
+                    self.active_worker_focus.clear();
+                    self.collapse_live_folds();
+                    self.drawer.close_overlays();
                 } else if norm == "approvals" {
                     self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
                     live_sync::on_panel_opened(self, "inbox");
                 } else {
+                    if self.scene == PrimaryScene::ImplicitReadonlyDrill
+                        || self.active_drill_task_id.is_some()
+                    {
+                        self.active_drill_task_id = None;
+                        self.scene = if self.active_agent_key == self.ceo_agent_key {
+                            PrimaryScene::CeoOriginHome
+                        } else {
+                            PrimaryScene::ProjectExplicitSession
+                        };
+                    }
                     self.drawer.active_panel_tab = norm.clone();
                     self.drawer.drawer_kind = DrawerKind::ProjectOrGlobalPanel;
                     self.active_center_tab = norm.clone();
-                    self.drawer.drawer_open = false;
+                    self.drawer.close_overlays();
                     live_sync::on_panel_opened(self, &norm);
                 }
             }

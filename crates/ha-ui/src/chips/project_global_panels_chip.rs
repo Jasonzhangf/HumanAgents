@@ -1808,6 +1808,19 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
 
 fn render_workspaces_panel(store: &UiV2AppStore) -> String {
     let mut out = String::new();
+    out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
+        render_inline_input_submit_row(&InlineSubmitRowSpec {
+            input_id: "input-ws-cwd",
+            value: "",
+            placeholder: "/Volumes/extension/code/my-service",
+            submit_label: "+ 注册工作区",
+            submit_attr: "data-ui-act",
+            submit_val: "create-workspace",
+            chip_submit: false,
+        })
+    ));
     out.push_str(&mux::mux2_lazy(
         store.workspaces.is_empty(),
         (),
@@ -1863,20 +1876,6 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
             }
             ws_out
         },
-    ));
-
-    out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
-    out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
-        render_inline_input_submit_row(&InlineSubmitRowSpec {
-            input_id: "input-ws-cwd",
-            value: "",
-            placeholder: "/Volumes/extension/code/my-service",
-            submit_label: "+ 注册工作区",
-            submit_attr: "data-ui-act",
-            submit_val: "create-workspace",
-            chip_submit: false,
-        })
     ));
     out
 }
