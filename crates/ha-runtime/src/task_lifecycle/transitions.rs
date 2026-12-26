@@ -174,7 +174,7 @@ impl KernelRuntime {
             return Ok(true);
         }
         commit_queue_transition(self, &mut st, task_id).inspect_err(|err| {
-            self.report_admission_error(task_id, StartFailure::Requeue, err);
+            self.report_admission_error_locked(&mut st, task_id, StartFailure::Requeue, err);
         })
     }
 

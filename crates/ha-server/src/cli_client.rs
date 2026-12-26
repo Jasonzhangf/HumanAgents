@@ -829,6 +829,39 @@ fn bug_resolve_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
     bug_update_with_defaults(ctx, Some("resolved"), false)
 }
 
+fn build_bug_update_fields(
+    args: &[String],
+    default_status: Option<&'static str>,
+    explicit_discard: bool,
+) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    let note = read_flag(args, "--note");
+    let resolution = read_flag(args, "--resolution").or_else(|| {
+        if !explicit_discard && matches!(default_status, Some("closed" | "resolved")) {
+            note.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        } else {
+            None
+        }
+    });
+    for (k, opt_v) in [
+        ("status", read_flag(args, "--status").or_else(|| default_status.map(String::from))),
+        ("note", note),
+        ("resolution", resolution),
+        ("evidence", read_flag(args, "--evidence")),
+    ] {
+        if let Some(v) = opt_v {
+            fields.insert(k.into(), Value::String(v));
+        }
+    }
+    if explicit_discard {
+        fields.insert("discard".into(), Value::Bool(true));
+    }
+    fields
+}
+
 fn bug_update_with_defaults<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'static str>, explicit_discard: bool) -> CliFuture<'a> {
     Box::pin(async move {
         let sub_label = ctx.args.get(1).map(String::as_str).unwrap_or("update");
@@ -838,21 +871,10 @@ fn bug_update_with_defaults<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'st
             .filter(|s| !s.starts_with("--"))
             .cloned()
             .or_else(|| read_flag(ctx.args, "--id"))
-            .ok_or_else(|| format!("必须指定 Bug ID：humanagent-rs bug {sub_label} <BUG_ID> [--note TEXT]"))?;
-        let mut fields = serde_json::Map::new();
-        for (k, opt_v) in [
-            ("status", read_flag(ctx.args, "--status").or_else(|| default_status.map(String::from))),
-            ("note", read_flag(ctx.args, "--note")),
-            ("resolution", read_flag(ctx.args, "--resolution")),
-            ("evidence", read_flag(ctx.args, "--evidence")),
-        ] {
-            if let Some(v) = opt_v {
-                fields.insert(k.into(), Value::String(v));
-            }
-        }
-        if explicit_discard {
-            fields.insert("discard".into(), Value::Bool(true));
-        }
+            .ok_or_else(|| {
+                format!("必须指定 Bug ID：humanagent-rs bug {sub_label} <BUG_ID> [--resolution TEXT] [--note TEXT]")
+            })?;
+        let fields = build_bug_update_fields(ctx.args, default_status, explicit_discard);
         let (url, body) = build_cli_resource_op_request(ctx.base_url, "bug", &bug_id, "update", fields);
         let val = cli_post_json(ctx.client, &url, &body, None, "更新 Bug").await?;
         if ctx.as_json {
@@ -1543,5 +1565,62 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
         as_json,
     };
     (route.handler)(ctx).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_bug_update_fields;
+    use serde_json::Value;
+
+    fn args(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn bug_close_note_populates_resolution_when_missing() {
+        let fields = build_bug_update_fields(
+            &args(&["bug", "close", "BUG-1", "--note", "  fixed in PR #255  "]),
+            Some("closed"),
+            false,
+        );
+        assert_eq!(fields.get("status").and_then(Value::as_str), Some("closed"));
+        assert_eq!(
+            fields.get("resolution").and_then(Value::as_str),
+            Some("fixed in PR #255")
+        );
+        assert_eq!(
+            fields.get("note").and_then(Value::as_str),
+            Some("  fixed in PR #255  ")
+        );
+    }
+
+    #[test]
+    fn explicit_resolution_wins_and_discard_skips_synthesis() {
+        let explicit = build_bug_update_fields(
+            &args(&[
+                "bug",
+                "close",
+                "BUG-1",
+                "--note",
+                "note text",
+                "--resolution",
+                "explicit resolution",
+            ]),
+            Some("closed"),
+            false,
+        );
+        assert_eq!(
+            explicit.get("resolution").and_then(Value::as_str),
+            Some("explicit resolution")
+        );
+
+        let discard = build_bug_update_fields(
+            &args(&["bug", "discard", "BUG-1", "--note", "duplicate"]),
+            Some("closed"),
+            true,
+        );
+        assert_eq!(discard.get("discard").and_then(Value::as_bool), Some(true));
+        assert!(discard.get("resolution").is_none());
+    }
 }
 

@@ -20,7 +20,8 @@ use crate::subjects::s5_tool_sandbox::{
 pub use fs_sandbox::{
     build_line_diff,
     detect_bulk_delete_shell_command_for_sandbox, discover_linked_git_worktree_roots,
-    extract_outside_workspace_path, writable_roots, ShellGuardRejection,
+    extract_outside_workspace_path, resolve_git_main_repo_root, writable_roots,
+    ShellGuardRejection,
 };
 use ha_types::{FileChangeRecord, SandboxConfig, ToolCall, ToolResult};
 use pipeline_runtime::ontology::CompositeChip;

@@ -47,11 +47,89 @@ impl KernelRuntime {
     }
 
     pub(crate) fn report_admission_error(&self, id: &str, failure: StartFailure, err: &KernelError) {
-        let (code, _) = failure.policy();
-        eprintln!("task {id}: {code}: {err}");
-        self.broadcast_update("task.state_anomaly", json!({
-            "taskId": id, "reason": code, "message": err.to_string(),
-        }));
+        let mut st = self.write_scheduler();
+        self.report_admission_error_locked(&mut st, id, failure, err);
+    }
+
+    pub(crate) fn report_admission_error_locked(
+        &self,
+        st: &mut crate::TaskSchedulerState,
+        id: &str,
+        failure: StartFailure,
+        err: &KernelError,
+    ) {
+        let (code, terminal) = failure.policy();
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let outcome = self
+            .error_storm_tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_error(ha_operators::fsm::ErrorStormDomain::TaskAdmission, id, now_ms);
+        if !terminal {
+            let prev_count = st.task_error_backoff.get(id).map(|(c, _)| *c).unwrap_or(0);
+            let (next_count, delay) = ha_operators::retry_op::compute_task_error_backoff(prev_count);
+            st.task_error_backoff
+                .insert(id.to_string(), (next_count, std::time::Instant::now() + delay));
+        }
+        if outcome.log_disposition == ha_operators::fsm::ErrorStormLogDisposition::Emit {
+            if outcome.suppressed_since_last_emit > 0 {
+                eprintln!(
+                    "task {id}: {code} (streak={}, suppressed={}): {err}",
+                    outcome.streak, outcome.suppressed_since_last_emit
+                );
+            } else {
+                eprintln!("task {id}: {code} (streak={}): {err}", outcome.streak);
+            }
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({
+                    "taskId": id,
+                    "reason": code,
+                    "message": err.to_string(),
+                    "streak": outcome.streak,
+                    "suppressed": outcome.suppressed_since_last_emit,
+                }),
+            );
+        }
+        if !terminal
+            && outcome.admission_disposition
+                == ha_operators::fsm::ErrorStormAdmissionDisposition::TripCircuitBreaker
+        {
+            st.queue.retain(|q| q != id);
+            st.pending_requeue.remove(id);
+            let mut data = BTreeMap::new();
+            data.insert("code".into(), json!("admission_circuit_breaker"));
+            data.insert(
+                "message".into(),
+                json!(format!(
+                    "连续准入失败 {} 次，已触发防风暴熔断：{err}",
+                    outcome.streak
+                )),
+            );
+            data.insert("reason".into(), json!("admission_circuit_breaker"));
+            data.insert("retryable".into(), json!(false));
+            match self.store.append(&self.store.journal_path(id), "task.failed", data) {
+                Ok(_) => {
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(id) {
+                        st.tasks.insert(id.to_string(), Arc::new(rebuilt));
+                    }
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({
+                            "taskId": id,
+                            "status": "failed",
+                            "reason": "admission_circuit_breaker",
+                            "streak": outcome.streak,
+                        }),
+                    );
+                }
+                Err(persist_err) => {
+                    eprintln!(
+                        "task {id}: failed to persist admission_circuit_breaker task.failed: {persist_err}"
+                    );
+                }
+            }
+        }
     }
 
     fn admit_turn(
@@ -85,13 +163,25 @@ impl KernelRuntime {
                 .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
             if current.owner_epoch != epoch {
                 let same_owner = current.current_owner == cached_owner;
-                if same_owner && current.status == ha_types::TaskStatus::Running {
-                    return Ok(None);
-                }
-                if !(same_owner && current.status == ha_types::TaskStatus::Queued) {
-                    return Err((StartFailure::Conflict, KernelError::CasConflict {
-                        task_id: id.into(), expected: epoch, actual: current.owner_epoch,
-                    }));
+                match ha_operators::fsm::evaluate_admit_epoch_mismatch(
+                    same_owner,
+                    current.status,
+                    current.stage,
+                ) {
+                    ha_operators::fsm::AdmitEpochMismatchDisposition::ProceedWithCurrentEpoch => {}
+                    ha_operators::fsm::AdmitEpochMismatchDisposition::AbsorbStaleWakeup => {
+                        return Ok(None);
+                    }
+                    ha_operators::fsm::AdmitEpochMismatchDisposition::RejectCasConflict => {
+                        return Err((
+                            StartFailure::Conflict,
+                            KernelError::CasConflict {
+                                task_id: id.into(),
+                                expected: epoch,
+                                actual: current.owner_epoch,
+                            },
+                        ));
+                    }
                 }
             }
             if live {
@@ -139,10 +229,22 @@ impl KernelRuntime {
                     st.recent_turn_starts.insert(id.into(), history);
                 }
                 drop(st);
+                self.error_storm_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear(ha_operators::fsm::ErrorStormDomain::TaskAdmission, id);
                 self.broadcast_update("task.started", json!({ "taskId": id }));
                 Ok(Some((started, holder)))
             }
-            Ok(None) => Ok(None),
+            Ok(None) => {
+                drop(st);
+                if let Some(latest) = self.store.rebuild_task_snapshot(id) {
+                    self.write_scheduler()
+                        .tasks
+                        .insert(id.into(), Arc::new(latest));
+                }
+                Ok(None)
+            }
             Err((failure, err)) => {
                 let (code, terminal) = failure.policy();
                 if terminal {
@@ -260,6 +362,140 @@ impl KernelRuntime {
         // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,
         // removes `active`/`abort_txs`, and broadcasts `task.updated`.
         self.finalize_turn(task_id, live_turn_out);
+    }
+}
+
+#[cfg(test)]
+mod storm_tests {
+    use super::*;
+    use ha_operators::task_ops::TaskCreateInput;
+
+    #[tokio::test]
+    async fn admission_error_storm_throttles_applies_backoff_and_trips_circuit_breaker() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ha-storm-breaker-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "Proj").unwrap();
+        let explicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Storm Test Task".into(),
+                    directive: "Test backoff and breaker".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+
+        let mut events = rt.subscribe_events();
+        let mut anomaly_count = 0usize;
+        for _ in 0..8 {
+            rt.report_admission_error(
+                &tid,
+                StartFailure::Conflict,
+                &KernelError::CasConflict {
+                    task_id: tid.clone(),
+                    expected: 1,
+                    actual: 2,
+                },
+            );
+        }
+        while let Ok(frame) = events.try_recv() {
+            if frame.kind == "task.state_anomaly" {
+                anomaly_count += 1;
+            }
+        }
+        assert_eq!(
+            anomaly_count, 2,
+            "8 rapid errors must throttle task.state_anomaly broadcasts to streak 1 and 3"
+        );
+        assert!(
+            rt.remaining_task_error_backoff(&tid).is_some(),
+            "non-terminal admission errors must record task error backoff"
+        );
+        let rebuilt = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        assert_eq!(
+            rebuilt.status,
+            ha_types::TaskStatus::Failed,
+            "8 consecutive admission failures must trip circuit breaker and fail task"
+        );
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn drain_queue_defers_task_under_active_backoff() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ha-backoff-defer-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "Proj").unwrap();
+        let explicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Backoff Defer Task".into(),
+                    directive: "Wait for backoff".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+
+        let _ = rt.record_task_error_backoff(&tid);
+        rt.write_scheduler().queue.push_back(tid.clone());
+        rt.drain_queue();
+
+        let st = rt.read_scheduler();
+        assert!(
+            st.queue.contains(&tid),
+            "task under active backoff must stay queued"
+        );
+        assert!(
+            !st.active.contains(&tid),
+            "task under active backoff must not be picked into active"
+        );
+        assert!(
+            st.backoff_wake_scheduled.contains(&tid),
+            "drain_queue must schedule one coalesced backoff wake"
+        );
+        drop(st);
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
 

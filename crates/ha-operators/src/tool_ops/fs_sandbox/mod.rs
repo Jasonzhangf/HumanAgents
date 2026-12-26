@@ -14,7 +14,9 @@ pub use seatbelt::SeatbeltProfileMode;
 pub use write_scope::writable_roots;
 pub use bulk_delete::detect_bulk_delete_shell_command_for_sandbox;
 pub use workspace_guard::{extract_outside_workspace_path, ShellGuardRejection};
-pub use worktree_diff::{build_line_diff, discover_linked_git_worktree_roots};
+pub use worktree_diff::{
+    build_line_diff, discover_linked_git_worktree_roots, resolve_git_main_repo_root,
+};
 pub(crate) use seatbelt::build_macos_seatbelt_profile;
 pub(crate) use path_utils::{canonicalize_or_normalize, path_starts_with_root};
 pub(crate) use write_scope::resolve_write_scope;
