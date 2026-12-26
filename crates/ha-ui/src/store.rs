@@ -2691,6 +2691,50 @@ impl UiV2AppStore {
         })
     }
 
+    /// Single source of truth for whether a project currently has any live execution (explicit,
+    /// worker, running_count, session.has_live_task, active intake, or pending submission).
+    pub fn project_has_live_execution(&self, project_id: &str) -> bool {
+        let target = project_id.trim();
+        if target.is_empty() {
+            return false;
+        }
+        if self
+            .projects
+            .iter()
+            .find(|p| p.id == target)
+            .is_some_and(|p| p.running_count > 0)
+        {
+            return true;
+        }
+        if self
+            .sse_store
+            .tasks()
+            .values()
+            .any(|t| self.task_belongs_to_project(t, target) && self.is_task_actually_working(t))
+        {
+            return true;
+        }
+        let explicit_ak = format!("{target}:explicit");
+        let prefix = format!("{target}:");
+        if self
+            .sessions_by_agent
+            .get(&explicit_ak)
+            .is_some_and(|ss| ss.iter().any(|s| !s.archived && s.has_live_task))
+        {
+            return true;
+        }
+        if self.active_intakes.iter().any(|it| {
+            it.project_id.as_deref() == Some(target)
+                || it.agent_key == explicit_ak
+                || it.agent_key.starts_with(&prefix)
+        }) {
+            return true;
+        }
+        self.pending_submission
+            .as_ref()
+            .is_some_and(|p| p.agent_key == explicit_ak || p.agent_key.starts_with(&prefix))
+    }
+
     /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
     pub fn is_space_project_default_open(&self, project_id: &str) -> bool {
         let target = project_id.trim();
@@ -2702,15 +2746,23 @@ impl UiV2AppStore {
         if is_selected {
             return true;
         }
-        if let Some(proj) = self.projects.iter().find(|p| p.id == target) {
-            if proj.alert_count > 0 || proj.running_count > 0 {
-                return true;
-            }
+        if self.project_has_live_execution(target) || !self.approvals_for_project(target).is_empty() {
+            return true;
         }
-        self.sse_store
-            .tasks()
-            .values()
-            .any(|t| self.task_belongs_to_project(t, target) && is_task_currently_active(t))
+        if self
+            .projects
+            .iter()
+            .find(|p| p.id == target)
+            .is_some_and(|p| p.alert_count > 0)
+        {
+            return true;
+        }
+        self.sse_store.tasks().values().any(|t| {
+            self.task_belongs_to_project(t, target)
+                && is_task_currently_active(t)
+                && self.task_runtime_status_for(&t.task_id)
+                    != Some(ha_types::AgentRuntimeStatus::Offline)
+        })
     }
 
     pub fn active_session_slot_key(&self) -> String {

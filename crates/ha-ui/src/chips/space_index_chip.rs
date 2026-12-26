@@ -45,6 +45,7 @@ pub struct ProjectSessionsVm {
     pub is_expanded: bool,
     pub menu_open: bool,
     pub worker_count: usize,
+    pub has_live_execution: bool,
     pub pending_count: usize,
     pub local_query: String,
     pub history_expanded: bool,
@@ -193,6 +194,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         is_expanded: false,
         menu_open: false,
         worker_count: 0,
+        has_live_execution: false,
         pending_count: ceo_pending,
         local_query: String::new(),
         history_expanded: false,
@@ -215,7 +217,11 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         let fold_key = format!("space_proj:{}", proj.id);
         let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
             && store.active_project_id == proj.id;
-        let default_expanded = is_selected || worker_count > 0 || pending_count > 0;
+        let has_live_execution = store.project_has_live_execution(&proj.id)
+            || worker_count > 0
+            || sessions.iter().any(|s| s.dot_cls == "live");
+        let default_expanded =
+            store.is_space_project_default_open(&proj.id) || has_live_execution || pending_count > 0;
         let local_query = store
             .project_local_search
             .get(&proj.id)
@@ -231,6 +237,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             is_expanded: store.folds.is_open_or(&fold_key, default_expanded),
             menu_open: store.folds.is_open(&format!("proj_menu:{}", proj.id)),
             worker_count,
+            has_live_execution,
             pending_count,
             local_query,
             history_expanded,
@@ -282,15 +289,15 @@ fn project_state_html(proj: &ProjectSessionsVm) -> String {
         (),
         |_| {
             format!(
-                r#"<span class="proj-busy-badge node-state ws-state-badge"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
+                r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
                 proj.worker_count
             )
         },
         |_| {
             mux::mux2_lazy(
-                proj.pending_count > 0,
+                proj.has_live_execution,
                 (),
-                |_| String::new(),
+                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
                 |_| String::new(),
             )
         },
@@ -410,7 +417,7 @@ fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
 fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let selected_cls = mux::mux2(proj.is_selected, " selected-proj", "");
     let busy_cls = mux::mux2(
-        proj.worker_count > 0 || proj.pending_count > 0,
+        proj.worker_count > 0 || proj.has_live_execution || proj.pending_count > 0,
         " is-busy",
         "",
     );
@@ -1175,5 +1182,114 @@ mod tests {
         assert!(store.pending_submission_for_active_session().is_some());
         let new_composer = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
         assert!(new_composer.contains("id=\"ha-composer-stop\""));
+    }
+
+    #[test]
+    fn unselected_busy_projects_default_expand_collapse_on_first_click_and_show_running_badge() {
+        let mut store = UiV2AppStore::new(1440);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_project_id = "global".into();
+        store.active_agent_key = "global:ceo".into();
+        let mk_proj = |id: &str, name: &str| crate::store::WorkspaceProjectEntry {
+            id: id.into(),
+            name: name.into(),
+            raw_name: name.into(),
+            workspace_id: "ws-1".into(),
+            workspace_group: "WS".into(),
+            host_id: "local".into(),
+            cwd: format!("/Volumes/extension/tmp/humanagent/{id}"),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 1,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: format!("{id}:explicit"),
+            agents: Vec::new(),
+        };
+        store.projects = vec![
+            mk_proj("p-explicit", "ExplicitProj"),
+            mk_proj("p-intake", "IntakeProj"),
+            mk_proj("p-sesslive", "SessLiveProj"),
+            mk_proj("p-idle", "IdleProj"),
+        ];
+
+        let explicit_live: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-exp-1",
+            "title": "Explicit running task",
+            "directive": "Do work",
+            "projectId": "p-explicit",
+            "agentKey": "p-explicit:explicit",
+            "sessionId": "main",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-26T02:00:00Z",
+            "updatedAt": "2026-12-26T02:01:00Z"
+        }))
+        .unwrap();
+        store.sse_store.upsert_task_snapshot(None, explicit_live);
+        store.active_intakes.push(crate::store::ActiveIntakeEntry {
+            request_id: "req-intake".into(),
+            agent_key: "p-intake:explicit".into(),
+            session_id: "main".into(),
+            project_id: Some("p-intake".into()),
+            stage: "routing".into(),
+            attempt: 1,
+            task_id: None,
+            preview_text: "incoming".into(),
+            started_at: "now".into(),
+            error: None,
+        });
+        store.sessions_by_agent.insert(
+            "p-sesslive:explicit".into(),
+            vec![ChatSessionSummary {
+                session_id: "main".into(),
+                title: "主会话".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: true,
+                last_message_preview: "busy".into(),
+                updated_at: "2026-12-26T02:02:00Z".into(),
+                archived: false,
+            }],
+        );
+
+        let vm = project_space_index_vm(&store).unwrap();
+        let p_exp = vm.projects.iter().find(|p| p.id == "p-explicit").unwrap();
+        let p_int = vm.projects.iter().find(|p| p.id == "p-intake").unwrap();
+        let p_ses = vm.projects.iter().find(|p| p.id == "p-sesslive").unwrap();
+        let p_idl = vm.projects.iter().find(|p| p.id == "p-idle").unwrap();
+
+        assert_eq!(p_exp.worker_count, 0);
+        assert!(p_exp.has_live_execution && p_exp.is_expanded);
+        assert!(p_int.has_live_execution && p_int.is_expanded);
+        assert!(p_ses.has_live_execution && p_ses.is_expanded);
+        assert!(!p_idl.has_live_execution && !p_idl.is_expanded);
+
+        let html_exp = emit_project_node_html(p_exp);
+        let html_int = emit_project_node_html(p_int);
+        let html_ses = emit_project_node_html(p_ses);
+        let html_idl = emit_project_node_html(p_idl);
+        assert!(html_exp.contains("is-busy") && html_exp.contains(" expanded") && html_exp.contains("运行中"));
+        assert!(html_int.contains("is-busy") && html_int.contains(" expanded") && html_int.contains("运行中"));
+        assert!(html_ses.contains("is-busy") && html_ses.contains(" expanded") && html_ses.contains("运行中"));
+        assert!(!html_idl.contains("运行中") && !html_idl.contains("workers") && html_idl.contains(" collapsed"));
+
+        // First click on toggle_fold collapses the busy project while keeping its running badge visible.
+        store
+            .apply_action(crate::store::UiV2Action::ToggleFold {
+                fold_key: "space_proj:p-explicit".into(),
+            })
+            .unwrap();
+        let vm_after = project_space_index_vm(&store).unwrap();
+        let p_exp_after = vm_after.projects.iter().find(|p| p.id == "p-explicit").unwrap();
+        assert!(!p_exp_after.is_expanded);
+        let html_after = emit_project_node_html(p_exp_after);
+        assert!(html_after.contains(" collapsed") && html_after.contains("is-busy") && html_after.contains("运行中"));
     }
 }
