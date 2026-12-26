@@ -148,6 +148,26 @@ impl KernelRuntime {
         wakeup_msg: &str,
         delivery_event_id: Option<&str>,
     ) -> bool {
+        let has_event_id = delivery_event_id.is_some_and(|id| !id.trim().is_empty());
+        self.wake_idle_ticket_holder_for_delivery_ex(
+            holder,
+            project_id,
+            reason,
+            wakeup_msg,
+            delivery_event_id,
+            has_event_id,
+        )
+    }
+
+    pub(crate) fn wake_idle_ticket_holder_for_delivery_ex(
+        self: &Arc<Self>,
+        holder: &str,
+        project_id: Option<&str>,
+        reason: &str,
+        wakeup_msg: &str,
+        delivery_event_id: Option<&str>,
+        park_on_approval_wait: bool,
+    ) -> bool {
         let routed_holder =
             ha_operators::fsm::boot_fsm_op::resolve_wakeup_holder_route(holder, project_id);
         let holder = routed_holder.as_ref();
@@ -192,7 +212,7 @@ impl KernelRuntime {
                 delivery_event_id: clean_event_id,
                 wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
                     drain_immediately: has_event_id,
-                    park_on_approval_wait: has_event_id,
+                    park_on_approval_wait,
                 },
             };
             return match self.deliver_and_wake_task(req) {

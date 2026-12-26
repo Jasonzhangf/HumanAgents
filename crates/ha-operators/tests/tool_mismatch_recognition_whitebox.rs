@@ -244,6 +244,24 @@ fn timer_caller_admission_and_managed_exec_kind_labels_cover_all_cases() {
     ] {
         assert_eq!(managed_exec_kind_label(kind, dev), expected);
     }
+
+    use ha_operators::fsm::{
+        evaluate_exec_wait_mode, resolve_exec_total_timeout_ms, ExecWaitMode, ExecWaitModeFacts,
+        DEFAULT_EXEC_SYNC_GRACE_MS, MIN_MANAGED_EXEC_TIMEOUT_SECS,
+    };
+    assert_eq!(DEFAULT_EXEC_SYNC_GRACE_MS, 12_000);
+    assert_eq!(MIN_MANAGED_EXEC_TIMEOUT_SECS, 15);
+    let clamped_ms = resolve_exec_total_timeout_ms(None, Some(5), 600_000);
+    assert_eq!(clamped_ms, 15_000);
+    assert_eq!(
+        evaluate_exec_wait_mode(ExecWaitModeFacts {
+            explicit_managed: false,
+            zero_sync_grace: false,
+            total_timeout_within_grace: clamped_ms <= DEFAULT_EXEC_SYNC_GRACE_MS,
+        })
+        .unwrap(),
+        ExecWaitMode::SyncGraceThenAutoDetach
+    );
 }
 
 #[test]

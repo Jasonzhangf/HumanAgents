@@ -144,6 +144,13 @@ async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_prese
         "unexpected error: {}",
         rejected.output
     );
+    assert!(
+        rejected.output.contains("刚到达的托管命令回投摘要")
+            && rejected.output.contains("exec-5328a5ac")
+            && rejected.output.contains("exitCode=0"),
+        "rejected turn.end must inline unread managed_exec output summary: {}",
+        rejected.output
+    );
     let still_open = rt.store.rebuild_task_snapshot(&wid).unwrap();
     assert!(
         !still_open.status.is_terminal(),

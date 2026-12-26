@@ -268,3 +268,125 @@ async fn non_orchestrator_roles_can_manage_own_one_shot_timer_only() {
         .expect("handled");
     assert!(wrk_cancel_own.ok, "worker must cancel own timer: {}", wrk_cancel_own.output);
 }
+
+#[tokio::test]
+async fn ask_agent_avoids_duplicate_inbox_when_explicit_waiting_and_wakes_parent_implicit() {
+    let (_tmp, rt, proj_id) = make_rt("ha-ask-agent-dedup-");
+    let explicit_key = format!("{proj_id}:explicit");
+    let implicit_key = format!("{proj_id}:implicit");
+
+    // 1. Explicit root task parked on human approval (ApprovalWait).
+    let explicit_task = rt
+        .create_task(
+            TaskCreateInput {
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user:web".into()),
+                title: "Explicit main".into(),
+                directive: "root".into(),
+                parent_task_id: None,
+                subagent_role: None,
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let explicit_tid = explicit_task.snapshot.task_id;
+    let _ = rt
+        .escalate_task_blocked_with_options(
+            &explicit_tid,
+            ha_types::ApprovalKind::Feedback,
+            "need human",
+            &[],
+            &explicit_key,
+        )
+        .expect("park explicit task on human approval");
+
+    // 2. Live Implicit parent task + Worker child task under it.
+    let implicit_task = rt
+        .create_task(
+            TaskCreateInput {
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                title: "Implicit orchestrator".into(),
+                directive: "orchestrate".into(),
+                parent_task_id: Some(explicit_tid.clone()),
+                subagent_role: None,
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let implicit_tid = implicit_task.snapshot.task_id;
+
+    let worker_task = rt
+        .create_task(
+            TaskCreateInput {
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                title: "Worker slice".into(),
+                directive: "work".into(),
+                parent_task_id: Some(implicit_tid.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let worker_tid = worker_task.snapshot.task_id;
+    let worker_snap = rt.store.rebuild_task_snapshot(&worker_tid).unwrap();
+
+    // 3. Worker calls ask.agent.
+    let res = rt
+        .handle_kernel_tool(
+            &worker_tid,
+            &worker_snap,
+            &implicit_key,
+            &ToolCall {
+                call_id: "c-ask-1".into(),
+                name: "ask.agent".into(),
+                arguments: call_args(json!({
+                    "question": "需要扩展 writeScope 到 ohos_native/**"
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("ask.agent handled");
+    assert!(res.ok, "ask.agent failed: {}", res.output);
+
+    // Explicit inbox must contain ONLY the Approval item, NOT a duplicate Task [派发结果回传] item.
+    let inbox_items = rt.list_inbox_items(Some(&explicit_key), None, false);
+    let for_worker: Vec<_> = inbox_items
+        .iter()
+        .filter(|i| i.ref_task_id.as_deref() == Some(worker_tid.as_str()) || i.title.contains("派发任务结果通知"))
+        .collect();
+    assert_eq!(
+        for_worker.len(),
+        1,
+        "expected exactly 1 Approval inbox item (no duplicate Task item), got: {for_worker:?}"
+    );
+    assert_eq!(for_worker[0].category, ha_types::InboxCategory::Approval);
+
+    // Live parent Implicit task journal must contain the direct [子任务请示] task.input wakeup.
+    let parent_raw = std::fs::read_to_string(rt.store.journal_path(&implicit_tid)).unwrap_or_default();
+    let saw_subagent_ask = parent_raw.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| {
+        e.get("kind").and_then(Value::as_str) == Some("task.input")
+            && e.get("data")
+                .and_then(|d| d.get("text").or_else(|| d.get("directive")))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.contains("[子任务请示]") && t.contains(&worker_tid))
+    });
+    assert!(
+        saw_subagent_ask,
+        "parent implicit task must receive direct [子任务请示] wakeup"
+    );
+}

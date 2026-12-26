@@ -9,11 +9,11 @@ use ha_types::{ManagedExecJobRecord, ManagedExecStatus, ManagedExecWakePolicy};
 use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::parse_gate;
 
-pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 5_000;
+pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 12_000;
 pub const DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS: u64 = 30_000;
 pub const DEFAULT_MANAGED_EXEC_TIMEOUT_SECS: u64 = 600;
 pub const MAX_MANAGED_EXEC_TIMEOUT_SECS: u64 = 3_600;
-pub const MIN_MANAGED_EXEC_TIMEOUT_SECS: u64 = 5;
+pub const MIN_MANAGED_EXEC_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecWaitModeFacts {
@@ -28,7 +28,7 @@ pub enum ExecWaitMode {
     ImmediateAsyncDetach,
     /// `total_timeout_ms <= sync_grace_ms`: wait synchronously up to `total_timeout_ms` without auto-detach.
     BoundedSyncOnly,
-    /// Single-track default: wait up to `sync_grace_ms` (default 5s); if finished return sync result
+    /// Single-track default: wait up to `sync_grace_ms` (default 12s); if finished return sync result
     /// with zero persisted job overhead, otherwise losslessly promote the live child to `ManagedExecJob`
     /// without killing it and yield immediately for interrupt-driven wakeup.
     SyncGraceThenAutoDetach,

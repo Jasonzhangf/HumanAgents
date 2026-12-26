@@ -1791,10 +1791,34 @@ pub fn admit_turn_end_via_chip(
     if exec_turn_end_gate
         == ha_operators::fsm::TurnEndManagedExecGateAction::RejectUnreadExecCompletion
     {
-        return Err(KernelError::Invalid(
-            "托管命令已在本轮推理期间完成并回投结果，你尚未读取该回投，禁止直接通过 turn.end 结束任务。请先阅读刚到达的托管命令输出并完成后续验证或落盘，再调用 turn.end。"
-                .into(),
-        ));
+        let presented_seq = ha_types::committed_input_seq(&journal_entries);
+        let unread_texts: Vec<String> = journal_entries
+            .iter()
+            .filter(|e| {
+                e.seq > presented_seq
+                    && e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("managed_exec")
+            })
+            .filter_map(|e| {
+                e.data
+                    .get("text")
+                    .or_else(|| e.data.get("directive"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .collect();
+        let mut msg = "托管命令已在本轮推理期间完成并回投结果，你尚未读取该回投，禁止直接通过 turn.end 结束任务。请先阅读刚到达的托管命令输出并完成后续验证或落盘，再调用 turn.end。"
+            .to_string();
+        if !unread_texts.is_empty() {
+            let joined = unread_texts.join("\n---\n");
+            let snippet =
+                pipeline_runtime::operators::parse_gate::truncate_chars(&joined, 1_200, "…").0;
+            msg.push_str("\n\n[刚到达的托管命令回投摘要]\n");
+            msg.push_str(&snippet);
+        }
+        return Err(KernelError::Invalid(msg));
     }
 
     let explicit_non_handoff_delivery = raw_delivery_outcome
