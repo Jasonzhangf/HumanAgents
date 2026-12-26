@@ -34,6 +34,7 @@ pub(crate) struct TurnToolState {
     pub seen_goal_patch_seq: u64,
     pub folded_goal_patch_seq: u64,
     pub frozen_len: usize,
+    pub cached_tool_tokens: usize,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -1325,7 +1326,7 @@ impl KernelRuntime {
                 }
             });
             let watermark = (self.config.context_window_tokens > 0).then(|| {
-                let tool_toks = ha_operators::context_op::budget::tool_tokens(&tool_policy.tools);
+                let tool_toks = state.cached_tool_tokens;
                 let estimated_tokens = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
                     tool_toks,
                     &state.messages,
