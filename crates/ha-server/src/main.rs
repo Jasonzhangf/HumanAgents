@@ -26,6 +26,7 @@ enum ServerCliAction {
     Compact,
     Doctor,
     Daemon,
+    Guardian,
     Acp,
     Serve,
 }
@@ -41,6 +42,7 @@ const SERVER_CLI_COMMAND_TABLE: &[(&[&str], ServerCliAction)] = &[
     (&["compact"], ServerCliAction::Compact),
     (&["doctor"], ServerCliAction::Doctor),
     (&["daemon"], ServerCliAction::Daemon),
+    (&["guardian"], ServerCliAction::Guardian),
     (&["acp"], ServerCliAction::Acp),
     (&["serve"], ServerCliAction::Serve),
 ];
@@ -485,8 +487,11 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     }
 
     let runtime = KernelRuntime::new(cfg.clone(), false);
+    let tier_profile = runtime.power_tier_profile();
     ha_plugins::install_default_plugins(&runtime);
-    runtime.restore_and_spawn_patrol_jobs();
+    if tier_profile.enable_patrol_comparator {
+        runtime.restore_and_spawn_patrol_jobs();
+    }
     release_unused_allocator_pages();
     {
         let rt_lkg = Arc::clone(&runtime);
@@ -505,7 +510,7 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             }
         });
     }
-    {
+    if tier_profile.enable_wifi_ota_auto_download {
         let rt_ota = Arc::clone(&runtime);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
@@ -574,7 +579,7 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             }
         });
     }
-    if runtime.is_active_ceo_node() {
+    if runtime.is_active_ceo_node() && runtime.is_peripheral_plugin_allowed("qqbot") {
         let qqbot_rt = runtime;
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -605,16 +610,29 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     }
 }
 
-fn detect_startup_low_power(args: &[String]) -> bool {
+fn detect_startup_power_tier(args: &[String]) -> ha_operators::system_metrics_op::PowerTier {
+    use ha_operators::system_metrics_op::PowerTier;
+    if args.iter().any(|a| a == "--ultra-low-power") {
+        return PowerTier::UltraLowPower;
+    }
+    if let Ok(val) = std::env::var("HUMANAGENT_ULTRA_LOW_POWER") {
+        if ha_types::is_truthy_flag(&val) {
+            return PowerTier::UltraLowPower;
+        }
+    }
     if args.iter().any(|a| a == "--no-low-power") {
-        return false;
+        return PowerTier::Normal;
     }
     if args.iter().any(|a| a == "--low-power") {
-        return true;
+        return PowerTier::LowPower;
     }
     if let Ok(val) = std::env::var("HUMANAGENT_LOW_POWER") {
         if let Some(enabled) = ha_types::parse_bool_flag(&val) {
-            return enabled;
+            return if enabled {
+                PowerTier::LowPower
+            } else {
+                PowerTier::Normal
+            };
         }
     }
     let data_root = read_arg(args, "--data-root")
@@ -623,31 +641,198 @@ fn detect_startup_low_power(args: &[String]) -> bool {
     if let Some(root) = data_root {
         if let Ok(raw) = std::fs::read_to_string(root.join("power-mode.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(t) = v.get("tier").and_then(|x| x.as_str()).and_then(PowerTier::parse_wire) {
+                    return t;
+                }
                 if let Some(enabled) = v.get("enabled").and_then(|x| x.as_bool()) {
-                    return enabled;
+                    return if enabled {
+                        PowerTier::LowPower
+                    } else {
+                        PowerTier::Normal
+                    };
                 }
             }
         }
-        if let Ok(raw) = std::fs::read_to_string(root.join("config.toml")) {
+        let cfg_path = read_arg(args, "--config")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("config.toml"));
+        if let Ok(raw) = std::fs::read_to_string(cfg_path) {
             for line in raw.lines() {
                 let trimmed = line.split('#').next().unwrap_or("").trim();
                 if let Some((k, v)) = trimmed.split_once('=') {
                     let key = k.trim();
-                    if (key == "low_power" || key == "lowPower") && v.trim() == "true" {
-                        return true;
+                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                    if (key == "ultra_low_power" || key == "ultraLowPower") && val == "true" {
+                        return PowerTier::UltraLowPower;
+                    }
+                    if key == "tier" {
+                        if let Some(t) = PowerTier::parse_wire(val) {
+                            return t;
+                        }
+                    }
+                    if (key == "low_power" || key == "lowPower") && val == "true" {
+                        return PowerTier::LowPower;
                     }
                 }
             }
         }
     }
-    false
+    PowerTier::Normal
+}
+
+async fn run_guardian_cli(args: &[String]) {
+    let sub = args.get(1).map(String::as_str).unwrap_or("status");
+    let default_root = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".humanagent"))
+        .unwrap_or_else(|| PathBuf::from(".humanagent"));
+    let data_root = read_arg(args, "--data-root")
+        .map(PathBuf::from)
+        .unwrap_or(default_root);
+    let port = read_arg(args, "--port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(10_086);
+    let active_port = read_arg(args, "--active-port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(10_087);
+    let canary_port = read_arg(args, "--canary-port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(10_088);
+
+    let ultra_low_power = !args.iter().any(|a| a == "--normal-power");
+    match sub {
+        "seal-bedrock" => {
+            if !args.iter().any(|a| a == "--confirm") {
+                eprintln!("guardian seal-bedrock requires explicit --confirm flag");
+                std::process::exit(1);
+            }
+            let from_current = args.iter().any(|a| a == "--from-current");
+            let bin = read_arg(args, "--binary").map(PathBuf::from);
+            let cfg_ov = read_arg(args, "--config").map(PathBuf::from);
+            let ver = read_arg(args, "--version");
+            let safe_bp = ha_config::SafeBackupProviderConfig {
+                provider_id: read_arg(args, "--safe-backup-provider"),
+                base_url: read_arg(args, "--safe-backup-url"),
+                protocol: read_arg(args, "--safe-backup-protocol"),
+                model: read_arg(args, "--safe-backup-model"),
+                api_key: None,
+                label: read_arg(args, "--safe-backup-label"),
+                max_tokens: read_arg(args, "--safe-backup-max-tokens")
+                    .and_then(|v| v.parse::<u64>().ok()),
+            };
+            let safe_bp_opt = (!safe_bp.is_empty()).then_some(&safe_bp);
+            print_json_or_exit(
+                ha_server::guardian::seal_bedrock(
+                    &data_root,
+                    bin.as_deref(),
+                    from_current,
+                    cfg_ov.as_deref(),
+                    active_port,
+                    ver.as_deref(),
+                    ultra_low_power,
+                    safe_bp_opt,
+                ),
+                "guardian seal-bedrock error",
+            );
+        }
+        "status" => {
+            let url = read_arg(args, "--url")
+                .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+            print_json_or_exit(
+                ha_server::guardian::fetch_guardian_status(&url).await,
+                "guardian status error",
+            );
+        }
+        "render-systemd" => {
+            print!(
+                "{}",
+                ha_server::guardian::render_guardian_systemd_unit(
+                    &data_root,
+                    port,
+                    active_port,
+                    ultra_low_power,
+                )
+            );
+        }
+        "render-openwrt" => {
+            print!(
+                "{}",
+                ha_server::guardian::render_guardian_openwrt_init_script(
+                    &data_root,
+                    port,
+                    active_port,
+                    ultra_low_power,
+                )
+            );
+        }
+        "render-launchd" => {
+            let bin = read_arg(args, "--binary")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| ha_server::guardian::audit::bedrock_binary_path(&data_root));
+            print!(
+                "{}",
+                ha_server::guardian::render_guardian_launchd_plist(
+                    &bin,
+                    &data_root,
+                    port,
+                    active_port,
+                    ultra_low_power,
+                )
+            );
+        }
+        "install" => {
+            print_json_or_exit(
+                ha_server::guardian::install_guardian_service(
+                    &data_root,
+                    port,
+                    active_port,
+                    ultra_low_power,
+                ),
+                "guardian install error",
+            );
+        }
+        "run" => {
+            let cfg = ha_server::guardian::supervisor::GuardianConfig {
+                host: read_arg(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string()),
+                port,
+                active_port,
+                canary_port,
+                data_root,
+                ultra_low_power: args.iter().any(|a| a == "--ultra-low-power"),
+                headless: !args.iter().any(|a| a == "--with-ui"),
+                probation_secs: read_arg(args, "--probation-secs")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(120),
+                canary_ttl_secs: read_arg(args, "--canary-ttl-secs")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(300),
+                health_timeout_secs: read_arg(args, "--health-timeout-secs")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(15),
+                active_rss_limit_mb: read_arg(args, "--active-rss-limit-mb")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(220),
+            };
+            if let Err(err) = ha_server::guardian::run_guardian_server(cfg).await {
+                eprintln!("guardian run error: {err}");
+                std::process::exit(1);
+            }
+        }
+        other => {
+            eprintln!("unknown guardian subcommand: {other} (expected run|seal-bedrock|status|install|render-systemd|render-openwrt|render-launchd)");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let low_power = detect_startup_low_power(&args);
-    let (_tier, worker_threads, max_blocking_threads, _cache_cap) =
-        ha_runtime::adaptive_host_profile(low_power);
+    let is_guardian = args.first().map(String::as_str) == Some("guardian");
+    let (_tier, worker_threads, max_blocking_threads, _cache_cap) = if is_guardian {
+        ("guardian", 1, 2, 1)
+    } else {
+        let power_tier = detect_startup_power_tier(&args);
+        ha_runtime::adaptive_host_profile_for_tier(power_tier)
+    };
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
         .max_blocking_threads(max_blocking_threads)
@@ -677,6 +862,7 @@ async fn async_main(args: Vec<String>) {
             println!("{}", ha_server::daemon::probe_tcc_in_current_process())
         }
         ServerCliAction::DryrunCache => run_dryrun_cache(&args),
+        ServerCliAction::Guardian => run_guardian_cli(&args).await,
         action @ (ServerCliAction::Compact
         | ServerCliAction::Doctor
         | ServerCliAction::Daemon

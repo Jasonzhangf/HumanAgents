@@ -11,12 +11,21 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+SEAL_BEDROCK=0
+POSITIONAL=()
+for arg in "$@"; do
+  case "$arg" in
+    --seal-bedrock) SEAL_BEDROCK=1 ;;
+    *) POSITIONAL+=("$arg") ;;
+  esac
+done
+
 PORT="${HA_PORT:-10086}"
 DATA_ROOT="${HA_DATA_ROOT:-$HOME/.humanagent}"
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')"
 PKG_VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/' || echo '0.1.0')"
-VERSION_TAG="${1:-${PKG_VER}-${GIT_SHA}}"
-NOTES="${2:-Local OTA build ${VERSION_TAG}}"
+VERSION_TAG="${POSITIONAL[0]:-${PKG_VER}-${GIT_SHA}}"
+NOTES="${POSITIONAL[1]:-Local OTA build ${VERSION_TAG}}"
 
 echo "==> Building humanagent-rs release (${VERSION_TAG})"
 cargo build --release --bin humanagent-rs
@@ -62,6 +71,16 @@ if curl -sf --connect-timeout 3 --max-time 10 "http://127.0.0.1:${PORT}/api/heal
     --data-binary "@${BIN_PATH}" \
     "http://127.0.0.1:${PORT}/api/daemon/releases/artifacts/${OS_NAME}/${ARCH_NAME}?version=${VERSION_TAG}" \
     >/dev/null || true
+fi
+
+if [ "$SEAL_BEDROCK" -eq 1 ]; then
+  echo "==> Sealing immutable Bedrock baseline (${VERSION_TAG}, no restart)"
+  "$BIN_PATH" guardian seal-bedrock \
+    --binary "$BIN_PATH" \
+    --data-root "$DATA_ROOT" \
+    --version "$VERSION_TAG" \
+    --normal-power \
+    --confirm
 fi
 
 echo "==> OTA release ${VERSION_TAG} staged cleanly. Click '重启更新 →' in UI when ready to restart."

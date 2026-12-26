@@ -36,6 +36,23 @@ pub fn detect_host_memory_mb() -> u64 {
     crate::platform::total_memory_mb()
 }
 
+/// Hardware-adaptive Tokio thread sizing and hot cache limits for an explicit [`PowerTier`].
+pub fn adaptive_host_profile_for_tier(
+    tier: ha_operators::system_metrics_op::PowerTier,
+) -> (&'static str, usize, usize, usize) {
+    use ha_operators::system_metrics_op::{resolve_power_tier_profile, PowerTier};
+    if tier == PowerTier::UltraLowPower {
+        let p = resolve_power_tier_profile(PowerTier::UltraLowPower);
+        return (
+            p.label,
+            p.tokio_worker_threads,
+            p.tokio_max_blocking_threads,
+            p.live_turn_cache_cap,
+        );
+    }
+    adaptive_host_profile(tier == PowerTier::LowPower)
+}
+
 /// Hardware-adaptive Tokio thread sizing and hot cache limits:
 /// - Low-memory / low-core / `--low-power`: tight bounds to conserve RAM & threads.
 /// - Medium: balanced half-core async workers.
@@ -153,11 +170,14 @@ impl KernelRuntime {
         Ok(expanded)
     }
 
-    /// Removes expired (>24h) and over-budget (>512MB) ephemeral files under
-    /// `<playgroundDir>/.ha-tmp/{spills,browser}` so temporary tool outputs never bloat disk.
+    /// Removes expired (>24h) and over-budget ephemeral files under
+    /// `<playgroundDir>/.ha-tmp/{spills,browser}` bounded by the active [`PowerTierProfile`].
     pub fn cleanup_expired_playground_tmp(&self) {
         const TTL_SECS: u64 = 24 * 3600;
-        const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+        let max_total_bytes: u64 = self
+            .power_tier_profile()
+            .playground_tmp_max_mb
+            .saturating_mul(1024 * 1024);
         let tmp_root = self.playground_dir().join(".ha-tmp");
         let now = std::time::SystemTime::now();
         let mut remaining: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
@@ -189,10 +209,10 @@ impl KernelRuntime {
             }
         }
         let mut total: u64 = remaining.iter().map(|(_, _, sz)| *sz).sum();
-        if total > MAX_TOTAL_BYTES {
+        if total > max_total_bytes {
             remaining.sort_by_key(|(_, m, _)| *m);
             for (path, _, sz) in remaining {
-                if total <= MAX_TOTAL_BYTES {
+                if total <= max_total_bytes {
                     break;
                 }
                 if std::fs::remove_file(&path).is_ok() {

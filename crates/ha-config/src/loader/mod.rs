@@ -53,6 +53,7 @@ struct ScalarConfigState {
     host: String,
     headless: bool,
     low_power: bool,
+    ultra_low_power: bool,
     low_power_max_concurrency: Option<usize>,
     low_power_memory_soft_limit_mb: Option<u64>,
     low_power_cpu_soft_limit_pct: Option<f64>,
@@ -166,6 +167,22 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, ov| if let Some(b) = ov.headless { s.headless = b; }),
     cfg_row(&["HUMANAGENT_LOW_POWER"], &["serve", "server"], &["low_power", "lowPower"],
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.low_power = b; }, NO_OV),
+    cfg_row(&["HUMANAGENT_ULTRA_LOW_POWER"], &["serve", "server"], &["ultra_low_power", "ultraLowPower"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.ultra_low_power = b; if b { s.low_power = true; } },
+        |s, ov| if let Some(b) = ov.ultra_low_power { s.ultra_low_power = b; if b { s.low_power = true; } }),
+    cfg_row(&[], &["power", "low_power"], &["tier", "mode"],
+        |s, v, _| if let Some(raw) = val_as_str(v) {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "ultra_low_power" | "ultra-low-power" | "ultra" | "edge" => {
+                    s.ultra_low_power = true;
+                    s.low_power = true;
+                }
+                "low_power" | "low-power" | "low" => {
+                    s.low_power = true;
+                }
+                _ => {}
+            }
+        }, NO_OV),
     cfg_row(&[], &["power", "low_power"], &["enabled", "low_power"],
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.low_power = b; },
         |s, ov| if let Some(b) = ov.low_power { s.low_power = b; }),
@@ -329,6 +346,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         host: "127.0.0.1".to_string(),
         headless: false,
         low_power: false,
+        ultra_low_power: false,
         low_power_max_concurrency: None,
         low_power_memory_soft_limit_mb: None,
         low_power_cpu_soft_limit_pct: None,
@@ -395,10 +413,18 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut project_provider_overrides =
         BTreeMap::<String, ProjectProviderOverrideConfig>::new();
     let mut image_generation = ImageGenerationConfig::default();
+    let mut safe_backup_provider = SafeBackupProviderConfig::default();
     let mut mcp_sources = crate::mcp::default_mcp_sources();
 
     // Phase 2: TOML sections via `KERNEL_SCALAR_CONFIG_TABLE`
-    if let Ok(raw) = fs::read_to_string(data_root.join("config.toml")) {
+    let explicit_config_path = ov
+        .config_path
+        .clone()
+        .or_else(|| std::env::var("HUMANAGENT_CONFIG").ok().map(|s| expand_home_path(&s, &home)));
+    let config_toml_path = explicit_config_path
+        .clone()
+        .unwrap_or_else(|| data_root.join("config.toml"));
+    if let Ok(raw) = fs::read_to_string(&config_toml_path) {
         let toml = parse_simple_toml(&raw);
         for spec in KERNEL_SCALAR_CONFIG_TABLE {
             for &sec_name in spec.toml_sections {
@@ -479,6 +505,50 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             }
         }
 
+        if let Some(Value::Object(sec)) = toml
+            .get("safe_backup_provider")
+            .or_else(|| toml.get("safeBackupProvider"))
+        {
+            if let Some(v) = sec
+                .get("providerId")
+                .or_else(|| sec.get("provider_id"))
+                .and_then(val_as_str)
+            {
+                safe_backup_provider.provider_id = Some(v.to_string());
+            }
+            if let Some(v) = sec
+                .get("baseUrl")
+                .or_else(|| sec.get("base_url"))
+                .and_then(val_as_str)
+            {
+                safe_backup_provider.base_url = Some(v.to_string());
+            }
+            if let Some(v) = sec.get("protocol").and_then(val_as_str) {
+                safe_backup_provider.protocol = Some(v.to_string());
+            }
+            if let Some(v) = sec.get("model").and_then(val_as_str) {
+                safe_backup_provider.model = Some(v.to_string());
+            }
+            if let Some(v) = sec
+                .get("apiKey")
+                .or_else(|| sec.get("api_key"))
+                .and_then(val_as_str)
+            {
+                safe_backup_provider.api_key = Some(v.to_string());
+            }
+            if let Some(v) = sec.get("label").and_then(val_as_str) {
+                safe_backup_provider.label = Some(v.to_string());
+            }
+            if let Some(v) = sec
+                .get("maxTokens")
+                .or_else(|| sec.get("max_tokens"))
+                .and_then(val_as_u64)
+                .filter(|&n| n > 0)
+            {
+                safe_backup_provider.max_tokens = Some(v);
+            }
+        }
+
         if let Some(mcp_sec) = toml.get("mcp").and_then(Value::as_object) {
             if let Some(arr) = mcp_sec.get("sources").and_then(Value::as_array) {
                 let parsed: Vec<String> = arr
@@ -534,8 +604,130 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     for spec in KERNEL_SCALAR_CONFIG_TABLE {
         (spec.apply_ov)(&mut st, &ov);
     }
-    if !st.max_sessions_mb_explicit && (st.headless || st.low_power) {
-        st.max_sessions_mb = DEFAULT_HEADLESS_MAX_SESSIONS_MB;
+    if !st.max_sessions_mb_explicit {
+        if st.ultra_low_power {
+            st.max_sessions_mb = DEFAULT_ULTRA_LOW_POWER_MAX_SESSIONS_MB;
+        } else if st.headless || st.low_power {
+            st.max_sessions_mb = DEFAULT_HEADLESS_MAX_SESSIONS_MB;
+        }
+    }
+    if st.ultra_low_power {
+        if st.auto_archive_after_days > 1 {
+            st.auto_archive_after_days = 1;
+        }
+        if st.global_session_retention_days > 2 {
+            st.global_session_retention_days = 2;
+        }
+        if st.subagent_session_retention_days > 1 {
+            st.subagent_session_retention_days = 1;
+        }
+        // Fail-Closed: disable external MCP auto-import in ultra-low-power mode.
+        mcp_sources.clear();
+    }
+
+    if let Some(v) = std::env::var("HUMANAGENT_SAFE_BACKUP_PROVIDER")
+        .ok()
+        .as_deref()
+        .and_then(|s| parse_gate::first_non_empty(&[Some(s)]))
+    {
+        safe_backup_provider.provider_id = Some(v.to_string());
+    }
+    if let Some(v) = std::env::var("HUMANAGENT_SAFE_BACKUP_BASE_URL")
+        .ok()
+        .as_deref()
+        .and_then(|s| parse_gate::first_non_empty(&[Some(s)]))
+    {
+        safe_backup_provider.base_url = Some(v.to_string());
+    }
+    if let Some(v) = std::env::var("HUMANAGENT_SAFE_BACKUP_MODEL")
+        .ok()
+        .as_deref()
+        .and_then(|s| parse_gate::first_non_empty(&[Some(s)]))
+    {
+        safe_backup_provider.model = Some(v.to_string());
+    }
+    if let Some(v) = std::env::var("HUMANAGENT_SAFE_BACKUP_PROTOCOL")
+        .ok()
+        .as_deref()
+        .and_then(|s| parse_gate::first_non_empty(&[Some(s)]))
+    {
+        safe_backup_provider.protocol = Some(v.to_string());
+    }
+
+    if !safe_backup_provider.is_empty() {
+        let pid = safe_backup_provider
+            .provider_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "safe-backup".to_string());
+        safe_backup_provider.provider_id = Some(pid.clone());
+        if let Some(existing) = provider_pool.get(&pid) {
+            if safe_backup_provider.base_url.is_none() {
+                safe_backup_provider.base_url = existing.base_url.clone();
+            }
+            if safe_backup_provider.protocol.is_none() {
+                safe_backup_provider.protocol = existing.protocol.clone();
+            }
+            if safe_backup_provider.model.is_none() {
+                safe_backup_provider.model = existing.model.clone();
+            }
+            if safe_backup_provider.api_key.is_none() {
+                safe_backup_provider.api_key = existing.api_key.clone();
+            }
+            if safe_backup_provider.label.is_none() {
+                safe_backup_provider.label = existing.label.clone();
+            }
+            if safe_backup_provider.max_tokens.is_none() {
+                safe_backup_provider.max_tokens = Some(existing.max_tokens);
+            }
+        } else if let Some(ref base_url) = safe_backup_provider.base_url {
+            let model_opt = safe_backup_provider.model.clone();
+            let models = model_opt.clone().into_iter().collect::<Vec<_>>();
+            provider_pool.insert(
+                pid.clone(),
+                ProviderPoolEntry {
+                    id: pid.clone(),
+                    kind: "http".to_string(),
+                    label: safe_backup_provider
+                        .label
+                        .clone()
+                        .or_else(|| Some("Safe Backup Provider".to_string())),
+                    enabled: true,
+                    protocol: safe_backup_provider
+                        .protocol
+                        .clone()
+                        .or_else(|| Some("responses".to_string())),
+                    base_url: Some(base_url.clone()),
+                    api_key: safe_backup_provider.api_key.clone(),
+                    profile: None,
+                    model: model_opt,
+                    models,
+                    headers: BTreeMap::new(),
+                    effort: None,
+                    prompt_mode: None,
+                    custom_system_prompt: None,
+                    timeout_ms: None,
+                    first_response_timeout_ms: DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+                    max_tokens: safe_backup_provider
+                        .max_tokens
+                        .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+                    send_prompt_cache_key: None,
+                    prompt_cache_retention: None,
+                    anthropic_cache_ttl: None,
+                },
+            );
+        }
+        if let Some(tag) = safe_backup_provider.summary_tag() {
+            if !st.global_fallback_providers.iter().any(|x| x == &tag) {
+                st.global_fallback_providers.push(tag);
+            }
+        }
+        if st.default_fallback_provider_id.is_none() {
+            st.default_fallback_provider_id = Some(pid);
+        }
+        if st.default_fallback_model_id.is_none() {
+            st.default_fallback_model_id = safe_backup_provider.model.clone();
+        }
     }
 
     let mut default_endpoint = ModelEndpointConfig {
@@ -613,11 +805,14 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         host: st.host,
         headless: st.headless,
         low_power: st.low_power,
+        ultra_low_power: st.ultra_low_power,
         low_power_max_concurrency: st.low_power_max_concurrency,
         low_power_memory_soft_limit_mb: st.low_power_memory_soft_limit_mb,
         low_power_cpu_soft_limit_pct: st.low_power_cpu_soft_limit_pct,
         low_power_gpu_soft_limit_pct: st.low_power_gpu_soft_limit_pct,
         cli_low_power_override: ov.low_power,
+        cli_ultra_low_power_override: ov.ultra_low_power,
+        config_path: explicit_config_path,
         provider_probe_enabled: st.provider_probe_enabled,
         provider_probe_interval_secs: st.provider_probe_interval_secs,
         global_fallback_providers: st.global_fallback_providers,
@@ -655,6 +850,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         subagent_defaults,
         project_provider_overrides,
         image_generation,
+        safe_backup_provider,
         mcp_sources,
     }
 }

@@ -1379,6 +1379,78 @@ max_concurrency = 6
             "Implicit profile must enable manager_diagnosis for live scope visibility"
         );
     }
+
+    #[test]
+    fn safe_backup_provider_hydrates_from_pool_and_appends_last_resort_fallback() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-cfg-safe-bp-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("mkdir temp config");
+        let toml = r#"
+[provider]
+defaultProvider = "rcc-responses"
+defaultModel = "auto"
+
+[providers.rcc-10000]
+baseUrl = "http://100.66.1.82:10000"
+enabled = true
+kind = "http"
+model = "omlx/Qwen4-35B-A3B-oQ8e-mtp"
+protocol = "responses"
+maxTokens = 32768
+
+[safe_backup_provider]
+providerId = "rcc-10000"
+"#;
+        fs::write(dir.join("config.toml"), toml).expect("write config.toml");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert_eq!(cfg.safe_backup_provider.provider_id.as_deref(), Some("rcc-10000"));
+        assert_eq!(
+            cfg.safe_backup_provider.base_url.as_deref(),
+            Some("http://100.66.1.82:10000")
+        );
+        assert_eq!(
+            cfg.safe_backup_provider.model.as_deref(),
+            Some("omlx/Qwen4-35B-A3B-oQ8e-mtp")
+        );
+        assert!(
+            cfg.global_fallback_providers
+                .iter()
+                .any(|x| x == "rcc-10000/omlx/Qwen4-35B-A3B-oQ8e-mtp"),
+            "safe backup must be appended as last-resort global fallback: {:?}",
+            cfg.global_fallback_providers
+        );
+        assert_eq!(cfg.default_fallback_provider_id.as_deref(), Some("rcc-10000"));
+
+        // Persist round-trip with a standalone safe backup provider not previously in pool.
+        let standalone = SafeBackupProviderConfig {
+            provider_id: Some("edge-qwen".to_string()),
+            base_url: Some("http://100.66.1.82:10000".to_string()),
+            protocol: Some("responses".to_string()),
+            model: Some("omlx/Qwen4-35B-A3B-oQ8e-mtp".to_string()),
+            api_key: None,
+            label: Some("Edge Qwen4 35B A3B".to_string()),
+            max_tokens: Some(32768),
+        };
+        persist_safe_backup_provider_in_config_toml(&dir, Some(&standalone))
+            .expect("persist safe backup");
+        let reloaded = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(reloaded.provider_pool.contains_key("edge-qwen"));
+        assert_eq!(
+            reloaded.safe_backup_provider.summary_tag().as_deref(),
+            Some("edge-qwen/omlx/Qwen4-35B-A3B-oQ8e-mtp")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 pub use cli_flag_table::*;

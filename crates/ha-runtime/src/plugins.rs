@@ -482,6 +482,14 @@ pub fn exec_read_image_tool(
 
 impl KernelRuntime {
     pub fn register_execution_backend(&self, backend: Arc<dyn ExecutionBackend>) {
+        if !self.is_peripheral_plugin_allowed(backend.id()) {
+            eprintln!(
+                "[power-policy] refused peripheral plugin `{}` in {} mode",
+                backend.id(),
+                self.power_tier().as_str()
+            );
+            return;
+        }
         self.plugins
             .cli_backends
             .write()
@@ -494,6 +502,14 @@ impl KernelRuntime {
     }
 
     pub fn register_edge_gateway_plugin(&self, plugin: Arc<dyn EdgeGatewayPlugin>) {
+        if !self.is_peripheral_plugin_allowed(plugin.id()) {
+            eprintln!(
+                "[power-policy] refused peripheral plugin `{}` in {} mode",
+                plugin.id(),
+                self.power_tier().as_str()
+            );
+            return;
+        }
         self.plugins
             .edge_gateways
             .write()
@@ -502,6 +518,14 @@ impl KernelRuntime {
     }
 
     pub fn register_hot_override_plugin(&self, plugin: Arc<dyn HotOverridePlugin>) {
+        if !self.is_peripheral_plugin_allowed(plugin.id()) {
+            eprintln!(
+                "[power-policy] refused peripheral plugin `{}` in {} mode",
+                plugin.id(),
+                self.power_tier().as_str()
+            );
+            return;
+        }
         *self
             .plugins
             .hot_override
@@ -518,6 +542,14 @@ impl KernelRuntime {
     }
 
     pub fn register_patrol_plugin(&self, plugin: Arc<dyn PatrolPlugin>) {
+        if !self.is_peripheral_plugin_allowed(plugin.id()) {
+            eprintln!(
+                "[power-policy] refused peripheral plugin `{}` in {} mode",
+                plugin.id(),
+                self.power_tier().as_str()
+            );
+            return;
+        }
         *self
             .plugins
             .patrol_jobs

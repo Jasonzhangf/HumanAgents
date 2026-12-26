@@ -37,7 +37,22 @@ pub async fn post_cluster_provider_error(
     }
 }
 
+fn disabled_in_ultra_low_power(plugin_id: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "ok": false,
+            "error": "disabled_in_ultra_low_power",
+            "plugin": plugin_id,
+        })),
+    )
+        .into_response()
+}
+
 pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    if !st.runtime.is_peripheral_plugin_allowed("qqbot") {
+        return disabled_in_ultra_low_power("qqbot");
+    }
     match serde_json::from_value::<ha_runtime::plugins::QqbotInboundPayload>(body) {
         Ok(payload) => json_ok_or_status(
             st.runtime.qqbot_receive_inbound(payload).await,
@@ -47,8 +62,11 @@ pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Val
     }
 }
 
-pub async fn get_browser_nodes(State(st): State<AppState>) -> Json<Value> {
-    Json(st.runtime.browser_list_nodes().await)
+pub async fn get_browser_nodes(State(st): State<AppState>) -> Response {
+    if !st.runtime.is_peripheral_plugin_allowed("browser_bridge") {
+        return disabled_in_ultra_low_power("browser_bridge");
+    }
+    Json(st.runtime.browser_list_nodes().await).into_response()
 }
 
 #[derive(Deserialize)]
@@ -64,6 +82,9 @@ pub async fn post_browser_op(
     State(st): State<AppState>,
     Json(body): Json<BrowserOpApiBody>,
 ) -> Response {
+    if !st.runtime.is_peripheral_plugin_allowed("browser_bridge") {
+        return disabled_in_ultra_low_power("browser_bridge");
+    }
     json_ok_or_status(
         st.runtime.browser_exec(body.device.as_deref(), body.req).await,
         StatusCode::BAD_GATEWAY,
@@ -83,6 +104,9 @@ pub async fn post_browser_takeover_intent(
     State(st): State<AppState>,
     Json(body): Json<BrowserTakeoverIntentApiBody>,
 ) -> Response {
+    if !st.runtime.is_peripheral_plugin_allowed("browser_bridge") {
+        return disabled_in_ultra_low_power("browser_bridge");
+    }
     match st
         .runtime
         .browser_send_takeover_intent(body.device.as_deref(), body.intent)
@@ -110,6 +134,9 @@ pub async fn get_browser_frame(
     State(st): State<AppState>,
     Query(q): Query<BrowserFrameQuery>,
 ) -> Response {
+    if !st.runtime.is_peripheral_plugin_allowed("browser_bridge") {
+        return disabled_in_ultra_low_power("browser_bridge");
+    }
     let req = ha_operators::browser_bridge_op::BrowserFrameRequest {
         request_id: format!("bfrm-{}", uuid::Uuid::new_v4()),
         session_id: q.session_id,
@@ -134,6 +161,9 @@ pub async fn post_browser_input(
     State(st): State<AppState>,
     Json(body): Json<BrowserInputApiBody>,
 ) -> Response {
+    if !st.runtime.is_peripheral_plugin_allowed("browser_bridge") {
+        return disabled_in_ultra_low_power("browser_bridge");
+    }
     let req = ha_operators::browser_bridge_op::BrowserHumanInputRequest {
         request_id: format!("binp-{}", uuid::Uuid::new_v4()),
         session_id: body.session_id,

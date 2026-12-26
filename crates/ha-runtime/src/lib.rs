@@ -61,7 +61,9 @@ pub use turn_loop::tool_exec::{
     HighRiskIdempotentToolRule,
 };
 pub use escalation::ApprovalInboxQueryHandle;
-pub use runtime_helpers::{adaptive_host_profile, detect_host_memory_mb};
+pub use runtime_helpers::{
+    adaptive_host_profile, adaptive_host_profile_for_tier, detect_host_memory_mb,
+};
 pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProjection};
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
@@ -82,7 +84,6 @@ use ha_store::JsonlStore;
 use ha_types::{
     AgentRuntimeStatus, ConsoleAgentRole, ImageAttachment, KernelError, ProjectConcurrencyConfig,
     SandboxMode, SseFrame, SseReplayRing, TaskSnapshot, TaskStage, TaskStatus,
-    SSE_REPLAY_RING_CAPACITY,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -446,13 +447,23 @@ impl KernelRuntime {
         let initial_power_mode = system_metrics::load_initial_power_mode(
             &config.data_root,
             config.low_power,
+            config.ultra_low_power,
             config.low_power_max_concurrency,
             config.low_power_memory_soft_limit_mb,
             config.low_power_cpu_soft_limit_pct,
             config.low_power_gpu_soft_limit_pct,
             config.cli_low_power_override,
+            config.cli_ultra_low_power_override,
         );
-        let bcast_cap = if initial_power_mode.enabled { 128 } else { 512 };
+        let initial_tier = initial_power_mode.effective_tier();
+        let tier_profile = ha_operators::system_metrics_op::resolve_power_tier_profile(initial_tier);
+        let save_success_logs = if tier_profile.allow_success_log_spills {
+            save_success_logs
+        } else {
+            false
+        };
+        let bcast_cap = tier_profile.broadcast_channel_cap;
+        let replay_cap = tier_profile.sse_replay_ring_capacity;
         let (event_tx, _) = broadcast::channel(bcast_cap);
         let (sse_tunnel_tx, _) = broadcast::channel(bcast_cap);
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
@@ -480,7 +491,7 @@ impl KernelRuntime {
         // Anti-poisoning invariant: runtime policy overrides are strictly EPHEMERAL (in-memory only).
         // Every daemon restart restores the immutable compiled baseline tables cleanly.
         let initial_policy_overrides = ha_operators::fsm::RuntimePolicyTableOverride::default();
-        let (_, _, _, live_turn_cache_cap) = adaptive_host_profile(initial_power_mode.enabled);
+        let (_, _, _, live_turn_cache_cap) = adaptive_host_profile_for_tier(initial_tier);
         let mcp_manager = Arc::new(mcp::McpClientManager::new(
             config.data_root.clone(),
             config.mcp_sources.clone(),
@@ -581,7 +592,7 @@ impl KernelRuntime {
             },
             relay_handles: RelayHandles {
                 event_tx,
-                replay_ring: std::sync::Mutex::new(SseReplayRing::new(SSE_REPLAY_RING_CAPACITY)),
+                replay_ring: std::sync::Mutex::new(SseReplayRing::new(replay_cap)),
             },
             counters: RuntimeCounters {
                 successful_requests: std::sync::atomic::AtomicU64::new(0),
@@ -655,7 +666,9 @@ impl KernelRuntime {
                     }
                     if let Err(err) = tokio::task::spawn_blocking(move || {
                         rt_bg.cleanup_expired_playground_tmp();
-                        rt_bg.ensure_today_daily_backup();
+                        if rt_bg.power_tier_profile().daily_backup_retention_days > 0 {
+                            rt_bg.ensure_today_daily_backup();
+                        }
                     })
                     .await
                     {
@@ -664,15 +677,23 @@ impl KernelRuntime {
                 });
             } else {
                 runtime.cleanup_expired_playground_tmp();
-                runtime.ensure_today_daily_backup();
+                if runtime.power_tier_profile().daily_backup_retention_days > 0 {
+                    runtime.ensure_today_daily_backup();
+                }
             }
-            runtime.restore_patrol_subscriptions();
-            runtime.spawn_patrol_comparator_loop();
+            if tier_profile.enable_patrol_comparator {
+                runtime.restore_patrol_subscriptions();
+                runtime.spawn_patrol_comparator_loop();
+            }
             runtime.restore_pending_timers();
-            runtime.spawn_midnight_memory_consolidator();
-            runtime.spawn_tech_master_evolution_loop();
+            if tier_profile.enable_midnight_memory_consolidator {
+                runtime.spawn_midnight_memory_consolidator();
+            }
+            if tier_profile.enable_background_evolution {
+                runtime.spawn_tech_master_evolution_loop();
+            }
             runtime.spawn_zterm_bridge_loop();
-            if !runtime.config.headless {
+            if !runtime.config.headless && tier_profile.enable_browser_bridge {
                 runtime.spawn_browser_bridge_loop();
             }
             runtime.spawn_cluster_infra_loop();

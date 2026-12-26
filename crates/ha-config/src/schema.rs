@@ -13,6 +13,7 @@ pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 pub const DEFAULT_PROJECT_BERSERK_MODE: bool = false;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
+pub const DEFAULT_ULTRA_LOW_POWER_MAX_SESSIONS_MB: u64 = 128;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
 pub const DEFAULT_SUBAGENT_SESSION_RETENTION_DAYS: u64 = 1;
 pub const DEFAULT_GLOBAL_SESSION_RETENTION_DAYS: u64 = 7;
@@ -199,6 +200,64 @@ impl ImageGenerationConfig {
     }
 }
 
+/// Guaranteed last-resort model provider configuration used by both steady-state
+/// routing (`global_fallback_providers`) and sealed Bedrock recovery (`config.bedrock.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeBackupProviderConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+}
+
+impl SafeBackupProviderConfig {
+    pub fn is_empty(&self) -> bool {
+        let blank = |s: &Option<String>| s.as_deref().map(str::trim).unwrap_or("").is_empty();
+        blank(&self.provider_id)
+            && blank(&self.base_url)
+            && blank(&self.protocol)
+            && blank(&self.model)
+            && blank(&self.api_key)
+            && blank(&self.label)
+            && self.max_tokens.is_none()
+    }
+
+    pub fn summary_tag(&self) -> Option<String> {
+        let pid = self
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.base_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|_| "safe-backup")
+            })?;
+        let model = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        Some(match model {
+            Some(m) => format!("{pid}/{m}"),
+            None => pid.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KernelRuntimeConfig {
@@ -213,6 +272,8 @@ pub struct KernelRuntimeConfig {
     pub headless: bool,
     #[serde(default)]
     pub low_power: bool,
+    #[serde(default)]
+    pub ultra_low_power: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low_power_max_concurrency: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +284,10 @@ pub struct KernelRuntimeConfig {
     pub low_power_gpu_soft_limit_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_low_power_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_ultra_low_power_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<PathBuf>,
     #[serde(default)]
     pub provider_probe_enabled: bool,
     #[serde(default = "default_provider_probe_interval_secs")]
@@ -282,6 +347,8 @@ pub struct KernelRuntimeConfig {
     pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideConfig>,
     #[serde(default)]
     pub image_generation: ImageGenerationConfig,
+    #[serde(default)]
+    pub safe_backup_provider: SafeBackupProviderConfig,
     #[serde(default = "crate::mcp::default_mcp_sources")]
     pub mcp_sources: Vec<String>,
 }
@@ -342,6 +409,8 @@ pub struct ConfigOverrides {
     pub host: Option<String>,
     pub headless: Option<bool>,
     pub low_power: Option<bool>,
+    pub ultra_low_power: Option<bool>,
+    pub config_path: Option<PathBuf>,
     pub low_power_max_concurrency: Option<usize>,
     pub low_power_memory_soft_limit_mb: Option<u64>,
     pub ceo_url: Option<String>,

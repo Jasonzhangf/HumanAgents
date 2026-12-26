@@ -56,3 +56,14 @@ user-invocable: true
 - 单节点：`node.upgrade(nodeId="<peer>", force=true, restart=true)`（直连优先，不可达自动走 ZTerm 隧道）。
 - 全集群静默批量升级：`node.upgrade(nodeId="all", onlySilentPlatforms=true, force=true)`（自动跳过 macOS / Android）。
 - 应急回滚：`remote.exec(device, "humanagent-rs daemon rollback && humanagent-rs daemon restart")`。
+
+## 4. 双运行时不死底座（Guardian + Ultra-Low-Power）
+
+VPS 与 OpenWrt 边缘节点可启用三级功耗档位的极限档 `--ultra-low-power`（并发 1..=2、60s CEO 心跳、64 槽 SSE 重放环、禁每日全量备份与外围插件 `qqbot`/`agy`/`pi`/`browser_bridge`/`image_gen`/`mcp`/`hot_override`/`patrol_jobs` Fail-Closed 拒载、默认 `max_sessions_mb=128`），并由冻结在 `releases/bedrock/humanagent-rs`（`0555`）的 `guardian` 子命令常驻守护公网 `:10086`：
+
+- 封存底座：`humanagent-rs guardian seal-bedrock --from-current --data-root <dir> --confirm`（也支持 `--binary <path>`、`--safe-backup-provider <id>`、`--safe-backup-url <url>`、`--safe-backup-model <model>`、`--normal-power`；HTTP 接口为 `POST /api/guardian/seal-bedrock` 且必须带 `confirm: true`）。`scripts/stage-ota-release.sh --seal-bedrock` 可在发布时同步更新安全底座且不重启在途进程。
+- 启动与安装：`humanagent-rs guardian run --host 0.0.0.0 --port 10086 --active-port 10087 --canary-port 10088 --data-root <dir> --ultra-low-power --headless`；跨平台服务模板支持 `render-systemd`、`render-openwrt`、`render-launchd` 与 `install`（macOS 仅输出 plist，仍须走 `scripts/install-macos-signed.sh` 固定签名）。
+- 安全保底模型（`[safe_backup_provider]`）：在 `config.toml` 配置 `providerId` / `baseUrl` / `protocol` / `model`（例如本机 `rcc-10000` + `omlx/Qwen4-35B-A3B-oQ8e-mtp`），运行时自动追加为 `global_fallback_providers` 最终保底，且 `seal-bedrock` 会将其完整写入只读 `config.bedrock.toml`（含 `apiKey` 时自动锁定 `0400`）。
+- 状态与审计：`GET /api/guardian/status`、`GET /api/guardian/events?limit=50`（落盘 `releases/guardian-events.jsonl`，4 MiB 轮转）。
+- 沙箱金丝雀与 Commit-Confirmed 观察期：`POST /api/guardian/canary`（`{ binaryPath, version?, promote?, probationSecs? }`）先在独立沙箱 `canary/<release-id>/` 验证，转正后观察期内指针仅驻留内存（重启即自动回到标准版），通过或显式 `POST /api/guardian/commit` 才持久化并清理旧 `rel-*`。可用内存 `<512 MB` 时自动切串行模式防 OOM。
+- 按请求指定版本派发：请求头 `X-HA-Runtime-Target: active|candidate|bedrock|<release_id>` 或 `POST /api/guardian/dispatch`；紧急回退 `POST /api/guardian/rollback`。

@@ -5,6 +5,7 @@ pub mod acp;
 pub mod auth;
 pub mod cli_client;
 pub mod daemon;
+pub mod guardian;
 pub mod macos_tcc;
 pub mod node_proxy;
 mod routes;

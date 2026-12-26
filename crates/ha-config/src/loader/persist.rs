@@ -1,4 +1,7 @@
-use crate::schema::{ProjectProviderOverrideConfig, ProviderPoolEntry, SubagentDefaultConfig};
+use crate::schema::{
+    ProjectProviderOverrideConfig, ProviderPoolEntry, SafeBackupProviderConfig,
+    SubagentDefaultConfig,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -439,6 +442,36 @@ pub fn persist_playground_dir(data_root: &Path, playground_dir: &Path) -> Result
             "playground_dir".to_string(),
             Value::String(playground_dir.display().to_string()),
         );
+    }
+    write_config_toml_atomic(data_root, &root)
+}
+
+/// Persists `[safe_backup_provider]` into `<data_root>/config.toml` while preserving all other sections.
+pub fn persist_safe_backup_provider_in_config_toml(
+    data_root: &Path,
+    cfg: Option<&SafeBackupProviderConfig>,
+) -> Result<(), String> {
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+    root.remove("safeBackupProvider");
+    match cfg.filter(|c| !c.is_empty()) {
+        Some(c) => {
+            let mut map = serde_json::Map::new();
+            insert_non_empty_str(&mut map, "providerId", c.provider_id.as_deref());
+            insert_non_empty_str(&mut map, "baseUrl", c.base_url.as_deref());
+            insert_non_empty_str(&mut map, "protocol", c.protocol.as_deref());
+            insert_non_empty_str(&mut map, "model", c.model.as_deref());
+            insert_non_empty_str(&mut map, "apiKey", c.api_key.as_deref());
+            insert_non_empty_str(&mut map, "label", c.label.as_deref());
+            if let Some(mt) = c.max_tokens {
+                map.insert("maxTokens".to_string(), Value::Number(mt.into()));
+            }
+            root.insert("safe_backup_provider".to_string(), Value::Object(map));
+        }
+        None => {
+            root.remove("safe_backup_provider");
+        }
     }
     write_config_toml_atomic(data_root, &root)
 }

@@ -55,6 +55,13 @@ pub(super) fn current_uid() -> String {
     ota_upgrade::current_uid()
 }
 
+pub(crate) fn atomic_replace_symlink_pub(
+    link_path: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<(), String> {
+    ota_upgrade::atomic_replace_symlink(link_path, target)
+}
+
 pub(super) fn probe_health(port: u16) -> Option<serde_json::Value> {
     ota_upgrade::probe_health(port)
 }

@@ -391,12 +391,17 @@ impl KernelRuntime {
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                let low_power = rt.power_mode_config().enabled;
-                let has_ceo = rt.configured_ceo_url().is_some();
-                let wait_ms = if low_power && !has_ceo {
-                    60_000
+                let profile = rt.power_tier_profile();
+                let wait_ms = if profile.tier == ha_operators::system_metrics_op::PowerTier::UltraLowPower {
+                    profile.cluster_heartbeat_ms
                 } else {
-                    DEFAULT_HEARTBEAT_INTERVAL_MS
+                    let low_power = rt.power_mode_config().enabled;
+                    let has_ceo = rt.configured_ceo_url().is_some();
+                    if low_power && !has_ceo {
+                        60_000
+                    } else {
+                        DEFAULT_HEARTBEAT_INTERVAL_MS
+                    }
                 };
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
                 if let Some(ref ceo_url) = rt.configured_ceo_url() {

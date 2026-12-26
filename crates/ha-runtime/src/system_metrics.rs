@@ -6,9 +6,10 @@ use ha_operators::system_metrics_op::{compute_cpu_pct_from_totals, parse_proc_st
 #[cfg(target_os = "macos")]
 use ha_operators::system_metrics_op::parse_macos_ioreg_gpu;
 use ha_operators::system_metrics_op::{
-    evaluate_power_throttle, format_resource_impact_summary_zh, parse_df_posix_kb,
-    parse_nvidia_smi_csv, summarize_agent_resource_impact, DiskMetric, GpuMetric, PowerModeConfig,
-    ResourceImpactSummary, SystemMetricsSnapshot, ThrottleDecision,
+    evaluate_power_throttle, format_resource_impact_summary_zh, is_peripheral_plugin_allowed,
+    parse_df_posix_kb, parse_nvidia_smi_csv, resolve_power_tier_profile,
+    summarize_agent_resource_impact, DiskMetric, GpuMetric, PowerModeConfig, PowerTier,
+    PowerTierProfile, ResourceImpactSummary, SystemMetricsSnapshot, ThrottleDecision,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -25,21 +26,31 @@ pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
     data_root.join("power-mode.json")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn load_initial_power_mode(
     data_root: &Path,
     cfg_default_enabled: bool,
+    cfg_ultra_low_power: bool,
     cfg_max_concurrency: Option<usize>,
     cfg_memory_soft_limit_mb: Option<u64>,
     cfg_cpu_soft_limit_pct: Option<f64>,
     cfg_gpu_soft_limit_pct: Option<f64>,
     cli_force_low_power: Option<bool>,
+    cli_force_ultra_low_power: Option<bool>,
 ) -> PowerModeConfig {
     let mut cfg = std::fs::read_to_string(power_mode_path(data_root))
         .ok()
         .and_then(|raw| serde_json::from_str::<PowerModeConfig>(&raw).ok())
         .unwrap_or_else(|| {
             let mut d = PowerModeConfig {
-                enabled: cfg_default_enabled,
+                enabled: cfg_default_enabled || cfg_ultra_low_power,
+                tier: if cfg_ultra_low_power {
+                    Some(PowerTier::UltraLowPower)
+                } else if cfg_default_enabled {
+                    Some(PowerTier::LowPower)
+                } else {
+                    None
+                },
                 ..Default::default()
             };
             if let Some(m) = cfg_max_concurrency {
@@ -57,8 +68,27 @@ pub(crate) fn load_initial_power_mode(
             d
         });
 
+    if let Some(forced_ultra) = cli_force_ultra_low_power {
+        if forced_ultra {
+            cfg.enabled = true;
+            cfg.tier = Some(PowerTier::UltraLowPower);
+        } else if cfg.tier == Some(PowerTier::UltraLowPower) {
+            cfg.tier = Some(if cli_force_low_power == Some(true) {
+                PowerTier::LowPower
+            } else {
+                PowerTier::Normal
+            });
+        }
+    } else if cfg_ultra_low_power && cfg.tier.is_none() {
+        cfg.enabled = true;
+        cfg.tier = Some(PowerTier::UltraLowPower);
+    }
+
     if let Some(forced) = cli_force_low_power {
         cfg.enabled = forced;
+        if !forced && cli_force_ultra_low_power != Some(true) {
+            cfg.tier = Some(PowerTier::Normal);
+        }
         if let Some(m) = cfg_max_concurrency {
             cfg.max_concurrent_tasks = m;
         }
@@ -440,6 +470,24 @@ impl KernelRuntime {
             .clone()
     }
 
+    pub fn power_tier(&self) -> PowerTier {
+        let pm = self.power_mode_config();
+        let t = pm.effective_tier();
+        if self.config.ultra_low_power && t == PowerTier::Normal {
+            PowerTier::UltraLowPower
+        } else {
+            t
+        }
+    }
+
+    pub fn power_tier_profile(&self) -> PowerTierProfile {
+        resolve_power_tier_profile(self.power_tier())
+    }
+
+    pub fn is_peripheral_plugin_allowed(&self, plugin_id: &str) -> bool {
+        is_peripheral_plugin_allowed(self.power_tier(), plugin_id)
+    }
+
     pub fn latest_system_metrics(&self) -> Option<SystemMetricsSnapshot> {
         self.read_config()
             .latest_system_metrics
@@ -697,17 +745,13 @@ impl KernelRuntime {
                     drop(rt.record_periodic_host_resource_summary("periodic_30m"));
                     last_summary_at = std::time::Instant::now();
                 }
-                let low_power = rt.power_mode_config().enabled;
+                let profile = rt.power_tier_profile();
                 let has_active_tasks = !rt.read_scheduler().active.is_empty();
-                let interval = if low_power {
-                    if has_active_tasks {
-                        Duration::from_secs(30)
-                    } else {
-                        Duration::from_secs(60)
-                    }
+                let interval = Duration::from_secs(if has_active_tasks {
+                    profile.metrics_poll_active_secs
                 } else {
-                    Duration::from_secs(5)
-                };
+                    profile.metrics_poll_idle_secs
+                });
                 tokio::time::sleep(interval).await;
             }
         });

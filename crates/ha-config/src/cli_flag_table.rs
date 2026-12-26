@@ -15,9 +15,11 @@ pub enum CliConfigField {
     Host,
     Headless,
     LowPower,
+    UltraLowPower,
     LowPowerOff,
     LowPowerMaxConcurrency,
     LowPowerMemoryMb,
+    ConfigPath,
     CeoUrl,
     AdvertiseUrl,
     MaxSessionsMb,
@@ -52,9 +54,11 @@ pub const CLI_FLAG_TABLE: &[CliFlagSpec] = &[
     CliFlagSpec { wire: "--host", takes_value: true, config_field: CliConfigField::Host },
     CliFlagSpec { wire: "--headless", takes_value: false, config_field: CliConfigField::Headless },
     CliFlagSpec { wire: "--low-power", takes_value: false, config_field: CliConfigField::LowPower },
+    CliFlagSpec { wire: "--ultra-low-power", takes_value: false, config_field: CliConfigField::UltraLowPower },
     CliFlagSpec { wire: "--no-low-power", takes_value: false, config_field: CliConfigField::LowPowerOff },
     CliFlagSpec { wire: "--low-power-max-concurrency", takes_value: true, config_field: CliConfigField::LowPowerMaxConcurrency },
     CliFlagSpec { wire: "--low-power-memory-mb", takes_value: true, config_field: CliConfigField::LowPowerMemoryMb },
+    CliFlagSpec { wire: "--config", takes_value: true, config_field: CliConfigField::ConfigPath },
     CliFlagSpec { wire: "--ceo-url", takes_value: true, config_field: CliConfigField::CeoUrl },
     CliFlagSpec { wire: "--advertise-url", takes_value: true, config_field: CliConfigField::AdvertiseUrl },
     CliFlagSpec { wire: "--max-sessions-mb", takes_value: true, config_field: CliConfigField::MaxSessionsMb },
@@ -95,13 +99,21 @@ fn apply_cli_config_field(ov: &mut ConfigOverrides, field: CliConfigField, value
         CliConfigField::Host => ov.host = value.map(ToString::to_string),
         CliConfigField::Headless => ov.headless = Some(true),
         CliConfigField::LowPower => ov.low_power = Some(true),
-        CliConfigField::LowPowerOff => ov.low_power = Some(false),
+        CliConfigField::UltraLowPower => {
+            ov.ultra_low_power = Some(true);
+            ov.low_power = Some(true);
+        }
+        CliConfigField::LowPowerOff => {
+            ov.low_power = Some(false);
+            ov.ultra_low_power = Some(false);
+        }
         CliConfigField::LowPowerMaxConcurrency => {
             ov.low_power_max_concurrency = value.and_then(|s| s.parse::<usize>().ok())
         }
         CliConfigField::LowPowerMemoryMb => {
             ov.low_power_memory_soft_limit_mb = value.and_then(|s| s.parse::<u64>().ok())
         }
+        CliConfigField::ConfigPath => ov.config_path = value.map(PathBuf::from),
         CliConfigField::CeoUrl => ov.ceo_url = value.map(ToString::to_string),
         CliConfigField::AdvertiseUrl => ov.advertise_url = value.map(ToString::to_string),
         CliConfigField::MaxSessionsMb => {

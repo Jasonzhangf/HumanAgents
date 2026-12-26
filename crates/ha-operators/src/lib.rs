@@ -26,6 +26,7 @@ pub mod daemon_permission_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod fsm;
+pub mod guardian_op;
 pub mod image_gen_op;
 pub mod inbox_op;
 pub mod mcp_op;
@@ -69,6 +70,7 @@ pub mod pure {
     pub use crate::design_op;
     pub use crate::escalation_op;
     pub use crate::fsm;
+    pub use crate::guardian_op;
     pub use crate::image_gen_op;
     pub use crate::inbox_op;
     pub use crate::intake_op;

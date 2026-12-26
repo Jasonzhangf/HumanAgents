@@ -5,6 +5,205 @@ pub const DEFAULT_LOW_POWER_MEMORY_SOFT_LIMIT_MB: u64 = 512;
 pub const DEFAULT_LOW_POWER_CPU_SOFT_LIMIT_PCT: f64 = 80.0;
 pub const DEFAULT_LOW_POWER_GPU_SOFT_LIMIT_PCT: f64 = 85.0;
 pub const DEFAULT_KEEP_ALIVE_HEARTBEAT_MS: u64 = 15_000;
+pub const DEFAULT_ULTRA_LOW_POWER_HEARTBEAT_MS: u64 = 60_000;
+
+/// Canonical 3-tier Power & Resource Governance profile selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerTier {
+    #[default]
+    Normal,
+    LowPower,
+    UltraLowPower,
+}
+
+impl PowerTier {
+    pub fn parse_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "normal" | "default" | "standard" => Some(Self::Normal),
+            "low_power" | "low-power" | "lowpower" | "low" => Some(Self::LowPower),
+            "ultra_low_power" | "ultra-low-power" | "ultralowpower" | "ultra" | "edge" => {
+                Some(Self::UltraLowPower)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::LowPower => "low_power",
+            Self::UltraLowPower => "ultra_low_power",
+        }
+    }
+}
+
+/// Complete declarative resource budget & loop/plugin gating profile for each [`PowerTier`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerTierProfile {
+    pub tier: PowerTier,
+    pub label: &'static str,
+    pub min_concurrency: usize,
+    pub default_max_concurrency: usize,
+    pub max_concurrency_ceiling: usize,
+    pub tokio_worker_threads: usize,
+    pub tokio_max_blocking_threads: usize,
+    pub live_turn_cache_cap: usize,
+    pub sse_replay_ring_capacity: usize,
+    pub broadcast_channel_cap: usize,
+    pub cluster_heartbeat_ms: u64,
+    pub metrics_poll_idle_secs: u64,
+    pub metrics_poll_active_secs: u64,
+    pub enable_background_evolution: bool,
+    pub enable_midnight_memory_consolidator: bool,
+    pub enable_patrol_comparator: bool,
+    pub enable_wifi_ota_auto_download: bool,
+    pub enable_browser_bridge: bool,
+    pub allow_peripheral_plugins: bool,
+    pub daily_backup_retention_days: usize,
+    pub default_max_sessions_mb: u64,
+    pub default_auto_archive_days: u64,
+    pub default_subagent_retention_days: u64,
+    pub default_global_retention_days: u64,
+    pub playground_tmp_max_mb: u64,
+    pub allow_success_log_spills: bool,
+    pub wasm_max_cached_tables: usize,
+}
+
+// @table:decisions object=PowerTierProfile module=system_metrics_op
+pub const POWER_TIER_PROFILE_TABLE: &[PowerTierProfile] = &[
+    PowerTierProfile {
+        tier: PowerTier::Normal,
+        label: "normal",
+        min_concurrency: 1,
+        default_max_concurrency: 32,
+        max_concurrency_ceiling: 64,
+        tokio_worker_threads: 4,
+        tokio_max_blocking_threads: 24,
+        live_turn_cache_cap: 16,
+        sse_replay_ring_capacity: 2_048,
+        broadcast_channel_cap: 512,
+        cluster_heartbeat_ms: 15_000,
+        metrics_poll_idle_secs: 5,
+        metrics_poll_active_secs: 5,
+        enable_background_evolution: true,
+        enable_midnight_memory_consolidator: true,
+        enable_patrol_comparator: true,
+        enable_wifi_ota_auto_download: true,
+        enable_browser_bridge: true,
+        allow_peripheral_plugins: true,
+        daily_backup_retention_days: 30,
+        default_max_sessions_mb: 10_240,
+        default_auto_archive_days: 7,
+        default_subagent_retention_days: 1,
+        default_global_retention_days: 7,
+        playground_tmp_max_mb: 512,
+        allow_success_log_spills: true,
+        wasm_max_cached_tables: 32,
+    },
+    PowerTierProfile {
+        tier: PowerTier::LowPower,
+        label: "low-power",
+        min_concurrency: 2,
+        default_max_concurrency: 2,
+        max_concurrency_ceiling: 4,
+        tokio_worker_threads: 1,
+        tokio_max_blocking_threads: 4,
+        live_turn_cache_cap: 2,
+        sse_replay_ring_capacity: 512,
+        broadcast_channel_cap: 128,
+        cluster_heartbeat_ms: 15_000,
+        metrics_poll_idle_secs: 60,
+        metrics_poll_active_secs: 30,
+        enable_background_evolution: true,
+        enable_midnight_memory_consolidator: true,
+        enable_patrol_comparator: true,
+        enable_wifi_ota_auto_download: true,
+        enable_browser_bridge: true,
+        allow_peripheral_plugins: true,
+        daily_backup_retention_days: 3,
+        default_max_sessions_mb: 1_024,
+        default_auto_archive_days: 7,
+        default_subagent_retention_days: 1,
+        default_global_retention_days: 7,
+        playground_tmp_max_mb: 256,
+        allow_success_log_spills: true,
+        wasm_max_cached_tables: 8,
+    },
+    PowerTierProfile {
+        tier: PowerTier::UltraLowPower,
+        label: "ultra-low-power",
+        min_concurrency: 1,
+        default_max_concurrency: 1,
+        max_concurrency_ceiling: 2,
+        tokio_worker_threads: 1,
+        tokio_max_blocking_threads: 2,
+        live_turn_cache_cap: 1,
+        sse_replay_ring_capacity: 64,
+        broadcast_channel_cap: 64,
+        cluster_heartbeat_ms: DEFAULT_ULTRA_LOW_POWER_HEARTBEAT_MS,
+        metrics_poll_idle_secs: 120,
+        metrics_poll_active_secs: 60,
+        enable_background_evolution: false,
+        enable_midnight_memory_consolidator: false,
+        enable_patrol_comparator: false,
+        enable_wifi_ota_auto_download: false,
+        enable_browser_bridge: false,
+        allow_peripheral_plugins: false,
+        daily_backup_retention_days: 0,
+        default_max_sessions_mb: 128,
+        default_auto_archive_days: 1,
+        default_subagent_retention_days: 1,
+        default_global_retention_days: 2,
+        playground_tmp_max_mb: 64,
+        allow_success_log_spills: false,
+        wasm_max_cached_tables: 4,
+    },
+];
+
+/// Resolves the authoritative [`PowerTierProfile`] via `POWER_TIER_PROFILE_TABLE`.
+pub fn resolve_power_tier_profile(tier: PowerTier) -> PowerTierProfile {
+    *appsdk_table_engine::find_rule(POWER_TIER_PROFILE_TABLE, |row| row.tier == tier)
+        .expect("POWER_TIER_PROFILE_TABLE must be conflict-free")
+        .expect("POWER_TIER_PROFILE_TABLE must cover every PowerTier variant")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeripheralPluginAdmissionRule {
+    pub plugin_id: &'static str,
+    pub allow_normal: bool,
+    pub allow_low_power: bool,
+    pub allow_ultra_low_power: bool,
+}
+
+// @table:decisions object=PeripheralPluginAdmission module=system_metrics_op
+pub const PERIPHERAL_PLUGIN_ADMISSION_TABLE: &[PeripheralPluginAdmissionRule] = &[
+    PeripheralPluginAdmissionRule { plugin_id: "qqbot", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "agy", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "pi", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "browser_bridge", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "image_gen", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "mcp", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "hot_override", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+    PeripheralPluginAdmissionRule { plugin_id: "patrol_jobs", allow_normal: true, allow_low_power: true, allow_ultra_low_power: false },
+];
+
+/// Fail-Closed peripheral plugin admission check via `PERIPHERAL_PLUGIN_ADMISSION_TABLE`.
+/// Unknown plugin IDs are rejected in `UltraLowPower` mode and allowed in `Normal`/`LowPower`.
+pub fn is_peripheral_plugin_allowed(tier: PowerTier, plugin_id: &str) -> bool {
+    let norm = plugin_id.trim().to_ascii_lowercase();
+    let row = appsdk_table_engine::find_rule(PERIPHERAL_PLUGIN_ADMISSION_TABLE, |r| {
+        r.plugin_id == norm
+    })
+    .expect("PERIPHERAL_PLUGIN_ADMISSION_TABLE must be conflict-free");
+    match (row, tier) {
+        (Some(r), PowerTier::Normal) => r.allow_normal,
+        (Some(r), PowerTier::LowPower) => r.allow_low_power,
+        (Some(r), PowerTier::UltraLowPower) => r.allow_ultra_low_power,
+        (None, PowerTier::UltraLowPower) => false,
+        (None, PowerTier::Normal | PowerTier::LowPower) => true,
+    }
+}
 
 fn default_low_power_max_concurrency() -> usize {
     DEFAULT_LOW_POWER_MAX_CONCURRENCY
@@ -93,6 +292,8 @@ pub struct SystemMetricsSnapshot {
 pub struct PowerModeConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<PowerTier>,
     #[serde(default = "default_low_power_max_concurrency")]
     pub max_concurrent_tasks: usize,
     #[serde(default = "default_low_power_memory_soft_limit_mb")]
@@ -111,6 +312,7 @@ impl Default for PowerModeConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            tier: None,
             max_concurrent_tasks: DEFAULT_LOW_POWER_MAX_CONCURRENCY,
             memory_soft_limit_mb: DEFAULT_LOW_POWER_MEMORY_SOFT_LIMIT_MB,
             cpu_soft_limit_pct: DEFAULT_LOW_POWER_CPU_SOFT_LIMIT_PCT,
@@ -122,13 +324,47 @@ impl Default for PowerModeConfig {
 }
 
 impl PowerModeConfig {
+    /// Resolves the effective [`PowerTier`] with backwards compatibility for legacy `enabled`-only configs.
+    pub fn effective_tier(&self) -> PowerTier {
+        if let Some(t) = self.tier {
+            return if t == PowerTier::Normal && self.enabled {
+                PowerTier::LowPower
+            } else {
+                t
+            };
+        }
+        if self.enabled {
+            PowerTier::LowPower
+        } else {
+            PowerTier::Normal
+        }
+    }
+
     pub fn sanitized(mut self) -> Self {
-        // Low-power mode strictly bounds concurrency to 2..=4 (never 1 which deadlocks Explicit<->Implicit, never >4).
-        self.max_concurrent_tasks = self.max_concurrent_tasks.clamp(2, 4);
+        let tier = self.effective_tier();
+        let profile = resolve_power_tier_profile(tier);
+        match tier {
+            PowerTier::UltraLowPower => {
+                self.enabled = true;
+                self.tier = Some(PowerTier::UltraLowPower);
+                self.max_concurrent_tasks = self
+                    .max_concurrent_tasks
+                    .clamp(profile.min_concurrency, profile.max_concurrency_ceiling);
+                self.keep_alive_heartbeat_ms = self
+                    .keep_alive_heartbeat_ms
+                    .max(profile.cluster_heartbeat_ms)
+                    .clamp(5_000, 120_000);
+                self.pause_background_patrols = true;
+            }
+            PowerTier::LowPower | PowerTier::Normal => {
+                // Low-power mode strictly bounds concurrency to 2..=4 (never 1 which deadlocks Explicit<->Implicit, never >4).
+                self.max_concurrent_tasks = self.max_concurrent_tasks.clamp(2, 4);
+                self.keep_alive_heartbeat_ms = self.keep_alive_heartbeat_ms.clamp(5_000, 120_000);
+            }
+        }
         self.memory_soft_limit_mb = self.memory_soft_limit_mb.clamp(64, 65_536);
         self.cpu_soft_limit_pct = self.cpu_soft_limit_pct.clamp(10.0, 100.0);
         self.gpu_soft_limit_pct = self.gpu_soft_limit_pct.clamp(10.0, 100.0);
-        self.keep_alive_heartbeat_ms = self.keep_alive_heartbeat_ms.clamp(5_000, 120_000);
         self
     }
 }
@@ -146,16 +382,16 @@ pub struct ThrottleDecision {
 }
 
 /// Pure policy evaluation for low-power mode & resource throttling.
-/// In low-power mode, concurrency is capped to `power.max_concurrent_tasks` (1..=normal),
-/// and if live process RSS / host CPU / GPU exceed configured soft limits, new tasks are
-/// paused (`pause_new_tasks = true`) while heartbeat and control-plane comms stay alive.
+/// In `LowPower` mode, concurrency is capped to `2..=4`.
+/// In `UltraLowPower` mode, concurrency is capped to `1..=2` (supporting single-lane edge mode).
 pub fn evaluate_power_throttle(
     power: &PowerModeConfig,
     normal_max_concurrency: usize,
     metrics: Option<&SystemMetricsSnapshot>,
 ) -> ThrottleDecision {
     let normal = normal_max_concurrency.max(1);
-    if !power.enabled {
+    let tier = power.effective_tier();
+    if tier == PowerTier::Normal && !power.enabled {
         return ThrottleDecision {
             low_power_enabled: false,
             throttled: false,
@@ -166,8 +402,13 @@ pub fn evaluate_power_throttle(
         };
     }
 
-    let cap_ceil = normal.clamp(1, 4);
-    let min_floor = cap_ceil.clamp(1, 2);
+    let profile = resolve_power_tier_profile(if tier == PowerTier::Normal {
+        PowerTier::LowPower
+    } else {
+        tier
+    });
+    let cap_ceil = normal.clamp(1, profile.max_concurrency_ceiling);
+    let min_floor = cap_ceil.clamp(1, profile.min_concurrency);
     let capped = power.max_concurrent_tasks.clamp(min_floor, cap_ceil);
     let mut reasons = Vec::new();
 
@@ -642,5 +883,70 @@ pub fn format_resource_impact_summary_zh(
         summary.active_samples,
         summary.max_active_tasks,
     )
+}
+
+#[cfg(test)]
+mod power_tier_tests {
+    use super::*;
+
+    #[test]
+    fn power_tier_profile_table_covers_all_three_tiers() {
+        let normal = resolve_power_tier_profile(PowerTier::Normal);
+        assert_eq!(normal.sse_replay_ring_capacity, 2_048);
+        assert_eq!(normal.daily_backup_retention_days, 30);
+        assert!(normal.allow_peripheral_plugins);
+
+        let low = resolve_power_tier_profile(PowerTier::LowPower);
+        assert_eq!(low.min_concurrency, 2);
+        assert_eq!(low.max_concurrency_ceiling, 4);
+        assert_eq!(low.sse_replay_ring_capacity, 512);
+        assert!(low.allow_peripheral_plugins);
+
+        let ultra = resolve_power_tier_profile(PowerTier::UltraLowPower);
+        assert_eq!(ultra.min_concurrency, 1);
+        assert_eq!(ultra.max_concurrency_ceiling, 2);
+        assert_eq!(ultra.tokio_worker_threads, 1);
+        assert_eq!(ultra.tokio_max_blocking_threads, 2);
+        assert_eq!(ultra.sse_replay_ring_capacity, 64);
+        assert_eq!(ultra.broadcast_channel_cap, 64);
+        assert_eq!(ultra.cluster_heartbeat_ms, 60_000);
+        assert_eq!(ultra.metrics_poll_idle_secs, 120);
+        assert_eq!(ultra.daily_backup_retention_days, 0);
+        assert_eq!(ultra.default_max_sessions_mb, 128);
+        assert_eq!(ultra.playground_tmp_max_mb, 64);
+        assert!(!ultra.allow_success_log_spills);
+        assert!(!ultra.allow_peripheral_plugins);
+        assert!(!ultra.enable_background_evolution);
+        assert!(!ultra.enable_midnight_memory_consolidator);
+        assert!(!ultra.enable_patrol_comparator);
+        assert!(!ultra.enable_wifi_ota_auto_download);
+        assert!(!ultra.enable_browser_bridge);
+    }
+
+    #[test]
+    fn peripheral_plugin_admission_fails_closed_in_ultra_low_power() {
+        for pid in ["qqbot", "agy", "pi", "browser_bridge", "image_gen", "mcp", "hot_override", "patrol_jobs", "unknown_plugin"] {
+            assert!(!is_peripheral_plugin_allowed(PowerTier::UltraLowPower, pid), "{pid} must be blocked in ultra_low_power");
+            assert!(is_peripheral_plugin_allowed(PowerTier::LowPower, pid), "{pid} should be allowed in low_power");
+            assert!(is_peripheral_plugin_allowed(PowerTier::Normal, pid), "{pid} should be allowed in normal");
+        }
+    }
+
+    #[test]
+    fn ultra_low_power_throttle_allows_single_lane_concurrency() {
+        let cfg = PowerModeConfig {
+            enabled: true,
+            tier: Some(PowerTier::UltraLowPower),
+            max_concurrent_tasks: 1,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(cfg.max_concurrent_tasks, 1);
+        assert_eq!(cfg.effective_tier(), PowerTier::UltraLowPower);
+        assert_eq!(cfg.keep_alive_heartbeat_ms, 60_000);
+        let th = evaluate_power_throttle(&cfg, 8, None);
+        assert!(th.low_power_enabled);
+        assert_eq!(th.effective_max_concurrency, 1);
+    }
 }
 

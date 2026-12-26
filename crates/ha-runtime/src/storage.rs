@@ -108,9 +108,13 @@ impl KernelRuntime {
     }
 
     /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`)
-    /// and today's daily backup snapshot (`backups/daily/YYYY-MM-DD/`) exist under `data_root`.
+    /// and today's daily backup snapshot (`backups/daily/YYYY-MM-DD/`) exist under `data_root`
+    /// when the active [`PowerTierProfile`] retains daily backups (`daily_backup_retention_days > 0`).
     pub fn ensure_today_daily_backup(&self) {
         self.ensure_storage_layout_dirs();
+        if self.power_tier_profile().daily_backup_retention_days == 0 {
+            return;
+        }
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let today_dir = self.storage_layout().daily_backup_dir(&today);
         if !today_dir.join("manifest.json").exists() {
@@ -206,7 +210,11 @@ impl KernelRuntime {
         fs::write(target_dir.join("manifest.json"), manifest_str)
             .map_err(|e| format!("failed to write backup manifest: {e}"))?;
 
-        self.prune_old_daily_backups(DAILY_BACKUP_RETENTION_DAYS);
+        let retention = self
+            .power_tier_profile()
+            .daily_backup_retention_days
+            .min(DAILY_BACKUP_RETENTION_DAYS);
+        self.prune_old_daily_backups(retention);
         Ok(manifest)
     }
 
