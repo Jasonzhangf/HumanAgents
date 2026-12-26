@@ -254,7 +254,7 @@ fn project_agents_md_fits_runtime_budget_and_no_duplicate_skills() {
     let char_count = agents_md.chars().count();
     assert!(
         char_count <= 6_000,
-        "AGENTS.md ({char_count} chars) exceeds lowest runtime agents_md_max_chars=6000; slim or move details into .agents/skills/"
+        "AGENTS.md ({char_count} chars) exceeds repository self-discipline target of 6000 chars; slim or move details into .agents/skills/"
     );
 
     let builtin_names: BTreeSet<&str> = ha_config::builtin_skill_entries()

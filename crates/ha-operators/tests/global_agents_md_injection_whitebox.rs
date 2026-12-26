@@ -1,8 +1,11 @@
-//! Whitebox & wire-level blackbox tests for BUG-proj-787818a8-0141 / BUG-2026-1223-INJECT-GLOBAL-AGENTS-MD:
-//! - Every role in `ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE` injects `Global AGENTS.md`
-//!   with a non-zero `agents_md_max_chars` budget.
-//! - `explicit` and `implicit` orchestrators also inject `Project AGENTS.md`, while `ceo`
-//!   and `memory` keep `inject_project_agents_md == false`.
+//! Whitebox & wire-level blackbox tests for full-fidelity context loading:
+//! - Every role in `ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE` injects BOTH `Global AGENTS.md`
+//!   and `Project AGENTS.md` without truncation (`AGENTS_MD_UNBOUNDED_CHARS`).
+//! - Built-in `"humanagent"` skills remain role-routed via `routed_skills`, while `"global"`
+//!   and `"workspace"` skills are unfiltered and unbounded (`filter_global_skills_by_routed == false`,
+//!   `max_skills == SKILLS_UNBOUNDED`).
+//! - `parse_skill_frontmatter_metadata` supports YAML multiline descriptions (`>`, `|-`, blank,
+//!   unquoted continuation) and boolean keys following them.
 //! - `assemble_static_system_prompt_from_scan` layers static blocks in strict cross-role
 //!   KV-cache sharing order:
 //!     1. `core_identity` (Byte 0, shared across all roles & projects)
@@ -17,7 +20,8 @@
 use ha_config::{prompt_profile, routed_skills_for_agent, split_core_identity_and_role_body, CORE_IDENTITY_PROMPT};
 use ha_operators::context_op::{
     assemble_static_system_prompt_from_scan, inspect_workspace_instructions_from_scan,
-    RawWorkspaceInstructionsScan, SkillSummaryItem, ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+    parse_skill_frontmatter_metadata, RawWorkspaceInstructionsScan, SkillSummaryItem,
+    AGENTS_MD_UNBOUNDED_CHARS, ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE, SKILLS_UNBOUNDED,
 };
 use ha_operators::wasm_chips::wire_encode::encode_wire_request_wasm;
 use ha_types::{
@@ -96,7 +100,15 @@ fn anthropic_request(system_prompt: String, role_tag: &str) -> ModelRequest {
 
 #[test]
 fn every_role_injects_global_agents_md_and_project_orchestrators_inject_project_agents_md() {
-    let raw = scan_with("GLOBAL_WORKTREE_RULE", Some("PROJECT_SPECIFIC_RULE"));
+    let global_md = format!(
+        "GLOBAL_WORKTREE_RULE\n{}\nGLOBAL_TAIL_OVER_20K",
+        "g".repeat(22_000)
+    );
+    let project_md = format!(
+        "PROJECT_SPECIFIC_RULE\n{}\nPROJECT_TAIL_OVER_20K",
+        "p".repeat(22_000)
+    );
+    let raw = scan_with(&global_md, Some(&project_md));
     for row in ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE {
         let breakdown = inspect_workspace_instructions_from_scan(
             ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
@@ -106,30 +118,162 @@ fn every_role_injects_global_agents_md_and_project_orchestrators_inject_project_
         )
         .expect("policy lookup");
         assert!(
-            row.inject_global_agents_md && row.agents_md_max_chars > 0,
-            "role {:?} must inject Global AGENTS.md with non-zero budget",
+            row.inject_global_agents_md
+                && row.inject_project_agents_md
+                && row.agents_md_max_chars == AGENTS_MD_UNBOUNDED_CHARS
+                && !row.filter_global_skills_by_routed
+                && row.max_skills == SKILLS_UNBOUNDED,
+            "role {:?} must inject unbounded Global & Project AGENTS.md and keep global skills unfiltered/unbounded",
             row.role_id
         );
-        assert!(
-            breakdown
-                .agents_md
-                .iter()
-                .any(|item| item.scope == "Global AGENTS.md"
-                    && item.content.contains("GLOBAL_WORKTREE_RULE")),
-            "role {:?} breakdown must include Global AGENTS.md",
-            row.role_id
-        );
-        let expect_project = !matches!(row.role_id, "ceo" | "memory");
-        let has_project = breakdown
+        let global_item = breakdown
             .agents_md
             .iter()
-            .any(|item| item.scope == "Project AGENTS.md");
-        assert_eq!(
-            has_project, expect_project,
-            "role {:?} project AGENTS.md injection mismatch",
-            row.role_id
-        );
+            .find(|item| item.scope == "Global AGENTS.md")
+            .unwrap_or_else(|| panic!("role {:?} missing Global AGENTS.md", row.role_id));
+        assert_eq!(global_item.content, global_md, "role {:?} truncated Global AGENTS.md", row.role_id);
+        assert!(!global_item.content.contains("...(truncated)"));
+
+        let project_item = breakdown
+            .agents_md
+            .iter()
+            .find(|item| item.scope == "Project AGENTS.md")
+            .unwrap_or_else(|| panic!("role {:?} missing Project AGENTS.md", row.role_id));
+        assert_eq!(project_item.content, project_md, "role {:?} truncated Project AGENTS.md", row.role_id);
+        assert!(!project_item.content.contains("...(truncated)"));
     }
+}
+
+#[test]
+fn builtin_skills_remain_role_routed_while_global_and_workspace_skills_are_unfiltered_and_unbounded() {
+    let mut skills = Vec::new();
+    for i in 0..30 {
+        skills.push(SkillSummaryItem {
+            name: format!("global-skill-{i:02}"),
+            scope: "global".into(),
+            description: format!("global skill {i}"),
+            path: format!("/Users/test/.agents/skills/global-skill-{i:02}/SKILL.md"),
+            tokens: 6,
+            disable_model_invocation: false,
+            user_invocable: true,
+        });
+    }
+    skills.push(SkillSummaryItem {
+        name: "global-disabled".into(),
+        scope: "global".into(),
+        description: "must stay hidden".into(),
+        path: "/Users/test/.agents/skills/global-disabled/SKILL.md".into(),
+        tokens: 6,
+        disable_model_invocation: true,
+        user_invocable: true,
+    });
+    for i in 0..5 {
+        skills.push(SkillSummaryItem {
+            name: format!("ws-skill-{i:02}"),
+            scope: "workspace".into(),
+            description: format!("workspace skill {i}"),
+            path: format!("/Volumes/extension/code/demo/.agents/skills/ws-skill-{i:02}/SKILL.md"),
+            tokens: 6,
+            disable_model_invocation: false,
+            user_invocable: true,
+        });
+    }
+    for name in [
+        "builtin-routed-1",
+        "builtin-routed-2",
+        "builtin-hidden-1",
+        "builtin-hidden-2",
+        "builtin-hidden-3",
+    ] {
+        skills.push(SkillSummaryItem {
+            name: name.into(),
+            scope: "humanagent".into(),
+            description: format!("builtin {name}"),
+            path: format!("/Users/test/.humanagent/skills/{name}/SKILL.md"),
+            tokens: 6,
+            disable_model_invocation: false,
+            user_invocable: true,
+        });
+    }
+    let raw = RawWorkspaceInstructionsScan {
+        global_agents: Some(("/Users/test/.agents/AGENTS.md".into(), "GLOBAL".into())),
+        project_agents: Some(("/Volumes/extension/code/demo/AGENTS.md".into(), "PROJECT".into())),
+        all_skills: skills,
+        ..Default::default()
+    };
+    let routed = ["builtin-routed-1", "builtin-routed-2"];
+    for role_id in ["explicit", "implicit", "ceo", "memory", "patrol", "worker"] {
+        let bd = inspect_workspace_instructions_from_scan(
+            ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            role_id,
+            &raw,
+            Some(&routed),
+        )
+        .expect("inspect workspace instructions");
+        let names: std::collections::BTreeSet<&str> =
+            bd.skills.iter().map(|s| s.name.as_str()).collect();
+        for i in 0..30 {
+            let expected = format!("global-skill-{i:02}");
+            assert!(
+                names.contains(expected.as_str()),
+                "role {role_id} dropped global skill {expected}"
+            );
+        }
+        for i in 0..5 {
+            let expected = format!("ws-skill-{i:02}");
+            assert!(
+                names.contains(expected.as_str()),
+                "role {role_id} dropped workspace skill {expected}"
+            );
+        }
+        assert!(
+            !names.contains("global-disabled"),
+            "role {role_id} exposed disable-model-invocation skill"
+        );
+        assert!(names.contains("builtin-routed-1") && names.contains("builtin-routed-2"));
+        for hidden in ["builtin-hidden-1", "builtin-hidden-2", "builtin-hidden-3"] {
+            assert!(
+                !names.contains(hidden),
+                "role {role_id} leaked unrouted builtin skill {hidden}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parse_skill_frontmatter_supports_yaml_multiline_descriptions() {
+    let folded = "---\nname: ghidra-cli\ndescription: >\n    Use ghidra-cli for reverse engineering: binary analysis, decompilation.\n    Activate when analyzing: ELF or Mach-O binaries.\ndisable-model-invocation: true\nuser-invocable: false\n---\n# body\n";
+    let m_folded = parse_skill_frontmatter_metadata(folded);
+    assert_eq!(
+        m_folded.description,
+        "Use ghidra-cli for reverse engineering: binary analysis, decompilation. Activate when analyzing: ELF or Mach-O binaries."
+    );
+    assert!(m_folded.disable_model_invocation);
+    assert!(!m_folded.user_invocable);
+
+    let literal = "---\nname: web-search\ndescription: |-\n  Line one: search web.\n\n  Line two: extract page.\nallow-implicit-invocation: false\n---\n";
+    let m_literal = parse_skill_frontmatter_metadata(literal);
+    assert_eq!(
+        m_literal.description,
+        "Line one: search web. Line two: extract page."
+    );
+    assert!(m_literal.disable_model_invocation);
+    assert!(m_literal.user_invocable);
+
+    let empty_block = "---\nname: empty-block\ndescription:\n  First indented line.\n  Second indented line.\n---\n";
+    let m_empty = parse_skill_frontmatter_metadata(empty_block);
+    assert_eq!(m_empty.description, "First indented line. Second indented line.");
+    assert!(!m_empty.disable_model_invocation);
+
+    let plain_cont = "---\nname: plain-cont\ndescription: Starts here\n  continues on next line.\nuser-invocable: true\n---\n";
+    let m_plain = parse_skill_frontmatter_metadata(plain_cont);
+    assert_eq!(m_plain.description, "Starts here continues on next line.");
+    assert!(!m_plain.disable_model_invocation);
+    assert!(m_plain.user_invocable);
+
+    let single_quoted = "---\nname: single\ndescription: \"One line desc\"\nnext-key: ignored\n---\n";
+    let m_single = parse_skill_frontmatter_metadata(single_quoted);
+    assert_eq!(m_single.description, "One line desc");
 }
 
 #[test]

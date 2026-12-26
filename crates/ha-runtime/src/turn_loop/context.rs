@@ -890,12 +890,7 @@ impl KernelRuntime {
                     let Ok(raw_body) = std::fs::read_to_string(&skill.path) else {
                         continue;
                     };
-                    let body = if raw_body.chars().count() > 16_384 {
-                        raw_body.chars().take(16_384).collect::<String>()
-                    } else {
-                        raw_body
-                    };
-                    loaded.push((skill, body));
+                    loaded.push((skill, raw_body));
                 }
                 let refs: Vec<(&ha_operators::context_op::SkillSummaryItem, &str)> =
                     loaded.iter().map(|(s, b)| (*s, b.as_str())).collect();
@@ -1227,12 +1222,7 @@ impl KernelRuntime {
                             Vec::new();
                         for skill in matched {
                             if let Ok(raw_body) = std::fs::read_to_string(&skill.path) {
-                                let body = if raw_body.chars().count() > 16_384 {
-                                    raw_body.chars().take(16_384).collect::<String>()
-                                } else {
-                                    raw_body
-                                };
-                                loaded.push((skill, body));
+                                loaded.push((skill, raw_body));
                             }
                         }
                         let refs: Vec<(&ha_operators::context_op::SkillSummaryItem, &str)> =
