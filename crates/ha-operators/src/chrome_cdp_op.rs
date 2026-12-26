@@ -413,7 +413,7 @@ pub async fn chrome_cdp_exec_op(
     req: &BrowserOpRequest,
     screenshot_path: Option<&str>,
 ) -> Result<Value, String> {
-    let timeout_ms = req.timeout_ms.unwrap_or(20_000).clamp(2_000, 120_000);
+    let timeout_ms = req.timeout_ms.unwrap_or(30_000).clamp(2_000, 180_000);
 
     if req.op == BrowserOpKind::Close {
         if let Some(tid) = existing_target_id {

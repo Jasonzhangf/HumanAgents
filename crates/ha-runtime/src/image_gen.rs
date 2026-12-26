@@ -38,6 +38,18 @@ pub struct ImageGenerateArgs {
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub deliver_to_mobile: Option<bool>,
+    pub timeout_secs: Option<u64>,
+}
+
+pub(crate) fn resolve_image_request_timeout_ms(
+    entry_timeout_ms: Option<u64>,
+    explicit_timeout_secs: Option<u64>,
+) -> u64 {
+    let base_ms = entry_timeout_ms.unwrap_or(300_000).max(60_000);
+    let req_ms = explicit_timeout_secs
+        .map(|s| s.saturating_mul(1_000).clamp(60_000, 3_600_000))
+        .unwrap_or(0);
+    base_ms.max(req_ms)
 }
 
 #[derive(Debug, Clone)]
@@ -400,6 +412,7 @@ impl KernelRuntime {
         size: Option<&str>,
         quality: Option<&str>,
         transparent_bg: bool,
+        explicit_timeout_secs: Option<u64>,
     ) -> Result<(Vec<DecodedGeneratedImage>, bool), String> {
         let (base_url, headers) = self.build_image_provider_headers(&cand.entry).await?;
         let is_edit = !ref_urls.is_empty();
@@ -409,7 +422,7 @@ impl KernelRuntime {
         } else {
             build_openai_generate_payload(&cand.model, prompt, size, quality, transparent_bg)
         };
-        let timeout_ms = cand.entry.timeout_ms.unwrap_or(180_000).max(30_000);
+        let timeout_ms = resolve_image_request_timeout_ms(cand.entry.timeout_ms, explicit_timeout_secs);
         let resp = self
             .client
             .post(&url)
@@ -445,6 +458,7 @@ impl KernelRuntime {
         size: Option<&str>,
         quality: Option<&str>,
         transparent_bg: bool,
+        explicit_timeout_secs: Option<u64>,
     ) -> Result<Vec<DecodedGeneratedImage>, String> {
         let (base_url, headers) = self.build_image_provider_headers(&cand.entry).await?;
         let url = build_responses_endpoint(&base_url);
@@ -456,7 +470,7 @@ impl KernelRuntime {
             quality,
             transparent_bg,
         );
-        let timeout_ms = cand.entry.timeout_ms.unwrap_or(240_000).max(60_000);
+        let timeout_ms = resolve_image_request_timeout_ms(cand.entry.timeout_ms, explicit_timeout_secs);
         let resp = self
             .client
             .post(&url)
@@ -527,6 +541,7 @@ impl KernelRuntime {
         ref_paths: &[String],
         size: Option<&str>,
         aspect_ratio: Option<&str>,
+        explicit_timeout_secs: Option<u64>,
     ) -> Result<Vec<DecodedGeneratedImage>, String> {
         let bin = self
             .cli_backend_plugin("agy")
@@ -552,7 +567,7 @@ impl KernelRuntime {
             stage_dir.display(),
             target_hint.display()
         );
-        let timeout_ms = cand.entry.timeout_ms.unwrap_or(240_000).max(60_000);
+        let timeout_ms = resolve_image_request_timeout_ms(cand.entry.timeout_ms, explicit_timeout_secs);
         let output_fut = tokio::process::Command::new(&bin)
             .current_dir(&stage_dir)
             .arg("--model")
@@ -680,6 +695,7 @@ impl KernelRuntime {
                             size.as_deref(),
                             quality.as_deref(),
                             args.transparent_background,
+                            args.timeout_secs,
                         )
                         .await
                     {
@@ -692,6 +708,7 @@ impl KernelRuntime {
                                 size.as_deref(),
                                 quality.as_deref(),
                                 args.transparent_background,
+                                args.timeout_secs,
                             )
                             .await
                             .map(|imgs| (imgs, "responses-image"))
@@ -707,6 +724,7 @@ impl KernelRuntime {
                         size.as_deref(),
                         quality.as_deref(),
                         args.transparent_background,
+                        args.timeout_secs,
                     )
                     .await
                     .map(|imgs| (imgs, "responses-image")),
@@ -717,6 +735,7 @@ impl KernelRuntime {
                         &args.reference_images,
                         size.as_deref(),
                         args.aspect_ratio.as_deref(),
+                        args.timeout_secs,
                     )
                     .await
                     .map(|imgs| (imgs, "agy-image")),
@@ -828,6 +847,23 @@ impl KernelRuntime {
             }),
         );
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_image_request_timeout_ms;
+
+    #[test]
+    fn resolve_image_request_timeout_defaults_and_overrides() {
+        assert_eq!(resolve_image_request_timeout_ms(None, None), 300_000);
+        assert_eq!(resolve_image_request_timeout_ms(Some(10_000), None), 60_000);
+        assert_eq!(resolve_image_request_timeout_ms(Some(450_000), None), 450_000);
+        assert_eq!(resolve_image_request_timeout_ms(None, Some(600)), 600_000);
+        assert_eq!(resolve_image_request_timeout_ms(Some(450_000), Some(180)), 450_000);
+        assert_eq!(resolve_image_request_timeout_ms(None, Some(10)), 300_000);
+        assert_eq!(resolve_image_request_timeout_ms(None, Some(9_999)), 3_600_000);
+        assert_eq!(resolve_image_request_timeout_ms(Some(10_000), Some(15)), 60_000);
     }
 }
 

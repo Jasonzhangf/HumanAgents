@@ -33,6 +33,13 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let op_val = ctx.args.raw("op").cloned().unwrap_or(Value::Null);
         let op: ha_operators::browser_bridge_op::BrowserOpKind = serde_json::from_value(op_val)
             .map_err(|e| err_text(AgentErrorCode::InvalidInput, &format!("invalid browser.op `op`: {e}")))?;
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let timeout_ms = ctx
+            .args
+            .u64("timeoutMs")
+            .filter(|&ms| ms > 0)
+            .or_else(|| explicit_timeout_secs.map(|s| s.saturating_mul(1_000).min(180_000)));
         let req = ha_operators::browser_bridge_op::BrowserOpRequest {
             request_id: format!("bop-{}", uuid::Uuid::new_v4()),
             session_id: session_id.to_string(),
@@ -41,7 +48,7 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             selector: ctx.args.trimmed("selector").map(String::from),
             text: ctx.args.trimmed("text").map(String::from),
             script: ctx.args.trimmed("script").map(String::from),
-            timeout_ms: ctx.args.u64("timeoutMs").filter(|&ms| ms > 0),
+            timeout_ms,
             reason: ctx.args.trimmed("reason").map(String::from),
             space_name: ctx.args.trimmed("spaceName").map(String::from),
             cdp_port: ctx
@@ -51,8 +58,10 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .map(|p| p as u16),
             requester_device_id: None,
         };
-        let (explicit_managed, wake_policy, explicit_timeout_secs) =
-            parse_managed_tool_opts(&ctx)?;
+        let default_timeout_secs = timeout_ms
+            .map(|ms| (ms / 1_000).saturating_add(15))
+            .unwrap_or(120)
+            .max(120);
         let device_owned = device.map(String::from);
         let cmd_label = format!("browser.op({op:?}, session={session_id})");
         let rt = Arc::clone(ctx.rt);
@@ -69,7 +78,7 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     purpose: ctx.args.trimmed("purpose").map(String::from),
                     explicit_managed,
                     wake_policy,
-                    default_timeout_secs: 120,
+                    default_timeout_secs,
                     explicit_timeout_secs,
                 },
                 async move {
@@ -661,6 +670,8 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .collect()
             })
             .unwrap_or_default();
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
         let req = crate::image_gen::ImageGenerateArgs {
             prompt: prompt.to_string(),
             reference_images,
@@ -687,10 +698,9 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .raw("deliverToMobile")
                 .or_else(|| ctx.args.raw("deliver_to_mobile"))
                 .and_then(Value::as_bool),
+            timeout_secs: Some(explicit_timeout_secs.unwrap_or(600).max(600)),
         };
         let hint_cwd = ctx.snap.workspace_cwd.clone();
-        let (explicit_managed, wake_policy, explicit_timeout_secs) =
-            parse_managed_tool_opts(&ctx)?;
         let rt = Arc::clone(ctx.rt);
         let task_id_owned = ctx.task_id.to_string();
         let cwd = hint_cwd.clone().unwrap_or_else(|| "image".to_string());
