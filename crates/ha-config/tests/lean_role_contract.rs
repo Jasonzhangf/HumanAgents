@@ -214,6 +214,25 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
         );
     }
 
+    let implicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
+    assert_eq!(
+        implicit_prompt.matches("No Orchestrator Shell Drift").count(),
+        1,
+        "implicit compiled prompt must contain anti-shell-drift guidance exactly once"
+    );
+    assert!(implicit_prompt.contains(".ha-tmp/spills/*.json"));
+    let exec_spec = ha_config::OPERATION_CONTRACT_TABLE
+        .iter()
+        .find(|row| row.name == "exec_command")
+        .expect("exec_command row must exist in OPERATION_CONTRACT_TABLE");
+    let timeout_param = exec_spec
+        .params
+        .iter()
+        .find(|p| p.name == "timeoutSecs")
+        .expect("timeoutSecs param must exist on exec_command");
+    assert!(timeout_param.desc.contains(">=60"));
+    assert!(exec_spec.l2_guide.contains("timeoutSecs<=15"));
+
     for (label, role) in [
         ("explicit", ConsoleAgentRole::Explicit),
         ("ceo", ConsoleAgentRole::Ceo),
