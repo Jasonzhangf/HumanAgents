@@ -259,6 +259,7 @@ fn resolve_projected_task_bug_ids(rt: &crate::KernelRuntime, tid: &str) -> Vec<S
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
     let target_cid = ctx.args.trimmed("checkpointId");
+    let compact = ctx.args.bool_or("compact", true);
     let include_trace = ctx.args.bool_or("includeTrace", false);
     let offset = ctx.args.u64_or("offset", 0) as usize;
     let limit = ctx.args.u64_or("limit", 40).clamp(1, 100) as usize;
@@ -268,11 +269,50 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .as_ref()
         .map(|s| s.checkpoints.clone())
         .unwrap_or_default();
+    let total_ckpts = ckpts.len();
+
+    let filtered_ckpts: Vec<&ha_types::CheckpointData> = match target_cid {
+        Some(cid) => ckpts.iter().filter(|c| c.checkpoint_id == cid).collect(),
+        None => ckpts.iter().collect(),
+    };
+    let selected_ckpts: &[&ha_types::CheckpointData] = if compact && target_cid.is_none() {
+        &filtered_ckpts[filtered_ckpts.len().saturating_sub(5)..]
+    } else {
+        &filtered_ckpts[..]
+    };
+    let projected_ckpts: Vec<Value> = selected_ckpts
+        .iter()
+        .map(|c| {
+            let mut val = serde_json::to_value(c).unwrap_or(Value::Null);
+            if compact {
+                if let Some(obj) = val.as_object_mut() {
+                    if let Some(fp) = obj.remove("workspaceFingerprint") {
+                        if !fp.is_null() {
+                            obj.insert("hasWorkspaceFingerprint".into(), Value::Bool(true));
+                        }
+                    }
+                    if let Some(comp) = obj.get_mut("compressed").and_then(Value::as_object_mut) {
+                        if let Some(changes) =
+                            comp.get_mut("fileChanges").and_then(Value::as_array_mut)
+                        {
+                            if changes.len() > 30 {
+                                let full_len = changes.len();
+                                changes.truncate(30);
+                                comp.insert("fileChangesTotal".into(), Value::from(full_len));
+                            }
+                        }
+                    }
+                }
+            }
+            val
+        })
+        .collect();
 
     let mut resp = json!({
         "taskId": tid,
+        "checkpointCount": total_ckpts,
         "indexLayers": layers,
-        "checkpoints": ckpts,
+        "checkpoints": projected_ckpts,
     });
 
     if include_trace {
@@ -293,11 +333,26 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             .into_iter()
             .filter(|e| e.seq >= from_seq && to_seq.is_none_or(|hi| e.seq <= hi))
             .map(|e| {
+                let mut data = e.data;
+                if compact {
+                    for field in ["output", "text"] {
+                        if let Some(s) = data.get(field).and_then(Value::as_str) {
+                            if s.chars().count() > 1200 {
+                                let clipped =
+                                    pipeline_runtime::operators::parse_gate::truncate_chars(
+                                        s, 1200, "...",
+                                    )
+                                    .0;
+                                data.insert(field.into(), Value::String(clipped));
+                            }
+                        }
+                    }
+                }
                 json!({
                     "seq": e.seq,
                     "ts": e.ts,
                     "kind": e.kind,
-                    "data": e.data,
+                    "data": data,
                 })
             })
             .collect();
