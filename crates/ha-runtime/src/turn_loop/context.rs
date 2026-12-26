@@ -5,8 +5,8 @@ use ha_operators::fsm::object_coupling_table::{SWARM_BOARD_INPUT, SWARM_DIRECTED
 use ha_operators::subjects::s5_turn_context_plan::{
     build_context_failure_event_pure,
     build_fold_commit_receipt_pure, collect_provider_escalation_child_ids,
-    compute_next_seen_journal_len_pure, context_retry_error, decode_agy_image_attachments_pure,
-    has_unconsumed_midturn_input_pure, journal_needs_legacy_mail_history,
+    context_retry_error, decode_agy_image_attachments_pure,
+    journal_needs_legacy_mail_history,
     prepare_rotated_checkpoint_draft_input_pure,
     s5_checkpoint_rotation_commit_plan,
     s5_step_context_budget_plan, s5_turn_context_prefix_and_resume_plan,
@@ -16,6 +16,10 @@ use ha_operators::subjects::s5_turn_context_plan::{
     FoldCommitReceipt, PreloadedSwarmInputEntry, PreloadedSwarmPayload, StepContextBudgetContext,
     StepContextBudgetRequest, TurnContextPrefixContext, TurnContextPrefixRequest,
     TurnContextTailContext, TurnContextTailRequest, DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+};
+#[cfg(test)]
+use ha_operators::subjects::s5_turn_context_plan::{
+    compute_next_seen_journal_len_pure, has_unconsumed_midturn_input_pure,
 };
 use ha_operators::subjects::s5_turn_verification::{
     classify_board_delivery, resolve_board_batch_since_cursor, ParsedBoardDelivery,
@@ -936,9 +940,20 @@ impl KernelRuntime {
                 ha_operators::context_op::format_user_triggered_skills_block(&refs)
             };
 
+        let subagent_memory_index: Option<String> = if policy_subagent_role.is_some()
+            && !snap.directive.contains("<project-memory-index")
+        {
+            snap.project_id
+                .as_deref()
+                .and_then(|pid| self.build_compact_project_memory_index_for_subagent(pid))
+        } else {
+            None
+        };
+
         let staged_snap_owned = if !snap.images.is_empty()
             || subagent_boot_briefing.is_some()
             || default_mcp_header.is_some()
+            || subagent_memory_index.is_some()
         {
             let mut next = snap.clone();
             if !snap.images.is_empty() {
@@ -957,6 +972,12 @@ impl KernelRuntime {
                     next.directive.push_str("\n\n");
                 }
                 next.directive.push_str(&briefing);
+            }
+            if let Some(mem_idx) = subagent_memory_index {
+                if !next.directive.is_empty() {
+                    next.directive.push_str("\n\n");
+                }
+                next.directive.push_str(&mem_idx);
             }
             if let Some(mcp_hdr) = default_mcp_header {
                 if !next.directive.is_empty() {
@@ -1617,15 +1638,51 @@ impl KernelRuntime {
     }
 
     pub(crate) fn compute_next_seen_journal_len(&self, task_id: &str, consumed_journal_len: usize) -> usize {
-        compute_next_seen_journal_len_pure(&self.store.replay(&self.store.journal_path(task_id)), consumed_journal_len)
+        self.store.next_seen_journal_len(task_id, consumed_journal_len)
+    }
+
+    fn has_unconsumed_midturn_input_via_scan(&self, task_id: &str, immediate_only: bool) -> bool {
+        let scan = self.store.journal_input_scan(task_id);
+        let last_started_seq = scan.last_started_seq;
+        let presented_live = scan.presented_live_seq;
+        let presented_notice = scan.presented_notice_seq;
+        scan.inbound.iter().any(|fact| match fact.kind {
+            ha_store::InboundJournalKind::Input => {
+                let effective_source = classify_board_delivery(
+                    fact.source.as_deref(),
+                    fact.delivery_event_id.as_deref(),
+                )
+                .map(|_| SWARM_BOARD_INPUT)
+                .or(fact.source.as_deref());
+                let Ok(spec) = ha_operators::fsm::object_coupling_table::classify_task_input_source(
+                    effective_source,
+                    fact.is_steer,
+                    fact.is_answer,
+                ) else {
+                    return fact.seq > last_started_seq;
+                };
+                let unconsumed = if spec.live_delivery {
+                    fact.seq > presented_live
+                } else if spec.is_human_origin {
+                    fact.seq > last_started_seq
+                } else {
+                    fact.seq > last_started_seq && fact.seq > presented_notice
+                };
+                unconsumed && (!immediate_only || !spec.coalesce_notification)
+            }
+            ha_store::InboundJournalKind::Wake => {
+                fact.seq > last_started_seq && fact.seq > presented_notice
+            }
+            ha_store::InboundJournalKind::Provider => fact.seq > last_started_seq,
+        })
     }
 
     pub(crate) fn has_unconsumed_midturn_input(&self, task_id: &str) -> bool {
-        has_unconsumed_midturn_input_pure(&self.store.replay(&self.store.journal_path(task_id)), false)
+        self.has_unconsumed_midturn_input_via_scan(task_id, false)
     }
 
     pub(crate) fn has_unconsumed_immediate_input(&self, task_id: &str) -> bool {
-        has_unconsumed_midturn_input_pure(&self.store.replay(&self.store.journal_path(task_id)), true)
+        self.has_unconsumed_midturn_input_via_scan(task_id, true)
     }
 }
 
@@ -1985,6 +2042,161 @@ mod checkpoint_version_transition_tests {
         assert!(joined.contains("Child Alpha"));
         assert!(joined.contains(&child_b.snapshot.task_id));
         assert!(joined.contains("Child Beta"));
+    }
+
+    #[test]
+    fn subagents_share_byte_identical_system_prompt_with_directive_memory_index() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-subagent-mem-idx-{}", uuid::Uuid::new_v4().simple()));
+        let proj_dir = dir.join("proj");
+        ha_store::ensure_dir_exists(&proj_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("MemIdxProj", &proj_dir.display().to_string(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+
+        let mem_proj_dir = dir.join("memory").join("projects");
+        ha_store::ensure_dir_exists(&mem_proj_dir).unwrap();
+        let mem_path = mem_proj_dir.join(format!("{proj_id}.md"));
+        ha_store::write_file_atomic(
+            &mem_path,
+            "<!-- mem:m1 -->\n- [已审批] 老规则: 旧内容\n\n<!-- mem:m2 -->\n- [已审批] 新规则: 最新关键架构约束。\n",
+        )
+        .unwrap();
+
+        let worker_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+        let mk_worker = |title: &str, directive: &str| {
+            rt.create_task(
+                crate::TaskCreateInput {
+                    title: title.into(),
+                    directive: directive.into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(worker_key.clone()),
+                    agent_key: Some(worker_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+        };
+        let w1 = mk_worker("W1", "Task 1");
+        let (msgs1, _, _) = rt
+            .assemble_turn_context(&w1.snapshot.task_id, &w1.snapshot, &worker_key, ConsoleAgentRole::Implicit)
+            .unwrap();
+
+        // Mutate project memory between worker spawns: Layer::System MUST stay byte-identical!
+        ha_store::write_file_atomic(
+            &mem_path,
+            "<!-- mem:m1 -->\n- [已审批] 老规则: 旧内容\n\n<!-- mem:m2 -->\n- [已审批] 新规则: 最新关键架构约束。\n\n<!-- mem:m3 -->\n- [已审批] 新增动态规则: 不得影响系统前缀缓存。\n",
+        )
+        .unwrap();
+        let w2 = mk_worker("W2", "Task 2");
+        let (msgs2, _, _) = rt
+            .assemble_turn_context(&w2.snapshot.task_id, &w2.snapshot, &worker_key, ConsoleAgentRole::Implicit)
+            .unwrap();
+
+        assert_eq!(msgs1[0].role, MessageRole::System);
+        assert_eq!(msgs2[0].role, MessageRole::System);
+        assert_eq!(
+            msgs1[0].content, msgs2[0].content,
+            "Layer::System must remain 100% byte-identical across subagents when project memory changes"
+        );
+        let w2_directive = msgs2
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(w2_directive.contains("<project-memory-index"), "missing index tag: {w2_directive}");
+        assert!(w2_directive.contains("新增动态规则"), "missing newest approved title: {w2_directive}");
+        assert!(!w2_directive.contains("不得影响系统前缀缓存"), "index-only must not embed full body: {w2_directive}");
+
+        ha_store::remove_dir_all_if_exists(&dir).unwrap();
+    }
+
+    #[test]
+    fn incremental_journal_input_scan_matches_pure_replay_helpers() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-scan-parity-{}", uuid::Uuid::new_v4().simple()));
+        ha_store::ensure_dir_exists(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+        let tid = "task-parity-1";
+        let jpath = rt.store.journal_path(tid);
+
+        let assert_parity = |consumed: usize| {
+            let entries = rt.store.replay(&jpath);
+            assert_eq!(
+                rt.compute_next_seen_journal_len(tid, consumed),
+                compute_next_seen_journal_len_pure(&entries, consumed),
+                "compute_next_seen_journal_len mismatch at consumed={consumed}"
+            );
+            assert_eq!(
+                rt.has_unconsumed_midturn_input(tid),
+                has_unconsumed_midturn_input_pure(&entries, false),
+                "has_unconsumed_midturn_input(false) mismatch"
+            );
+            assert_eq!(
+                rt.has_unconsumed_immediate_input(tid),
+                has_unconsumed_midturn_input_pure(&entries, true),
+                "has_unconsumed_midturn_input(true) mismatch"
+            );
+        };
+
+        rt.store.append(&jpath, "task.created", BTreeMap::new()).unwrap();
+        rt.store.append(&jpath, "task.started", BTreeMap::new()).unwrap();
+        rt.store.append(&jpath, "tool.call", BTreeMap::new()).unwrap();
+        assert_parity(0);
+        assert_parity(2);
+
+        rt.store
+            .append(
+                &jpath,
+                "task.input",
+                BTreeMap::from([
+                    ("source".into(), json!("swarm_directed")),
+                    ("isSteer".into(), json!(true)),
+                ]),
+            )
+            .unwrap();
+        assert_parity(1);
+        assert_parity(3);
+
+        rt.store
+            .append(
+                &jpath,
+                "task.inbox_presented",
+                BTreeMap::from([("taskInputSeq".into(), json!(4u64))]),
+            )
+            .unwrap();
+        assert_parity(0);
+
+        rt.store.append(&jpath, "task.stall_self_wake", BTreeMap::new()).unwrap();
+        assert_parity(4);
+
+        rt.store
+            .append(
+                &jpath,
+                "task.inbox_presented",
+                BTreeMap::from([("noticeSeq".into(), json!(6u64))]),
+            )
+            .unwrap();
+        assert_parity(0);
+
+        rt.store.append(&jpath, "provider.escalation", BTreeMap::new()).unwrap();
+        assert_parity(0);
+
+        ha_store::remove_dir_all_if_exists(&dir).unwrap();
     }
 }
 

@@ -149,11 +149,46 @@ impl FileMeta {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboundJournalKind {
+    Input,
+    Wake,
+    Provider,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundJournalFact {
+    pub index: usize,
+    pub seq: u64,
+    pub kind: InboundJournalKind,
+    pub source: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub is_steer: bool,
+    pub is_answer: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JournalInputScan {
+    pub total_entries: usize,
+    pub last_started_seq: u64,
+    pub presented_live_seq: u64,
+    pub presented_notice_seq: u64,
+    pub inbound: Vec<InboundJournalFact>,
+}
+
+pub(crate) struct CachedJournalInputScan {
+    pub dev: u64,
+    pub ino: u64,
+    pub committed_offset: u64,
+    pub scan: JournalInputScan,
+}
+
 pub struct JsonlStore {
     root_dir: PathBuf,
     path_locks: ha_types::WeakPathLockMap,
     seq_cache: Mutex<BoundedLruMap<PathBuf, u64>>,
     pub(crate) snapshot_cache: Mutex<BoundedLruMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
+    pub(crate) input_scan_cache: Mutex<BoundedLruMap<PathBuf, CachedJournalInputScan>>,
     file_meta_cache: Mutex<BoundedLruMap<PathBuf, FileMeta>>,
     pub(crate) archive_index_cache: Mutex<Option<archive_pack::ArchivePackIndex>>,
 }
@@ -169,6 +204,7 @@ impl JsonlStore {
             path_locks: ha_types::WeakPathLockMap::new(),
             seq_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SEQ_CACHE_CAPACITY)),
             snapshot_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SNAPSHOT_CACHE_CAPACITY)),
+            input_scan_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SNAPSHOT_CACHE_CAPACITY)),
             file_meta_cache: Mutex::new(BoundedLruMap::new(DEFAULT_FILE_META_CACHE_CAPACITY)),
             archive_index_cache: Mutex::new(None),
         }

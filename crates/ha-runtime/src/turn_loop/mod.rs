@@ -323,11 +323,6 @@ impl KernelRuntime {
                 return;
             }
         };
-        if let Err(err) = self.store.ensure_hierarchical_checkpoint_index(
-            task_id, 0, self.config.context_window_tokens,
-        ) {
-            eprintln!("task {task_id} checkpoint index: {err}");
-        }
         if *abort_rx.borrow() {
             self.finalize_turn(task_id, None);
             return;

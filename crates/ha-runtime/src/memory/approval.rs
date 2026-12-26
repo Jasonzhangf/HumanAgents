@@ -165,6 +165,19 @@ fn inspect_project_git_changes_for_memory_audit(
     (git_has_changes, summary, Some(current))
 }
 
+fn sanitize_audit_project_display_name(raw_name: &str, proj_id: &str) -> String {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("[每日记忆审计")
+        || trimmed.starts_with("每日记忆审计完成")
+        || trimmed.chars().count() > 40
+    {
+        proj_id.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 impl KernelRuntime {
 
     pub fn propose_memory_for_approval(
@@ -302,9 +315,10 @@ impl KernelRuntime {
 
         let watermarks = load_audit_watermarks(&self.config.data_root);
         let mut created_ids = Vec::new();
-        for (proj_id, proj_name, cwd) in projects {
+        for (proj_id, raw_proj_name, cwd) in projects {
+            let proj_name = sanitize_audit_project_display_name(&raw_proj_name, &proj_id);
             let marker = format!("[每日记忆审计:{day_key}]");
-            let (already_audited_today, recent_closed_summaries, unscanned_source_ids) = {
+            let (already_audited_today, stale_queued_ids, recent_closed_summaries, unscanned_source_ids) = {
                 let st = self.read_scheduler();
                 let already_audited_today = st.tasks.values().any(|t| {
                     !t.archived
@@ -312,8 +326,25 @@ impl KernelRuntime {
                         && t.title.starts_with(&marker)
                 });
                 if already_audited_today {
-                    (true, Vec::new(), Vec::new())
+                    (true, Vec::new(), Vec::new(), Vec::new())
                 } else {
+                    let stale_ids: Vec<String> = st
+                        .tasks
+                        .values()
+                        .filter(|t| {
+                            !t.archived
+                                && t.task_category == ha_types::TaskCategory::MemoryAudit
+                                && t.project_id.as_deref() == Some(proj_id.as_str())
+                                && t.stage != Some(ha_types::TaskStage::Closed)
+                                && t.title.starts_with("[每日记忆审计:")
+                                && !t.title.starts_with(&marker)
+                                && matches!(
+                                    t.status,
+                                    ha_types::TaskStatus::Created | ha_types::TaskStatus::Queued
+                                )
+                        })
+                        .map(|t| t.task_id.clone())
+                        .collect();
                     let mut closed_tasks: Vec<&ha_types::TaskSnapshot> = st
                         .tasks
                         .values()
@@ -338,30 +369,103 @@ impl KernelRuntime {
                         .take(12)
                         .map(|t| format!("- {}: {} ({:?})", t.task_id, t.title, t.status))
                         .collect();
-                    (false, summaries, source_ids)
+                    (false, stale_ids, summaries, source_ids)
                 }
             };
             if already_audited_today {
                 continue;
             }
+            for stale_id in stale_queued_ids {
+                let mut close_data = BTreeMap::new();
+                close_data.insert("outcome".into(), Value::String("superseded".into()));
+                close_data.insert(
+                    "closedBy".into(),
+                    Value::String("framework-memory-auditor".into()),
+                );
+                close_data.insert(
+                    "summary".into(),
+                    Value::String("已被新一轮每日记忆审计取代".into()),
+                );
+                if let Err(err) = self.store.append(
+                    &self.store.journal_path(&stale_id),
+                    "task.closed",
+                    close_data,
+                ) {
+                    eprintln!("[memory][daily] failed to supersede stale audit {stale_id}: {err}");
+                    continue;
+                }
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&stale_id) {
+                    self.write_scheduler()
+                        .tasks
+                        .insert(stale_id, Arc::new(rebuilt));
+                }
+            }
+            let stream_path = self.stream_memory_path(&proj_id);
+            let since_ts = watermarks
+                .get(&proj_id)
+                .map(|w| w.audited_at.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let stream_entries = self.store.replay_tail(&stream_path, 30, 64 * 1024);
+            let stream_delta_lines: Vec<String> = stream_entries
+                .into_iter()
+                .filter(|e| since_ts.is_none_or(|ts| e.ts.as_str() > ts))
+                .map(|e| {
+                    let title = e
+                        .data
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("无标题");
+                    let summary = e
+                        .data
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let clipped: String = summary.chars().take(120).collect();
+                    format!("- [{}] {}: {}", e.ts, title, clipped.replace('\n', " "))
+                })
+                .collect();
             let (git_has_changes, git_diff_summary, _) =
                 inspect_project_git_changes_for_memory_audit(cwd.as_deref(), watermarks.get(&proj_id));
             if !matches!(
                 evaluate_memory_audit_project_change_gate(
                     git_has_changes,
-                    !unscanned_source_ids.is_empty(),
+                    !unscanned_source_ids.is_empty() || !stream_delta_lines.is_empty(),
                 ),
                 Ok(MemoryAuditProjectChangeDecision::RunAudit)
             ) {
                 continue;
             }
-            let plan = build_daily_project_memory_audit_plan_pure(
+            let mut plan = build_daily_project_memory_audit_plan_pure(
                 &proj_id,
                 &proj_name,
                 &day_key,
                 &recent_closed_summaries,
                 cwd.as_deref(),
                 git_diff_summary.as_deref(),
+            );
+            let stream_rel = format!(
+                "memory/stream/{}",
+                stream_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("unknown.jsonl")
+            );
+            if !stream_delta_lines.is_empty() {
+                let preview = stream_delta_lines
+                    .iter()
+                    .rev()
+                    .take(10)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                plan.directive.push_str(&format!(
+                    "\n\n增量流式记忆（`{}`，本次新增 {} 条，最新预览）：\n{preview}",
+                    stream_rel,
+                    stream_delta_lines.len()
+                ));
+            }
+            plan.directive.push_str(
+                "\n\n存量卫生维护：检查 `memory/projects/` 与 `memory/global-memory.md` 中是否存在重复、冲突或过期条目，并在结论中标注待清理/合并项。",
             );
             if let Ok(created) = self.create_task(
                 crate::TaskCreateInput {
@@ -382,6 +486,9 @@ impl KernelRuntime {
             ) {
                 created_ids.push(created.snapshot.task_id);
             }
+        }
+        if !created_ids.is_empty() {
+            self.drain_queue();
         }
         created_ids
     }
@@ -682,6 +789,8 @@ impl KernelRuntime {
     }
 
     /// Cache-friendly scoped core memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
+    /// Global scope reads canonical `memory/global-memory.md` first (falling back to legacy paths)
+    /// and appends an on-demand compact index for `memory/user-preferences.md` when present.
     pub fn build_scoped_core_memory_prompt(
         &self,
         role: ha_types::ConsoleAgentRole,
@@ -693,7 +802,9 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID);
         if policy.force_global_core_memory || pid.is_none() {
-            let candidates = [
+            let mut sections = Vec::new();
+            let global_candidates = [
+                self.memory_target_file(&MemoryTargetScope::GlobalMemory, None),
                 self.global_memory_index_path(),
                 self.config
                     .data_root
@@ -701,19 +812,31 @@ impl KernelRuntime {
                     .join("global")
                     .join("memory.md"),
             ];
-            for path in candidates {
+            for path in global_candidates {
                 if let Ok(raw) = std::fs::read_to_string(&path) {
                     if let Some(rendered) = format_two_tier_memory_doc(
                         &raw,
                         &path,
-                        "全局核心记忆 (memory.md)",
+                        "全局核心记忆 (global-memory.md)",
                         head_limit,
                     ) {
-                        return rendered;
+                        sections.push(rendered);
+                        break;
                     }
                 }
             }
-            return String::new();
+            let pref_path = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
+            if let Ok(raw) = std::fs::read_to_string(&pref_path) {
+                if let Some(rendered) = format_two_tier_memory_doc(
+                    &raw,
+                    &pref_path,
+                    "用户偏好记忆索引 (user-preferences.md)",
+                    head_limit,
+                ) {
+                    sections.push(rendered);
+                }
+            }
+            return sections.join("\n\n");
         }
         let pid = pid.unwrap();
         let proj_dir_doc = self
@@ -739,6 +862,35 @@ impl KernelRuntime {
         String::new()
     }
 
+    /// Compact index-only project memory pointer for subagents (<= 1,200 chars, zero full bodies).
+    /// Placed in `effective_snap.directive` so `Layer::System` stays 100% byte-identical across
+    /// subagents sharing a KV-cache prefix.
+    pub fn build_compact_project_memory_index_for_subagent(
+        &self,
+        project_id: &str,
+    ) -> Option<String> {
+        let pid = project_id.trim();
+        if pid.is_empty() || ha_types::is_global_project(pid) {
+            return None;
+        }
+        let proj_dir_doc = self
+            .config
+            .data_root
+            .join("memory")
+            .join("projects")
+            .join(pid)
+            .join("memory.md");
+        let legacy_proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
+        for path in [proj_dir_doc, legacy_proj_doc] {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Some(index) = build_compact_memory_index(&raw, &path, 15, 1200) {
+                    return Some(index);
+                }
+            }
+        }
+        None
+    }
+
     /// Loads `SOUL.md` + `USER.md` driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
     pub fn build_explicit_persona_and_user_prompt(
         &self,
@@ -751,20 +903,31 @@ impl KernelRuntime {
             eprintln!("[ha-runtime][memory] failed to ensure USER.md exists: {err}");
         }
         let raw_soul = std::fs::read_to_string(self.soul_md_path()).ok();
-        let raw_user = std::fs::read_to_string(self.user_md_path()).ok();
+        let user_path = self.user_md_path();
+        let raw_user = std::fs::read_to_string(&user_path).ok();
+        let user_truncated = raw_user.as_deref().is_some_and(|s| {
+            s.trim().chars().count() > DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.user_max_chars
+        });
         let proactive_path = self
             .config
             .data_root
             .join("memory")
             .join("proactive-preferences.md");
         let raw_proactive = std::fs::read_to_string(proactive_path).ok();
-        compose_explicit_persona_and_user_prompt_pure(
+        let mut rendered = compose_explicit_persona_and_user_prompt_pure(
             &DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
             role,
             raw_soul.as_deref(),
             raw_user.as_deref(),
             raw_proactive.as_deref(),
-        )
+        )?;
+        if user_truncated {
+            rendered.push_str(&format!(
+                "\n\n[USER.md 已按预算截断；完整内容位于 `{}`，需要时可用 read_file 按需展开]",
+                user_path.display()
+            ));
+        }
+        Some(rendered)
     }
     pub fn list_pending_memories(&self) -> Vec<Value> {
         let active = self.list_active_memories(None);

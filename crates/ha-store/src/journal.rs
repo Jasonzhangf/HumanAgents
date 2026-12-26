@@ -455,6 +455,7 @@ impl JsonlStore {
         let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
         self.insert_seq_cache(file_path, max_seq);
         self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
+        self.input_scan_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
         Ok(kept)
     }
 
@@ -516,6 +517,7 @@ impl JsonlStore {
             if external_modified {
                 self.seq_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
                 self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+                self.input_scan_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
                 if let Ok(meta) = file.metadata() {
                     let current_meta = crate::FileMeta::from_metadata(&meta);
                     let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -792,6 +794,325 @@ mod tests {
         assert_eq!(store.count_consecutive_task_crash_strikes(tid), 1);
 
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn journal_input_scan_matches_full_replay_across_appends_and_atomic_rewrite() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-input-scan-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = JsonlStore::new(&dir);
+        let tid = "task-scan-1";
+        let jpath = store.journal_path(tid);
+
+        store.append(&jpath, "task.created", BTreeMap::new()).unwrap();
+        store.append(&jpath, "task.started", BTreeMap::new()).unwrap();
+        store.append(&jpath, "tool.call", BTreeMap::new()).unwrap();
+        store.append(&jpath, "tool.result", BTreeMap::new()).unwrap();
+        let s1 = store.journal_input_scan(tid);
+        assert_eq!(s1.total_entries, 4);
+        assert_eq!(s1.last_started_seq, 2);
+        assert_eq!(s1.presented_live_seq, 0);
+        assert_eq!(s1.presented_notice_seq, 0);
+        assert!(s1.inbound.is_empty());
+        assert_eq!(store.next_seen_journal_len(tid, 0), 4);
+
+        // Append task.input (live steer) + task.inbox_presented receipt.
+        let mut inp = BTreeMap::new();
+        inp.insert("source".into(), Value::String("user_steer".into()));
+        inp.insert("isSteer".into(), Value::Bool(true));
+        store.append(&jpath, "task.input", inp).unwrap();
+        let s2 = store.journal_input_scan(tid);
+        assert_eq!(s2.total_entries, 5);
+        assert_eq!(s2.inbound.len(), 1);
+        assert_eq!(s2.inbound[0].index, 4);
+        assert_eq!(s2.inbound[0].seq, 5);
+        assert!(s2.inbound[0].is_steer);
+        assert_eq!(store.next_seen_journal_len(tid, 2), 4);
+        assert_eq!(store.next_seen_journal_len(tid, 5), 5);
+
+        let mut pres = BTreeMap::new();
+        pres.insert("taskInputSeq".into(), Value::from(5u64));
+        pres.insert("noticeSeq".into(), Value::from(3u64));
+        store.append(&jpath, "task.inbox_presented", pres).unwrap();
+        let s3 = store.journal_input_scan(tid);
+        assert_eq!(s3.presented_live_seq, 5);
+        assert_eq!(s3.presented_notice_seq, 3);
+
+        // Newer task.inbox_presented missing taskInputSeq must reset to 0 (exact parity with committed_input_seq).
+        store.append(&jpath, "task.inbox_presented", BTreeMap::new()).unwrap();
+        let s4 = store.journal_input_scan(tid);
+        assert_eq!(s4.presented_live_seq, 0);
+        assert_eq!(s4.presented_notice_seq, 0);
+
+        // Atomic rewrite invalidates cache and reflects new content.
+        store
+            .update_atomic(&jpath, |mut entries| {
+                entries.truncate(2);
+                entries
+            })
+            .unwrap();
+        let s5 = store.journal_input_scan(tid);
+        assert_eq!(s5.total_entries, 2);
+        assert_eq!(s5.last_started_seq, 2);
+        assert!(s5.inbound.is_empty());
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
+}
+
+impl JsonlStore {
+    fn fold_input_scan_line(
+        scan: &mut crate::JournalInputScan,
+        trimmed: &str,
+    ) -> Result<(), serde_json::Error> {
+        #[derive(serde::Deserialize)]
+        struct LightKindSeq<'a> {
+            seq: u64,
+            kind: std::borrow::Cow<'a, str>,
+        }
+        #[derive(serde::Deserialize)]
+        struct InboxPresentedData {
+            #[serde(rename = "taskInputSeq")]
+            task_input_seq: Option<u64>,
+            #[serde(rename = "noticeSeq")]
+            notice_seq: Option<u64>,
+        }
+        #[derive(serde::Deserialize)]
+        struct TaskInputData {
+            source: Option<String>,
+            #[serde(rename = "deliveryEventId")]
+            delivery_event_id: Option<String>,
+            #[serde(rename = "isSteer")]
+            is_steer: Option<bool>,
+            #[serde(rename = "isAnswer")]
+            is_answer: Option<bool>,
+        }
+        #[derive(serde::Deserialize)]
+        struct TypedEntry<D> {
+            seq: u64,
+            data: D,
+        }
+
+        let light: LightKindSeq<'_> = serde_json::from_str(trimmed)?;
+        let index = scan.total_entries;
+        match light.kind.as_ref() {
+            "task.started" => {
+                scan.last_started_seq = light.seq;
+            }
+            "task.inbox_presented" => {
+                let parsed: TypedEntry<InboxPresentedData> = serde_json::from_str(trimmed)?;
+                // Mirror ha_types::{committed_input_seq, committed_notice_seq}: latest receipt
+                // overwrites unconditionally (missing or non-u64 resets to 0).
+                scan.presented_live_seq = parsed.data.task_input_seq.unwrap_or(0);
+                scan.presented_notice_seq = parsed.data.notice_seq.unwrap_or(0);
+            }
+            "task.input" => {
+                let parsed: TypedEntry<TaskInputData> = serde_json::from_str(trimmed)?;
+                scan.inbound.push(crate::InboundJournalFact {
+                    index,
+                    seq: parsed.seq,
+                    kind: crate::InboundJournalKind::Input,
+                    source: parsed.data.source,
+                    delivery_event_id: parsed.data.delivery_event_id,
+                    is_steer: parsed.data.is_steer == Some(true),
+                    is_answer: parsed.data.is_answer == Some(true),
+                });
+            }
+            "task.stall_self_wake" => {
+                scan.inbound.push(crate::InboundJournalFact {
+                    index,
+                    seq: light.seq,
+                    kind: crate::InboundJournalKind::Wake,
+                    source: None,
+                    delivery_event_id: None,
+                    is_steer: false,
+                    is_answer: false,
+                });
+            }
+            "provider.escalation" => {
+                scan.inbound.push(crate::InboundJournalFact {
+                    index,
+                    seq: light.seq,
+                    kind: crate::InboundJournalKind::Provider,
+                    source: None,
+                    delivery_event_id: None,
+                    is_steer: false,
+                    is_answer: false,
+                });
+            }
+            _ => {}
+        }
+        scan.total_entries = index.saturating_add(1);
+        Ok(())
+    }
+
+    /// Incrementally scans a task journal for inbound/control events using `(dev, ino, offset)`
+    /// caching so hot turn-loop checks skip already-scanned history in O(1).
+    pub fn journal_input_scan(&self, task_id: &str) -> crate::JournalInputScan {
+        use std::io::{BufRead, Seek, SeekFrom};
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let path = self.journal_path(task_id);
+        let mut file = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.input_scan_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&path);
+                let mut scan = crate::JournalInputScan::default();
+                if let Some(raw) = self.read_archived_task_file_text(&path) {
+                    let mut pending_err: Option<(usize, serde_json::Error)> = None;
+                    for (idx, raw_line) in raw.lines().enumerate() {
+                        let trimmed = raw_line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Some((err_line, err)) = pending_err.take() {
+                            eprintln!(
+                                "[ha-store] corrupt mid-file archived JSONL line {}:{} skipped: {err}",
+                                path.display(),
+                                err_line
+                            );
+                        }
+                        if let Err(err) = Self::fold_input_scan_line(&mut scan, trimmed) {
+                            pending_err = Some((idx + 1, err));
+                        }
+                    }
+                }
+                return scan;
+            }
+            Err(e) => {
+                eprintln!("[ha-store] input scan open error on {}: {e}", path.display());
+                return crate::JournalInputScan::default();
+            }
+        };
+
+        let Ok(meta) = file.metadata() else {
+            return crate::JournalInputScan::default();
+        };
+        #[cfg(unix)]
+        let (dev, ino) = (meta.dev(), meta.ino());
+        #[cfg(not(unix))]
+        let (dev, ino) = (0u64, 0u64);
+        let file_len = meta.len();
+
+        #[cfg(unix)]
+        let cached_same = self
+            .input_scan_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&path)
+            .filter(|c| c.dev == dev && c.ino == ino)
+            .map(|c| (c.committed_offset, c.scan.clone()));
+        #[cfg(not(unix))]
+        let cached_same: Option<(u64, crate::JournalInputScan)> = None;
+
+        if let Some((offset, scan)) = cached_same.as_ref() {
+            if *offset == file_len {
+                return scan.clone();
+            }
+        }
+
+        let (mut scan, mut committed_offset) = match cached_same {
+            Some((offset, scan)) if offset < file_len => (scan, offset),
+            _ => (crate::JournalInputScan::default(), 0u64),
+        };
+        if committed_offset > 0 && file.seek(SeekFrom::Start(committed_offset)).is_err() {
+            scan = crate::JournalInputScan::default();
+            committed_offset = 0;
+            if file.seek(SeekFrom::Start(0)).is_err() {
+                return scan;
+            }
+        }
+
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        let mut trailing_unterminated: Option<String> = None;
+        let mut read_error = false;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let ended = line.ends_with('\n');
+                    let trimmed = line.trim();
+                    if ended {
+                        committed_offset = committed_offset.saturating_add(n as u64);
+                        if !trimmed.is_empty() {
+                            if let Err(err) = Self::fold_input_scan_line(&mut scan, trimmed) {
+                                eprintln!(
+                                    "[ha-store] corrupt mid-file JSONL line in {} skipped during input scan: {err}",
+                                    path.display()
+                                );
+                            }
+                        }
+                    } else {
+                        if !trimmed.is_empty() {
+                            trailing_unterminated = Some(trimmed.to_string());
+                        }
+                        break;
+                    }
+                    if line.capacity() > 1024 * 1024 {
+                        line = String::new();
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[ha-store] incremental input scan read error on {}: {e}",
+                        path.display()
+                    );
+                    read_error = true;
+                    break;
+                }
+            }
+        }
+
+        #[cfg(unix)]
+        if !read_error {
+            let mut cache = self
+                .input_scan_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let already_newer = cache.get(&path).is_some_and(|c| {
+                c.dev == dev && c.ino == ino && c.committed_offset > committed_offset
+            });
+            if !already_newer {
+                cache.insert(
+                    path.clone(),
+                    crate::CachedJournalInputScan {
+                        dev,
+                        ino,
+                        committed_offset,
+                        scan: scan.clone(),
+                    },
+                );
+            }
+        }
+
+        if let Some(tail) = trailing_unterminated {
+            if let Err(err) = Self::fold_input_scan_line(&mut scan, &tail) {
+                eprintln!(
+                    "[ha-store] corrupt trailing JSONL line in {} skipped during input scan: {err}",
+                    path.display()
+                );
+            }
+        }
+        scan
+    }
+
+    /// Computes `seen_journal_len` clamped at the first inbound event at or after `consumed_journal_len`,
+    /// using the incremental `journal_input_scan` cache.
+    pub fn next_seen_journal_len(&self, task_id: &str, consumed_journal_len: usize) -> usize {
+        let scan = self.journal_input_scan(task_id);
+        let start = consumed_journal_len.min(scan.total_entries);
+        scan.inbound
+            .iter()
+            .find(|fact| fact.index >= start)
+            .map(|fact| fact.index)
+            .unwrap_or(scan.total_entries)
     }
 }
 
