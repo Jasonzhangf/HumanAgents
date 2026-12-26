@@ -412,3 +412,53 @@ async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn(
     );
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn planned_ota_restarts_do_not_quarantine_running_task() {
+    let (dir, cfg) = test_cfg("planned-ota");
+    let rt_seed = KernelRuntime::new(cfg.clone(), true);
+    let task = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Long audit task".into(),
+                directive: "Keep running across OTA".into(),
+                project_id: Some("proj-iso".into()),
+                agent_key: Some("global:memory".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = task.snapshot.task_id.clone();
+    let jpath = rt_seed.store.journal_path(&tid);
+    rt_seed
+        .store
+        .append(&jpath, "task.started", BTreeMap::new())
+        .unwrap();
+    drop(rt_seed);
+
+    for i in 0..3 {
+        ha_runtime::write_planned_restart_marker(&dir, "planned_ota_restart");
+        let rt_boot = KernelRuntime::new(cfg.clone(), false);
+        assert_eq!(
+            rt_boot.store.count_consecutive_task_crash_strikes(&tid),
+            0,
+            "planned OTA restart #{i} must not add crash strikes"
+        );
+        assert!(
+            rt_boot.store.has_task_quarantine(&tid).is_none(),
+            "planned OTA restart #{i} must not quarantine task"
+        );
+        let after = rt_boot.get_task(&tid).expect("task exists");
+        assert_ne!(after.snapshot.status, TaskStatus::Failed);
+        // Simulate task resumed and running before the next planned restart.
+        rt_boot
+            .store
+            .append(&jpath, "task.started", BTreeMap::new())
+            .unwrap();
+        drop(rt_boot);
+    }
+
+    drop(std::fs::remove_dir_all(&dir));
+}

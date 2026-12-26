@@ -884,12 +884,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
-        &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, "")])
+        &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, ""), opt("compact", Bool, "")])
         .with_group(G::Swarm).expose(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
-        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "")])
+        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("compact", Bool, "")])
         .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),

@@ -51,6 +51,7 @@ mod managed_exec;
 mod projection;
 
 pub use boot_recovery::{should_sweep_stale_live_turn_context_on_boot, StartupInferenceGateState};
+pub use pause_control::write_planned_restart_marker;
 pub use intake::{
     ActiveIntakeGuard, ChatReceiveRequest, PrepareChatIntakeRequest, PreparedChatIntake,
     PreparedIntakeAction,

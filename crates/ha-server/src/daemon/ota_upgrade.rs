@@ -859,6 +859,7 @@ pub fn apply_pending_release(
     }
 
     let _pruned = prune_historical_releases(data_root, DEFAULT_KEEP_RECENT_RELEASES);
+    ha_runtime::write_planned_restart_marker(data_root, "planned_ota_restart");
 
     Ok(json!({
         "ok": true,
