@@ -344,20 +344,10 @@ impl KernelRuntime {
                     }
                 }
 
-                let mut cmd_builder = if let Some(profile) = seatbelt_profile {
-                    let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
-                    sb_cmd
-                        .arg("-p")
-                        .arg(profile)
-                        .arg("/bin/bash")
-                        .arg("-lc")
-                        .arg(&command);
-                    sb_cmd
-                } else {
-                    let mut bash_cmd = Command::new("/bin/bash");
-                    bash_cmd.arg("-lc").arg(&command);
-                    bash_cmd
-                };
+                let mut cmd_builder = ha_operators::tool_ops::build_exec_shell_command(
+                    &command,
+                    seatbelt_profile.as_deref(),
+                );
                 cmd_builder
                     .current_dir(ws_root)
                     .stdin(std::process::Stdio::null())

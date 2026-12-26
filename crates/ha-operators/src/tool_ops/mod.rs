@@ -91,6 +91,7 @@ pub(super) fn check_android_storage_access(
     let Some((data_root, policy)) = ctx.android_storage_policy else {
         return Ok(());
     };
+    let data_root_eff = fs_sandbox::canonicalize_or_normalize(data_root);
     let canonical = fs_sandbox::canonicalize_or_normalize(resolved_path);
     let requested = if raw_path.is_absolute()
         || raw_path
@@ -101,10 +102,22 @@ pub(super) fn check_android_storage_access(
     } else {
         resolved_path
     };
+    let has_parent_dir = requested
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    let req_eff = if !has_parent_dir {
+        if let Ok(rel) = requested.strip_prefix(data_root) {
+            data_root_eff.join(rel)
+        } else {
+            requested.to_path_buf()
+        }
+    } else {
+        requested.to_path_buf()
+    };
     match crate::android_storage_policy_op::evaluate_android_storage_access(
-        data_root,
+        &data_root_eff,
         policy,
-        requested,
+        &req_eff,
         Some(&canonical),
         access,
     ) {
@@ -117,6 +130,51 @@ pub(super) fn check_android_storage_access(
                 resolved_path.display()
             ),
         )),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn resolve_android_exec_shell(
+    proot_shell_env: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    let raw = proot_shell_env?;
+    if raw.is_empty() {
+        return None;
+    }
+    let candidate = std::path::PathBuf::from(raw);
+    candidate.is_file().then_some(candidate)
+}
+
+pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -> Command {
+    #[cfg(target_os = "android")]
+    {
+        let _ = seatbelt_profile;
+        let mut sh_cmd = Command::new("/system/bin/sh");
+        if let Some(wrapper) =
+            resolve_android_exec_shell(std::env::var_os("HA_PROOT_SHELL").as_deref())
+        {
+            sh_cmd.arg(wrapper).arg("-c").arg(command);
+        } else {
+            sh_cmd.arg("-c").arg(command);
+        }
+        sh_cmd
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(profile) = seatbelt_profile {
+            let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
+            sb_cmd
+                .arg("-p")
+                .arg(profile)
+                .arg("/bin/bash")
+                .arg("-lc")
+                .arg(command);
+            sb_cmd
+        } else {
+            let mut bash_cmd = Command::new("/bin/bash");
+            bash_cmd.arg("-lc").arg(command);
+            bash_cmd
+        }
     }
 }
 
@@ -388,20 +446,7 @@ pub async fn execute_admitted_tool_operator_with_cancel(
                     return fail_result(call, &e);
                 }
             }
-            let mut cmd_builder = if let Some(profile) = seatbelt_profile {
-                let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
-                sb_cmd
-                    .arg("-p")
-                    .arg(profile)
-                    .arg("/bin/bash")
-                    .arg("-lc")
-                    .arg(&command);
-                sb_cmd
-            } else {
-                let mut bash_cmd = Command::new("/bin/bash");
-                bash_cmd.arg("-lc").arg(&command);
-                bash_cmd
-            };
+            let mut cmd_builder = build_exec_shell_command(&command, seatbelt_profile.as_deref());
             cmd_builder
                 .current_dir(ctx.workspace_root)
                 .stdin(std::process::Stdio::null())
@@ -742,5 +787,87 @@ mod android_storage_enforcement_tests {
         assert!(deny.output.contains("symlink_escape_denied"), "got: {}", deny.output);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_symlink_data_root_allows_internal_skill_and_denies_escape_and_traversal() {
+        let root = std::env::temp_dir().join(format!("ha-ast-canon-{}", uuid::Uuid::new_v4().simple()));
+        let real_ws = root.join("real_data");
+        let skill_dir = real_ws.join("skills").join("web-search");
+        let outside = root.join("outside");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let skill_file = skill_dir.join("SKILL.md");
+        fs::write(&skill_file, "# web-search").unwrap();
+        let outside_secret = outside.join("secret.txt");
+        fs::write(&outside_secret, "secret").unwrap();
+        let symlink_root = root.join("alias_user_0");
+        std::os::unix::fs::symlink(&real_ws, &symlink_root).unwrap();
+        let escape_link = real_ws.join("escape");
+        std::os::unix::fs::symlink(&outside_secret, &escape_link).unwrap();
+
+        let policy = AndroidStoragePolicyConfig::default();
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::Unrestricted,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t4",
+            agent_key: None,
+            workspace_root: &symlink_root,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: true,
+            android_storage_policy: Some((&symlink_root, &policy)),
+        };
+
+        let skill_via_alias = symlink_root.join("skills").join("web-search").join("SKILL.md");
+        check_android_storage_access(
+            &ctx,
+            &make_call("read_file", &skill_via_alias.to_string_lossy()),
+            &skill_via_alias,
+            &skill_via_alias,
+            StorageAccessKind::Read,
+        )
+        .expect("internal skill under symlinked Android data root must be allowed");
+
+        let escape_via_alias = symlink_root.join("escape");
+        let deny_esc = check_android_storage_access(
+            &ctx,
+            &make_call("read_file", &escape_via_alias.to_string_lossy()),
+            &escape_via_alias,
+            &escape_via_alias,
+            StorageAccessKind::Read,
+        )
+        .expect_err("symlink escape under aliased data root must remain denied");
+        assert!(deny_esc.output.contains("symlink_escape_denied"), "got: {}", deny_esc.output);
+
+        let traversal = symlink_root.join("skills").join("..").join("..").join("outside").join("secret.txt");
+        let deny_trav = check_android_storage_access(
+            &ctx,
+            &make_call("read_file", &traversal.to_string_lossy()),
+            &traversal,
+            &traversal,
+            StorageAccessKind::Read,
+        )
+        .expect_err("parent traversal must remain denied");
+        assert!(deny_trav.output.contains("path_traversal_denied"), "got: {}", deny_trav.output);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_android_exec_shell_uses_existing_wrapper_only() {
+        assert_eq!(resolve_android_exec_shell(None), None);
+        assert_eq!(resolve_android_exec_shell(Some(std::ffi::OsStr::new(""))), None);
+        assert_eq!(
+            resolve_android_exec_shell(Some(std::ffi::OsStr::new("/nonexistent/ha-proot-sh"))),
+            None
+        );
+        let tmp = std::env::temp_dir().join(format!("ha-proot-sh-{}", uuid::Uuid::new_v4().simple()));
+        fs::write(&tmp, "#!/bin/sh\n").unwrap();
+        assert_eq!(resolve_android_exec_shell(Some(tmp.as_os_str())), Some(tmp.clone()));
+        let _ = fs::remove_file(&tmp);
     }
 }

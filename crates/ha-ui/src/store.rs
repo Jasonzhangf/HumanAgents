@@ -2793,9 +2793,7 @@ impl UiV2AppStore {
                     }
                     RouteTarget::Settings(layer) => {
                         self.drawer.open_settings(layer);
-                        if layer == SettingsLayer::RemoteServerAndProviders {
-                            live_sync::on_settings_opened(self);
-                        }
+                        live_sync::on_settings_opened(self);
                     }
                 }
             }
