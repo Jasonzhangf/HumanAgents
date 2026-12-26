@@ -1119,8 +1119,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::BugTicket).with_hot(R::NONE),
     kr_mut("bug.update", R::ORCH, perm("explicit", "no_active_tickets_on_close", "crates/ha-operators/src/fsm/bug_fsm_op.rs:87"),
         "Update Bug/Feature status, resolution, or link ticket.",
-        &[req("bugId", Str, "Bug ID."), opt("status", StrEnum(&["open", "in_progress", "reopened", "resolved", "closed"]), "Status."), opt("discard", Bool, "Discard flag."), opt("note", Str, "Note."), opt("evidence", Str, "Evidence."), opt("resolution", Str, "Resolution."), opt("linkedTicketId", Str, "Linked ticket ID.")])
-        .with_group(G::BugTicket).with_hot(R::NONE),
+        &[req("bugId", Str, "Bug ID."), opt("status", StrEnum(&["open", "in_progress", "reopened", "resolved", "closed"]), "Target status; setting resolved/closed on code/debug bugs requires an independent Reviewer ReviewReceipt (verdict=\"ok\" + .md report path) first."), opt("discard", Bool, "Discard flag."), opt("note", Str, "Note."), opt("evidence", Str, "Single string evidence summary (NOT array/object)."), opt("resolution", Str, "Resolution."), opt("linkedTicketId", Str, "Linked ticket ID.")])
+        .with_group(G::BugTicket).with_hot(R::NONE)
+        .with_l2("`evidence` must be a plain string (not JSON array/object). Before setting `status=\"resolved\"|\"closed\"` on code/debug bugs, ensure an independent Reviewer has written a `ReviewReceipt` (`verdict=\"ok\"` + `.md` report path); otherwise keep `status=\"in_progress\"` and record progress in `note`."),
     kr_mut("ticket.create", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
         "Create cross-principal collaboration Ticket.",
         &[opt("projectId", Str, "Project ID."), req("title", Str, "Title."), req("kind", StrEnum(TICKET_KINDS), "Ticket kind."), req("description", Str, "Description."), opt("bugIds", StrArray, "Required open bugIds."), opt("assigneeAgentKey", Str, "Assignee agent key.")])
