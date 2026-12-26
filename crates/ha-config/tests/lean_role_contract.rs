@@ -221,6 +221,8 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
         "implicit compiled prompt must contain anti-shell-drift guidance exactly once"
     );
     assert!(implicit_prompt.contains(".ha-tmp/spills/*.json"));
+    assert!(implicit_prompt.contains("Transient Swarm Cap"));
+    assert!(implicit_prompt.contains("timer.schedule"));
     let exec_spec = ha_config::OPERATION_CONTRACT_TABLE
         .iter()
         .find(|row| row.name == "exec_command")

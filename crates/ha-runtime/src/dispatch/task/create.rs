@@ -243,13 +243,29 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 )
             },
         };
-        let plan = s4_swarm_task_spawn().run(
-            &spawn_ctx,
-            SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
-                arguments: ctx.call.arguments.clone(),
-                candidate_task_id: candidate_new_tid,
-            })),
-        )?;
+        let target_project_id = ctx
+            .args
+            .opt_str("projectId")
+            .or_else(|| ctx.args.opt_str("project_id"))
+            .or_else(|| ctx.snap.project_id.as_deref())
+            .unwrap_or("");
+        let plan = s4_swarm_task_spawn()
+            .run(
+                &spawn_ctx,
+                SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                    arguments: ctx.call.arguments.clone(),
+                    candidate_task_id: candidate_new_tid,
+                })),
+            )
+            .map_err(|err| {
+                enrich_swarm_concurrency_cap_error(
+                    err,
+                    ctx.task_id,
+                    target_project_id,
+                    &tasks_snap,
+                    &is_task_effectively_terminal,
+                )
+            })?;
         plan
     };
 
@@ -667,6 +683,127 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 next_action_hint: plan.next_action_hint,
             })))
         }
+    }
+}
+
+fn enrich_swarm_concurrency_cap_error(
+    err: String,
+    caller_task_id: &str,
+    target_project_id: &str,
+    tasks_snap: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
+    is_terminal: &dyn Fn(&TaskSnapshot) -> bool,
+) -> String {
+    if !err.contains("项目 Swarm 并发受限") {
+        return err;
+    }
+    let mut own_live_children = 0usize;
+    let mut active_worker_ids: Vec<String> = Vec::new();
+    for task in tasks_snap.values() {
+        if is_terminal(task) {
+            continue;
+        }
+        if task.parent_task_id.as_deref() == Some(caller_task_id) {
+            own_live_children += 1;
+        }
+        if !target_project_id.is_empty()
+            && task.project_id.as_deref() == Some(target_project_id)
+            && (task.subagent_role.is_some() || task.parent_task_id.is_some())
+        {
+            active_worker_ids.push(task.task_id.clone());
+        }
+    }
+    active_worker_ids.sort();
+    active_worker_ids.dedup();
+    active_worker_ids.truncate(3);
+
+    let guidance = if own_live_children > 0 {
+        format!(
+            "\n[暂态并发满载指引] 这是临时槽位上限，不是参数错误或永久禁令；严禁调用 ask.agent。你当前仍有 {own_live_children} 路活跃子任务，请直接调用 turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") 等待子任务完成后自动唤醒再重试，或带 dependsOn=[...] 排队（不占活跃扇出槽）。"
+        )
+    } else if let Some(first_worker) = active_worker_ids.first() {
+        let joined = active_worker_ids.join(", ");
+        format!(
+            "\n[暂态并发满载指引] 这是临时槽位上限，不是参数错误或永久禁令；严禁调用 ask.agent。当前槽位被同项目其他活跃 Worker 占用（示例：{joined}），你自身有 0 路活跃子任务；请立即调用 timer.schedule(scheduleKind=\"once\", delaySecs=30, reason=\"retry_swarm_spawn_after_slot_release\") 后 turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") 定时唤醒重试，或带 dependsOn=[\"{first_worker}\"] 排队（不占活跃扇出槽）。"
+        )
+    } else {
+        "\n[暂态并发满载指引] 这是临时槽位上限，不是参数错误或永久禁令；严禁调用 ask.agent。你自身有 0 路活跃子任务，请立即调用 timer.schedule(scheduleKind=\"once\", delaySecs=30, reason=\"retry_swarm_spawn_after_slot_release\") 后 turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") 定时唤醒重试，或带 dependsOn=[...] 排队（不占活跃扇出槽）。".to_string()
+    };
+    format!("{err}{guidance}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::{SubagentRole, TaskStatus};
+
+    fn make_snap(
+        task_id: &str,
+        project_id: &str,
+        parent_task_id: Option<&str>,
+        subagent_role: Option<SubagentRole>,
+        status: TaskStatus,
+    ) -> Arc<TaskSnapshot> {
+        let mut s: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": task_id,
+            "title": "t",
+            "directive": "t",
+            "ownerEpoch": 1,
+            "status": status,
+            "createdAt": "2026-12-26T00:00:00Z",
+            "updatedAt": "2026-12-26T00:00:00Z",
+        }))
+        .expect("deserialize minimal TaskSnapshot");
+        s.project_id = Some(project_id.to_string());
+        s.parent_task_id = parent_task_id.map(str::to_string);
+        s.subagent_role = subagent_role;
+        Arc::new(s)
+    }
+
+    #[test]
+    fn enrich_swarm_concurrency_cap_error_guides_all_three_cases() {
+        let mut map = std::collections::HashMap::new();
+        let is_term = |t: &TaskSnapshot| t.status.is_terminal();
+
+        // 1. Non-cap error passes through verbatim.
+        let other = "HA-ERR-INPUT-002 missing field".to_string();
+        assert_eq!(
+            enrich_swarm_concurrency_cap_error(other.clone(), "orch-1", "proj-a", &map, &is_term),
+            other
+        );
+
+        let cap_err = "[错误码 HA-ERR-INPUT-002] 项目 Swarm 并发受限：达到并发扇出上限 7".to_string();
+
+        // 2. Caller has 0 own live children; sibling workers hold slots.
+        map.insert(
+            "worker-b".to_string(),
+            make_snap("worker-b", "proj-a", Some("orch-2"), Some(SubagentRole::Worker), TaskStatus::Running),
+        );
+        map.insert(
+            "worker-a".to_string(),
+            make_snap("worker-a", "proj-a", Some("orch-2"), Some(SubagentRole::Worker), TaskStatus::Running),
+        );
+        map.insert(
+            "worker-done".to_string(),
+            make_snap("worker-done", "proj-a", Some("orch-1"), Some(SubagentRole::Worker), TaskStatus::Succeeded),
+        );
+        let msg_zero = enrich_swarm_concurrency_cap_error(cap_err.clone(), "orch-1", "proj-a", &map, &is_term);
+        assert!(msg_zero.starts_with(&cap_err));
+        assert!(msg_zero.contains("严禁调用 ask.agent"));
+        assert!(msg_zero.contains("worker-a"));
+        assert!(msg_zero.contains("timer.schedule(scheduleKind=\"once\", delaySecs=30"));
+        assert!(msg_zero.contains("dependsOn=[\"worker-a\"]"));
+
+        // 3. Caller has own live child -> yield without needing timer.
+        map.insert(
+            "child-1".to_string(),
+            make_snap("child-1", "proj-a", Some("orch-1"), Some(SubagentRole::Worker), TaskStatus::Running),
+        );
+        let msg_live = enrich_swarm_concurrency_cap_error(cap_err.clone(), "orch-1", "proj-a", &map, &is_term);
+        assert!(msg_live.starts_with(&cap_err));
+        assert!(msg_live.contains("严禁调用 ask.agent"));
+        assert!(msg_live.contains("1 路活跃子任务"));
+        assert!(msg_live.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\")"));
+        assert!(!msg_live.contains("timer.schedule"));
     }
 }
 
