@@ -285,7 +285,7 @@ pub const PLUGIN_OBSERVATION_VERDICT_TABLE: &[FlagRow<PluginObservationVerdict, 
     },
     FlagRow {
         when: [NOT, IS, IS],
-        out: PluginObservationVerdict::ContinueObserving,
+        out: PluginObservationVerdict::AutoRollbackToLkg,
     },
     FlagRow {
         when: [NOT, NOT, ANY],
@@ -413,10 +413,11 @@ pub fn is_rehearsal_receipt_valid(
     plugin_id: &str,
     version: &str,
 ) -> bool {
+    let expected_project_id = format!("rehearsal:{plugin_id}:{version}");
     receipt.plugin_id == plugin_id
         && receipt.version == version
         && !receipt.receipt_id.trim().is_empty()
-        && !receipt.rehearsal_project_id.trim().is_empty()
+        && receipt.rehearsal_project_id == expected_project_id
         && !receipt.rehearsal_task_id.trim().is_empty()
         && receipt.deterministic_checks_passed
         && receipt.e2e_task_passed
@@ -484,10 +485,14 @@ pub fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), String>
             manifest.health_timeout_ms
         ));
     }
+    let min_risk_tier = default_risk_tier_for_kind(manifest.kind);
+    if manifest.risk_tier < min_risk_tier {
+        return Err(format!(
+            "plugin {:?} riskTier {:?} is below required floor {:?}",
+            manifest.kind, manifest.risk_tier, min_risk_tier
+        ));
+    }
     if manifest.kind == PluginKind::EdgeGateway {
-        if manifest.risk_tier != PluginRiskTier::High {
-            return Err("EdgeGateway plugin must declare riskTier=\"high\"".to_string());
-        }
         let mode = manifest
             .external_channel_rehearsal_mode
             .as_deref()
@@ -595,7 +600,7 @@ mod tests {
         );
         assert_eq!(
             evaluate_plugin_observation_verdict(false, true, true),
-            PluginObservationVerdict::ContinueObserving
+            PluginObservationVerdict::AutoRollbackToLkg
         );
         assert_eq!(
             evaluate_plugin_observation_verdict(false, false, false),
@@ -639,5 +644,30 @@ mod tests {
         let mut bad_id = sample_manifest(PluginKind::Tool);
         bad_id.plugin_id = "../escape".to_string();
         assert!(validate_plugin_manifest(&bad_id).is_err());
+
+        let mut downgraded_risk = sample_manifest(PluginKind::ExecutionBackend);
+        downgraded_risk.risk_tier = PluginRiskTier::Low;
+        assert!(validate_plugin_manifest(&downgraded_risk).is_err());
+
+        let bad_receipt = RehearsalReceipt {
+            receipt_id: "r1".to_string(),
+            plugin_id: "sample-plugin".to_string(),
+            version: "1.0.0".to_string(),
+            rehearsal_project_id: "prod-project".to_string(),
+            rehearsal_task_id: "t1".to_string(),
+            deterministic_checks_passed: true,
+            e2e_task_passed: true,
+            crash_count: 0,
+            error_count: 0,
+            latency_p95_ms: 10,
+            verified_at_ms: 1,
+            summary: "ok".to_string(),
+        };
+        assert!(!is_rehearsal_receipt_valid(&bad_receipt, "sample-plugin", "1.0.0"));
+        let good_receipt = RehearsalReceipt {
+            rehearsal_project_id: "rehearsal:sample-plugin:1.0.0".to_string(),
+            ..bad_receipt
+        };
+        assert!(is_rehearsal_receipt_valid(&good_receipt, "sample-plugin", "1.0.0"));
     }
 }
