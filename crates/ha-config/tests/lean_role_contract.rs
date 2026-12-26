@@ -241,6 +241,24 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
         .expect("timeoutSecs param must exist on exec_command");
     assert!(timeout_param.desc.contains(">=60"));
     assert!(exec_spec.l2_guide.contains("timeoutSecs<=15"));
+    let bug_update_spec = ha_config::OPERATION_CONTRACT_TABLE
+        .iter()
+        .find(|row| row.name == "bug.update")
+        .expect("bug.update row must exist in OPERATION_CONTRACT_TABLE");
+    let evidence_param = bug_update_spec
+        .params
+        .iter()
+        .find(|p| p.name == "evidence")
+        .expect("evidence param must exist on bug.update");
+    assert!(evidence_param.desc.contains("NOT array/object"));
+    let status_param = bug_update_spec
+        .params
+        .iter()
+        .find(|p| p.name == "status")
+        .expect("status param must exist on bug.update");
+    assert!(status_param.desc.contains("ReviewReceipt"));
+    assert!(bug_update_spec.l2_guide.contains("plain string"));
+    assert!(bug_update_spec.l2_guide.contains("ReviewReceipt"));
 
     for (label, role) in [
         ("explicit", ConsoleAgentRole::Explicit),
