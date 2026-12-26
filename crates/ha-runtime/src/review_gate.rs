@@ -1022,11 +1022,18 @@ impl KernelRuntime {
             ));
         }
         if current.owner_epoch != snap.owner_epoch {
-            return Err(KernelError::CasConflict {
-                task_id: cur_id.into(),
-                expected: snap.owner_epoch,
-                actual: current.owner_epoch,
-            });
+            let entries = self.store.replay(&self.store.journal_path(cur_id));
+            if !ha_operators::cache_slot_op::is_midturn_input_only_epoch_advance(
+                snap,
+                &current,
+                &entries,
+            ) {
+                return Err(KernelError::CasConflict {
+                    task_id: cur_id.into(),
+                    expected: snap.owner_epoch,
+                    actual: current.owner_epoch,
+                });
+            }
         }
         if current.current_owner != snap.current_owner {
             return Err(KernelError::Invalid(format!(

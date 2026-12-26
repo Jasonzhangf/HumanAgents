@@ -220,8 +220,12 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let explicit_verdict = ctx.args.trimmed("verdict").map(str::to_ascii_lowercase);
+    let effective_snap = match ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap) {
+        Ok(cur) => cur,
+        Err(_) => ctx.snap.clone(),
+    };
     let admitted = crate::task_lifecycle::admit_turn_end_via_chip(
-        ctx.rt, ctx.snap, ctx.task_id, ctx.holder,
+        ctx.rt, &effective_snap, ctx.task_id, ctx.holder,
         ctx.args.trimmed_or("outcome", "succeeded"),
         ctx.args.trimmed("summary"), ctx.args.trimmed("userSummary"),
         ctx.args.trimmed("deliveryOutcome"), ctx.args.trimmed("title"),
@@ -234,7 +238,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     if admitted.effect == CloseTurnEffectKind::Return && admitted.closing_self {
         if let Some(target) = ctx.rt.resume_review_return(
-            ctx.snap, ctx.holder, &admitted.outcome, admitted.explicit_verdict.as_deref(),
+            &effective_snap, ctx.holder, &admitted.outcome, admitted.explicit_verdict.as_deref(),
             admitted.verified_review_report_path.as_deref(), admitted.reviewed_delivery_version,
         ).map_err(format_close_turn_operation_error_pure)? {
             return ok_payload(build_idempotent_review_return_ack_json_pure(
@@ -245,7 +249,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let rollback_uuid = uuid::Uuid::new_v4().simple().to_string();
     let (committed, retain_from_queue, update_in_memory_task) = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
-        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap).map_err(format_close_turn_operation_error_pure)?;
+        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, &effective_snap).map_err(format_close_turn_operation_error_pure)?;
         let mutation_ctx = TurnEndJournalMutationContext {
                 policy: &DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE,
                 admitted: &admitted,

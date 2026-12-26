@@ -27,6 +27,68 @@ pub fn is_local_cluster_relay_target(target_dev: &str, local_node_id: &str) -> b
         || target.eq_ignore_ascii_case("localhost")
         || target == local_node_id.trim()
 }
+
+/// Returns `true` iff `current` advanced past `expected.owner_epoch` strictly via
+/// mid-turn `task.input` appends while preserving the exact same active running owner
+/// (zero intervening ownership handoffs, restarts, or terminal transitions).
+pub fn is_midturn_input_only_epoch_advance(
+    expected: &ha_types::TaskSnapshot,
+    current: &ha_types::TaskSnapshot,
+    journal_entries: &[ha_types::JournalEntry],
+) -> bool {
+    if current.task_id != expected.task_id
+        || current.owner_epoch <= expected.owner_epoch
+        || current.current_owner != expected.current_owner
+        || current.status != TaskStatus::Running
+        || current.stage == Some(TaskStage::Closed)
+    {
+        return false;
+    }
+
+    let mut first_advance_idx: Option<usize> = None;
+    let mut max_epoch_seen: u64 = 0;
+
+    for (idx, entry) in journal_entries.iter().enumerate() {
+        let Some(ep) = entry
+            .data
+            .get("ownerEpoch")
+            .and_then(serde_json::Value::as_u64)
+        else {
+            continue;
+        };
+        if ep <= expected.owner_epoch {
+            continue;
+        }
+        if entry.kind != "task.input" {
+            return false;
+        }
+        if first_advance_idx.is_none() {
+            first_advance_idx = Some(idx);
+        }
+        if ep > max_epoch_seen {
+            max_epoch_seen = ep;
+        }
+    }
+
+    let Some(start_idx) = first_advance_idx else {
+        return false;
+    };
+    if max_epoch_seen != current.owner_epoch {
+        return false;
+    }
+
+    !journal_entries[start_idx..].iter().any(|entry| {
+        matches!(
+            entry.kind.as_str(),
+            "task.handoff"
+                | "task.closed"
+                | "task.failed"
+                | "task.stopped"
+                | "task.reopened"
+                | "task.started"
+        )
+    })
+}
 /// Maximum byte length allowed for `prompt_cache_key`.
 pub const MAX_PROMPT_CACHE_KEY_LEN: usize = 64;
 
@@ -652,5 +714,76 @@ mod tests {
         assert!(is_local_cluster_relay_target("  ", "mac-studio"));
         assert!(!is_local_cluster_relay_target("local-node", "mac-studio"));
         assert!(!is_local_cluster_relay_target("coder2", "mac-studio"));
+    }
+
+    #[test]
+    fn midturn_input_only_epoch_advance_is_strictly_fail_closed() {
+        use ha_types::{JournalEntry, TaskSnapshot};
+        use serde_json::json;
+
+        let mk_snap = |owner: &str, epoch: u64, status: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": "task-1",
+                "title": "t",
+                "directive": "d",
+                "currentOwner": owner,
+                "ownerEpoch": epoch,
+                "status": status,
+                "createdAt": "2026-12-26T06:00:00Z",
+                "updatedAt": "2026-12-26T06:00:00Z",
+            }))
+            .expect("valid test snapshot")
+        };
+        let mk_evt = |seq: u64, kind: &str, epoch: Option<u64>| {
+            let mut data = BTreeMap::new();
+            if let Some(e) = epoch {
+                data.insert("ownerEpoch".into(), json!(e));
+            }
+            JournalEntry {
+                seq,
+                ts: "2026-12-26T06:05:45Z".into(),
+                kind: kind.into(),
+                data,
+            }
+        };
+
+        let expected = mk_snap("proj:explicit", 4, "running");
+        let current = mk_snap("proj:explicit", 6, "running");
+
+        // Positive: only task.input advanced 4 -> 5 -> 6 while Running with same owner.
+        let ok_log = vec![
+            mk_evt(1, "task.started", Some(4)),
+            mk_evt(2, "task.input", Some(5)),
+            mk_evt(3, "task.input", Some(6)),
+        ];
+        assert!(is_midturn_input_only_epoch_advance(&expected, &current, &ok_log));
+
+        // Negative: task.handoff advanced epoch.
+        let handoff_advance = vec![
+            mk_evt(1, "task.started", Some(4)),
+            mk_evt(2, "task.handoff", Some(5)),
+            mk_evt(3, "task.input", Some(6)),
+        ];
+        assert!(!is_midturn_input_only_epoch_advance(&expected, &current, &handoff_advance));
+
+        // Negative: intervening task.started / task.closed / task.handoff after advance.
+        for bad_kind in ["task.handoff", "task.closed", "task.failed", "task.stopped", "task.reopened", "task.started"] {
+            let bad_log = vec![
+                mk_evt(1, "task.started", Some(4)),
+                mk_evt(2, "task.input", Some(5)),
+                mk_evt(3, "task.input", Some(6)),
+                mk_evt(4, bad_kind, None),
+            ];
+            assert!(
+                !is_midturn_input_only_epoch_advance(&expected, &current, &bad_log),
+                "must reject intervening {bad_kind}"
+            );
+        }
+
+        // Negative: owner changed or status not Running.
+        let other_owner = mk_snap("proj:implicit", 6, "running");
+        assert!(!is_midturn_input_only_epoch_advance(&expected, &other_owner, &ok_log));
+        let waiting = mk_snap("proj:explicit", 6, "waiting");
+        assert!(!is_midturn_input_only_epoch_advance(&expected, &waiting, &ok_log));
     }
 }
