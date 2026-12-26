@@ -99,6 +99,8 @@ class PRootSandboxTest {
         assertTrue(script.contains("-b '$dataRoot:/workspace'"))
         assertTrue(script.contains("-b '/storage/emulated/0:/mnt/sdcard'"))
         assertTrue(script.contains("-b '/storage/emulated/0/Download:/mnt/sdcard/Download'"))
+        assertTrue(script.contains("HA_PROOT_GUEST_CWD:-/workspace"))
+        assertTrue(script.contains("-w \"\$_ha_cwd\""))
         assertTrue(script.contains("/bin/sh \"\$@\""))
         assertFalse(script.contains("Android/data"))
         assertFalse(script.contains("/system/bin/linker64"))
@@ -111,6 +113,53 @@ class PRootSandboxTest {
             useLinker64 = true,
         )
         assertTrue(linkerScript.contains("/system/bin/linker64 '$dataRoot/proot/bin/proot'"))
+    }
+
+    @Test
+    fun detectsStaleNativeLibDirAndBuildsSystemBridgeScript() {
+        val oldDir = "/data/app/~~oldHash==/ai.humanagent.remote-old/lib/arm64"
+        val newDir = "/data/app/~~newHash==/ai.humanagent.remote-new/lib/arm64"
+        val staleWrapper = "#!/system/bin/sh\n'$oldDir/libproot.so' -r /rootfs /bin/sh\n"
+        val freshWrapper = "#!/system/bin/sh\n'$newDir/libproot.so' -r /rootfs /bin/sh\n"
+
+        assertTrue(PRootSandboxManager.needsWrapperRegenerationForNativeLibDir(staleWrapper, newDir, oldDir))
+        assertTrue(PRootSandboxManager.needsWrapperRegenerationForNativeLibDir(staleWrapper, newDir, ""))
+        assertTrue(PRootSandboxManager.needsWrapperRegenerationForNativeLibDir(null, newDir, newDir))
+        assertFalse(PRootSandboxManager.needsWrapperRegenerationForNativeLibDir(freshWrapper, newDir, newDir))
+
+        val bridgeScript = PRootSandboxManager.buildSystemBridgeScript()
+        assertTrue(bridgeScript.startsWith("#!/system/bin/sh"))
+        assertTrue(bridgeScript.contains("X-HA-Android-Bridge-Token"))
+        assertTrue(bridgeScript.contains("android-bridge-token"))
+        assertTrue(bridgeScript.contains("127.0.0.1:10088"))
+        assertTrue(bridgeScript.contains("127.0.0.1:10086"))
+    }
+
+    @Test
+    fun buildStateJsonPreservesMirrorSeccompSizeAndNativeLibDir() {
+        val state = PRootSandboxManager.buildStateJson(
+            installed = true,
+            enabled = false,
+            alpineVersion = "3.21.3",
+            rootfsPath = "$dataRoot/proot/rootfs",
+            wrapperPath = "$dataRoot/bin/proot-sh",
+            prootBinPath = "/data/app/lib/arm64/libproot.so",
+            prootAvailable = true,
+            executionMode = "native_lib",
+            roEnforcement = "pdp_policy_wrapper",
+            lastError = "",
+            bindMounts = emptyList(),
+            mirrorId = "tsinghua",
+            mirrorUrl = "https://mirrors.tuna.tsinghua.edu.cn/alpine",
+            seccompDisabled = true,
+            rootfsSizeBytes = 12_345_678L,
+            nativeLibDir = "/data/app/lib/arm64",
+        )
+        assertEquals("tsinghua", state.getString("mirrorId"))
+        assertEquals("https://mirrors.tuna.tsinghua.edu.cn/alpine", state.getString("mirrorUrl"))
+        assertTrue(state.getBoolean("seccompDisabled"))
+        assertEquals(12_345_678L, state.getLong("rootfsSizeBytes"))
+        assertEquals("/data/app/lib/arm64", state.getString("nativeLibDir"))
     }
 
     @Test

@@ -450,6 +450,7 @@ pub struct AndroidStoragePolicyState {
     pub root_enabled: bool,
     pub read_only_by_default: bool,
     pub writable_allowlist: Vec<String>,
+    pub raw_mounted_folders_json: String,
 }
 
 impl Default for AndroidStoragePolicyState {
@@ -461,6 +462,7 @@ impl Default for AndroidStoragePolicyState {
             root_enabled: false,
             read_only_by_default: true,
             writable_allowlist: Vec::new(),
+            raw_mounted_folders_json: "[]".to_string(),
         }
     }
 }
@@ -550,6 +552,7 @@ pub struct PRootSandboxState {
     pub proot_available: bool,
     pub execution_mode: String,
     pub ro_enforcement: String,
+    pub mirror_id: String,
     pub last_error: String,
     pub bind_mounts: Vec<PRootSandboxBindMountState>,
     pub last_command: String,
@@ -570,6 +573,7 @@ impl Default for PRootSandboxState {
             proot_available: false,
             execution_mode: "unavailable".to_string(),
             ro_enforcement: "pdp_policy_wrapper".to_string(),
+            mirror_id: String::new(),
             last_error: String::new(),
             bind_mounts: Vec::new(),
             last_command: String::new(),
@@ -2299,10 +2303,25 @@ impl UiV2AppStore {
             self.provider_model.quota_summary = opt.quota_note.clone();
             self.provider_model.quota_healthy = opt.healthy;
         } else if !eff_pid.is_empty() {
-            self.provider_model.active_provider = eff_pid;
-            if !eff_model.is_empty() {
-                self.provider_model.active_model = eff_model;
+            let enabled_cnt = self.provider_pool.iter().filter(|p| p.enabled).count();
+            if enabled_cnt == 0 && !self.live_hydrating {
+                self.provider_model.active_provider = "未配置 Provider".to_string();
+                self.provider_model.active_model = String::new();
+                self.provider_model.quota_summary = "请在设置中添加并启用 Provider".to_string();
+                self.provider_model.quota_healthy = false;
+            } else {
+                self.provider_model.active_provider = eff_pid;
+                if !eff_model.is_empty() {
+                    self.provider_model.active_model = eff_model;
+                }
             }
+        } else if self.provider_pool.iter().filter(|p| p.enabled).count() == 0
+            && !self.live_hydrating
+        {
+            self.provider_model.active_provider = "未配置 Provider".to_string();
+            self.provider_model.active_model = String::new();
+            self.provider_model.quota_summary = "请在设置中添加并启用 Provider".to_string();
+            self.provider_model.quota_healthy = false;
         }
     }
 

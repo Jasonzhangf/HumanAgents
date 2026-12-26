@@ -192,7 +192,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 android.widget.Toast.makeText(
                     this@PermissionSetupActivity,
-                    if (res.ok) "已通过 Shizuku 授予全部权限（含存储/无障碍/通知/悬浮窗）" else "授权失败：${res.stderr.ifBlank { res.stdout }}",
+                    if (res.ok) res.stdout.ifBlank { "已通过 Shizuku 授予全部权限（含存储/无障碍/通知/悬浮窗）" } else res.stderr.ifBlank { res.stdout },
                     android.widget.Toast.LENGTH_LONG,
                 ).show()
                 refreshUi()
@@ -215,9 +215,9 @@ class PermissionSetupActivity : AppCompatActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
-        window.statusBarColor = Color.parseColor("#000000")
+        window.statusBarColor = Color.parseColor("#0D0F11")
         @Suppress("DEPRECATION")
-        window.navigationBarColor = Color.parseColor("#000000")
+        window.navigationBarColor = Color.parseColor("#0D0F11")
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -225,7 +225,7 @@ class PermissionSetupActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#000000"))
+            setBackgroundColor(Color.parseColor("#0D0F11"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -272,6 +272,8 @@ class PermissionSetupActivity : AppCompatActivity() {
         }
 
         val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -280,6 +282,7 @@ class PermissionSetupActivity : AppCompatActivity() {
         }
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(8))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -289,7 +292,7 @@ class PermissionSetupActivity : AppCompatActivity() {
 
         primaryBtn = Button(this).apply {
             text = "一键依次申请全部权限"
-            setTextColor(Color.parseColor("#000000"))
+            setTextColor(Color.parseColor("#0D0F11"))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             isAllCaps = false
@@ -552,7 +555,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                         typeface = Typeface.DEFAULT_BOLD
                         setTextColor(Color.parseColor("#0D0F11"))
                         background = roundedBg("#34D399", 10)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
                         setOnClickListener { runShizukuOneTapGrant() }
                     },
                 )
@@ -566,7 +569,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                         typeface = Typeface.DEFAULT_BOLD
                         setTextColor(Color.parseColor("#0D0F11"))
                         background = roundedBg("#FBBF24", 10)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
                         setOnClickListener {
                             autoGrantAfterShizuku = true
                             ShizukuPrivilegeBridge.requestPermission()
@@ -582,7 +585,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                         textSize = 12.5f
                         setTextColor(Color.WHITE)
                         background = roundedBg("#27272A", 10)
-                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
+                        layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) }
                         setOnClickListener { ShizukuPrivilegeBridge.openShizukuManager(this@PermissionSetupActivity) }
                     },
                 )
@@ -593,7 +596,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                         textSize = 12.5f
                         setTextColor(Color.WHITE)
                         background = roundedBg("#27272A", 10)
-                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                        layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
                         setOnClickListener { refreshUi() }
                     },
                 )
@@ -606,7 +609,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                         textSize = 12.5f
                         setTextColor(Color.WHITE)
                         background = roundedBg("#27272A", 10)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
                         setOnClickListener {
                             startActivity(Intent(this@PermissionSetupActivity, ShizukuPermissionActivity::class.java))
                         }
@@ -627,7 +630,7 @@ class PermissionSetupActivity : AppCompatActivity() {
                     background = roundedBg("#18181B", 8)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(34),
+                        dp(44),
                     ).apply { topMargin = dp(4) }
                     setOnClickListener {
                         startActivity(Intent(this@PermissionSetupActivity, ShizukuPermissionActivity::class.java))
@@ -666,8 +669,8 @@ class PermissionSetupActivity : AppCompatActivity() {
                 else -> "#F87171"
             }
             val titleRow = TextView(this).apply {
-                text = "$title  ·  $badgeText"
-                setTextColor(Color.WHITE)
+                text = title
+                setTextColor(Color.parseColor(if (granted) "#FFFFFF" else "#F4F4F5"))
                 textSize = 14.5f
                 typeface = Typeface.DEFAULT_BOLD
             }
@@ -682,12 +685,12 @@ class PermissionSetupActivity : AppCompatActivity() {
                 isEnabled = !granted || !step.requiredCore
                 isAllCaps = false
                 textSize = 12.5f
-                setTextColor(if (granted) Color.parseColor("#6B7280") else Color.parseColor("#000000"))
+                setTextColor(if (granted) Color.parseColor("#6B7280") else Color.parseColor("#0D0F11"))
                 background = roundedBg(if (granted) "#262629" else "#E5E7EB", 8)
-                setPadding(dp(10), 0, dp(10), 0)
+                setPadding(dp(12), 0, dp(12), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(34),
+                    dp(44),
                 )
                 setOnClickListener {
                     queue.stop()
@@ -696,14 +699,11 @@ class PermissionSetupActivity : AppCompatActivity() {
             }
             textCol.addView(titleRow)
             textCol.addView(descView)
-            // Keep badge color accent via status dot text
-            titleRow.setTextColor(Color.parseColor(if (granted) "#FFFFFF" else "#F4F4F5"))
-            descView.append(if (granted) "" else "")
             val statusPill = TextView(this).apply {
                 text = badgeText
                 textSize = 11f
                 setTextColor(Color.parseColor(badgeColor))
-                setPadding(0, dp(2), 0, 0)
+                setPadding(0, dp(4), 0, 0)
             }
             textCol.addView(statusPill)
             card.addView(textCol)
@@ -711,63 +711,12 @@ class PermissionSetupActivity : AppCompatActivity() {
             listContainer.addView(card)
         }
 
-        val storageToolBtn = Button(this).apply {
-            text = "打开本地存储 / SAF 挂载与沙盒镜像管理"
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(Color.parseColor("#E5E7EB"))
-            background = roundedBg("#1E2228", 10)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42),
-            ).apply { topMargin = dp(4) }
-            setOnClickListener {
-                startActivity(
-                    Intent(this@PermissionSetupActivity, LocalFileBrowserActivity::class.java).apply {
-                        putExtra(LocalFileBrowserActivity.EXTRA_INITIAL_TAB, "mounts")
-                    },
-                )
-            }
-        }
-        listContainer.addView(storageToolBtn)
-
-        val browserBtn = Button(this).apply {
-            text = "打开内置浏览器（支持搜索与人工接管）"
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(Color.parseColor("#E5E7EB"))
-            background = roundedBg("#1E2228", 10)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42),
-            ).apply { topMargin = dp(8) }
-            setOnClickListener {
-                startActivity(Intent(this@PermissionSetupActivity, LocalBrowserActivity::class.java))
-            }
-        }
-        listContainer.addView(browserBtn)
-
-        if (priv.shizukuBinderReady && !ShizukuPrivilegeBridge.isPermissionGranted()) {
-            val shizukuBtn = Button(this).apply {
-                text = "一键授权 Shizuku（解锁虚拟副屏与无障碍自愈）"
-                isAllCaps = false
-                textSize = 13f
-                setTextColor(Color.parseColor("#0D0F11"))
-                background = roundedBg("#34D399", 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(42),
-                ).apply { topMargin = dp(8) }
-                setOnClickListener {
-                    ShizukuPrivilegeBridge.requestPermission()
-                }
-            }
-            listContainer.addView(shizukuBtn)
-        } else if (HumanAgentAccessibilityService.isRestrictedSettingsBlocked(this) ||
+        if (HumanAgentAccessibilityService.isRestrictedSettingsBlocked(this) ||
             HumanAgentAccessibilityService.wasGrantRevokedAfterForceStop(this)
         ) {
-            val hint = if (HumanAgentAccessibilityService.isRestrictedSettingsBlocked(this)) {
-                "检测到侧载“受限设置”拦截无障碍开关：可在应用信息右上角允许受限设置，或通过 Shizuku 一键解除。"
+            val isRestricted = HumanAgentAccessibilityService.isRestrictedSettingsBlocked(this)
+            val hint = if (isRestricted) {
+                "检测到侧载“受限设置”拦截无障碍开关：点击前往应用信息页右上角「允许受限设置」，或通过 Shizuku 一键解除。"
             } else {
                 "无障碍权限在强停后被系统回收：请重新开启或通过 Shizuku 一键修复。"
             }
@@ -775,13 +724,14 @@ class PermissionSetupActivity : AppCompatActivity() {
                 text = if (ShizukuPrivilegeBridge.isReady()) "Shizuku 一键修复无障碍" else hint
                 isAllCaps = false
                 textSize = 12f
+                minHeight = dp(44)
                 setTextColor(Color.parseColor("#FDE68A"))
                 background = roundedBg("#3B2F13", 10)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = dp(8) }
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(12), dp(12), dp(12), dp(12))
                 setOnClickListener {
                     if (ShizukuPrivilegeBridge.isReady()) {
                         kotlin.concurrent.thread(name = "ha-repair-a11y-ui") {
@@ -795,6 +745,19 @@ class PermissionSetupActivity : AppCompatActivity() {
                                 ).show()
                                 refreshUi()
                             }
+                        }
+                    } else if (isRestricted) {
+                        waitingForSettingsReturn = true
+                        runCatching {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName"),
+                                ),
+                            )
+                        }.onFailure {
+                            waitingForSettingsReturn = false
+                            launchPermissionStep(PermissionStep.ACCESSIBILITY)
                         }
                     } else {
                         launchPermissionStep(PermissionStep.ACCESSIBILITY)
@@ -812,7 +775,7 @@ class PermissionSetupActivity : AppCompatActivity() {
             background = roundedBg("#141416", 10)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(38),
+                dp(44),
             ).apply { topMargin = dp(8) }
             setOnClickListener {
                 kotlin.concurrent.thread(name = "ha-root-opt", isDaemon = true) {

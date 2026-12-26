@@ -14,6 +14,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (context == null || intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         if (!VScreenPrivilegeManager.isSpareUnattendedEnabled(context)) return
 
+        AndroidBridgeForegroundService.startCompat(context)
+
         val kernelIntent = LocalKernelService.startIntent(context)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -23,7 +25,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
             }
         }
 
-        if (VScreenPrivilegeManager.findSuBinary() != null) {
+        val hasRootOrShizuku = VScreenPrivilegeManager.findSuBinary() != null ||
+            ShizukuPrivilegeBridge.isInstalled(context) ||
+            ShizukuPrivilegeBridge.isReady()
+        if (hasRootOrShizuku) {
             val vscreenIntent = VScreenService.startIntent(context)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

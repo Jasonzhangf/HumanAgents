@@ -67,7 +67,7 @@ curl -fsSL --max-time 15 "https://r.jina.ai/https://example.com/docs"
 
 ## 4. Android 端侧 WebView 搜索（PRoot / 独立模式）
 
-在 Android 独立模式（无桌面 `ego-browser` / `nn-browser`）下，可通过内置多标签 WebView 引擎执行 JS 渲染检索与正文提取：
+在 Android 独立模式（无桌面 `ego-browser` / `nn-browser`）下，可通过内置多标签 WebView 引擎执行 JS 渲染检索与正文提取（优先调用 `android.browser_search` 工具，或在 shell 中使用 `ha-bridge`）：
 
 ```sh
 # 关键词检索（支持 bing / duckduckgo / baidu / google）

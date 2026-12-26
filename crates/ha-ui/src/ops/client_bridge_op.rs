@@ -73,11 +73,12 @@ pub struct ClientBootstrap {
     pub capabilities: ClientCapabilities,
     pub active_endpoint: String,
     pub endpoints: Vec<BootstrapEndpointEntry>,
+    pub app_version_name: Option<String>,
 }
 
 impl Default for ClientBootstrap {
     fn default() -> Self {
-        Self { protocol_version: CLIENT_BRIDGE_PROTOCOL_VERSION, platform: ClientPlatform::Web, mode: "local-host-and-ui".to_string(), capabilities: ClientCapabilities::default(), active_endpoint: String::new(), endpoints: Vec::new(), }
+        Self { protocol_version: CLIENT_BRIDGE_PROTOCOL_VERSION, platform: ClientPlatform::Web, mode: "local-host-and-ui".to_string(), capabilities: ClientCapabilities::default(), active_endpoint: String::new(), endpoints: Vec::new(), app_version_name: None }
     }
 }
 
@@ -204,6 +205,7 @@ mod tests {
             },
             active_endpoint: "100.88.14.22:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         let sw = BridgeCommand::SwitchEndpoint {
             base_url: "100.88.14.39:10086".into(),
@@ -229,6 +231,7 @@ mod tests {
             },
             active_endpoint: "http://127.0.0.1:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         assert!(is_android_local_host_mode(&android_boot));
         assert!(is_storage_bridge_client(&android_boot));
@@ -257,6 +260,7 @@ mod tests {
             },
             active_endpoint: "http://100.88.14.22:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         assert!(!is_android_local_host_mode(&android_remote_only));
         // Visible on Android platform even in remote-only mode, while bridge commands stay fail-closed.

@@ -27,6 +27,7 @@ enum class VScreenChannel(val id: String) {
 data class PrivilegeProbeSnapshot(
     val preferredChannel: String = "auto",
     val suAvailable: Boolean = false,
+    val rootGranted: Boolean? = null,
     val shizukuInstalled: Boolean = false,
     val shizukuBinderReady: Boolean = false,
     val wirelessAdbReady: Boolean = false,
@@ -40,6 +41,7 @@ data class VScreenDisplaySummary(
     val dpi: Int,
     val name: String,
     val packageName: String,
+    val activity: String = "",
 )
 
 data class VScreenRuntimeStatus(
@@ -48,11 +50,15 @@ data class VScreenRuntimeStatus(
     val serverPid: Int = -1,
     val serverUid: Int = -1,
     val display0Package: String = "",
+    val display0Activity: String = "",
+    val foregroundPackage: String = "",
+    val foregroundActivity: String = "",
     val displays: List<VScreenDisplaySummary> = emptyList(),
     val userTakeoverActive: Boolean = false,
     val conflictPaused: Boolean = false,
     val previewVisible: Boolean = false,
     val suAvailable: Boolean = false,
+    val rootGranted: Boolean = false,
     val shizukuInstalled: Boolean = false,
     val shizukuBinderReady: Boolean = false,
     val wirelessAdbReady: Boolean = false,
@@ -128,16 +134,17 @@ object VScreenContracts {
      */
     fun selectPrivilegeChannel(probe: PrivilegeProbeSnapshot): VScreenChannel {
         val pref = probe.preferredChannel.trim().lowercase()
+        val effectiveRoot = probe.rootGranted ?: probe.suAvailable
         val adbOrShizukuReady = probe.shizukuBinderReady || probe.wirelessAdbReady
 
         when (pref) {
-            "root" -> if (probe.suAvailable) return VScreenChannel.ROOT
+            "root" -> if (effectiveRoot) return VScreenChannel.ROOT
             "shizuku_adb", "shizuku", "adb" -> if (adbOrShizukuReady) return VScreenChannel.SHIZUKU_ADB
             "accessibility" -> if (probe.accessibilityEnabled) return VScreenChannel.ACCESSIBILITY
         }
 
         return when {
-            probe.suAvailable -> VScreenChannel.ROOT
+            effectiveRoot -> VScreenChannel.ROOT
             adbOrShizukuReady -> VScreenChannel.SHIZUKU_ADB
             probe.accessibilityEnabled -> VScreenChannel.ACCESSIBILITY
             else -> VScreenChannel.INACTIVE
@@ -159,8 +166,8 @@ object VScreenContracts {
         }.getOrDefault("auto")
     }
 
-    fun parseDisplayPackages(dumpsysOutput: String): Map<Int, String> {
-        val result = LinkedHashMap<Int, String>()
+    fun parseDisplayForegrounds(dumpsysOutput: String): Map<Int, Pair<String, String>> {
+        val result = LinkedHashMap<Int, Pair<String, String>>()
         if (dumpsysOutput.isBlank()) return result
         var currentDisplay = -1
         for (line in dumpsysOutput.lineSequence()) {
@@ -173,10 +180,19 @@ object VScreenContracts {
             val act = ACTIVITY_RECORD_RE.matcher(line)
             if (act.find()) {
                 val pkg = act.group(1).orEmpty()
+                val cls = act.group(2).orEmpty()
                 if (PACKAGE_RE.matcher(pkg).matches()) {
-                    result[currentDisplay] = pkg
+                    result[currentDisplay] = pkg to cls
                 }
             }
+        }
+        return result
+    }
+
+    fun parseDisplayPackages(dumpsysOutput: String): Map<Int, String> {
+        val result = LinkedHashMap<Int, String>()
+        for ((id, pair) in parseDisplayForegrounds(dumpsysOutput)) {
+            result[id] = pair.first
         }
         return result
     }
@@ -239,15 +255,22 @@ object VScreenContracts {
                         dpi = d.optInt("dpi", 0),
                         name = d.optString("name", ""),
                         packageName = d.optString("packageName", ""),
+                        activity = d.optString("activity", ""),
                     ),
                 )
             }
+            val d0Pkg = obj.optString("display0Package", "")
+            val d0Act = obj.optString("display0Activity", "")
             VScreenRuntimeStatus(
                 channel = VScreenChannel.fromId(obj.optString("mode", "")),
                 serverRunning = true,
                 serverPid = obj.optInt("pid", -1),
                 serverUid = obj.optInt("uid", -1),
-                display0Package = obj.optString("display0Package", ""),
+                display0Package = d0Pkg,
+                display0Activity = d0Act,
+                foregroundPackage = obj.optString("foregroundPackage", d0Pkg),
+                foregroundActivity = obj.optString("foregroundActivity", d0Act),
+                userTakeoverActive = obj.optBoolean("userTakeoverActive", false),
                 displays = displays,
             )
         }.getOrNull()
@@ -264,6 +287,7 @@ object VScreenContracts {
                     put("dpi", d.dpi)
                     put("name", d.name)
                     put("packageName", d.packageName)
+                    put("activity", d.activity)
                 },
             )
         }
@@ -274,11 +298,15 @@ object VScreenContracts {
             put("pid", status.serverPid)
             put("uid", status.serverUid)
             put("display0Package", status.display0Package)
+            put("display0Activity", status.display0Activity)
+            put("foregroundPackage", status.foregroundPackage.ifEmpty { status.display0Package })
+            put("foregroundActivity", status.foregroundActivity.ifEmpty { status.display0Activity })
             put("displays", arr)
             put("userTakeoverActive", status.userTakeoverActive)
             put("conflictPaused", status.conflictPaused)
             put("previewVisible", status.previewVisible)
             put("suAvailable", status.suAvailable)
+            put("rootGranted", status.rootGranted)
             put("shizukuInstalled", status.shizukuInstalled)
             put("shizukuBinderReady", status.shizukuBinderReady)
             put("wirelessAdbReady", status.wirelessAdbReady)

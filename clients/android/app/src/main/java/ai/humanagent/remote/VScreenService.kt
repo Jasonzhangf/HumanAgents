@@ -100,87 +100,117 @@ class VScreenService : Service() {
 
             val probe = VScreenPrivilegeManager.probePrivileges(this)
             val channel = VScreenContracts.selectPrivilegeChannel(probe)
+
+            if (channel == VScreenChannel.ROOT) {
+                val started = tryStartViaRoot(myGen)
+                if (started) return@thread
+                // Fall through to Shizuku if Root startup fails and Shizuku is ready.
+                if (generation.get() == myGen && ShizukuPrivilegeBridge.isReady()) {
+                    Log.w(TAG, "Root VScreen startup failed; falling through to Shizuku")
+                    if (tryStartViaShizuku(myGen)) return@thread
+                }
+                return@thread
+            }
+
             if (channel == VScreenChannel.SHIZUKU_ADB && ShizukuPrivilegeBridge.isReady()) {
-                val launch = ShizukuPrivilegeBridge.startVScreenViaShizuku(this)
-                if (launch.ok) {
-                    val deadline = System.currentTimeMillis() + STARTUP_TIMEOUT_MS
-                    while (generation.get() == myGen && System.currentTimeMillis() < deadline) {
-                        val h = VScreenPrivilegeManager.queryServerHealth()
-                        if (h != null) {
-                            updateNotification("虚拟副屏运行中 (Shizuku, pid=${h.serverPid})")
-                            broadcastStatus("VScreen running (shizuku, pid=${h.serverPid})")
-                            return@thread
-                        }
-                        Thread.sleep(300L)
-                    }
-                }
-            }
-            if (channel != VScreenChannel.ROOT) {
-                val msg = when (channel) {
-                    VScreenChannel.SHIZUKU_ADB -> "Shizuku/ADB ready — launch server via: ${VScreenPrivilegeManager.buildAdbLaunchGuidance(this)}"
-                    VScreenChannel.ACCESSIBILITY -> "Accessibility fallback active (Display 0 only)"
-                    else -> "No Root / Shizuku / Accessibility privilege available"
-                }
-                updateNotification("虚拟副屏待授权 (${channel.id})")
-                broadcastStatus(msg)
+                tryStartViaShizuku(myGen)
                 return@thread
             }
 
-            val proc = VScreenPrivilegeManager.startServerViaRoot(this)
-            if (proc == null) {
-                updateNotification("虚拟副屏启动失败")
-                broadcastStatus("Root launch failed")
-                return@thread
+            val msg = when (channel) {
+                VScreenChannel.SHIZUKU_ADB -> "Shizuku/ADB ready — launch server via: ${VScreenPrivilegeManager.buildAdbLaunchGuidance(this)}"
+                VScreenChannel.ACCESSIBILITY -> "Accessibility fallback active (Display 0 only)"
+                else -> "No Root / Shizuku / Accessibility privilege available"
             }
+            updateNotification("虚拟副屏待授权 (${channel.id})")
+            broadcastStatus(msg)
+        }
+    }
 
-            synchronized(procLock) {
-                if (generation.get() != myGen) {
-                    terminate(proc)
-                    return@thread
-                }
-                serverProcess = proc
-            }
-
-            thread(name = "ha-vscreen-log-$myGen", isDaemon = true) {
-                runCatching {
-                    proc.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { Log.i(TAG, it) }
-                    }
-                }
-            }
-
-            val deadline = System.currentTimeMillis() + STARTUP_TIMEOUT_MS
-            while (generation.get() == myGen && System.currentTimeMillis() < deadline) {
-                if (!proc.isAlive) {
-                    val code = runCatching { proc.exitValue() }.getOrDefault(-1)
-                    updateNotification("虚拟副屏已退出 (code=$code)")
-                    broadcastStatus("VScreen exited during startup (code=$code)")
-                    return@thread
-                }
-                val h = VScreenPrivilegeManager.queryServerHealth()
-                if (h != null) {
-                    updateNotification("虚拟副屏运行中 (Root, pid=${h.serverPid})")
-                    broadcastStatus("VScreen running (root, pid=${h.serverPid})")
-                    return@thread
-                }
-                Thread.sleep(300L)
-            }
-
-            if (generation.get() == myGen) {
-                updateNotification("虚拟副屏健康检查超时")
-                broadcastStatus("VScreen health check timed out")
+    private fun tryStartViaShizuku(myGen: Int): Boolean {
+        val launch = ShizukuPrivilegeBridge.startVScreenViaShizuku(this)
+        if (launch.ok) {
+            val h = VScreenPrivilegeManager.queryServerHealth()
+            if (h != null && generation.get() == myGen) {
+                updateNotification("虚拟副屏运行中 (Shizuku, pid=${h.serverPid})")
+                broadcastStatus("VScreen running (shizuku, pid=${h.serverPid})")
+                return true
             }
         }
+        val err = launch.stderr.ifBlank { launch.stdout }.ifBlank { "Shizuku VScreen launch failed" }
+        Log.w(TAG, "Shizuku VScreen failed: $err")
+        if (generation.get() == myGen) {
+            updateNotification("虚拟副屏启动失败 (Shizuku)")
+            broadcastStatus("Shizuku launch failed: ${err.take(240)}")
+        }
+        return false
+    }
+
+    private fun tryStartViaRoot(myGen: Int): Boolean {
+        val proc = VScreenPrivilegeManager.startServerViaRoot(this)
+        if (proc == null) {
+            updateNotification("虚拟副屏启动失败")
+            broadcastStatus("Root launch failed")
+            return false
+        }
+
+        synchronized(procLock) {
+            if (generation.get() != myGen) {
+                terminate(proc)
+                return false
+            }
+            serverProcess = proc
+        }
+
+        thread(name = "ha-vscreen-log-$myGen", isDaemon = true) {
+            runCatching {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { Log.i(TAG, it) }
+                }
+            }
+        }
+
+        val deadline = System.currentTimeMillis() + STARTUP_TIMEOUT_MS
+        while (generation.get() == myGen && System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive) {
+                val code = runCatching { proc.exitValue() }.getOrDefault(-1)
+                updateNotification("虚拟副屏已退出 (code=$code)")
+                broadcastStatus("VScreen exited during startup (code=$code)")
+                return false
+            }
+            val h = VScreenPrivilegeManager.queryServerHealth()
+            if (h != null) {
+                updateNotification("虚拟副屏运行中 (Root, pid=${h.serverPid})")
+                broadcastStatus("VScreen running (root, pid=${h.serverPid})")
+                return true
+            }
+            Thread.sleep(300L)
+        }
+
+        if (generation.get() == myGen) {
+            updateNotification("虚拟副屏健康检查超时")
+            broadcastStatus("VScreen health check timed out")
+        }
+        return false
     }
 
     private fun stopServerProcess() {
         generation.incrementAndGet()
+        // Request authenticated graceful shutdown so both Root and Shizuku app_process exit cleanly with zero orphans.
+        val shutdownThread = thread(name = "ha-vscreen-shutdown-req", isDaemon = true) {
+            runCatching { VScreenPrivilegeManager.postShutdown(this@VScreenService, timeoutMs = 2000) }
+        }
+        runCatching { shutdownThread.join(2200L) }
+
         val proc: Process?
         synchronized(procLock) {
             proc = serverProcess
             serverProcess = null
         }
-        if (proc != null) terminate(proc)
+        if (proc != null) {
+            runCatching { proc.waitFor(800, TimeUnit.MILLISECONDS) }
+            terminate(proc)
+        }
     }
 
     private fun terminate(proc: Process) {

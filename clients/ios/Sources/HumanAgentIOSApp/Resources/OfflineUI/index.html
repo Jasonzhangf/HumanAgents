@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="1ef83adc7a0ac46d" />
+  <meta name="ha-ui-build-id" content="66a94ce57d7263c7" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -24,6 +24,13 @@
     </div>
   </div>
   <div id="ha-ota-toast" class="ha-v2-confirm-toast" hidden role="status" aria-live="polite"></div>
+  <div id="ha-client-update-banner" class="ha-client-update-banner" hidden role="status" aria-live="polite">
+    <span id="ha-client-update-text">新版本客户端已下载就绪</span>
+    <div class="ha-update-actions">
+      <button type="button" id="ha-client-update-dismiss">稍后</button>
+      <button type="button" id="ha-client-update-install" class="is-primary">立即安装</button>
+    </div>
+  </div>
   <script type="module">
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
@@ -569,14 +576,50 @@
       void probeLiveConnectionNow(false);
     }
 
+    const ANDROID_ALLOWED_BRIDGE_ACTIONS = new Set([
+      'notify',
+      'checkUpdate',
+      'installDownloadedUpdate',
+      'openEndpointPicker',
+      'switchEndpoint',
+      'openExternal',
+      'openBrowser',
+      'openFileBrowser',
+      'openPermissions',
+      'openPermissionSetup',
+      'openShizukuSetup',
+      'requestShizukuPermission',
+      'repairAccessibilityWithShizuku',
+      'pickExternalFolder',
+      'toggleGlobalFloatingWindow',
+      'toggleVScreenPreview',
+      'startVScreen',
+      'stopVScreen',
+      'setTheme',
+      'pickMedia',
+      'resetSandbox',
+      'setSandboxMirror',
+      'syncCeoFloatingState',
+      'restartLocalDaemon',
+      'requestStoragePermission',
+      'getLocalKernelStatus',
+      'getStorageStatus',
+      'getSandboxStatus',
+      'installSandbox',
+      'toggleSandbox',
+      'uninstallSandbox',
+    ]);
+
     function postNativeBridge(cmd) {
       try {
+        if (!cmd || typeof cmd !== 'object' || !cmd.action) return false;
         const boot = window.__HA_CLIENT_BOOTSTRAP__;
         if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
           window.HumanAgentHarmony.postCommand(JSON.stringify(cmd));
           return true;
         }
         if (window.HumanAgentAndroid) {
+          if (!ANDROID_ALLOWED_BRIDGE_ACTIONS.has(cmd.action)) return false;
           if (typeof window.HumanAgentAndroid.postCommand === 'function') {
             window.HumanAgentAndroid.postCommand(JSON.stringify(cmd));
             return true;
@@ -586,6 +629,7 @@
             fn.call(window.HumanAgentAndroid, JSON.stringify(cmd));
             return true;
           }
+          return false;
         }
         if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.humanagent) {
           window.webkit.messageHandlers.humanagent.postMessage(cmd);
@@ -595,6 +639,30 @@
       } catch {
         return false;
       }
+    }
+
+    function showClientUpdateReadyBanner(detail) {
+      const banner = document.getElementById('ha-client-update-banner');
+      const txt = document.getElementById('ha-client-update-text');
+      if (!banner) return;
+      const ver = detail && (detail.versionName || detail.version || '');
+      if (txt) txt.textContent = ver ? `新版本客户端 ${ver} 已下载就绪` : '新版本客户端已下载就绪';
+      banner.hidden = false;
+    }
+
+    document.getElementById('ha-client-update-dismiss')?.addEventListener('click', () => {
+      const banner = document.getElementById('ha-client-update-banner');
+      if (banner) banner.hidden = true;
+    });
+    document.getElementById('ha-client-update-install')?.addEventListener('click', () => {
+      postNativeBridge({ action: 'installDownloadedUpdate' });
+    });
+
+    window.addEventListener('ha:client-update-ready', (ev) => {
+      showClientUpdateReadyBanner(ev && ev.detail);
+    });
+    if (window.__HA_CLIENT_UPDATE_READY__) {
+      showClientUpdateReadyBanner(window.__HA_CLIENT_UPDATE_READY__);
     }
 
     window.__haOnAndroidSharedFiles = (payload) => {
@@ -607,16 +675,24 @@
         if (paths.length > 0) chunks.push(paths.map((p) => `已分享文件: ${p}`).join('\n'));
         const injected = chunks.join('\n');
         if (injected) {
+          if (typeof dispatchAction === 'function') {
+            dispatchAction({ act: 'open_panel', panel_tab: 'session' }, true);
+          }
           const input = document.getElementById('ha-composer-input');
+          const prev = input ? String(input.value || '').trim() : '';
+          const nextVal = prev ? `${prev}\n${injected}` : injected;
           if (input) {
-            const prev = String(input.value || '').trim();
-            input.value = prev ? `${prev}\n${injected}` : injected;
-            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.value = nextVal;
+            resizeComposerInput(input);
+          }
+          if (typeof dispatchAction === 'function') {
+            dispatchAction({ act: 'composer_input', text: nextVal }, true);
           }
           if (typeof setOtaToast === 'function') {
-            const summary = paths.length > 0 ? `已接收 ${paths.length} 个分享文件，已填入输入框` : '已接收分享内容，已填入输入框';
-            setOtaToast(summary);
-            setTimeout(() => setOtaToast(''), 3200);
+            const isRemote = Boolean(data.remoteEndpoint);
+            const baseMsg = paths.length > 0 ? `已接收 ${paths.length} 个分享文件，已填入输入框` : '已接收分享内容，已填入输入框';
+            setOtaToast(isRemote ? `${baseMsg}（注意：文件位于手机本地，当前连接为远端节点）` : baseMsg);
+            setTimeout(() => setOtaToast(''), isRemote ? 4800 : 3200);
           }
         }
       } catch {
@@ -624,13 +700,13 @@
       }
     };
 
-    window.addEventListener('ha:storage-status', (ev) => {
+    const forwardNativeStatusEvent = (tag) => (ev) => {
       try {
         if (!ev || !ev.detail || typeof dispatchAction !== 'function') return;
         dispatchAction(
           {
             act: 'ingest_http_response',
-            tag: 'android_storage_policy',
+            tag,
             status_code: 200,
             content_type: 'application/json',
             body: JSON.stringify(ev.detail),
@@ -640,7 +716,11 @@
       } catch {
         // Ignore before WASM bootstrap completes.
       }
-    });
+    };
+    window.addEventListener('ha:storage-status', forwardNativeStatusEvent('android_storage_policy'));
+    window.addEventListener('ha:sandbox-status', forwardNativeStatusEvent('sandbox_status'));
+    window.addEventListener('ha:vscreen-status', forwardNativeStatusEvent('vscreen_status'));
+    window.addEventListener('ha:local-kernel-status', forwardNativeStatusEvent('local_kernel_status'));
 
     function callWasm(cmdObj) {
       if (!wasmExports) return null;
@@ -1933,6 +2013,7 @@
       ta.dataset.haSizedWidth = widthKey;
     }
 
+    let lastNotifiedPendingCount = 0;
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
       let uiUpdated = false;
@@ -1961,6 +2042,14 @@
             badgeCount,
           });
         }
+        if (document.hidden && badgeCount > lastNotifiedPendingCount) {
+          postNativeBridge({
+            action: 'notify',
+            title: 'HumanAgent 需要你确认',
+            body: `当前有 ${badgeCount} 项待处理审批或确认`,
+          });
+        }
+        lastNotifiedPendingCount = badgeCount;
       }
       let agentChanged = false;
       if (typeof res.payload?.activeAgentKey === 'string' && res.payload.activeAgentKey) {
@@ -2015,9 +2104,9 @@
     }
 
     function ensureTechMasterToggle() {
-      const bar = rootEl.querySelector('.composer-pill-bar');
+      const bar = rootEl.querySelector('.composer-advanced') || rootEl.querySelector('.composer-pill-bar');
       if (!bar) return;
-      const existing = bar.querySelector('#ha-tech-master-toggle');
+      const existing = rootEl.querySelector('#ha-tech-master-toggle');
       if (!isInteractiveAgentKeyForMode(currentActiveAgentKey)) {
         if (existing) existing.remove();
         return;
@@ -2027,10 +2116,12 @@
         if (cb) cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
         return;
       }
+      const alt = rootEl.querySelector('.composer .composer-alt-mode-btn');
+      if (!alt || !alt.parentElement) return;
       const label = document.createElement('label');
       label.id = 'ha-tech-master-toggle';
       label.title = '新建任务以 TechMaster 模式运行（不改变 Agent 身份）';
-      label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;color:#d7d7d7;font-size:12px;white-space:nowrap;cursor:pointer;padding:0 4px;';
+      label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;color:var(--text-2);font-size:12px;white-space:nowrap;cursor:pointer;padding:0 4px;';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
@@ -2041,8 +2132,6 @@
       text.textContent = '技术大师';
       label.appendChild(cb);
       label.appendChild(text);
-      const alt = bar.querySelector('.composer-alt-mode-btn');
-      if (!alt) return;
       alt.parentElement.insertBefore(label, alt);
     }
 
@@ -2214,9 +2303,54 @@
       return dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' }, true);
     };
 
+    window.__HA_FOCUS_CEO__ = function focusCeoHome() {
+      blurDrawerInputOnUserCommit();
+      return dispatchAction({ act: 'route', action_key: 'nav.home_ceo' }, true);
+    };
+
+    window.__HA_HANDLE_ANDROID_BACK__ = function handleAndroidBack() {
+      const lb = document.getElementById('ha-v2-lightbox');
+      if (lb && !lb.hasAttribute('hidden')) {
+        lb.hidden = true;
+        return 'handled';
+      }
+      const searchModal = document.getElementById('ha-global-search-modal');
+      if (searchModal && searchModal.classList.contains('is-open')) {
+        dispatchAction({ act: 'close_global_search' }, true);
+        return 'handled';
+      }
+      if (hasOpenTransientPopover()) {
+        dispatchAction({ act: 'close_transient_popovers' }, true);
+        return 'handled';
+      }
+      const settingsBack = rootEl.querySelector('.v2-settings-back-btn');
+      const activeDrawer = document.getElementById('ha-active-drawer');
+      if (settingsBack && activeDrawer && activeDrawer.contains(settingsBack) && !activeDrawer.classList.contains('is-closed')) {
+        settingsBack.click();
+        return 'handled';
+      }
+      const backdrop = rootEl.querySelector('.ha-overlay-backdrop');
+      if (backdrop && !backdrop.hasAttribute('hidden')) {
+        blurDrawerInputOnUserCommit();
+        dispatchAction({ act: 'close_overlays' }, true);
+        return 'handled';
+      }
+      if (rootEl.querySelector('[data-drill-view]')) {
+        dispatchAction({ act: 'exit_drill' }, true);
+        return 'handled';
+      }
+      const centerStage = document.getElementById('ha-stream-scroll');
+      const centerTab = centerStage ? centerStage.getAttribute('data-center-stage-tab') : '';
+      if (centerTab && centerTab !== 'session') {
+        dispatchAction({ act: 'open_panel', panel_tab: 'session' }, true);
+        return 'handled';
+      }
+      return 'exit';
+    };
+
     function openExternalOrRawUrl(url) {
       if (!url) return;
-      if (!postNativeBridge({ action: 'openExternalUrl', url })) {
+      if (!postNativeBridge({ action: 'openExternal', url })) {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
     }
@@ -2425,6 +2559,9 @@
       if (ds.androidCmd) {
         ev.preventDefault();
         ev.stopPropagation();
+        if (ds.androidCmd === 'resetSandbox' && !window.confirm('确认重置本地 Alpine 沙箱？沙箱内已安装的临时包将被清空。')) {
+          return;
+        }
         const cmd = { action: ds.androidCmd };
         if (ds.androidTab) cmd.tab = ds.androidTab;
         if (ds.androidMirror) cmd.mirror = ds.androidMirror;
@@ -2462,6 +2599,7 @@
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
         applyUiTheme(next);
         try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+        postNativeBridge({ action: 'setTheme', theme: next });
         return;
       }
       if (ds.uiAct === 'toggle-debug') {
@@ -3301,6 +3439,12 @@
           }
           return;
         }
+        if (ds.uiAct === 'client-check-update') {
+          if (window.HumanAgentAndroid && postNativeBridge({ action: 'checkUpdate' })) {
+            return;
+          }
+          return void dispatchAction({ act: 'refresh_live_state' });
+        }
         const map = {
           'close-overlays': { act: 'close_overlays' },
           'exit-drill': { act: 'exit_drill' },
@@ -3309,7 +3453,6 @@
           'clear-images': { act: 'clear_images' },
           'refresh-live': { act: 'refresh_live_state' },
           'takeover-browser': { act: 'open_panel', panel_tab: 'browser' },
-          'client-check-update': { act: 'refresh_live_state' },
           'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
           'toggle-global-pause': { act: 'toggle_global_pause' },
           'toggle-freshness': { act: 'toggle_freshness' },
@@ -3560,6 +3703,11 @@
       }
     });
 
+    document.addEventListener('pointerdown', (ev) => {
+      if (ev.target && hasOpenTransientPopover()) {
+        dismissTransientPopoversIfOutside(ev.target);
+      }
+    }, { passive: true });
     document.addEventListener('click', (ev) => {
       if (ev.target && !rootEl.contains(ev.target)) {
         dismissTransientPopoversIfOutside(ev.target);
@@ -3568,7 +3716,7 @@
 
     let edgeSwipeStart = null;
     window.addEventListener('touchstart', (ev) => {
-      if (window.innerWidth >= 600 || !ev.touches || ev.touches.length !== 1) {
+      if (window.HumanAgentAndroid || window.innerWidth >= 600 || !ev.touches || ev.touches.length !== 1) {
         edgeSwipeStart = null;
         return;
       }
@@ -3576,7 +3724,7 @@
       edgeSwipeStart = t.clientX < 28 ? { x: t.clientX, y: t.clientY } : null;
     }, { passive: true });
     window.addEventListener('touchend', (ev) => {
-      if (!edgeSwipeStart || window.innerWidth >= 600 || !ev.changedTouches || !ev.changedTouches.length) {
+      if (!edgeSwipeStart || window.HumanAgentAndroid || window.innerWidth >= 600 || !ev.changedTouches || !ev.changedTouches.length) {
         edgeSwipeStart = null;
         return;
       }

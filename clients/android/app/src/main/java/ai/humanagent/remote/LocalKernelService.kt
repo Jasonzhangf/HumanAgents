@@ -55,6 +55,78 @@ class LocalKernelService : Service() {
         const val LOCAL_PORT = EndpointStore.DEFAULT_PORT
         const val LOCAL_ENDPOINT = EndpointStore.LOCAL_ENDPOINT
         const val HEALTH_URL = "$LOCAL_ENDPOINT/api/health"
+        const val VISIBLE_ROOT_PATH = "/storage/emulated/0/Download/HumanAgent"
+
+        private val PEER_SECRET_FILENAMES = listOf(
+            "cluster-secret",
+            "standalone-token",
+            "daemon-token",
+            "api-token",
+            "remote-token",
+        )
+
+        internal fun isPidAlive(pid: Int): Boolean = pid > 0 && File("/proc/$pid").exists()
+
+        internal fun reconcilePersistedStatus(
+            parsed: JSONObject,
+            pidAlive: (Int) -> Boolean,
+        ): JSONObject {
+            val state = parsed.optString("state", "")
+            val pid = parsed.optInt("pid", -1)
+            if ((state == STATE_RUNNING || state == STATE_STARTING) && pid > 0 && !pidAlive(pid)) {
+                return JSONObject(parsed.toString()).apply {
+                    put("state", STATE_STOPPED)
+                    put("running", false)
+                    put("pid", -1)
+                    put("detail", "Previous kernel process (pid=$pid) is no longer running")
+                }
+            }
+            return parsed
+        }
+
+        internal fun hasNonEmptyClusterSecret(dataRoot: File): Boolean {
+            val f = File(dataRoot, "cluster-secret")
+            return f.exists() && f.isFile && runCatching { f.readText(Charsets.UTF_8).trim().isNotEmpty() }.getOrDefault(false)
+        }
+
+        internal fun hasNonEmptyPeerSecret(dataRoot: File): Boolean {
+            return PEER_SECRET_FILENAMES.any { name ->
+                val f = File(dataRoot, name)
+                f.exists() && f.isFile && runCatching { f.readText(Charsets.UTF_8).trim().isNotEmpty() }.getOrDefault(false)
+            }
+        }
+
+        internal fun resolveBindHost(securityConfigJson: String?, hasPeerSecret: Boolean): String {
+            if (!hasPeerSecret || securityConfigJson.isNullOrBlank()) return LOCAL_HOST
+            val allowRemote = runCatching {
+                JSONObject(securityConfigJson).optBoolean("allowRemoteControl", false)
+            }.getOrDefault(false)
+            return if (allowRemote) "0.0.0.0" else LOCAL_HOST
+        }
+
+        internal fun resolveCeoUrl(securityConfigJson: String?, configTomlText: String?): String? {
+            if (!securityConfigJson.isNullOrBlank()) {
+                val fromSec = runCatching {
+                    val obj = JSONObject(securityConfigJson)
+                    val a = obj.optCleanString("ceoUrl", "").trim()
+                    val b = obj.optCleanString("ceo_url", "").trim()
+                    a.ifEmpty { b }
+                }.getOrDefault("")
+                if (fromSec.startsWith("http://") || fromSec.startsWith("https://")) return fromSec
+            }
+            if (!configTomlText.isNullOrBlank()) {
+                for (line in configTomlText.lineSequence()) {
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("#")) continue
+                    val m = Regex("""^(?:ceoUrl|ceo_url)\s*=\s*["']([^"']+)["']""").find(trimmed)
+                    if (m != null) {
+                        val url = m.groupValues[1].trim()
+                        if (url.startsWith("http://") || url.startsWith("https://")) return url
+                    }
+                }
+            }
+            return null
+        }
 
         private const val CHANNEL_ID = "humanagent_local_kernel"
         private const val NOTIF_ID = 20087
@@ -135,7 +207,7 @@ class LocalKernelService : Service() {
             if (file.exists()) {
                 val parsed = runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull()
                 if (parsed != null && parsed.optString("state").isNotBlank()) {
-                    return parsed
+                    return reconcilePersistedStatus(parsed) { isPidAlive(it) }
                 }
             }
             return if (!fallbackBinary.exists()) {
@@ -188,10 +260,12 @@ class LocalKernelService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action ?: ACTION_START) {
             ACTION_START -> {
+                AndroidBridgeForegroundService.startCompat(this)
                 startKernelIfNeeded()
                 return START_STICKY
             }
             ACTION_RESTART -> {
+                AndroidBridgeForegroundService.startCompat(this)
                 restartKernel()
                 return START_STICKY
             }
@@ -251,14 +325,6 @@ class LocalKernelService : Service() {
         val logDir = logsDir(this).apply { mkdirs() }
         val binary = kernelBinaryFile(this)
 
-        syncBundledUiAssets(dataRoot, logDir)
-        VScreenPrivilegeManager.ensureDexExtracted(this)
-        VScreenPrivilegeManager.ensureToken(this)
-        PRootSandboxManager.ensureBundledSandboxInstalled(this)
-        PRootSandboxManager.refreshDns(this)
-        PRootSandboxManager.regenerateWrapper(this)
-        val prootWrapper = PRootSandboxManager.resolveWrapperIfActive(this)
-
         if (!binary.exists() || !binary.isFile) {
             publishState(
                 state = STATE_MISSING_BINARY,
@@ -276,6 +342,17 @@ class LocalKernelService : Service() {
 
         thread(name = "ha-kernel-supervisor-$myGen", isDaemon = true) {
             try {
+                syncBundledUiAssets(dataRoot, logDir)
+                VScreenPrivilegeManager.ensureDexExtracted(this)
+                VScreenPrivilegeManager.ensureToken(this)
+                AndroidLocalBridgeServer.ensureToken(this)
+                PRootSandboxManager.ensureBundledSandboxInstalled(this)
+                PRootSandboxManager.refreshDns(this)
+                PRootSandboxManager.regenerateWrapper(this)
+                val prootWrapper = PRootSandboxManager.resolveWrapperIfActive(this)
+
+                if (generation.get() != myGen) return@thread
+
                 // If an existing healthy kernel instance is already listening (e.g. after service restart),
                 // reuse it rather than failing with EADDRINUSE.
                 if (probeHealth()) {
@@ -291,13 +368,28 @@ class LocalKernelService : Service() {
                 }
 
                 val localIps = DeviceNetworkInfo.detectLocalIps()
-                val pb = ProcessBuilder(
+                val secJson = VScreenPrivilegeManager.readSecurityConfigText(this)
+                val bindHost = resolveBindHost(secJson, hasNonEmptyPeerSecret(dataRoot))
+                val configToml = File(dataRoot, "config.toml").let { f ->
+                    if (f.exists() && f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
+                }
+                val ceoUrl = if (hasNonEmptyClusterSecret(dataRoot)) {
+                    resolveCeoUrl(secJson, configToml)
+                } else {
+                    null
+                }
+                val argv = mutableListOf(
                     binary.absolutePath,
                     "serve",
-                    "--host", LOCAL_HOST,
+                    "--host", bindHost,
                     "--port", LOCAL_PORT.toString(),
                     "--data-root", dataRoot.absolutePath,
-                ).apply {
+                )
+                if (!ceoUrl.isNullOrBlank()) {
+                    argv.add("--ceo-url")
+                    argv.add(ceoUrl)
+                }
+                val pb = ProcessBuilder(argv).apply {
                     directory(dataRoot)
                     redirectErrorStream(true)
                     environment()["HOME"] = filesDir.absolutePath
@@ -305,6 +397,7 @@ class LocalKernelService : Service() {
                     environment()["HUMANAGENT_DATA_ROOT"] = dataRoot.absolutePath
                     environment()["HA_LOCAL_API_URL"] = LOCAL_ENDPOINT
                     environment()["HA_ANDROID_BRIDGE_URL"] = "http://127.0.0.1:${AndroidLocalBridgeServer.DEFAULT_PORT}"
+                    environment()["HA_ANDROID_VISIBLE_ROOT"] = VISIBLE_ROOT_PATH
                     environment()["HA_NODE_ID"] = DeviceNetworkInfo.deviceNodeId()
                     if (localIps.lanIp != null) {
                         environment()["HA_LOCAL_LAN_IP"] = localIps.lanIp

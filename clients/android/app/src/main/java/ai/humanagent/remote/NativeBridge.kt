@@ -42,6 +42,8 @@ class NativeBridge(
     private val onOpenRootManager: () -> Unit = {},
     private val onOpenShizukuSetup: () -> Unit = {},
     private val onGrantAllPermissionsViaShizuku: () -> Unit = {},
+    private val onSetTheme: (theme: String) -> Unit = {},
+    private val onPickMedia: () -> Unit = {},
 ) {
     companion object {
         /**
@@ -52,6 +54,11 @@ class NativeBridge(
         fun buildBootstrapObject(
             activeEndpoint: String,
             endpoints: List<BootstrapEndpoint> = EndpointStore.buildBootstrapEndpoints(emptyList(), activeEndpoint),
+            appVersionName: String = "",
+            appVersionCode: Long = 0L,
+            floatingWindowActive: Boolean = false,
+            vscreenRunning: Boolean = false,
+            vscreenPreviewActive: Boolean = false,
         ): JSONObject {
             val capabilities = JSONObject().apply {
                 put("remoteUiOnly", false)
@@ -78,6 +85,11 @@ class NativeBridge(
                 put("protocolVersion", 1)
                 put("platform", "android")
                 put("mode", "local-host-and-ui")
+                if (appVersionName.isNotBlank()) put("appVersionName", appVersionName)
+                if (appVersionCode > 0L) put("appVersionCode", appVersionCode)
+                put("floatingWindowActive", floatingWindowActive)
+                put("vscreenRunning", vscreenRunning)
+                put("vscreenPreviewActive", vscreenPreviewActive)
                 put("deviceModel", DeviceNetworkInfo.deviceModel())
                 DeviceNetworkInfo.detectLocalIps().lanIp?.let { put("localLanIp", it) }
                 put("capabilities", capabilities)
@@ -89,8 +101,23 @@ class NativeBridge(
         fun bootstrapJs(
             activeEndpoint: String,
             endpoints: List<BootstrapEndpoint> = EndpointStore.buildBootstrapEndpoints(emptyList(), activeEndpoint),
+            appVersionName: String = "",
+            appVersionCode: Long = 0L,
+            floatingWindowActive: Boolean = false,
+            vscreenRunning: Boolean = false,
+            vscreenPreviewActive: Boolean = false,
         ): String {
-            return "window.__HA_CLIENT_BOOTSTRAP__ = ${buildBootstrapObject(activeEndpoint, endpoints).toString(2)};"
+            return "window.__HA_CLIENT_BOOTSTRAP__ = ${
+                buildBootstrapObject(
+                    activeEndpoint = activeEndpoint,
+                    endpoints = endpoints,
+                    appVersionName = appVersionName,
+                    appVersionCode = appVersionCode,
+                    floatingWindowActive = floatingWindowActive,
+                    vscreenRunning = vscreenRunning,
+                    vscreenPreviewActive = vscreenPreviewActive,
+                ).toString(2)
+            };"
         }
     }
 
@@ -107,12 +134,14 @@ class NativeBridge(
                 if (next != null) onSwitchEndpoint(next)
             }
             "openEndpointPicker" -> onOpenEndpointPicker()
-            "openExternal" -> {
+            "openExternal", "openExternalUrl" -> {
                 val url = obj.optString("url")
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     onOpenExternal(url)
                 }
             }
+            "setTheme" -> onSetTheme(obj.optString("theme", "dark"))
+            "pickMedia" -> onPickMedia()
             "checkUpdate" -> onCheckUpdate()
             "installDownloadedUpdate" -> onInstallDownloadedUpdate()
             "syncCeoFloatingState" -> onSyncCeoFloatingState(obj)
@@ -151,6 +180,9 @@ class NativeBridge(
             "grantAllPermissionsViaShizuku" -> onGrantAllPermissionsViaShizuku()
         }
     }
+
+    @JavascriptInterface
+    fun openEndpointPicker() = onOpenEndpointPicker()
 
     @JavascriptInterface
     fun getLocalKernelStatus(): String = onGetLocalKernelStatus()

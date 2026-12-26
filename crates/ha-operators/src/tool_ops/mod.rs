@@ -139,9 +139,29 @@ pub(super) fn check_android_storage_access(
 }
 
 #[cfg(any(target_os = "android", test))]
-fn resolve_android_exec_shell(
+fn resolve_android_exec_shell_live(
+    data_root: Option<&Path>,
     proot_shell_env: Option<&std::ffi::OsStr>,
 ) -> Option<std::path::PathBuf> {
+    if let Some(root) = data_root {
+        let state_path = root.join(crate::android_storage_policy_op::PROOT_SANDBOX_STATE_FILENAME);
+        if let Ok(raw) = fs::read_to_string(&state_path) {
+            if let Ok(state) = serde_json::from_str::<crate::android_storage_policy_op::PRootSandboxStateFile>(&raw) {
+                if state.installed && state.enabled {
+                    let wrapper = if state.wrapper_path.trim().is_empty() {
+                        root.join(crate::android_storage_policy_op::PROOT_WRAPPER_REL_PATH)
+                    } else {
+                        std::path::PathBuf::from(state.wrapper_path.trim())
+                    };
+                    if wrapper.is_file() {
+                        return Some(wrapper);
+                    }
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
     let raw = proot_shell_env?;
     if raw.is_empty() {
         return None;
@@ -150,15 +170,53 @@ fn resolve_android_exec_shell(
     candidate.is_file().then_some(candidate)
 }
 
+#[cfg(any(target_os = "android", test))]
+fn translate_android_proot_guest_cwd(cwd: &Path, data_root: Option<&Path>) -> Option<String> {
+    if let Some(root) = data_root {
+        if let Ok(rel) = cwd.strip_prefix(root) {
+            let s = rel.to_string_lossy();
+            let s = s.trim_start_matches('/');
+            return Some(if s.is_empty() {
+                "/workspace".to_string()
+            } else {
+                format!("/workspace/{s}")
+            });
+        }
+    }
+    let cwd_str = cwd.to_string_lossy();
+    for prefix in ["/storage/emulated/0", "/sdcard"] {
+        if cwd_str == prefix {
+            return Some("/mnt/sdcard".to_string());
+        }
+        if let Some(rest) = cwd_str.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) {
+            return Some(format!("/mnt/sdcard/{rest}"));
+        }
+    }
+    None
+}
+
 pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -> Command {
+    build_exec_shell_command_with_context(command, seatbelt_profile, None, None)
+}
+
+pub fn build_exec_shell_command_with_context(
+    command: &str,
+    seatbelt_profile: Option<&str>,
+    android_data_root: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Command {
     #[cfg(target_os = "android")]
     {
         let _seatbelt_profile = seatbelt_profile;
         let mut sh_cmd = Command::new("/system/bin/sh");
-        if let Some(wrapper) =
-            resolve_android_exec_shell(std::env::var_os("HA_PROOT_SHELL").as_deref())
-        {
+        if let Some(wrapper) = resolve_android_exec_shell_live(
+            android_data_root,
+            std::env::var_os("HA_PROOT_SHELL").as_deref(),
+        ) {
             sh_cmd.arg(wrapper).arg("-c").arg(command);
+            if let Some(guest_cwd) = cwd.and_then(|c| translate_android_proot_guest_cwd(c, android_data_root)) {
+                sh_cmd.env("HA_PROOT_GUEST_CWD", guest_cwd);
+            }
         } else {
             sh_cmd.arg("-c").arg(command);
         }
@@ -166,6 +224,7 @@ pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = (android_data_root, cwd);
         if let Some(profile) = seatbelt_profile {
             let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
             sb_cmd
@@ -240,17 +299,23 @@ pub async fn stop_process_group(
     child: &mut tokio::process::Child,
     pid: Option<u32>,
 ) -> Result<(), String> {
+    const SIGKILL: i32 = 9;
+    const ESRCH: i32 = 3;
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
     let pid = pid.ok_or_else(|| "process group ID unavailable".to_string())?;
-    let output = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .output()
-        .await
-        .map_err(|e| format!("signal process group {pid}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "signal process group {pid}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+    let pid_i32 = i32::try_from(pid).map_err(|_| format!("process group ID {pid} out of range"))?;
+    if pid_i32 <= 0 {
+        return Err(format!("invalid process group ID {pid}"));
+    }
+    // SAFETY: sends SIGKILL to dedicated process group `-pid_i32`.
+    let rc = unsafe { kill(-pid_i32, SIGKILL) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(ESRCH) {
+            return Err(format!("signal process group {pid}: {err}"));
+        }
     }
     child
         .wait()
@@ -258,20 +323,9 @@ pub async fn stop_process_group(
         .map_err(|e| format!("wait for shell {pid}: {e}"))?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        let output = Command::new("/bin/ps")
-            .args(["-axo", "pgid="])
-            .output()
-            .await
-            .map_err(|e| format!("inspect process group {pid}: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "inspect process group {pid}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        let lines = std::str::from_utf8(&output.stdout)
-            .map_err(|e| format!("inspect process group {pid}: {e}"))?;
-        if !lines.lines().any(|line| line.trim() == pid.to_string()) {
+        // SAFETY: signal 0 checks process group existence without delivering a signal.
+        let probe = unsafe { kill(-pid_i32, 0) };
+        if probe != 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH) {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
@@ -458,7 +512,13 @@ pub async fn execute_admitted_tool_operator_with_cancel(
                     return fail_result(call, &e);
                 }
             }
-            let mut cmd_builder = build_exec_shell_command(&command, seatbelt_profile.as_deref());
+            let android_data_root = ctx.android_storage_policy.map(|(root, _)| root);
+            let mut cmd_builder = build_exec_shell_command_with_context(
+                &command,
+                seatbelt_profile.as_deref(),
+                android_data_root,
+                Some(ctx.workspace_root),
+            );
             cmd_builder
                 .current_dir(ctx.workspace_root)
                 .stdin(std::process::Stdio::null())
@@ -878,16 +938,67 @@ mod android_storage_enforcement_tests {
 
     #[test]
     fn resolve_android_exec_shell_uses_existing_wrapper_only() {
-        assert_eq!(resolve_android_exec_shell(None), None);
-        assert_eq!(resolve_android_exec_shell(Some(std::ffi::OsStr::new(""))), None);
+        assert_eq!(resolve_android_exec_shell_live(None, None), None);
         assert_eq!(
-            resolve_android_exec_shell(Some(std::ffi::OsStr::new("/nonexistent/ha-proot-sh"))),
+            resolve_android_exec_shell_live(None, Some(std::ffi::OsStr::new(""))),
             None
         );
-        let tmp = std::env::temp_dir().join(format!("ha-proot-sh-{}", uuid::Uuid::new_v4().simple()));
-        fs::write(&tmp, "#!/bin/sh\n").unwrap();
-        assert_eq!(resolve_android_exec_shell(Some(tmp.as_os_str())), Some(tmp.clone()));
-        drop(fs::remove_file(&tmp));
+        assert_eq!(
+            resolve_android_exec_shell_live(
+                None,
+                Some(std::ffi::OsStr::new("/nonexistent/ha-proot-sh")),
+            ),
+            None
+        );
+        let tmp_dir = std::env::temp_dir().join(format!("ha-proot-dir-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let wrapper = tmp_dir.join("proot-sh");
+        fs::write(&wrapper, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_android_exec_shell_live(None, Some(wrapper.as_os_str())),
+            Some(wrapper.clone())
+        );
+
+        let state_path = tmp_dir.join(crate::android_storage_policy_op::PROOT_SANDBOX_STATE_FILENAME);
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "installed": true,
+                "enabled": false,
+                "wrapperPath": wrapper.to_string_lossy(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_android_exec_shell_live(Some(&tmp_dir), Some(wrapper.as_os_str())),
+            None,
+            "disabled proot-sandbox.json must override stale HA_PROOT_SHELL"
+        );
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "installed": true,
+                "enabled": true,
+                "wrapperPath": wrapper.to_string_lossy(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_android_exec_shell_live(Some(&tmp_dir), None),
+            Some(wrapper.clone())
+        );
+
+        assert_eq!(
+            translate_android_proot_guest_cwd(&tmp_dir.join("workspace/proj"), Some(&tmp_dir)),
+            Some("/workspace/workspace/proj".to_string())
+        );
+        assert_eq!(
+            translate_android_proot_guest_cwd(Path::new("/storage/emulated/0/Download"), Some(&tmp_dir)),
+            Some("/mnt/sdcard/Download".to_string())
+        );
+        drop(fs::remove_dir_all(&tmp_dir));
     }
 
     #[tokio::test]

@@ -25,6 +25,17 @@ impl PlatformAdapter for UnixAdapter {
 
     fn spawn_shell(&self, req: &ShellRequest) -> PlatformResult<Child> {
         let (_, shell_path) = self.default_shell();
+        // Android 10-16 W^X SELinux forbids direct execve() of scripts inside app_data_file;
+        // always dispatch non-/system/bin/sh wrappers (e.g. HA_PROOT_SHELL) through /system/bin/sh.
+        #[cfg(target_os = "android")]
+        let mut cmd = if shell_path != Path::new("/system/bin/sh") {
+            let mut c = Command::new("/system/bin/sh");
+            c.arg(&shell_path);
+            c
+        } else {
+            Command::new(&shell_path)
+        };
+        #[cfg(not(target_os = "android"))]
         let mut cmd = Command::new(shell_path);
         cmd.arg("-c")
             .arg(&req.command)

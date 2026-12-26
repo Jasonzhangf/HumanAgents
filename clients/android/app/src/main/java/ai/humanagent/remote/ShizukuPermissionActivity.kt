@@ -57,9 +57,9 @@ class ShizukuPermissionActivity : AppCompatActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
-        window.statusBarColor = Color.parseColor("#000000")
+        window.statusBarColor = Color.parseColor("#0D0F11")
         @Suppress("DEPRECATION")
-        window.navigationBarColor = Color.parseColor("#000000")
+        window.navigationBarColor = Color.parseColor("#0D0F11")
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -67,7 +67,7 @@ class ShizukuPermissionActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#000000"))
+            setBackgroundColor(Color.parseColor("#0D0F11"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -100,10 +100,10 @@ class ShizukuPermissionActivity : AppCompatActivity() {
             textSize = 14f
             setTextColor(Color.parseColor("#E5E7EB"))
             background = roundedBg("#18181B", 10)
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(14), 0, dp(14), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(36),
+                dp(44),
             ).apply { marginEnd = dp(12) }
             setOnClickListener { finish() }
         }
@@ -129,6 +129,8 @@ class ShizukuPermissionActivity : AppCompatActivity() {
         }
 
         val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -177,9 +179,9 @@ class ShizukuPermissionActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 val msg = if (res.ok) {
-                    "已通过 Shizuku 授予全部权限（含存储/无障碍/通知/悬浮窗）"
+                    res.stdout.ifBlank { "已通过 Shizuku 授予全部权限（含存储/无障碍/通知/悬浮窗）" }
                 } else {
-                    "授权失败 (exit=${res.exitCode}): ${res.stderr.ifBlank { res.stdout }}"
+                    res.stderr.ifBlank { res.stdout }
                 }
                 android.widget.Toast.makeText(this@ShizukuPermissionActivity, msg, android.widget.Toast.LENGTH_LONG).show()
                 refreshUi()
@@ -401,10 +403,10 @@ class ShizukuPermissionActivity : AppCompatActivity() {
                     textSize = 12f
                     setTextColor(Color.parseColor("#0D0F11"))
                     background = roundedBg("#E5E7EB", 8)
-                    setPadding(dp(10), 0, dp(10), 0)
+                    setPadding(dp(12), 0, dp(12), 0)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        dp(34),
+                        dp(44),
                     )
                     setOnClickListener { onClick() }
                 },
@@ -422,7 +424,7 @@ class ShizukuPermissionActivity : AppCompatActivity() {
             background = roundedBg("#1E2228", 10)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42),
+                dp(44),
             ).apply { bottomMargin = dp(8) }
             setOnClickListener { onClick() }
         }

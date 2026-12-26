@@ -22,6 +22,9 @@ class VScreenM3Test {
         val parsed = VScreenContracts.parseDisplayPackages(sampleDumpsys)
         assertEquals("com.tencent.mm", parsed[0])
         assertEquals("com.android.settings", parsed[2])
+        val fg = VScreenContracts.parseDisplayForegrounds(sampleDumpsys)
+        assertEquals("com.tencent.mm" to ".ui.LauncherUI", fg[0])
+        assertEquals("com.android.settings" to ".Settings", fg[2])
         assertTrue(VScreenContracts.isDisplay0Conflict("com.tencent.mm", parsed[0]))
         assertFalse(VScreenContracts.isDisplay0Conflict("com.android.settings", parsed[0]))
         assertFalse(VScreenContracts.isDisplay0Conflict("", parsed[0]))
@@ -112,6 +115,18 @@ class VScreenM3Test {
                 ),
             ),
         )
+        // Root binary exists but denied grant -> automatically picks ready Shizuku
+        assertEquals(
+            VScreenChannel.SHIZUKU_ADB,
+            VScreenContracts.selectPrivilegeChannel(
+                PrivilegeProbeSnapshot(
+                    preferredChannel = "auto",
+                    suAvailable = true,
+                    rootGranted = false,
+                    shizukuBinderReady = true,
+                ),
+            ),
+        )
     }
 
     @Test
@@ -132,21 +147,51 @@ class VScreenM3Test {
         assertTrue(cmd.contains("--token-file"))
 
         val healthJson = """
-            {"ok":true,"pid":4321,"uid":0,"mode":"root","display0Package":"com.android.launcher3",
-             "displays":[{"displayId":3,"width":1080,"height":2400,"dpi":420,"name":"ha-vscreen-1","packageName":"com.android.settings"}]}
+            {"ok":true,"pid":4321,"uid":0,"mode":"root",
+             "display0Package":"com.android.launcher3","display0Activity":".Launcher",
+             "foregroundPackage":"com.android.launcher3","foregroundActivity":".Launcher",
+             "userTakeoverActive":true,
+             "displays":[{"displayId":3,"width":1080,"height":2400,"dpi":420,"name":"ha-vscreen-1","packageName":"com.android.settings","activity":".Settings"}]}
         """.trimIndent()
         val parsed = VScreenContracts.parseHealthResponse(healthJson)
         assertNotNull(parsed)
         assertEquals(VScreenChannel.ROOT, parsed!!.channel)
         assertEquals(4321, parsed.serverPid)
         assertEquals(0, parsed.serverUid)
+        assertEquals("com.android.launcher3", parsed.display0Package)
+        assertEquals(".Launcher", parsed.display0Activity)
+        assertEquals(".Launcher", parsed.foregroundActivity)
+        assertTrue(parsed.userTakeoverActive)
         assertEquals(1, parsed.displays.size)
         assertEquals(3, parsed.displays[0].displayId)
+        assertEquals(".Settings", parsed.displays[0].activity)
 
         val serialized = VScreenContracts.statusToJson(parsed)
         assertTrue(serialized.getBoolean("ok"))
         assertEquals("root", serialized.getString("channel"))
+        assertEquals(".Launcher", serialized.getString("display0Activity"))
+        assertEquals(".Launcher", serialized.getString("foregroundActivity"))
+        assertTrue(serialized.getBoolean("userTakeoverActive"))
         assertEquals(1, serialized.getJSONArray("displays").length())
+    }
+
+    @Test
+    fun shizukuStagingAndLaunchCommandsDoNotLeakTokenAndCaptureLog() {
+        val stageDex = ShizukuPrivilegeBridge.buildStageDexCommand()
+        assertTrue(stageDex.contains("/data/local/tmp/ha-vscreen-server.dex"))
+        assertTrue(stageDex.contains("chmod 0444"))
+
+        val stageToken = ShizukuPrivilegeBridge.buildStageTokenCommand()
+        assertTrue(stageToken.contains("umask 077"))
+        assertTrue(stageToken.contains("/data/local/tmp/ha-vscreen-token"))
+
+        val launch = ShizukuPrivilegeBridge.buildShizukuVScreenLaunchCommand()
+        assertTrue(launch.contains("/data/local/tmp/ha-vscreen-server.log"))
+        assertTrue(launch.contains(">> '/data/local/tmp/ha-vscreen-server.log' 2>&1"))
+        assertTrue(launch.contains("--token-file"))
+        assertFalse(launch.contains("--token "))
+        assertFalse(launch.contains(">/dev/null"))
+        assertFalse(launch.contains("> /dev/null"))
     }
 
     @Test

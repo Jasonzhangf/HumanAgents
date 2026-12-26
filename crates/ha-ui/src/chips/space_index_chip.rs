@@ -577,8 +577,9 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         + vm.ceo.as_ref().map(|c| c.sessions.len()).unwrap_or(0);
     let mut out = String::with_capacity(6400);
     out.push_str(r#"<aside class="ha-space-index space-rail ha-sessions-sidebar" aria-label="Sessions"><div class="sb-top"><div class="brand"><span class="brand-mark">H</span><span>HumanAgent</span></div>"#);
+    let brake_short = mux::mux2(vm.global_paused, "已暂停", "暂停");
     out.push_str(&format!(
-        r#"<button type="button" id="btn-pause-all" class="{brake_cls}" data-ui-act="toggle-global-pause" title="{brake_title}" aria-label="{brake_title}">{brake_ic}</button></div>"#
+        r#"<button type="button" id="btn-pause-all" class="{brake_cls}" data-ui-act="toggle-global-pause" title="{brake_title}" aria-label="{brake_title}">{brake_ic}<span class="brake-all-label">{brake_short}</span></button></div>"#
     ));
     out.push_str(&format!(
         r#"<div class="sb-search-wrap"><button type="button" id="btn-sidebar-search" class="sb-search-btn" data-ui-act="open-global-search" aria-label="搜索项目或历史会话">{search_ic}<span class="lbl">搜索项目或历史会话…</span><span class="kbd-hint">⌘K</span></button><button type="button" id="btn-sidebar-new" class="sb-new-btn" data-create-chat-session="{}" data-create-session-kind="{}" title="新建会话" aria-label="新建会话">{plus_ic}</button></div>"#,

@@ -40,6 +40,32 @@ class HumanAgentDocumentsProvider : DocumentsProvider() {
             Document.COLUMN_FLAGS,
             Document.COLUMN_SIZE,
         )
+
+        private val HIDDEN_INTERNAL_NAMES = setOf(
+            "config.toml",
+            "cluster-secret",
+            "proot",
+            "tasks",
+            "logs",
+            "releases",
+            "workspaces.json",
+            "android-storage-policy.json",
+            "proot-sandbox.json",
+            "mobile-device-security.json",
+            "kernel-status.json",
+            "bin",
+        )
+
+        internal fun isHiddenInternalEntry(name: String, includeControlJson: Boolean = false): Boolean {
+            val lower = name.trim().lowercase(Locale.ROOT)
+            if (lower in HIDDEN_INTERNAL_NAMES) return true
+            if (lower.endsWith("-token") || lower.endsWith("_token")) return true
+            if (includeControlJson && lower.endsWith(".json") && lower.contains("policy")) return true
+            if (includeControlJson && lower.endsWith(".json") && (lower.startsWith("android-") || lower.startsWith("proot-") || lower.startsWith("mobile-device-") || lower.startsWith("kernel-"))) {
+                return true
+            }
+            return false
+        }
     }
 
     private lateinit var rootDir: File
@@ -95,11 +121,21 @@ class HumanAgentDocumentsProvider : DocumentsProvider() {
             throw FileNotFoundException("Not a directory: $parentDocumentId")
         }
         val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
+        val baseCanonical = ensureRootDir().canonicalFile
+        val atRoot = parent.canonicalPath == baseCanonical.path
         val children = parent.listFiles()?.sortedWith(
             compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }),
         ) ?: emptyList()
         for (child in children) {
-            includeFile(result, child)
+            if (isHiddenInternalEntry(child.name) && (atRoot || child.name.lowercase(Locale.ROOT).endsWith("-token") || child.name.equals("cluster-secret", ignoreCase = true) || child.name.equals("config.toml", ignoreCase = true))) {
+                continue
+            }
+            val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+            if (!canonicalChild.exists()) continue
+            val inRoot = canonicalChild.path == baseCanonical.path ||
+                canonicalChild.path.startsWith(baseCanonical.path + File.separator)
+            if (!inRoot) continue
+            runCatching { includeFile(result, canonicalChild) }
         }
         return result
     }
@@ -133,7 +169,9 @@ class HumanAgentDocumentsProvider : DocumentsProvider() {
         if (!created) {
             throw FileNotFoundException("Failed to create document: ${target.name}")
         }
-        return toDocumentId(target)
+        val docId = toDocumentId(target)
+        notifyChildrenChanged(parentDocumentId)
+        return docId
     }
 
     override fun deleteDocument(documentId: String) {
@@ -141,10 +179,12 @@ class HumanAgentDocumentsProvider : DocumentsProvider() {
         if (isRootFile(file)) {
             throw IllegalArgumentException("Cannot delete workspace root")
         }
+        val parentDocId = file.parentFile?.let { runCatching { toDocumentId(it) }.getOrNull() } ?: ROOT_DOC_ID
         val deleted = if (file.isDirectory) file.deleteRecursively() else file.delete()
         if (!deleted) {
             throw FileNotFoundException("Failed to delete document: $documentId")
         }
+        notifyChildrenChanged(parentDocId)
     }
 
     override fun renameDocument(documentId: String, displayName: String): String {
@@ -161,7 +201,23 @@ class HumanAgentDocumentsProvider : DocumentsProvider() {
         if (!file.renameTo(target)) {
             throw FileNotFoundException("Failed to rename document: $documentId")
         }
-        return toDocumentId(target)
+        val newDocId = toDocumentId(target)
+        val parentDocId = runCatching { toDocumentId(parent) }.getOrDefault(ROOT_DOC_ID)
+        notifyChildrenChanged(parentDocId)
+        return newDocId
+    }
+
+    private fun notifyChildrenChanged(parentDocumentId: String) {
+        val ctx = context ?: return
+        val authority = "${ctx.packageName}.documents"
+        runCatching {
+            val uri = android.provider.DocumentsContract.buildChildDocumentsUri(authority, parentDocumentId)
+            ctx.contentResolver.notifyChange(uri, null)
+            ctx.contentResolver.notifyChange(
+                android.provider.DocumentsContract.buildRootsUri(authority),
+                null,
+            )
+        }
     }
 
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {

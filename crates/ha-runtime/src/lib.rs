@@ -696,7 +696,12 @@ impl KernelRuntime {
             if tier_profile.enable_midnight_memory_consolidator {
                 runtime.spawn_midnight_memory_consolidator();
             }
-            if tier_profile.enable_background_evolution {
+            let has_enabled_provider = runtime
+                .read_provider()
+                .provider_pool
+                .values()
+                .any(|entry| entry.enabled);
+            if tier_profile.enable_background_evolution && has_enabled_provider {
                 runtime.spawn_tech_master_evolution_loop();
             }
             runtime.spawn_zterm_bridge_loop();

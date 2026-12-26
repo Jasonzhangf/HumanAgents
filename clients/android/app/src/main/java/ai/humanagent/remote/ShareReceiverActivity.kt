@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
@@ -37,6 +38,22 @@ class ShareReceiverActivity : AppCompatActivity() {
             }.joinToString("").trim('.', '_')
             return cleaned.ifEmpty { "shared-item" }.take(96)
         }
+
+        internal fun appendInferredExtension(
+            name: String,
+            mimeType: String?,
+            extFromMime: (String) -> String?,
+        ): String {
+            if (name.contains('.') && name.substringAfterLast('.').isNotEmpty()) return name
+            val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (normalizedMime.isEmpty() || normalizedMime == "*/*" || normalizedMime == "application/octet-stream") {
+                return name
+            }
+            val inferred = extFromMime(normalizedMime)?.trim()?.trimStart('.')?.lowercase(Locale.ROOT).orEmpty()
+            if (inferred.isEmpty()) return name
+            val combined = "$name.$inferred"
+            return if (combined.length <= 96) combined else "${name.take(95 - inferred.length)}.$inferred"
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,6 +73,7 @@ class ShareReceiverActivity : AppCompatActivity() {
         thread(name = "ha-share-ingest") {
             val savedPaths = ArrayList<String>()
             var oversizedCount = 0
+            var failedCount = 0
             val inboxDir = File(LocalKernelService.dataRootDir(this), "inbox/shared").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
 
@@ -64,7 +82,7 @@ class ShareReceiverActivity : AppCompatActivity() {
                 when (dest) {
                     CopyOutcome.Oversized -> oversizedCount += 1
                     is CopyOutcome.Saved -> savedPaths.add(dest.file.absolutePath)
-                    CopyOutcome.Failed -> Unit
+                    CopyOutcome.Failed -> failedCount += 1
                 }
             }
 
@@ -79,6 +97,9 @@ class ShareReceiverActivity : AppCompatActivity() {
             runOnUiThread {
                 if (oversizedCount > 0) {
                     Toast.makeText(this, "已跳过 $oversizedCount 个超过 50MB 的文件", Toast.LENGTH_LONG).show()
+                }
+                if (failedCount > 0) {
+                    Toast.makeText(this, "有 $failedCount 个文件导入失败", Toast.LENGTH_LONG).show()
                 }
                 val forward = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -138,7 +159,11 @@ class ShareReceiverActivity : AppCompatActivity() {
     }
 
     private fun copyUriBounded(uri: Uri, destDir: File, prefix: String): CopyOutcome {
-        val displayName = sanitizeDisplayName(queryDisplayName(uri))
+        val rawName = sanitizeDisplayName(queryDisplayName(uri))
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+        val displayName = appendInferredExtension(rawName, mime) { m ->
+            MimeTypeMap.getSingleton().getExtensionFromMimeType(m)
+        }
         val target = File(destDir, "$prefix-$displayName")
         return try {
             val input = contentResolver.openInputStream(uri) ?: return CopyOutcome.Failed

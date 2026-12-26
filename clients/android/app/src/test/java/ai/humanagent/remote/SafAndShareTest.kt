@@ -45,6 +45,72 @@ class SafAndShareTest {
     }
 
     @Test
+    fun infersMissingExtensionFromMimeType() {
+        val lookup: (String) -> String? = { mime ->
+            when (mime) {
+                "image/jpeg" -> "jpg"
+                "application/pdf" -> "pdf"
+                else -> null
+            }
+        }
+        assertEquals("shared-item.jpg", ShareReceiverActivity.appendInferredExtension("shared-item", "image/jpeg", lookup))
+        assertEquals("report.pdf", ShareReceiverActivity.appendInferredExtension("report", "application/pdf", lookup))
+        assertEquals("already.png", ShareReceiverActivity.appendInferredExtension("already.png", "image/jpeg", lookup))
+        assertEquals("blob", ShareReceiverActivity.appendInferredExtension("blob", "application/octet-stream", lookup))
+        assertEquals("blob", ShareReceiverActivity.appendInferredExtension("blob", null, lookup))
+    }
+
+    @Test
+    fun hidesSensitiveInternalEntriesFromProviderAndBrowser() {
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("config.toml"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("cluster-secret"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("android-bridge-token"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("vscreen-token"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("proot"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("tasks"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("logs"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("releases"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("workspaces.json"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("android-storage-policy.json"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("mobile-device-security.json"))
+        assertTrue(HumanAgentDocumentsProvider.isHiddenInternalEntry("android-custom.json", includeControlJson = true))
+        assertFalse(HumanAgentDocumentsProvider.isHiddenInternalEntry("outputs"))
+        assertFalse(HumanAgentDocumentsProvider.isHiddenInternalEntry("report.pdf"))
+        assertFalse(HumanAgentDocumentsProvider.isHiddenInternalEntry("notes.md"))
+    }
+
+    @Test
+    fun validatesExportFileNameSafQueryAndSubPath() {
+        assertEquals("report.pdf", AndroidLocalBridgeServer.sanitizeExportFileName("report.pdf"))
+        assertNull(AndroidLocalBridgeServer.sanitizeExportFileName("../secret.txt"))
+        assertNull(AndroidLocalBridgeServer.sanitizeExportFileName("dir/file.txt"))
+        assertNull(AndroidLocalBridgeServer.sanitizeExportFileName(".."))
+        assertNull(AndroidLocalBridgeServer.sanitizeExportFileName(""))
+
+        assertEquals(
+            AndroidLocalBridgeServer.ExportCategory.PICTURE,
+            AndroidLocalBridgeServer.resolveExportCategory("picture"),
+        )
+        assertEquals(
+            AndroidLocalBridgeServer.ExportCategory.DOCUMENT,
+            AndroidLocalBridgeServer.resolveExportCategory("document"),
+        )
+        assertEquals(
+            AndroidLocalBridgeServer.ExportCategory.DOWNLOAD,
+            AndroidLocalBridgeServer.resolveExportCategory("other"),
+        )
+
+        val qp = AndroidLocalBridgeServer.parseQueryParams("alias=vault&subPath=notes%2Fdaily.md")
+        assertEquals("vault", qp["alias"])
+        assertEquals("notes/daily.md", qp["subPath"])
+
+        assertTrue(AndroidLocalBridgeServer.isSafeRelativeSubPath(""))
+        assertTrue(AndroidLocalBridgeServer.isSafeRelativeSubPath("notes/daily.md"))
+        assertFalse(AndroidLocalBridgeServer.isSafeRelativeSubPath("../secret"))
+        assertFalse(AndroidLocalBridgeServer.isSafeRelativeSubPath("/abs/path"))
+    }
+
+    @Test
     fun resolvesAlpineMirrorsAndGeneratesLoaderAndSeccompWrapper() {
         assertEquals(
             "tsinghua" to "https://mirrors.tuna.tsinghua.edu.cn/alpine",

@@ -176,10 +176,35 @@ fn emit_endpoint_account_chip(
     );
 
     let body = android_local_host
-        .then(|| emit_android_local_host_body(conn, hosts, active_auth_issue, &manual_fields_html))
-        .unwrap_or_else(|| emit_desktop_endpoint_body(conn, hosts, active_auth_issue, &manual_fields_html));
+        .then(|| {
+            emit_android_local_host_body(
+                conn,
+                hosts,
+                active_auth_issue,
+                &manual_fields_html,
+                bootstrap.and_then(|b| b.app_version_name.as_deref()),
+            )
+        })
+        .unwrap_or_else(|| {
+            emit_desktop_endpoint_body(
+                conn,
+                hosts,
+                active_auth_issue,
+                &manual_fields_html,
+                bootstrap.and_then(|b| b.app_version_name.as_deref()),
+            )
+        });
     out.push_str(&body);
     out
+}
+
+fn client_version_check_label(app_version_name: Option<&str>) -> String {
+    let clean = app_version_name.map(str::trim).filter(|s| !s.is_empty());
+    mux::mux_opt_lazy(
+        clean,
+        |v| format!("{} · 检查更新 ›", escape_html(v)),
+        || "检查更新 ›".to_string(),
+    )
 }
 
 fn emit_android_local_host_body(
@@ -187,6 +212,7 @@ fn emit_android_local_host_body(
     hosts: &[DiscoveredHostNode],
     active_auth_issue: Option<RemoteAuthIssueKind>,
     manual_fields_html: &str,
+    app_version_name: Option<&str>,
 ) -> String {
     let latency_text = conn
         .last_probe_latency_ms
@@ -374,7 +400,7 @@ fn emit_android_local_host_body(
         None,
         "App 客户端版本检查",
         None,
-        "v0.3.6-wasm · 检查更新 ›",
+        client_version_check_label(app_version_name),
         "data-ui-act",
         "client-check-update",
     )];
@@ -387,6 +413,7 @@ fn emit_desktop_endpoint_body(
     hosts: &[DiscoveredHostNode],
     active_auth_issue: Option<RemoteAuthIssueKind>,
     manual_fields_html: &str,
+    app_version_name: Option<&str>,
 ) -> String {
     let latency_text = conn
         .last_probe_latency_ms
@@ -529,7 +556,7 @@ fn emit_desktop_endpoint_body(
             None,
             "App 客户端版本检查",
             None,
-            "v0.3.6-wasm · 检查更新 ›",
+            client_version_check_label(app_version_name),
             "data-ui-act",
             "client-check-update",
         ),
@@ -612,6 +639,7 @@ mod tests {
             },
             active_endpoint: "http://127.0.0.1:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: Some("v0.3.6-wasm".to_string()),
         };
         let hosts = vec![DiscoveredHostNode {
             host_id: "mac-studio".into(),

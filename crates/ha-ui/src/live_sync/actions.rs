@@ -888,6 +888,15 @@ pub fn ingest_http_response(
         || hydrate_vscreen_security(store, &val),
     );
     when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
+    when(tag == "local_kernel_status", || {
+        let running = val.get("running").and_then(Value::as_bool);
+        let msg = match running {
+            Some(true) => "本地内核运行正常",
+            Some(false) => "本地内核未运行",
+            None => "已同步本地内核状态",
+        };
+        store.remote_flags.status_notice = Some(msg.to_string());
+    });
     when(tag.starts_with("op:vscreen."), || hydrate_vscreen_op_result(store, tag, &val));
     when(tag == "chat_sessions_search", || hydrate_chat_sessions_search(store, &val));
     when(tag == "a11y_status", || hydrate_a11y_status(store, &val));

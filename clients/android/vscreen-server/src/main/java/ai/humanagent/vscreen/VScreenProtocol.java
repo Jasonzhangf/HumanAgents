@@ -70,10 +70,28 @@ public final class VScreenProtocol {
     }
 
     /**
-     * Parses `dumpsys activity activities` output and returns a map of displayId -> foreground package.
+     * Parsed foreground package and activity pair for a display.
      */
-    public static Map<Integer, String> parseDisplayPackages(String dumpsysOutput) {
-        Map<Integer, String> result = new HashMap<>();
+    public static final class DisplayForeground {
+        public final String packageName;
+        public final String activity;
+
+        public DisplayForeground(String packageName, String activity) {
+            this.packageName = packageName != null ? packageName : "";
+            this.activity = activity != null ? activity : "";
+        }
+
+        public String component() {
+            if (packageName.isEmpty()) return "";
+            return activity.isEmpty() ? packageName : (packageName + "/" + activity);
+        }
+    }
+
+    /**
+     * Parses `dumpsys activity activities` output and returns a map of displayId -> (package, activity).
+     */
+    public static Map<Integer, DisplayForeground> parseDisplayForegrounds(String dumpsysOutput) {
+        Map<Integer, DisplayForeground> result = new HashMap<>();
         if (dumpsysOutput == null || dumpsysOutput.isEmpty()) {
             return result;
         }
@@ -100,24 +118,36 @@ public final class VScreenProtocol {
             Matcher act = ACTIVITY_RECORD_PATTERN.matcher(line);
             if (act.find()) {
                 String pkg = act.group(1);
+                String cls = act.group(2);
                 if (isValidPackageName(pkg)) {
-                    result.put(currentDisplay, pkg);
+                    result.put(currentDisplay, new DisplayForeground(pkg, cls != null ? cls : ""));
                 }
             }
         }
         return result;
     }
 
+    /**
+     * Parses `dumpsys activity activities` output and returns a map of displayId -> foreground package.
+     */
+    public static Map<Integer, String> parseDisplayPackages(String dumpsysOutput) {
+        Map<Integer, String> result = new HashMap<>();
+        for (Map.Entry<Integer, DisplayForeground> e : parseDisplayForegrounds(dumpsysOutput).entrySet()) {
+            result.put(e.getKey(), e.getValue().packageName);
+        }
+        return result;
+    }
+
     public static String parseDisplayForegroundPackage(String dumpsysOutput, int displayId) {
-        String pkg = parseDisplayPackages(dumpsysOutput).get(displayId);
-        return pkg != null ? pkg : "";
+        DisplayForeground fg = parseDisplayForegrounds(dumpsysOutput).get(displayId);
+        return fg != null ? fg.packageName : "";
     }
 
     /**
      * Parses `dumpsys window displays` fallback when activity dump does not list a resumed app.
      */
-    public static String parseWindowDisplayFocusPackage(String dumpsysWindow, int displayId) {
-        if (dumpsysWindow == null || dumpsysWindow.isEmpty()) return "";
+    public static DisplayForeground parseWindowDisplayFocus(String dumpsysWindow, int displayId) {
+        if (dumpsysWindow == null || dumpsysWindow.isEmpty()) return null;
         String[] lines = dumpsysWindow.split("\\r?\\n");
         int currentDisplay = -1;
         Pattern mDisplayPattern = Pattern.compile("\\bmDisplayId\\s*=\\s*(\\d+)");
@@ -136,11 +166,19 @@ public final class VScreenProtocol {
                 Matcher act = ACTIVITY_RECORD_PATTERN.matcher(line);
                 if (act.find()) {
                     String pkg = act.group(1);
-                    if (isValidPackageName(pkg)) return pkg;
+                    String cls = act.group(2);
+                    if (isValidPackageName(pkg)) {
+                        return new DisplayForeground(pkg, cls != null ? cls : "");
+                    }
                 }
             }
         }
-        return "";
+        return null;
+    }
+
+    public static String parseWindowDisplayFocusPackage(String dumpsysWindow, int displayId) {
+        DisplayForeground fg = parseWindowDisplayFocus(dumpsysWindow, displayId);
+        return fg != null ? fg.packageName : "";
     }
 
     public static boolean isDisplay0Conflict(String targetPackage, String display0Package) {
@@ -170,6 +208,18 @@ public final class VScreenProtocol {
         if (text == null) return false;
         for (int i = 0; i < text.length(); i++) {
             if (text.charAt(i) > 0x7F) return true;
+        }
+        return false;
+    }
+
+    public static boolean needsClipboardInput(String text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c > 0x7F || c < 0x20) return true;
+            if (c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '<' || c == '>') {
+                return true;
+            }
         }
         return false;
     }

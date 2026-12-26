@@ -3,6 +3,7 @@ package ai.humanagent.remote
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.AppOpsManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,10 +17,10 @@ import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -30,14 +31,33 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Clean-room MIT full Android AccessibilityService action engine (Display 0 fallback & direct control).
  *
- * Provides short per-snapshot node refs (`@n1`, `@n2`, ...), structured observation, element search,
+ * Provides monotonic LRU-bounded node refs (`@n1`, `@n2`, ...), structured observation, element search,
  * readable text extraction, click/long-click/double-click, swipe, pinch, setText, global actions,
- * screenshot capture (API 30+), app launch, restricted-settings detection, and force-stop revoke tracking.
+ * screenshot capture (API 30+ with rate-limit cache/retry), password field protection, app launch,
+ * restricted-settings detection, and force-stop revoke tracking.
  */
 class HumanAgentAccessibilityService : AccessibilityService() {
     companion object {
         private const val PREFS_NAME = "ha_a11y_prefs"
         private const val KEY_EVER_GRANTED = "ever_granted"
+        private const val MAX_NODE_REFS = 2000
+        private const val SCREENSHOT_ERROR_INTERVAL_SHORT = 5
+        private const val SCREENSHOT_CACHE_TTL_MS = 2500L
+        private const val SCREENSHOT_RETRY_DELAY_MS = 1050L
+        private const val IME_CACHE_TTL_MS = 30_000L
+
+        private val COMMON_IME_PACKAGES = setOf(
+            "com.google.android.inputmethod.latin",
+            "com.android.inputmethod.latin",
+            "com.sohu.inputmethod.sogou",
+            "com.sohu.inputmethod.sogouoem",
+            "com.baidu.input",
+            "com.iflytek.inputmethod",
+            "com.tencent.wetype",
+            "com.samsung.android.honeyboard",
+            "com.oplus.inputmethod",
+        )
+
         private val SCREENSHOT_EXECUTOR = Executors.newSingleThreadExecutor { r ->
             Thread(r, "ha-a11y-shot").apply { isDaemon = true }
         }
@@ -46,14 +66,121 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         private var instance: HumanAgentAccessibilityService? = null
 
         @Volatile
+        private var connected: Boolean = false
+
+        @Volatile
         private var lastPackageName: String = ""
 
-        private val refSeq = AtomicInteger(0)
-        private val nodeRefs = ConcurrentHashMap<String, AccessibilityNodeInfo>()
+        @Volatile
+        private var lastActivityClass: String = ""
 
-        fun isConnected(): Boolean = instance != null
+        @Volatile
+        private var cachedImePackages: Set<String> = COMMON_IME_PACKAGES
+
+        @Volatile
+        private var cachedImeAtMs: Long = 0L
+
+        private val refSeq = AtomicInteger(0)
+        private val refLock = Any()
+        private val nodeRefs = object : LinkedHashMap<String, AccessibilityNodeInfo>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AccessibilityNodeInfo>?): Boolean {
+                return size > MAX_NODE_REFS
+            }
+        }
+
+        private val shotLock = Any()
+        @Volatile
+        private var lastScreenshotAtMs: Long = 0L
+        @Volatile
+        private var lastScreenshotJson: JSONObject? = null
+
+        internal fun JSONObject.optCleanString(key: String, default: String = ""): String {
+            return if (!has(key) || isNull(key)) default else optString(key, default)
+        }
+
+        internal fun computeNextText(
+            current: String,
+            input: String,
+            append: Boolean,
+            clear: Boolean,
+        ): String = when {
+            append -> if (clear) input else current + input
+            // Android ACTION_SET_TEXT atomically replaces the entire EditText content.
+            // When clear==true and input is non-empty, set input directly; when empty, clear to "".
+            clear -> input
+            else -> input
+        }
+
+        internal fun matchesServiceEntryString(
+            enabledList: String,
+            expectedPackage: String,
+            expectedClassName: String,
+        ): Boolean {
+            if (enabledList.isBlank()) return false
+            val full = "$expectedPackage/$expectedClassName"
+            val shortCls = if (expectedClassName.startsWith("$expectedPackage.")) {
+                expectedClassName.removePrefix(expectedPackage)
+            } else {
+                expectedClassName
+            }
+            val shortForm = "$expectedPackage/$shortCls"
+            return enabledList.split(':').any { rawEntry ->
+                val entry = rawEntry.trim()
+                entry.equals(full, ignoreCase = true) || entry.equals(shortForm, ignoreCase = true)
+            }
+        }
+
+        internal fun shouldIgnoreForegroundPackage(
+            eventPackage: String,
+            eventClassName: String,
+            selfPackage: String,
+            imePackages: Set<String>,
+            activeRootPackage: String,
+        ): Boolean {
+            if (eventPackage.isBlank()) return true
+            if (eventPackage == "com.android.systemui") return true
+            if (imePackages.contains(eventPackage)) return true
+            // Cross-check active root window so transient overlays don't clobber real foreground app.
+            if (eventPackage == selfPackage && activeRootPackage.isNotBlank() && activeRootPackage != selfPackage) {
+                return true
+            }
+            if (eventPackage == selfPackage) {
+                val cls = eventClassName.lowercase()
+                val looksLikeOverlay = cls.contains("framelayout") ||
+                    cls.contains("linearlayout") ||
+                    cls.contains("relativelayout") ||
+                    cls.contains("popupwindow") ||
+                    cls.contains("toast") ||
+                    cls.contains("windowmanager")
+                if (looksLikeOverlay) return true
+            }
+            return false
+        }
+
+        private fun isBinderAlive(svc: HumanAgentAccessibilityService?): Boolean {
+            if (svc == null) return false
+            return try {
+                svc.serviceInfo != null && svc.windows != null
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        private fun getAliveInstance(): HumanAgentAccessibilityService? {
+            val svc = instance ?: return null
+            if (!isBinderAlive(svc)) {
+                instance = null
+                connected = false
+                return null
+            }
+            return svc
+        }
+
+        fun isConnected(): Boolean = connected && getAliveInstance() != null
 
         fun currentPackageName(): String = lastPackageName
+
+        fun currentActivityClass(): String = lastActivityClass
 
         fun markEverGranted(context: Context) {
             runCatching {
@@ -72,14 +199,31 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         }
 
         fun isEnabledInSettings(context: Context): Boolean {
-            val expected = "${context.packageName}/${HumanAgentAccessibilityService::class.java.name}"
             val raw = runCatching {
                 Settings.Secure.getString(
                     context.contentResolver,
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 ).orEmpty()
             }.getOrDefault("")
-            return raw.contains(expected, ignoreCase = true)
+            if (raw.isBlank()) return false
+            val target = ComponentName(context, HumanAgentAccessibilityService::class.java)
+            return raw.split(':').any { entry ->
+                val trimmed = entry.trim()
+                if (trimmed.isEmpty()) {
+                    false
+                } else {
+                    val parsed = runCatching { ComponentName.unflattenFromString(trimmed) }.getOrNull()
+                    if (parsed != null) {
+                        parsed == target
+                    } else {
+                        matchesServiceEntryString(
+                            trimmed,
+                            context.packageName,
+                            HumanAgentAccessibilityService::class.java.name,
+                        )
+                    }
+                }
+            }
         }
 
         fun wasGrantRevokedAfterForceStop(context: Context): Boolean {
@@ -100,7 +244,7 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         }
 
         fun buildStatusJson(context: Context): JSONObject {
-            val connected = isConnected()
+            val isConn = isConnected()
             val enabledInSettings = isEnabledInSettings(context)
             val restricted = isRestrictedSettingsBlocked(context)
             val revoked = wasGrantRevokedAfterForceStop(context)
@@ -109,9 +253,11 @@ class HumanAgentAccessibilityService : AccessibilityService() {
             val shizukuGranted = ShizukuPrivilegeBridge.isPermissionGranted()
             return JSONObject().apply {
                 put("ok", true)
-                put("connected", connected)
+                put("connected", isConn)
                 put("enabledInSettings", enabledInSettings)
                 put("foregroundPackage", currentPackageName())
+                put("foregroundActivity", currentActivityClass())
+                put("userTakeoverActive", VScreenService.isUserTakeoverActive)
                 put("restrictedSettingsBlocked", restricted)
                 put("revokedAfterForceStop", revoked)
                 put("shizukuInstalled", shizukuInstalled)
@@ -123,27 +269,39 @@ class HumanAgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        private fun resetRefs() {
-            nodeRefs.clear()
-            refSeq.set(0)
+        private fun clearRefs() {
+            synchronized(refLock) {
+                nodeRefs.clear()
+            }
         }
 
         private fun assignRef(node: AccessibilityNodeInfo): String {
             val ref = "@n${refSeq.incrementAndGet()}"
-            nodeRefs[ref] = node
+            synchronized(refLock) {
+                nodeRefs[ref] = node
+            }
             return ref
+        }
+
+        private fun getRef(ref: String): AccessibilityNodeInfo? {
+            synchronized(refLock) {
+                return nodeRefs[ref]
+            }
         }
 
         private fun nodeToJson(ref: String, node: AccessibilityNodeInfo): JSONObject {
             val rect = Rect()
             node.getBoundsInScreen(rect)
+            val isPwd = node.isPassword
+            val safeText = if (isPwd) "" else node.text?.toString().orEmpty()
             return JSONObject().apply {
                 put("ref", ref)
                 put("pkg", node.packageName?.toString().orEmpty())
                 put("className", node.className?.toString().orEmpty())
                 put("viewId", node.viewIdResourceName.orEmpty())
-                put("text", node.text?.toString().orEmpty())
+                put("text", safeText)
                 put("desc", node.contentDescription?.toString().orEmpty())
+                put("isPassword", isPwd)
                 put("clickable", node.isClickable)
                 put("editable", node.isEditable)
                 put("scrollable", node.isScrollable)
@@ -164,8 +322,25 @@ class HumanAgentAccessibilityService : AccessibilityService() {
             }
         }
 
+        private fun containsVisiblePasswordField(root: AccessibilityNodeInfo?, maxNodes: Int = 300): Boolean {
+            if (root == null) return false
+            var count = 0
+            fun visit(node: AccessibilityNodeInfo?): Boolean {
+                if (node == null || count >= maxNodes) return false
+                count += 1
+                if (node.isPassword && (node.isFocused || node.isVisibleToUser)) {
+                    return true
+                }
+                for (i in 0 until node.childCount) {
+                    if (visit(node.getChild(i))) return true
+                }
+                return false
+            }
+            return visit(root)
+        }
+
         fun dumpCurrentTreeXml(maxNodes: Int = 250): String {
-            val svc = instance ?: return ""
+            val svc = getAliveInstance() ?: return ""
             val root = runCatching { svc.rootInActiveWindow }.getOrNull() ?: return ""
             val sb = StringBuilder(2048)
             var count = 0
@@ -175,12 +350,14 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                 count += 1
                 val pkg = escapeXml(node.packageName?.toString().orEmpty())
                 val cls = escapeXml(node.className?.toString().orEmpty())
-                val text = escapeXml(node.text?.toString().orEmpty())
+                val isPwd = node.isPassword
+                val text = if (isPwd) "" else escapeXml(node.text?.toString().orEmpty())
                 val desc = escapeXml(node.contentDescription?.toString().orEmpty())
                 sb.append("<node pkg=\"").append(pkg)
                     .append("\" class=\"").append(cls)
                     .append("\" text=\"").append(text)
                     .append("\" content-desc=\"").append(desc)
+                    .append("\" password=\"").append(isPwd)
                     .append("\" clickable=\"").append(node.isClickable)
                     .append("\" enabled=\"").append(node.isEnabled)
                     .append("\">")
@@ -196,14 +373,14 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         }
 
         fun handleAction(context: Context, req: JSONObject): JSONObject {
-            val action = req.optString("action", "").trim().lowercase()
+            val action = req.optCleanString("action", "").trim().lowercase()
             if (action == "launch_app") {
-                val pkg = req.optString("packageName", "").trim()
-                val act = req.optString("activity", "").trim().ifEmpty { null }
+                val pkg = req.optCleanString("packageName", "").trim()
+                val act = req.optCleanString("activity", "").trim().ifEmpty { null }
                 return launchApp(context, pkg, act)
             }
 
-            val svc = instance ?: return JSONObject().apply {
+            val svc = getAliveInstance() ?: return JSONObject().apply {
                 put("ok", false)
                 put("blockedReason", "a11y_service_not_connected")
                 put("restrictedSettingsBlocked", isRestrictedSettingsBlocked(context))
@@ -221,7 +398,7 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                     quality = req.optInt("quality", 75).coerceIn(30, 95),
                 )
                 "click", "long_click", "double_click" -> svc.performClickAction(
-                    ref = req.optString("ref", "").trim().ifEmpty { null },
+                    ref = req.optCleanString("ref", "").trim().ifEmpty { null },
                     x = if (req.has("x") && !req.isNull("x")) req.optDouble("x").toFloat() else null,
                     y = if (req.has("y") && !req.isNull("y")) req.optDouble("y").toFloat() else null,
                     longClick = action == "long_click" || req.optBoolean("longClick", false),
@@ -241,16 +418,16 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                     durationMs = req.optLong("durationMs", 400L).coerceIn(100L, 3000L),
                 )
                 "set_text" -> svc.performSetText(
-                    ref = req.optString("ref", "").trim().ifEmpty { null },
-                    text = req.optString("text", ""),
+                    ref = req.optCleanString("ref", "").trim().ifEmpty { null },
+                    text = req.optCleanString("text", ""),
                     append = req.optBoolean("append", false),
                     clear = req.optBoolean("clear", false),
                 )
                 "global_action" -> svc.performNamedGlobalAction(
-                    req.optString("globalAction", req.optString("key", "back")),
+                    req.optCleanString("globalAction", req.optCleanString("key", "back")),
                 )
                 "wait_for_package" -> waitForPackage(
-                    targetPkg = req.optString("packageName", "").trim(),
+                    targetPkg = req.optCleanString("packageName", "").trim(),
                     timeoutMs = req.optLong("timeoutMs", 8_000L).coerceIn(200L, 30_000L),
                 )
                 else -> JSONObject().apply {
@@ -275,7 +452,14 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                 } ?: return JSONObject().put("ok", false).put("error", "No launchable intent for $packageName")
-                context.startActivity(intent)
+
+                // Prefer launching from the connected AccessibilityService context to avoid Android 14-16 BAL blocks.
+                val svc = getAliveInstance()
+                if (svc != null) {
+                    svc.startActivity(intent)
+                } else {
+                    context.startActivity(intent)
+                }
                 JSONObject().put("ok", true).put("packageName", packageName)
             } catch (e: Exception) {
                 JSONObject().put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
@@ -287,7 +471,10 @@ class HumanAgentAccessibilityService : AccessibilityService() {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
                 if (currentPackageName().equals(targetPkg, ignoreCase = true)) {
-                    return JSONObject().put("ok", true).put("foregroundPackage", currentPackageName())
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("foregroundPackage", currentPackageName())
+                        .put("foregroundActivity", currentActivityClass())
                 }
                 Thread.sleep(150L)
             }
@@ -295,6 +482,7 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                 put("ok", false)
                 put("error", "Timed out waiting for $targetPkg (current=${currentPackageName()})")
                 put("foregroundPackage", currentPackageName())
+                put("foregroundActivity", currentActivityClass())
             }
         }
 
@@ -320,14 +508,52 @@ class HumanAgentAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        connected = true
         markEverGranted(this)
+        runCatching { AndroidLocalBridgeServer.startIfNeeded(applicationContext) }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) {
+            instance = null
+            connected = false
+        }
+        clearRefs()
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString()?.trim().orEmpty()
-        if (pkg.isNotEmpty()) {
-            lastPackageName = pkg
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            return
         }
+        val pkg = event.packageName?.toString()?.trim().orEmpty()
+        val cls = event.className?.toString()?.trim().orEmpty()
+        val activeRootPkg = runCatching { rootInActiveWindow?.packageName?.toString()?.trim().orEmpty() }.getOrDefault("")
+        val imes = getImePackages()
+        if (shouldIgnoreForegroundPackage(pkg, cls, packageName, imes, activeRootPkg)) {
+            return
+        }
+        lastPackageName = pkg
+        if (cls.isNotEmpty()) {
+            lastActivityClass = cls
+        }
+    }
+
+    private fun getImePackages(): Set<String> {
+        val now = System.currentTimeMillis()
+        if (cachedImeAtMs > 0L && (now - cachedImeAtMs) < IME_CACHE_TTL_MS) {
+            return cachedImePackages
+        }
+        val set = HashSet<String>(COMMON_IME_PACKAGES)
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.enabledInputMethodList?.forEach { info ->
+                if (!info.packageName.isNullOrBlank()) set.add(info.packageName)
+            }
+        }
+        cachedImePackages = set
+        cachedImeAtMs = now
+        return set
     }
 
     override fun onInterrupt() {
@@ -337,24 +563,25 @@ class HumanAgentAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         if (instance === this) {
             instance = null
+            connected = false
         }
-        resetRefs()
+        clearRefs()
         super.onDestroy()
     }
 
     private fun observeTree(maxNodes: Int): JSONObject {
         val root = runCatching { rootInActiveWindow }.getOrNull()
             ?: return JSONObject().put("ok", false).put("error", "rootInActiveWindow is null")
-        resetRefs()
         val nodesArr = JSONArray()
         var count = 0
         fun visit(node: AccessibilityNodeInfo?) {
             if (node == null || count >= maxNodes) return
             count += 1
             val ref = assignRef(node)
-            val text = node.text?.toString().orEmpty()
+            val isPwd = node.isPassword
+            val text = if (isPwd) "" else node.text?.toString().orEmpty()
             val desc = node.contentDescription?.toString().orEmpty()
-            if (node.isClickable || node.isEditable || node.isScrollable || text.isNotEmpty() || desc.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty()) {
+            if (isPwd || node.isClickable || node.isEditable || node.isScrollable || text.isNotEmpty() || desc.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty()) {
                 nodesArr.put(nodeToJson(ref, node))
             }
             for (i in 0 until node.childCount) {
@@ -368,6 +595,7 @@ class HumanAgentAccessibilityService : AccessibilityService() {
             put("ok", true)
             put("packageName", pkg)
             put("foregroundPackage", lastPackageName.ifEmpty { pkg })
+            put("foregroundActivity", lastActivityClass)
             put("windowCount", runCatching { windows?.size ?: 1 }.getOrDefault(1))
             put("nodeCount", count)
             put("nodes", nodesArr)
@@ -400,21 +628,21 @@ class HumanAgentAccessibilityService : AccessibilityService() {
     private fun findElements(req: JSONObject): JSONObject {
         val root = runCatching { rootInActiveWindow }.getOrNull()
             ?: return JSONObject().put("ok", false).put("error", "rootInActiveWindow is null")
-        val qText = req.optString("text", "").trim()
-        val qDesc = req.optString("desc", "").trim()
-        val qId = req.optString("viewId", "").trim()
-        val qClass = req.optString("className", "").trim()
+        val qText = req.optCleanString("text", "").trim()
+        val qDesc = req.optCleanString("desc", "").trim()
+        val qId = req.optCleanString("viewId", "").trim()
+        val qClass = req.optCleanString("className", "").trim()
         val onlyClickable = req.optBoolean("clickableOnly", false)
         val onlyEditable = req.optBoolean("editableOnly", false)
         val maxResults = req.optInt("maxResults", 50).coerceIn(1, 200)
 
-        resetRefs()
         val matches = JSONArray()
         var visited = 0
         fun visit(node: AccessibilityNodeInfo?) {
             if (node == null || visited >= 600 || matches.length() >= maxResults) return
             visited += 1
-            val text = node.text?.toString().orEmpty()
+            val isPwd = node.isPassword
+            val text = if (isPwd) "" else node.text?.toString().orEmpty()
             val desc = node.contentDescription?.toString().orEmpty()
             val vid = node.viewIdResourceName.orEmpty()
             val cls = node.className?.toString().orEmpty()
@@ -443,10 +671,12 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         fun visit(node: AccessibilityNodeInfo?) {
             if (node == null || visited >= 600 || sb.length >= maxChars) return
             visited += 1
-            val t = node.text?.toString()?.trim().orEmpty()
-            val d = node.contentDescription?.toString()?.trim().orEmpty()
-            if (t.isNotEmpty()) sb.append(t).append('\n')
-            else if (d.isNotEmpty()) sb.append(d).append('\n')
+            if (!node.isPassword) {
+                val t = node.text?.toString()?.trim().orEmpty()
+                val d = node.contentDescription?.toString()?.trim().orEmpty()
+                if (t.isNotEmpty()) sb.append(t).append('\n')
+                else if (d.isNotEmpty()) sb.append(d).append('\n')
+            }
             for (i in 0 until node.childCount) visit(node.getChild(i))
         }
         visit(root)
@@ -454,6 +684,7 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         return JSONObject().apply {
             put("ok", true)
             put("packageName", root.packageName?.toString().orEmpty())
+            put("foregroundActivity", lastActivityClass)
             put("text", out)
         }
     }
@@ -466,15 +697,18 @@ class HumanAgentAccessibilityService : AccessibilityService() {
         doubleClick: Boolean,
     ): JSONObject {
         if (!ref.isNullOrBlank()) {
-            val node = nodeRefs[ref] ?: return JSONObject().put("ok", false).put("error", "Unknown node ref: $ref")
-            var cur: AccessibilityNodeInfo? = node
-            while (cur != null) {
-                val actionId = if (longClick) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-                if (if (longClick) cur.isLongClickable else cur.isClickable) {
-                    val ok = cur.performAction(actionId)
-                    return JSONObject().put("ok", ok).put("ref", ref).put("method", "node_action")
+            val node = getRef(ref) ?: return JSONObject().put("ok", false).put("error", "Unknown node ref: $ref")
+            // For double_click, skip single ACTION_CLICK shortcut and dispatch a real 2-tap gesture.
+            if (!doubleClick) {
+                var cur: AccessibilityNodeInfo? = node
+                while (cur != null) {
+                    val actionId = if (longClick) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+                    if (if (longClick) cur.isLongClickable else cur.isClickable) {
+                        val ok = cur.performAction(actionId)
+                        return JSONObject().put("ok", ok).put("ref", ref).put("method", "node_action")
+                    }
+                    cur = cur.parent
                 }
-                cur = cur.parent
             }
             val rect = Rect()
             node.getBoundsInScreen(rect)
@@ -534,16 +768,21 @@ class HumanAgentAccessibilityService : AccessibilityService() {
 
     private fun performSetText(ref: String?, text: String, append: Boolean, clear: Boolean): JSONObject {
         val target = when {
-            !ref.isNullOrBlank() -> nodeRefs[ref]
+            !ref.isNullOrBlank() -> getRef(ref)
             else -> rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         } ?: return JSONObject().put("ok", false).put("error", "Editable target node not found")
 
-        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val nextText = when {
-            clear -> ""
-            append -> (target.text?.toString().orEmpty()) + text
-            else -> text
+        if (target.isPassword) {
+            return JSONObject().put("ok", false).put("error", "password_field_protected")
         }
+
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val nextText = computeNextText(
+            current = target.text?.toString().orEmpty(),
+            input = text,
+            append = append,
+            clear = clear,
+        )
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
         }
@@ -582,6 +821,46 @@ class HumanAgentAccessibilityService : AccessibilityService() {
     }
 
     private fun captureScreenshotBase64(maxWidth: Int, quality: Int): JSONObject {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return JSONObject().put("ok", false).put("error", "takeScreenshot requires Android 11+ (API 30)")
+        }
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+        if (containsVisiblePasswordField(root)) {
+            return JSONObject().put("ok", false).put("error", "password_field_protected")
+        }
+
+        val first = captureScreenshotOnce(maxWidth, quality)
+        if (first.optBoolean("ok", false)) {
+            synchronized(shotLock) {
+                lastScreenshotAtMs = System.currentTimeMillis()
+                lastScreenshotJson = JSONObject(first.toString())
+            }
+            return first
+        }
+
+        if (first.optInt("errorCode", -1) == SCREENSHOT_ERROR_INTERVAL_SHORT) {
+            val cached = synchronized(shotLock) {
+                val age = System.currentTimeMillis() - lastScreenshotAtMs
+                val prev = lastScreenshotJson
+                if (prev != null && age < SCREENSHOT_CACHE_TTL_MS) JSONObject(prev.toString()).put("cached", true) else null
+            }
+            if (cached != null) return cached
+
+            runCatching { Thread.sleep(SCREENSHOT_RETRY_DELAY_MS) }
+            val retry = captureScreenshotOnce(maxWidth, quality)
+            if (retry.optBoolean("ok", false)) {
+                synchronized(shotLock) {
+                    lastScreenshotAtMs = System.currentTimeMillis()
+                    lastScreenshotJson = JSONObject(retry.toString())
+                }
+                return retry
+            }
+            return retry
+        }
+        return first
+    }
+
+    private fun captureScreenshotOnce(maxWidth: Int, quality: Int): JSONObject {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return JSONObject().put("ok", false).put("error", "takeScreenshot requires Android 11+ (API 30)")
         }
@@ -629,7 +908,12 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    outRef.set(JSONObject().put("ok", false).put("error", "takeScreenshot failed (code=$errorCode)"))
+                    outRef.set(
+                        JSONObject()
+                            .put("ok", false)
+                            .put("errorCode", errorCode)
+                            .put("error", "takeScreenshot failed (code=$errorCode)"),
+                    )
                     latch.countDown()
                 }
             },

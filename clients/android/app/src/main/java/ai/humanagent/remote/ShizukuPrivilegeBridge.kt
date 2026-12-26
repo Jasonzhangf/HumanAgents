@@ -26,6 +26,9 @@ import kotlin.concurrent.thread
 object ShizukuPrivilegeBridge {
     private const val TAG = "HA-Shizuku"
     private const val REQ_CODE_PERMISSION = 4021
+    const val VSCREEN_TMP_DEX = "/data/local/tmp/ha-vscreen-server.dex"
+    const val VSCREEN_TMP_TOKEN = "/data/local/tmp/ha-vscreen-token"
+    const val VSCREEN_TMP_LOG = "/data/local/tmp/ha-vscreen-server.log"
 
     val COMPATIBLE_MANAGERS = listOf(
         "moe.shizuku.privileged.api",
@@ -164,19 +167,38 @@ object ShizukuPrivilegeBridge {
      * Grants core Android permissions (notifications, all-files storage, overlay,
      * unknown-app installs, restricted settings unlock, battery idle whitelist, and
      * Accessibility service enablement) over normal Shizuku mode without enabling Root.
+     * Re-verifies real post-grant state in Kotlin.
      */
     fun grantAllPermissionsViaShizuku(context: Context): ShellResult {
         if (!isReady()) {
             return ShellResult(false, -1, "", "Shizuku 尚未就绪或未授权")
         }
         val a11yComp = "${context.packageName}/${HumanAgentAccessibilityService::class.java.name}"
-        val script = RootPrivilegeHelper.buildRootGrantScript(context.packageName, a11yComp)
+        val script = RootPrivilegeHelper.buildRootGrantScript(
+            pkg = context.packageName,
+            a11yComponent = a11yComp,
+            uid = context.applicationInfo.uid,
+        )
         val res = execCommand(script, timeoutMs = 15_000L)
-        if (res.ok && res.stdout.contains("HA_ROOT_GRANT_OK")) {
+        val verified = RootPrivilegeHelper.verifyGrantedPermissions(context)
+        if (verified.statusMap["ACCESSIBILITY"] == true) {
             HumanAgentAccessibilityService.markEverGranted(context)
+        }
+        if (verified.coreOk) {
             persistShizukuStorageGranted(context)
         }
-        return res
+        val ok = verified.failedPermissions.isEmpty()
+        val summary = if (ok) {
+            "已授予全部权限 (${verified.grantedCount}/${verified.totalCount})"
+        } else {
+            "部分权限未生效 (${verified.grantedCount}/${verified.totalCount})，未完成：${verified.failedPermissions.joinToString("、")}"
+        }
+        return ShellResult(
+            ok = ok,
+            exitCode = if (ok) 0 else if (res.exitCode != 0) res.exitCode else 1,
+            stdout = summary,
+            stderr = if (ok) "" else summary,
+        )
     }
 
     private fun persistShizukuStorageGranted(context: Context) {
@@ -214,8 +236,12 @@ object ShizukuPrivilegeBridge {
     }
 
     fun execCommand(cmd: String, timeoutMs: Long = 10_000L): ShellResult {
+        return execCommandWithStdin(cmd, null, timeoutMs)
+    }
+
+    fun execCommandWithStdin(cmd: String, stdinBytes: ByteArray?, timeoutMs: Long = 15_000L): ShellResult {
         if (!isReady()) {
-            return ShellResult(false, -1, "", "Shizuku binder not ready or permission denied")
+            return ShellResult(false, -1, "", "Shizuku 尚未就绪或未授权")
         }
         return try {
             val method = Shizuku::class.java.getDeclaredMethod(
@@ -231,6 +257,19 @@ object ShizukuPrivilegeBridge {
                 null,
             ) as ShizukuRemoteProcess
 
+            val tIn = if (stdinBytes != null) {
+                Thread {
+                    runCatching {
+                        proc.outputStream.use { out ->
+                            out.write(stdinBytes)
+                            out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            } else {
+                null
+            }
+
             val outBuf = ByteArrayOutputStream()
             val errBuf = ByteArrayOutputStream()
             val tOut = Thread {
@@ -245,6 +284,7 @@ object ShizukuPrivilegeBridge {
                 runCatching { proc.destroyForcibly() }
                 return ShellResult(false, 124, outBuf.toString("UTF-8"), "Timed out after ${timeoutMs}ms")
             }
+            tIn?.join(2000L)
             tOut.join(1000L)
             tErr.join(1000L)
             val exit = proc.exitValue()
@@ -260,16 +300,87 @@ object ShizukuPrivilegeBridge {
         }
     }
 
+    internal fun buildStageDexCommand(targetPath: String = VSCREEN_TMP_DEX): String {
+        val q = shellQuote(targetPath)
+        return "cat > $q && chmod 0444 $q"
+    }
+
+    internal fun buildStageTokenCommand(targetPath: String = VSCREEN_TMP_TOKEN): String {
+        val q = shellQuote(targetPath)
+        return "umask 077 && cat > $q && chmod 0600 $q"
+    }
+
+    internal fun buildShizukuVScreenLaunchCommand(
+        dexPath: String = VSCREEN_TMP_DEX,
+        tokenFilePath: String = VSCREEN_TMP_TOKEN,
+        logPath: String = VSCREEN_TMP_LOG,
+        port: Int = VScreenContracts.DEFAULT_PORT,
+    ): String {
+        val launchCmd = VScreenContracts.buildLaunchCommand(
+            dexPath = dexPath,
+            port = port,
+            tokenFilePath = tokenFilePath,
+        )
+        val qLog = shellQuote(logPath)
+        return ": > $qLog && nohup sh -c ${shellQuote(launchCmd)} >> $qLog 2>&1 </dev/null & echo started"
+    }
+
+    fun execVScreenServerLogTail(lines: Int = 40): String {
+        val n = lines.coerceIn(5, 200)
+        val res = execCommand("tail -n $n ${shellQuote(VSCREEN_TMP_LOG)} 2>/dev/null || true", timeoutMs = 4_000L)
+        return if (res.ok) res.stdout.trim() else ""
+    }
+
     fun startVScreenViaShizuku(context: Context): ShellResult {
+        if (!isReady()) {
+            return ShellResult(false, -1, "", "Shizuku 尚未就绪或未授权")
+        }
         val dex = VScreenPrivilegeManager.ensureDexExtracted(context)
             ?: return ShellResult(false, -1, "", "vscreen-server.dex unavailable")
-        VScreenPrivilegeManager.ensureToken(context)
-        val launchCmd = VScreenContracts.buildLaunchCommand(
-            dexPath = dex.absolutePath,
-            port = VScreenContracts.DEFAULT_PORT,
-            tokenFilePath = VScreenPrivilegeManager.tokenFile(context).absolutePath,
+        val token = VScreenPrivilegeManager.ensureToken(context)
+
+        // Stream dex bytes into /data/local/tmp/ha-vscreen-server.dex (0444) over stdin so UID 2000 can load it.
+        val dexBytes = runCatching { dex.readBytes() }.getOrElse { err ->
+            return ShellResult(false, -1, "", "Failed to read dex: ${err.message}")
+        }
+        val stageDex = execCommandWithStdin(buildStageDexCommand(), dexBytes, timeoutMs = 20_000L)
+        if (!stageDex.ok) {
+            return ShellResult(false, stageDex.exitCode, stageDex.stdout, "Dex stage failed: ${stageDex.stderr}")
+        }
+
+        // Write secret token via stdin with umask 077 — never pass token in argv.
+        val stageToken = execCommandWithStdin(
+            buildStageTokenCommand(),
+            (token + "\n").toByteArray(Charsets.UTF_8),
+            timeoutMs = 8_000L,
         )
-        return execCommand("nohup sh -c ${shellQuote(launchCmd)} >/dev/null 2>&1 & echo started", timeoutMs = 8_000L)
+        if (!stageToken.ok) {
+            return ShellResult(false, stageToken.exitCode, stageToken.stdout, "Token stage failed: ${stageToken.stderr}")
+        }
+
+        val cmd = buildShizukuVScreenLaunchCommand()
+        val launch = execCommand(cmd, timeoutMs = 8_000L)
+        if (!launch.ok) {
+            val logTail = execVScreenServerLogTail(30)
+            return ShellResult(false, launch.exitCode, launch.stdout, logTail.ifBlank { launch.stderr })
+        }
+
+        // Verify /vscreen/health actually comes up and return real stderr if the server crashes.
+        val deadline = System.currentTimeMillis() + 6_000L
+        while (System.currentTimeMillis() < deadline) {
+            val h = VScreenPrivilegeManager.queryServerHealth()
+            if (h != null) {
+                return ShellResult(true, 0, "VScreen running (pid=${h.serverPid}, uid=${h.serverUid})", "")
+            }
+            Thread.sleep(250L)
+        }
+        val logTail = execVScreenServerLogTail(40)
+        return ShellResult(
+            false,
+            -1,
+            "",
+            logTail.ifBlank { "VScreenServer 启动后未通过健康检查（/vscreen/health 无响应）" },
+        )
     }
 
     fun repairAccessibilityViaShizuku(context: Context): ShellResult {
@@ -303,7 +414,12 @@ object ShizukuPrivilegeBridge {
             return ShellResult(false, -1, "", "Shizuku not ready")
         }
         val pkg = context.packageName
-        return execCommand("appops set ${shellQuote(pkg)} ACCESS_RESTRICTED_SETTINGS allow")
+        val uid = context.applicationInfo.uid
+        val cmd = "(cmd appops set --uid $uid ACCESS_RESTRICTED_SETTINGS allow || " +
+            "appops set --uid $uid ACCESS_RESTRICTED_SETTINGS allow || " +
+            "appops set ${shellQuote(pkg)} ACCESS_RESTRICTED_SETTINGS allow); " +
+            "cmd ecm set-app-exempt ${shellQuote(pkg)} true 2>/dev/null || true"
+        return execCommand(cmd)
     }
 
     internal fun shellQuote(arg: String): String = "'" + arg.replace("'", "'\"'\"'") + "'"

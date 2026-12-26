@@ -22,6 +22,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -32,6 +35,8 @@ import kotlin.math.abs
  */
 object VScreenPreviewOverlay {
     private const val POLL_INTERVAL_MS = 1200L
+    private const val ANDROID_BRIDGE_TAKEOVER_URL = "http://127.0.0.1:10088/vscreen/takeover"
+    private const val ANDROID_BRIDGE_TOKEN_HEADER = "X-HA-Android-Bridge-Token"
 
     @Volatile
     var isShowing: Boolean = false
@@ -109,9 +114,12 @@ object VScreenPreviewOverlay {
         }
         val closeBtn = TextView(ctx).apply {
             text = "×"
+            gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#D4D4D8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(6), 0, dp(2), 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            minWidth = dp(36)
+            minHeight = dp(36)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             setOnClickListener { hide() }
         }
         header.addView(title)
@@ -140,13 +148,16 @@ object VScreenPreviewOverlay {
         }
         val takeover = TextView(ctx).apply {
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            minHeight = dp(36)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
             setOnClickListener {
-                VScreenService.isUserTakeoverActive = !VScreenService.isUserTakeoverActive
+                val nextState = !VScreenService.isUserTakeoverActive
+                VScreenService.isUserTakeoverActive = nextState
                 updateTakeoverButtonUi()
+                broadcastTakeoverAsync(ctx, nextState)
             }
         }
         controls.addView(takeover)
@@ -237,12 +248,47 @@ object VScreenPreviewOverlay {
 
     private fun updateTakeoverButtonUi() {
         val btn = takeoverBtn ?: return
+        val ctx = appContext ?: btn.context
+        val radiusPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            12f,
+            ctx.resources.displayMetrics,
+        )
         val paused = VScreenService.isUserTakeoverActive
         btn.text = if (paused) "恢复 AI 托管" else "暂停 / 接管"
         btn.setTextColor(if (paused) Color.BLACK else Color.WHITE)
         btn.background = GradientDrawable().apply {
-            cornerRadius = 12f
-            setColor(Color.parseColor(if (paused) "#FACC15" else "#2563EB"))
+            cornerRadius = radiusPx
+            setColor(Color.parseColor(if (paused) "#FACC15" else "#3F6F95"))
+        }
+    }
+
+    private fun broadcastTakeoverAsync(context: Context, active: Boolean) {
+        thread(name = "ha-vscreen-takeover", isDaemon = true) {
+            // 1. Notify VScreenServer (127.0.0.1:10087)
+            runCatching {
+                VScreenPrivilegeManager.postTakeover(context, active)
+            }
+            // 2. Notify AndroidLocalBridgeServer (127.0.0.1:10088)
+            runCatching {
+                val tokenFile = File(context.filesDir, "humanagent/android-bridge-token")
+                val token = if (tokenFile.exists()) tokenFile.readText(Charsets.UTF_8).trim() else ""
+                val conn = (URL(ANDROID_BRIDGE_TAKEOVER_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 2000
+                    readTimeout = 2000
+                    useCaches = false
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (token.isNotEmpty()) {
+                        setRequestProperty(ANDROID_BRIDGE_TOKEN_HEADER, token)
+                    }
+                }
+                val payload = JSONObject().put("active", active).toString().toByteArray(Charsets.UTF_8)
+                conn.outputStream.use { it.write(payload) }
+                conn.responseCode
+                conn.disconnect()
+            }
         }
     }
 
