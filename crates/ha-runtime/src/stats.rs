@@ -345,6 +345,8 @@ impl KernelRuntime {
                     cached_input_tokens,
                     total_tokens,
                     latency_ms: 0,
+                    cache_slot: None,
+                    sticky_turn_state_hit: None,
                 });
             }
         }

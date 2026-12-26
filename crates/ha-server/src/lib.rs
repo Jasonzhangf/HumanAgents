@@ -1318,6 +1318,7 @@ mod tests {
             task_id: Some(task_id.into()), ok: true, error_code: None,
             input_tokens: 300_000, output_tokens: 10, cached_input_tokens: 0,
             total_tokens: 300_010, latency_ms: 1,
+            cache_slot: None, sticky_turn_state_hit: None,
         };
         rt.record_model_usage(&rec);
         let st = AppState { runtime: Arc::clone(&rt), ui_root: None, auth: Arc::new(auth::AllowAllPolicy), ui_cache: Arc::new(routes::ui::UiStaticCache::default()) };

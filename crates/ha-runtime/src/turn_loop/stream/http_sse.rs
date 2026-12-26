@@ -189,7 +189,7 @@ impl KernelRuntime {
                                         turn, &mut tried_providers, &turn_file_changes,
                                         cache_key.as_deref(), session_id.as_deref(),
                                         &stat_project_id, stat_agent_cat, stat_work_role,
-                                        call_latency_ms, err,
+                                        call_latency_ms, false, err,
                                     ).await?
                                 }
                             }
@@ -331,6 +331,7 @@ impl KernelRuntime {
                                                 ha_operators::cache_slot_op::sticky_turn_state_ttl_ms(
                                                     req.endpoint.prompt_cache_retention.as_deref(),
                                                 );
+                                            let sent_sticky_turn_state = codec.turn_state().is_some();
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(task_id, &mut codec, req, abort_rx).await;
                                             drop(permit);
@@ -403,7 +404,7 @@ impl KernelRuntime {
                                                             &mut consecutive_tool_failures, &mut repeat_tool_chain,
                                                             &mut compaction_pressure_state, &mut pending_rotation,
                                                             &mut rotated_this_step, &stat_project_id, stat_agent_cat,
-                                                            stat_work_role, call_latency_ms, ok_out,
+                                                            stat_work_role, call_latency_ms, sent_sticky_turn_state, ok_out,
                                                         ).await?;
                                                         if resolved_provider_id != prev_provider {
                                                             compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
@@ -458,7 +459,7 @@ impl KernelRuntime {
                                                             turn, &mut tried_providers, &turn_file_changes,
                                                             cache_key.as_deref(), session_id.as_deref(),
                                                             &stat_project_id, stat_agent_cat, stat_work_role,
-                                                            call_latency_ms, err,
+                                                            call_latency_ms, sent_sticky_turn_state, err,
                                                         ).await?;
                                                         if resolved_provider_id != prev_provider {
                                                             compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
@@ -617,6 +618,7 @@ impl KernelRuntime {
         stat_agent_cat: &str,
         stat_work_role: &str,
         call_latency_ms: u64,
+        sent_sticky_turn_state: bool,
         ok_out: ModelAttemptSuccess,
     ) -> Result<ControlFlow<()>, String> {
         let (text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms, _finish_reason) = ok_out;
@@ -719,7 +721,10 @@ impl KernelRuntime {
             self.record_provider_congestion_success(resolved_provider_id);
             self.record_provider_outcome(resolved_provider_id, true, call_latency_ms, Some(&endpoint.model), None);
         }
-        self.record_model_usage(&out_plan.usage_record);
+        let mut usage_record = out_plan.usage_record;
+        usage_record.cache_slot = cache_key.map(ToString::to_string);
+        usage_record.sticky_turn_state_hit = Some(sent_sticky_turn_state);
+        self.record_model_usage(&usage_record);
 
         if let Some(dbg_data) = out_plan.debug_exchange_data {
             if let Err(err) = self.store.append(debug_path, "debug.exchange", dbg_data) {
@@ -1110,6 +1115,7 @@ impl KernelRuntime {
         stat_agent_cat: &str,
         stat_work_role: &str,
         call_latency_ms: u64,
+        sent_sticky_turn_state: bool,
         err: RetryError,
     ) -> Result<ControlFlow<()>, String> {
         let pre_error_kind = ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
@@ -1201,7 +1207,10 @@ impl KernelRuntime {
                     failover_journal_base.insert("errorSamplePath".into(), json!(path));
                 }
                 if let Some(ref usage_rec) = err_plan.failed_usage_record {
-                    self.record_model_usage(usage_rec);
+                    let mut rec = usage_rec.clone();
+                    rec.cache_slot = cache_key.map(ToString::to_string);
+                    rec.sticky_turn_state_hit = Some(sent_sticky_turn_state);
+                    self.record_model_usage(&rec);
                 }
                 let fo_entry = self.store
                     .append(&self.store.journal_path(task_id), "provider.failover", failover_journal_base)
@@ -1221,7 +1230,10 @@ impl KernelRuntime {
             }
             StreamErrorFollowUpPlan::FailTerminalBreak { error_summary, request_context } => {
                 if let Some(ref usage_rec) = err_plan.failed_usage_record {
-                    self.record_model_usage(usage_rec);
+                    let mut rec = usage_rec.clone();
+                    rec.cache_slot = cache_key.map(ToString::to_string);
+                    rec.sticky_turn_state_hit = Some(sent_sticky_turn_state);
+                    self.record_model_usage(&rec);
                 }
                 self.escalate_terminal_task_failure(
                     task_id, snap, holder, resolved_provider_id, resolved_key_id,

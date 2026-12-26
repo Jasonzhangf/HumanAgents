@@ -1621,6 +1621,8 @@ async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
         latency_ms: 4200,
         ok: true,
         error_code: None,
+        cache_slot: None,
+        sticky_turn_state_hit: None,
     });
 
     let tasks_resp: Value = client

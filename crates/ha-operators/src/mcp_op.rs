@@ -406,8 +406,9 @@ pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry])
 
 // @table:protocols object=McpBuiltinNamespaceRedirect module=mcp_op
 pub const MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE: &[(&str, &str)] = &[
-    ("swarm", "swarm.spawn / swarm.send / swarm.stop / swarm.list / swarm.read / swarm.post / swarm.board"),
-    ("humanagent", "对应内置原生工具（read_file / write_file / edit_file / exec.op / swarm.spawn / task.op / ledger.op / checkpoint.op）"),
+    ("swarm", "swarm.op(action=\"read\"|\"list\"|\"spawn\"|\"send\"|\"stop\"|\"post\"|\"board\")"),
+    ("humanagent", "对应内置原生工具（read_file / write_file / edit_file / exec.op / swarm.op(action=\"read\"|\"list\"|\"spawn\"|\"send\") / task.op(action=\"write_review\"|\"close\") / ledger.op / checkpoint.op）"),
+    ("internal-tools", "对应内置原生工具（read_file / edit_file / exec.op / swarm.op(action=\"read\"|\"list\"|\"spawn\"|\"send\") / task.op(action=\"write_review\"|\"close\") / ledger.op / checkpoint.op），不要通过 mcp.call 调用"),
     ("tool", "直接调用原生工具名，不要通过 mcp.call 包装"),
     ("ledger", "ledger.op(action=\"bug_search\"|\"bug_create\"|\"bug_update\"|\"ticket_create\"|\"ticket_resolve\")"),
     ("exec", "exec.op(action=\"run\"|\"remote_run\"|\"status\"|\"cancel\"|\"machines\")"),
@@ -734,5 +735,23 @@ pub fn format_mcp_tool_call_result(result: &Value, max_chars: usize) -> (bool, S
         joined
     };
     (!is_error, capped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_namespace_redirect_covers_swarm_humanagent_and_internal_tools() {
+        let swarm_hint = lookup_builtin_mcp_namespace_hint("swarm").expect("swarm hint");
+        assert!(swarm_hint.contains("swarm.op(action=\"read\""));
+        let ha_hint = lookup_builtin_mcp_namespace_hint("humanagent").expect("humanagent hint");
+        assert!(ha_hint.contains("swarm.op(action=\"read\""));
+        assert!(ha_hint.contains("task.op(action=\"write_review\""));
+        let it_hint =
+            lookup_builtin_mcp_namespace_hint("internal-tools").expect("internal-tools hint");
+        assert!(it_hint.contains("swarm.op(action=\"read\""));
+        assert!(it_hint.contains("task.op(action=\"write_review\""));
+    }
 }
 

@@ -64,14 +64,14 @@ impl KernelRuntime {
         let live = self.config.provider_mode != "fake";
 
         // Step 1: Short write-lock pre-check and active reservation/validation
-        let cached_approved_paths = {
+        let (cached_approved_paths, cached_owner) = {
             let st = self.write_scheduler();
             if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
                 return Ok(None);
             }
             let cached = st.tasks.get(id)
                 .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
-            cached.approved_extra_paths.clone()
+            (cached.approved_extra_paths.clone(), cached.current_owner.clone())
         };
 
         let mut history = {
@@ -84,9 +84,15 @@ impl KernelRuntime {
             let current = journal.rebuild_task_snapshot(id)
                 .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
             if current.owner_epoch != epoch {
-                return Err((StartFailure::Conflict, KernelError::CasConflict {
-                    task_id: id.into(), expected: epoch, actual: current.owner_epoch,
-                }));
+                let same_owner = current.current_owner == cached_owner;
+                if same_owner && current.status == ha_types::TaskStatus::Running {
+                    return Ok(None);
+                }
+                if !(same_owner && current.status == ha_types::TaskStatus::Queued) {
+                    return Err((StartFailure::Conflict, KernelError::CasConflict {
+                        task_id: id.into(), expected: epoch, actual: current.owner_epoch,
+                    }));
+                }
             }
             if live {
                 if let Some(count) = check_anti_spin_breaker(

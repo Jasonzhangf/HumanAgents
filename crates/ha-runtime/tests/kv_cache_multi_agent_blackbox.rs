@@ -1590,6 +1590,28 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         );
     }
 
+    let usage_raw = std::fs::read_to_string(tmp.0.join("stats").join("usage.jsonl"))
+        .expect("usage.jsonl should be written");
+    let usage_rows: Vec<Value> = usage_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid usage JSON"))
+        .collect();
+    assert!(
+        usage_rows
+            .iter()
+            .any(|r| r.get("cacheSlot").and_then(Value::as_str) == Some(expected_slot.as_str())
+                && r.get("stickyTurnStateHit").and_then(Value::as_bool) == Some(true)),
+        "expected usage.jsonl record with cacheSlot={expected_slot} and stickyTurnStateHit=true, got: {usage_rows:?}"
+    );
+    assert!(
+        usage_rows
+            .iter()
+            .any(|r| r.get("cacheSlot").and_then(Value::as_str) == Some(expected_slot.as_str())
+                && r.get("stickyTurnStateHit").and_then(Value::as_bool) == Some(false)),
+        "expected initial usage.jsonl record with cacheSlot={expected_slot} and stickyTurnStateHit=false"
+    );
+
     primary_srv.abort();
     backup_srv.abort();
 }

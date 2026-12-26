@@ -8,6 +8,25 @@ use std::collections::BTreeMap;
 pub const SLOT_IDLE_TTL_SECS: u64 = 300;
 /// Idle lease TTL in milliseconds.
 pub const SLOT_IDLE_TTL_MS: u64 = SLOT_IDLE_TTL_SECS * 1000;
+
+/// Exponential backoff schedule (seconds) for best-effort peer cluster relay failures.
+pub const CLUSTER_RELAY_BACKOFF_SECS: &[u64] = &[30, 60, 120, 300];
+
+/// Pure backoff duration in milliseconds for `consecutive_failures` (1-indexed after first failure).
+pub fn cluster_relay_backoff_ms(consecutive_failures: u32) -> u64 {
+    let idx = consecutive_failures
+        .saturating_sub(1)
+        .min(CLUSTER_RELAY_BACKOFF_SECS.len().saturating_sub(1) as u32) as usize;
+    CLUSTER_RELAY_BACKOFF_SECS[idx].saturating_mul(1000)
+}
+
+/// Returns true when a cluster relay target refers to this node or localhost.
+pub fn is_local_cluster_relay_target(target_dev: &str, local_node_id: &str) -> bool {
+    let target = target_dev.trim();
+    target.is_empty()
+        || target.eq_ignore_ascii_case("localhost")
+        || target == local_node_id.trim()
+}
 /// Maximum byte length allowed for `prompt_cache_key`.
 pub const MAX_PROMPT_CACHE_KEY_LEN: usize = 64;
 
@@ -619,5 +638,19 @@ mod tests {
         assert!(!should_release_slot_on_state(Some(TaskStage::Executing), TaskStatus::Waiting));
         assert!(!should_release_slot_on_state(Some(TaskStage::Executing), TaskStatus::Running));
         assert!(!should_release_slot_on_state(Some(TaskStage::ReadyForReview), TaskStatus::Succeeded));
+    }
+
+    #[test]
+    fn cluster_relay_backoff_and_local_target_rules() {
+        assert_eq!(cluster_relay_backoff_ms(1), 30_000);
+        assert_eq!(cluster_relay_backoff_ms(2), 60_000);
+        assert_eq!(cluster_relay_backoff_ms(3), 120_000);
+        assert_eq!(cluster_relay_backoff_ms(4), 300_000);
+        assert_eq!(cluster_relay_backoff_ms(10), 300_000);
+        assert!(is_local_cluster_relay_target("mac-studio", "mac-studio"));
+        assert!(is_local_cluster_relay_target("localhost", "mac-studio"));
+        assert!(is_local_cluster_relay_target("  ", "mac-studio"));
+        assert!(!is_local_cluster_relay_target("local-node", "mac-studio"));
+        assert!(!is_local_cluster_relay_target("coder2", "mac-studio"));
     }
 }

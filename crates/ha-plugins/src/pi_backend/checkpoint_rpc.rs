@@ -671,6 +671,8 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                 cached_input_tokens: cached_tok,
                 total_tokens: total_tok,
                 latency_ms: step_ms,
+                cache_slot: None,
+                sticky_turn_state_hit: None,
             });
         }
 
