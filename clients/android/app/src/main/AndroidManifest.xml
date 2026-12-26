@@ -68,6 +68,12 @@
             android:theme="@style/Theme.HumanAgentRemote" />
 
         <activity
+            android:name=".ShizukuPermissionActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.HumanAgentRemote" />
+
+        <activity
             android:name=".LocalFileBrowserActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"

@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         pendingFocusCeo = intent?.getBooleanExtra(CeoFloatingService.EXTRA_FOCUS_CEO, false) == true
         captureSharedPayload(intent)
         localKernelStatus = LocalKernelService.readPersistedStatus(this)
+        ShizukuPrivilegeBridge.init()
         AndroidLocalBridgeServer.startIfNeeded(this)
         ensureNotificationChannel()
 
@@ -423,6 +424,55 @@ class MainActivity : AppCompatActivity() {
                             "未检测到已安装的 Root 管理器（SukiSU Ultra / KernelSU / Magisk / APatch）",
                             Toast.LENGTH_LONG,
                         ).show()
+                    }
+                }
+            },
+            onOpenShizukuSetup = {
+                runOnUiThread {
+                    startActivity(Intent(this@MainActivity, ShizukuPermissionActivity::class.java))
+                }
+            },
+            onGrantAllPermissionsViaShizuku = {
+                runOnUiThread {
+                    if (ShizukuPrivilegeBridge.isReady()) {
+                        thread(name = "ha-shizuku-grant-bridge", isDaemon = true) {
+                            val res = ShizukuPrivilegeBridge.grantAllPermissionsViaShizuku(this@MainActivity)
+                            runOnUiThread {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    if (res.ok) "已通过 Shizuku 一键授予全部权限" else "Shizuku 授权失败：${res.stderr}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                pushStorageStatusToWebView(StoragePermissionManager.buildStatusJson(this@MainActivity))
+                            }
+                        }
+                    } else if (ShizukuPrivilegeBridge.isBinderAlive()) {
+                        val cbRef = arrayOfNulls<(Boolean) -> Unit>(1)
+                        val cb: (Boolean) -> Unit = { granted ->
+                            cbRef[0]?.let { ShizukuPrivilegeBridge.removePermissionResultListener(it) }
+                            if (granted) {
+                                thread(name = "ha-shizuku-grant-after", isDaemon = true) {
+                                    val res = ShizukuPrivilegeBridge.grantAllPermissionsViaShizuku(this@MainActivity)
+                                    runOnUiThread {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            if (res.ok) "已通过 Shizuku 一键授予全部权限" else "Shizuku 授权失败：${res.stderr}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        pushStorageStatusToWebView(StoragePermissionManager.buildStatusJson(this@MainActivity))
+                                    }
+                                }
+                            } else {
+                                runOnUiThread {
+                                    Toast.makeText(this@MainActivity, "Shizuku 授权被拒绝", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        cbRef[0] = cb
+                        ShizukuPrivilegeBridge.addPermissionResultListener(cb)
+                        ShizukuPrivilegeBridge.requestPermission()
+                    } else {
+                        startActivity(Intent(this@MainActivity, ShizukuPermissionActivity::class.java))
                     }
                 }
             },
