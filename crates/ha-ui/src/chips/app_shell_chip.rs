@@ -444,7 +444,7 @@ fn step_assemble_slots_opts(
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
     let android_quick_btns = mux::mux2(
         is_storage_bridge_client(&store.bootstrap),
-        r#"<div class="ha-android-quick-bar"><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-browser" data-android-cmd="openBrowser" title="打开本机浏览器" aria-label="浏览器">浏览器</button><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-files" data-android-cmd="openFileBrowser" data-android-tab="workspace" title="打开本地文件" aria-label="文件">文件</button></div>"#,
+        r#"<div class="ha-android-quick-bar"><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-perms" data-android-cmd="openPermissionSetup" title="本机权限与 Root 授权" aria-label="权限">权限</button><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-browser" data-android-cmd="openBrowser" title="打开本机浏览器" aria-label="浏览器">浏览器</button><button type="button" class="subtle-btn ha-android-quick-btn" id="btn-android-files" data-android-cmd="openFileBrowser" data-android-tab="workspace" title="打开本地文件" aria-label="文件">文件</button></div>"#,
         "",
     );
     let top_chrome_html = format!(

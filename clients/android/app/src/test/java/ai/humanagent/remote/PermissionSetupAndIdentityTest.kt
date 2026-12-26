@@ -18,6 +18,7 @@ class PermissionSetupAndIdentityTest {
         // User denies notifications; queue advances instead of looping.
         assertEquals(PermissionStep.OVERLAY, queue.nextToPrompt { granted.contains(it) })
         assertEquals(PermissionStep.INSTALL_PACKAGES, queue.nextToPrompt { granted.contains(it) })
+        assertEquals(PermissionStep.ACCESSIBILITY, queue.nextToPrompt { granted.contains(it) })
         assertNull(queue.nextToPrompt { granted.contains(it) })
         assertFalse(queue.active)
     }

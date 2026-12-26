@@ -246,7 +246,7 @@ fn emit_endpoint_account_chip(
                     remote_presets.push((
                         ConnProfileKind::Relay,
                         format!("{} · ZTerm 中继", host.display_name),
-                        format!("relay.zterm.internal/{}", host.host_id),
+                        format!("https://relay.codewhisper.cc:18443/relay/{}", host.host_id),
                         "中继",
                     ));
                 }
@@ -393,7 +393,7 @@ fn emit_endpoint_account_chip(
             (
                 ConnProfileKind::Relay,
                 ConnProfileKind::Relay.label().to_string(),
-                format!("relay.zterm.internal/{}", conn.connected_host_id),
+                format!("https://relay.codewhisper.cc:18443/relay/{}", conn.connected_host_id),
                 "中继",
             )
         }),
