@@ -585,6 +585,7 @@ impl KernelRuntime {
             write_scope: task.map_or(&[], |s| s.write_scope.as_slice()),
             is_active_ceo_node: self.is_active_ceo_node(),
             project_has_inflight_execution,
+            has_enabled_mcp_servers: task.is_some_and(|s| !s.enabled_mcp_servers.is_empty()),
         })
     }
     pub fn invalidate_workspace_instructions_cache(&self) {

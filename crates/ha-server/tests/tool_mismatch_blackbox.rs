@@ -171,7 +171,7 @@ async fn mcp_builtin_namespace_remote_local_path_and_swarm_slots() {
     let mcp_out = tool_output_text(&mcp_res);
     assert_eq!(mcp_res["ok"].as_bool(), Some(false));
     assert!(mcp_out.contains("HA-ERR-INPUT-002"), "expected HA-ERR-INPUT-002, got: {mcp_out}");
-    assert!(mcp_out.contains("swarm.spawn"), "expected native swarm hint, got: {mcp_out}");
+    assert!(mcp_out.contains("swarm.op(action=\"read\""), "expected native swarm.op hint, got: {mcp_out}");
     assert!(!mcp_out.contains("HA-ERR-PERM-001"), "must not misreport as perm denied: {mcp_out}");
 
     // 2. mcp.list_tools on built-in `ledger` also redirects.

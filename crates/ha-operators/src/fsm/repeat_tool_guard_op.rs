@@ -301,10 +301,21 @@ pub fn format_execution_slot_name(
         .unwrap_or_else(|| holder.to_string())
 }
 
+/// Formats live project Swarm worker slot occupancy for the Implicit Orchestrator round footer.
+pub fn format_swarm_slot_occupancy_tag(
+    active_workers: u64,
+    max_parallel_fanout: u64,
+    remaining_slots: u64,
+) -> String {
+    (remaining_slots == 0)
+        .then(|| format!("swarm槽位={active_workers}/{max_parallel_fanout}(满槽勿再spawn)"))
+        .unwrap_or_else(|| format!("swarm槽位={active_workers}/{max_parallel_fanout}(余{remaining_slots})"))
+}
+
 /// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
-/// and inline-step countdown or >10-step role responsibility reminder).
+/// optional Swarm slot occupancy tag, and inline-step countdown or >10-step role reminder).
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).
-pub fn format_tool_round_execution_footer(
+pub fn format_tool_round_execution_footer_with_slots(
     slot_name: &str,
     local_rfc3339: &str,
     utc_rfc3339: &str,
@@ -312,7 +323,13 @@ pub fn format_tool_round_execution_footer(
     subagent_role: Option<ha_types::SubagentRole>,
     is_design_agent: bool,
     turn_steps_used: usize,
+    swarm_slot_tag: Option<&str>,
 ) -> String {
+    let slot_segment = swarm_slot_tag
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" | {s}"))
+        .unwrap_or_default();
     let eligible = subagent_role.is_none() && !is_design_agent;
     let policy = eligible
         .then(|| {
@@ -328,26 +345,48 @@ pub fn format_tool_round_execution_footer(
                 .then(|| {
                     let remaining = limit.saturating_sub(turn_steps_used);
                     format!(
-                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used}/{limit} 步，还可原地执行 {remaining} 次，之后应改派]"
+                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used}/{limit} 步，还可原地执行 {remaining} 次，之后应改派]"
                     )
                 })
                 .or_else(|| {
                     exact.then(|| {
                         format!(
-                            "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used}/{limit} 步，原地步数已满，下一步起应改派]"
+                            "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used}/{limit} 步，原地步数已满，下一步起应改派]"
                         )
                     })
                 })
                 .unwrap_or_else(|| {
                     let over = turn_steps_used.saturating_sub(limit);
                     format!(
-                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used}/{limit} 步（已超 {over} 次）] {guidance}"
+                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used}/{limit} 步（已超 {over} 次）] {guidance}"
                     )
                 })
         })
         .unwrap_or_else(|| {
             format!(
-                "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used} 步]"
+                "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used} 步]"
             )
         })
+}
+
+/// Builds the single non-blocking end-of-round execution info footer without Swarm slot occupancy.
+pub fn format_tool_round_execution_footer(
+    slot_name: &str,
+    local_rfc3339: &str,
+    utc_rfc3339: &str,
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    turn_steps_used: usize,
+) -> String {
+    format_tool_round_execution_footer_with_slots(
+        slot_name,
+        local_rfc3339,
+        utc_rfc3339,
+        role,
+        subagent_role,
+        is_design_agent,
+        turn_steps_used,
+        None,
+    )
 }

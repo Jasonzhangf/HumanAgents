@@ -131,6 +131,7 @@ pub struct TurnToolPolicyInput<'a> {
     pub write_scope: &'a [String],
     pub is_active_ceo_node: bool,
     pub project_has_inflight_execution: bool,
+    pub has_enabled_mcp_servers: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +209,7 @@ pub fn resolve_role_tool_definitions(
         write_scope: &[],
         is_active_ceo_node: true,
         project_has_inflight_execution: false,
+        has_enabled_mcp_servers: false,
     })
     .tools
 }
@@ -238,7 +240,15 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     // Keep model-exposed Layer-1 hot `tools` schema static across idle/busy `Explicit` turns
     // to preserve byte-0 KV cache; busy-mode write prohibition (`gate.denied_names`) is enforced
     // physically by `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
-    let tools = core_tool_definitions_for_mask_with_ceo(mask, input.is_active_ceo_node);
+    let mut tools = core_tool_definitions_for_mask_with_ceo(mask, input.is_active_ceo_node);
+    if !input.has_enabled_mcp_servers {
+        tools.retain(|t| {
+            !matches!(
+                t.name.as_str(),
+                "mcp.call" | "mcp.list_tools" | "mcp.list_servers"
+            )
+        });
+    }
 
     TurnToolPolicy {
         profile,

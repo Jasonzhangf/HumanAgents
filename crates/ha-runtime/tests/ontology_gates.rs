@@ -1432,6 +1432,7 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             write_scope: &[],
             is_active_ceo_node: true,
             project_has_inflight_execution: false,
+            has_enabled_mcp_servers: false,
         },
     );
     let explicit_busy_policy = ha_operators::fsm::resolve_turn_tool_policy(
@@ -1442,6 +1443,7 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             write_scope: &[],
             is_active_ceo_node: true,
             project_has_inflight_execution: true,
+            has_enabled_mcp_servers: false,
         },
     );
     assert_eq!(
@@ -5369,7 +5371,8 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
                 is_design_agent: false,
                 write_scope: &[],
                 is_active_ceo_node: true,
-            project_has_inflight_execution: false,
+                project_has_inflight_execution: false,
+                has_enabled_mcp_servers: false,
             },
         );
         for op_name in ["ticket.resolve", "ticket.reject"] {

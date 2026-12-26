@@ -52,6 +52,7 @@ fn tech_master_mode_maps_interactive_agents_to_tech_master_policy_and_prompt() {
             write_scope: &["src".into()],
             is_active_ceo_node: true,
             project_has_inflight_execution: true,
+            has_enabled_mcp_servers: false,
         });
         assert!(policy.allowed_names.contains(&"user.reply"), "mask={mask:?}");
         assert!(policy.allowed_names.contains(&"swarm.spawn"));
