@@ -1072,14 +1072,22 @@ fn compact_ticket_json(t: &ha_types::TicketRecord) -> Value {
 }
 
 fn compact_bug_json(b: &ha_types::BugRecord) -> Value {
-    json!({
+    let linked_len = b.linked_ticket_ids.len();
+    let tail = &b.linked_ticket_ids[linked_len.saturating_sub(5)..];
+    let mut val = json!({
         "bugId": b.bug_id,
         "title": b.title,
         "status": b.status,
         "severity": b.severity,
-        "linkedTicketIds": b.linked_ticket_ids,
+        "linkedTicketIds": tail,
         "updatedAt": b.updated_at,
-    })
+    });
+    if linked_len > 5 {
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("linkedTicketCount".into(), Value::from(linked_len));
+        }
+    }
+    val
 }
 
 pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -1097,7 +1105,8 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let include_tickets = ctx.args.bool_or("includeTickets", true);
     let include_history = ctx.args.bool_or("includeHistory", false);
     let compact = ctx.args.bool_or("compact", true);
-    let limit = ctx.args.u64_or("limit", 40).clamp(1, 200) as usize;
+    let default_limit = if compact { 20 } else { 40 };
+    let limit = ctx.args.u64_or("limit", default_limit).clamp(1, 200) as usize;
 
     let (raw_subagents, live_task_ids): (Vec<(String, Value)>, HashSet<String>) = {
         let st = ctx.rt.read_scheduler();
@@ -1212,7 +1221,12 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         })
         .collect();
 
-    let scope = ctx.rt.scope_status(ctx.holder, pid);
+    let mut scope = ctx.rt.scope_status(ctx.holder, pid);
+    if compact {
+        if let Some(sc_obj) = scope.as_object_mut() {
+            sc_obj.remove("tasks");
+        }
+    }
     let mut out = json!({
         "ok": true,
         "projectId": pid,

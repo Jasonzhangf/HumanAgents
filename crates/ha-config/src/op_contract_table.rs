@@ -1105,7 +1105,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     // 7. Post-Hoc Bug & Ticket Ledger (8)
     kr_ro("bug.search", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Search local Bug & Feature ledger.",
-        &[opt("projectId", Str, "Project ID."), opt("query", Str, "Search query."), opt("kind", StrEnum(BUG_KINDS), "Bug kind."), opt("includeClosed", Bool, "Include closed issues.")])
+        &[opt("projectId", Str, "Project ID."), opt("query", Str, "Search query."), opt("kind", StrEnum(BUG_KINDS), "Bug kind."), opt("includeClosed", Bool, "Include closed issues."), opt("compact", Bool, "Default true: omits availableOperations, clips long description/evidence, and caps linkedTicketIds (pass compact=false for full payload)."), opt("limit", Int, "Max bugs returned (default 25 in compact mode, max 200).")])
         .with_group(G::BugTicket).with_hot(R::NONE)
         .with_l2("Example: bug.search(query=\"auth\", kind=\"bug\", includeClosed=false)."),
     kr_mut("bug.create", R::ORCH, perm("explicit", "project_scoped", SRC),
