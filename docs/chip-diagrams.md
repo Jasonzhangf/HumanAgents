@@ -1862,6 +1862,31 @@ flowchart TD
 
 ```mermaid
 flowchart LR
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
     ACT_law_implicit_no_self_close(["law_implicit_no_self_close"])
     PERM_law_implicit_no_self_close_implicit__agent{"law_implicit_no_self_close:implicit->agent"}
     TGT_agent[("agent")]
@@ -2318,6 +2343,11 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__vdag__
     PERM_any_kernel_tool__vdag__ -->|"allow"| TGT_vdag__
     ACT_any(["any"])
+    PERM_any_kernel_tool__vscreen__{"any:kernel_tool->vscreen.*"}
+    TGT_vscreen__[("vscreen.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__vscreen__
+    PERM_any_kernel_tool__vscreen__ -->|"allow"| TGT_vscreen__
+    ACT_any(["any"])
     PERM_any_kernel_tool__workspace__{"any:kernel_tool->workspace.*"}
     TGT_workspace__[("workspace.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__workspace__
@@ -2527,6 +2557,146 @@ flowchart LR
     TGT__api_safety_guard[("/api/safety-guard")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_safety_guard
     PERM_http_client_http_gateway___api_safety_guard -->|"allow"| TGT__api_safety_guard
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_storage_policy{"http_client:http_gateway->/api/android/storage-policy"}
+    TGT__api_android_storage_policy[("/api/android/storage-policy")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_policy
+    PERM_http_client_http_gateway___api_android_storage_policy -->|"allow"| TGT__api_android_storage_policy
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_storage_usage{"http_client:http_gateway->/api/android/storage/usage"}
+    TGT__api_android_storage_usage[("/api/android/storage/usage")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_usage
+    PERM_http_client_http_gateway___api_android_storage_usage -->|"allow"| TGT__api_android_storage_usage
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_storage_list{"http_client:http_gateway->/api/android/storage/list"}
+    TGT__api_android_storage_list[("/api/android/storage/list")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_list
+    PERM_http_client_http_gateway___api_android_storage_list -->|"allow"| TGT__api_android_storage_list
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_storage_read{"http_client:http_gateway->/api/android/storage/read"}
+    TGT__api_android_storage_read[("/api/android/storage/read")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_read
+    PERM_http_client_http_gateway___api_android_storage_read -->|"allow"| TGT__api_android_storage_read
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_storage_cleanup{"http_client:http_gateway->/api/android/storage/cleanup"}
+    TGT__api_android_storage_cleanup[("/api/android/storage/cleanup")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_cleanup
+    PERM_http_client_http_gateway___api_android_storage_cleanup -->|"allow"| TGT__api_android_storage_cleanup
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_device_security{"http_client:http_gateway->/api/android/device-security"}
+    TGT__api_android_device_security[("/api/android/device-security")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_device_security
+    PERM_http_client_http_gateway___api_android_device_security -->|"allow"| TGT__api_android_device_security
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_sandbox_status{"http_client:http_gateway->/api/android/sandbox/status"}
+    TGT__api_android_sandbox_status[("/api/android/sandbox/status")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_status
+    PERM_http_client_http_gateway___api_android_sandbox_status -->|"allow"| TGT__api_android_sandbox_status
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_sandbox_toggle{"http_client:http_gateway->/api/android/sandbox/toggle"}
+    TGT__api_android_sandbox_toggle[("/api/android/sandbox/toggle")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_toggle
+    PERM_http_client_http_gateway___api_android_sandbox_toggle -->|"allow"| TGT__api_android_sandbox_toggle
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_sandbox_exec{"http_client:http_gateway->/api/android/sandbox/exec"}
+    TGT__api_android_sandbox_exec[("/api/android/sandbox/exec")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_exec
+    PERM_http_client_http_gateway___api_android_sandbox_exec -->|"allow"| TGT__api_android_sandbox_exec
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_sandbox_mirror{"http_client:http_gateway->/api/android/sandbox/mirror"}
+    TGT__api_android_sandbox_mirror[("/api/android/sandbox/mirror")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_mirror
+    PERM_http_client_http_gateway___api_android_sandbox_mirror -->|"allow"| TGT__api_android_sandbox_mirror
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_sandbox_reset{"http_client:http_gateway->/api/android/sandbox/reset"}
+    TGT__api_android_sandbox_reset[("/api/android/sandbox/reset")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_reset
+    PERM_http_client_http_gateway___api_android_sandbox_reset -->|"allow"| TGT__api_android_sandbox_reset
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_a11y_status{"http_client:http_gateway->/api/android/a11y/status"}
+    TGT__api_android_a11y_status[("/api/android/a11y/status")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_a11y_status
+    PERM_http_client_http_gateway___api_android_a11y_status -->|"allow"| TGT__api_android_a11y_status
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_a11y_action{"http_client:http_gateway->/api/android/a11y/action"}
+    TGT__api_android_a11y_action[("/api/android/a11y/action")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_a11y_action
+    PERM_http_client_http_gateway___api_android_a11y_action -->|"allow"| TGT__api_android_a11y_action
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_browser_status{"http_client:http_gateway->/api/android/browser/status"}
+    TGT__api_android_browser_status[("/api/android/browser/status")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_browser_status
+    PERM_http_client_http_gateway___api_android_browser_status -->|"allow"| TGT__api_android_browser_status
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_browser_op{"http_client:http_gateway->/api/android/browser/op"}
+    TGT__api_android_browser_op[("/api/android/browser/op")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_browser_op
+    PERM_http_client_http_gateway___api_android_browser_op -->|"allow"| TGT__api_android_browser_op
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_browser_search{"http_client:http_gateway->/api/android/browser/search"}
+    TGT__api_android_browser_search[("/api/android/browser/search")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_browser_search
+    PERM_http_client_http_gateway___api_android_browser_search -->|"allow"| TGT__api_android_browser_search
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_vscreen_status{"http_client:http_gateway->/api/vscreen/status"}
+    TGT__api_vscreen_status[("/api/vscreen/status")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_vscreen_status
+    PERM_http_client_http_gateway___api_vscreen_status -->|"allow"| TGT__api_vscreen_status
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_vscreen_create{"http_client:http_gateway->/api/vscreen/create"}
+    TGT__api_vscreen_create[("/api/vscreen/create")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_vscreen_create
+    PERM_http_client_http_gateway___api_vscreen_create -->|"allow"| TGT__api_vscreen_create
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_vscreen_destroy{"http_client:http_gateway->/api/vscreen/destroy"}
+    TGT__api_vscreen_destroy[("/api/vscreen/destroy")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_vscreen_destroy
+    PERM_http_client_http_gateway___api_vscreen_destroy -->|"allow"| TGT__api_vscreen_destroy
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_vscreen_launch{"http_client:http_gateway->/api/vscreen/launch"}
+    TGT__api_vscreen_launch[("/api/vscreen/launch")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_vscreen_launch
+    PERM_http_client_http_gateway___api_vscreen_launch -->|"allow"| TGT__api_vscreen_launch
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_vscreen_observe{"http_client:http_gateway->/api/vscreen/observe"}
+    TGT__api_vscreen_observe[("/api/vscreen/observe")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_vscreen_observe
+    PERM_http_client_http_gateway___api_vscreen_observe -->|"allow"| TGT__api_vscreen_observe
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_vscreen_act{"http_client:http_gateway->/api/vscreen/act"}
+    TGT__api_vscreen_act[("/api/vscreen/act")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_vscreen_act
+    PERM_http_client_http_gateway___api_vscreen_act -->|"allow"| TGT__api_vscreen_act
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_zterm_status{"http_client:http_gateway->/api/zterm/status"}
+    TGT__api_zterm_status[("/api/zterm/status")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_zterm_status
+    PERM_http_client_http_gateway___api_zterm_status -->|"allow"| TGT__api_zterm_status
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_zterm_login{"http_client:http_gateway->/api/zterm/login"}
+    TGT__api_zterm_login[("/api/zterm/login")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_zterm_login
+    PERM_http_client_http_gateway___api_zterm_login -->|"allow"| TGT__api_zterm_login
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_zterm_logout{"http_client:http_gateway->/api/zterm/logout"}
+    TGT__api_zterm_logout[("/api/zterm/logout")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_zterm_logout
+    PERM_http_client_http_gateway___api_zterm_logout -->|"allow"| TGT__api_zterm_logout
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_zterm_machines{"http_client:http_gateway->/api/zterm/machines"}
+    TGT__api_zterm_machines[("/api/zterm/machines")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_zterm_machines
+    PERM_http_client_http_gateway___api_zterm_machines -->|"allow"| TGT__api_zterm_machines
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_zterm_exec{"http_client:http_gateway->/api/zterm/exec"}
+    TGT__api_zterm_exec[("/api/zterm/exec")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_zterm_exec
+    PERM_http_client_http_gateway___api_zterm_exec -->|"allow"| TGT__api_zterm_exec
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_zterm_peer_exec{"http_client:http_gateway->/api/zterm/peer-exec"}
+    TGT__api_zterm_peer_exec[("/api/zterm/peer-exec")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_zterm_peer_exec
+    PERM_http_client_http_gateway___api_zterm_peer_exec -->|"allow"| TGT__api_zterm_peer_exec
     ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_mcp_servers{"http_client:http_gateway->/api/mcp/servers"}
     TGT__api_mcp_servers[("/api/mcp/servers")]
@@ -3039,6 +3209,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PCIRC_SharedFsmTransitionChip["SharedFsmTransitionChip (Pure)"]
     PERM____deny -->|allows| PCIRC_SharedFsmTransitionChip
@@ -3109,6 +3280,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S11LiveToolStepPlan
     PCIRC_S1PolicyGovernance["S1PolicyGovernance (Pure)"]
     PERM____deny -->|allows| PCIRC_S1PolicyGovernance
@@ -3352,6 +3524,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolSandboxPlan
     PCIRC_S5AgyContextPreparationPlan["S5AgyContextPreparationPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5AgyContextPreparationPlan
@@ -3492,6 +3665,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__CLUSTER_PROTOCOL_VERSION -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_DISPATCH_PROTOC -->|allows| PCIRC_S5StreamStepRoute
@@ -3527,6 +3701,22 @@ flowchart LR
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_agents__key__paths -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_agents__key__state -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_a11y_action -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_a11y_status -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_browser_op -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_browser_search -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_browser_status -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_device_security -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_sandbox_exec -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_sandbox_mirror -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_sandbox_reset -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_sandbox_status -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_sandbox_toggle -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_storage_policy -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_storage_cleanup -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_storage_list -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_storage_read -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_storage_usage -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_browser_frame -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_browser_input -->|allows| PCIRC_S5StreamStepRoute
@@ -3583,7 +3773,19 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_vscreen_act -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_vscreen_create -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_vscreen_destroy -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_vscreen_launch -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_vscreen_observe -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_vscreen_status -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_workspaces -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_zterm_exec -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_zterm_login -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_zterm_logout -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_zterm_machines -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_zterm_peer_exec -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_zterm_status -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___updates__file_ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__agent__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3685,6 +3887,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolExecGate
     PCIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (Pure)"]
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ApprovalResolutionPlan
@@ -3732,6 +3935,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__CLUSTER_PROTOCOL_VERSION -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_DISPATCH_PROTOC -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3767,6 +3971,22 @@ flowchart LR
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_agents__key__paths -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_agents__key__state -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_a11y_action -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_a11y_status -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_browser_op -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_browser_search -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_browser_status -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_device_security -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_sandbox_exec -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_sandbox_mirror -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_sandbox_reset -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_sandbox_status -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_sandbox_toggle -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_storage_policy -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_storage_cleanup -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_storage_list -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_storage_read -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_storage_usage -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_browser_frame -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_browser_input -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3823,7 +4043,19 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_vscreen_act -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_vscreen_create -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_vscreen_destroy -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_vscreen_launch -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_vscreen_observe -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_vscreen_status -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_workspaces -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_zterm_exec -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_zterm_login -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_zterm_logout -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_zterm_machines -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_zterm_peer_exec -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_zterm_status -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___updates__file_ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__agent__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3926,6 +4158,7 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__CLUSTER_PROTOCOL_VERSION -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_DISPATCH_PROTOC -->|allows| PCIRC_S9ClusterRoute
@@ -3961,6 +4194,22 @@ flowchart LR
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_agents__key__paths -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_agents__key__state -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_a11y_action -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_a11y_status -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_browser_op -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_browser_search -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_browser_status -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_device_security -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_sandbox_exec -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_sandbox_mirror -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_sandbox_reset -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_sandbox_status -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_sandbox_toggle -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_storage_policy -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_storage_cleanup -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_storage_list -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_storage_read -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_storage_usage -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_browser_frame -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_browser_input -->|allows| PCIRC_S9ClusterRoute
@@ -4017,7 +4266,19 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_vscreen_act -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_vscreen_create -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_vscreen_destroy -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_vscreen_launch -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_vscreen_observe -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_vscreen_status -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_workspaces -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_zterm_exec -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_zterm_login -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_zterm_logout -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_zterm_machines -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_zterm_peer_exec -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_zterm_status -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___updates__file_ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__agent__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S9ClusterRoute
@@ -4117,5 +4378,6 @@ flowchart LR
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
 ```

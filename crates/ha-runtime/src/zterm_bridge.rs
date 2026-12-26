@@ -2007,23 +2007,22 @@ mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
-    fn make_isolated_runtime() -> (Arc<KernelRuntime>, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-zterm-rt-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn make_isolated_runtime() -> (Arc<KernelRuntime>, tempfile::TempDir) {
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-zterm-rt-test-")
+            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .expect("create zterm runtime test tempdir");
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
+            data_root: Some(tmp.path().to_path_buf()),
             provider: Some("fake".into()),
             ..Default::default()
         }));
-        (KernelRuntime::new(cfg, false), dir)
+        (KernelRuntime::new(cfg, false), tmp)
     }
 
     #[tokio::test]
     async fn verify_peer_exec_auth_is_fail_closed() {
-        let (rt, dir) = make_isolated_runtime();
+        let (rt, tmp) = make_isolated_runtime();
         let auth = StandaloneZTermAuth {
             relay_base_url: "https://relay.example.com".into(),
             access_token: "tok-standalone-123".into(),
@@ -2034,13 +2033,13 @@ mod tests {
             ws: None,
             updated_at: None,
         };
-        save_standalone_zterm_auth(&dir, &auth).unwrap();
-        std::fs::write(dir.join("cluster-secret"), "cluster-sec-xyz\n").unwrap();
+        save_standalone_zterm_auth(tmp.path(), &auth).unwrap();
+        ha_types::atomic_write_str(&tmp.path().join("cluster-secret"), "cluster-sec-xyz\n").unwrap();
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(ha_operators::zterm_bridge_op::standalone_zterm_auth_path(&dir))
+            let mode = std::fs::metadata(ha_operators::zterm_bridge_op::standalone_zterm_auth_path(tmp.path()))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -2074,12 +2073,11 @@ mod tests {
             rt.verify_peer_exec_auth(Some("cluster-sec-xyz"), None, false),
             Ok("cluster_secret")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn zterm_handle_peer_exec_runs_shell_and_redacts_secrets() {
-        let (rt, dir) = make_isolated_runtime();
+        let (rt, tmp) = make_isolated_runtime();
         let auth = StandaloneZTermAuth {
             relay_base_url: "https://relay.example.com".into(),
             access_token: "super-secret-peer-tok".into(),
@@ -2090,7 +2088,7 @@ mod tests {
             ws: None,
             updated_at: None,
         };
-        save_standalone_zterm_auth(&dir, &auth).unwrap();
+        save_standalone_zterm_auth(tmp.path(), &auth).unwrap();
 
         let out = rt
             .zterm_handle_peer_exec("echo ok-peer super-secret-peer-tok", None, Some(5))
@@ -2116,7 +2114,6 @@ mod tests {
         assert_eq!(logout["loggedIn"], false);
         assert!(rt.load_standalone_zterm_auth().is_none());
 
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -308,13 +308,14 @@ fn step_assemble_slots_opts(
         .find(|h| h.host_id == store.conn.connected_host_id)
         .or_else(|| store.hosts.iter().find(|h| h.is_self))
         .map(|h| {
-            let role_tag = if h.is_self { "本机" } else { "远端" };
+            let role_tag = mux::mux2(h.is_self, "本机", "远端");
             let name = h.display_name.trim();
-            if name.is_empty() || name.eq_ignore_ascii_case("localhost") {
-                role_tag.to_string()
-            } else {
-                format!("{name} · {role_tag}")
-            }
+            let unnamed = name.is_empty() || name.eq_ignore_ascii_case("localhost");
+            mux::mux2_owned(
+                unnamed,
+                role_tag.to_string(),
+                format!("{name} · {role_tag}"),
+            )
         });
     let fresh_label = mux::mux2_lazy(
         freshness_offline,
