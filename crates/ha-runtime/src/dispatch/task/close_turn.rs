@@ -64,6 +64,7 @@ impl crate::KernelRuntime {
                 rt: self, task_id: &snap.task_id, snap: &latest_snap, holder,
                 call: &report_call, args: ha_types::JsonOpArgs(&report_call.arguments),
                 turn_file_changes: changes,
+                pre_save_messages: None,
             })?;
             finalize_delegated_reviewer_turn_end_args_pure(&mut finish_plan.base_turn_end_args, step.verdict, &report_out)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
@@ -79,6 +80,7 @@ impl crate::KernelRuntime {
         op_turn_end(&KernelToolCtx {
             rt: self, task_id: &latest_snap.task_id, snap: &latest_snap, holder,
             call: &call, args: ha_types::JsonOpArgs(&call.arguments), turn_file_changes: changes,
+            pre_save_messages: None,
         })
         .map(|_| ())
     }

@@ -33,6 +33,7 @@ pub(crate) struct TurnToolState {
     pub checkpoint_count: usize,
     pub seen_goal_patch_seq: u64,
     pub folded_goal_patch_seq: u64,
+    pub frozen_len: usize,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -893,10 +894,34 @@ impl KernelRuntime {
                         transient_image_notes.push(note);
                     }
                     res
-                } else if let Some(kernel_tr) = self
-                    .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
+                } else if let Some(kernel_tr) = {
+                    let is_checkpoint_save = call.name == "checkpoint.save"
+                        || (call.name == "checkpoint.op"
+                            && call
+                                .arguments
+                                .get("action")
+                                .and_then(Value::as_str)
+                                .is_some_and(|a| a.eq_ignore_ascii_case("save")));
+                    let pre_save_messages = is_checkpoint_save.then(|| {
+                        let start = state.frozen_len.min(state.messages.len());
+                        let mut end = messages_len_before_batch.min(state.messages.len()).max(start);
+                        if end > start
+                            && state.messages[end - 1].role == ha_types::MessageRole::Assistant
+                        {
+                            end -= 1;
+                        }
+                        state.messages[start..end].to_vec()
+                    });
+                    self.handle_kernel_tool_with_save_tail(
+                        task_id,
+                        snap,
+                        holder,
+                        call,
+                        &state.turn_file_changes,
+                        pre_save_messages,
+                    )
                     .await
-                {
+                } {
                     used_kernel_tool = true;
                     if let Some(rule) = match_high_risk_idempotent_external_tool(call)
                         .filter(|_| !call.call_id.trim().is_empty())
@@ -1299,7 +1324,22 @@ impl KernelRuntime {
                     format!("{base} 在途=[{}{suffix}]", shown.join(","))
                 }
             });
-            let footer = ha_operators::fsm::format_tool_round_execution_footer_with_slots(
+            let watermark = (self.config.context_window_tokens > 0).then(|| {
+                let tool_toks = ha_operators::context_op::budget::tool_tokens(&tool_policy.tools);
+                let estimated_tokens = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                    tool_toks,
+                    &state.messages,
+                    None,
+                )
+                .unwrap_or(tool_toks);
+                ha_operators::fsm::ContextWatermarkTelemetry {
+                    estimated_tokens,
+                    window_tokens: self.config.context_window_tokens,
+                    auto_rotate_percent: self.config.compact_threshold_percent,
+                    can_proactive_save: tool_policy.allowed_names.contains(&"checkpoint.save"),
+                }
+            });
+            let footer = ha_operators::fsm::format_tool_round_execution_footer_with_context(
                 &slot_name,
                 &now_local,
                 &now_utc,
@@ -1308,6 +1348,7 @@ impl KernelRuntime {
                 snap.is_design_member(),
                 state.turn_tool_calls_used,
                 swarm_slot_tag.as_deref(),
+                watermark,
             );
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");

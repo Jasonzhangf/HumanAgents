@@ -434,10 +434,98 @@ pub fn evaluate_worker_readonly_exploration_streak(
         .flatten()
 }
 
-/// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
-/// optional Swarm slot occupancy tag, and inline-step countdown or >10-step role reminder).
+pub const CONTEXT_WATERMARK_SUGGEST_PERCENT: usize = 45;
+pub const CONTEXT_WATERMARK_URGENT_PERCENT: usize = 62;
+pub const WORKER_PROACTIVE_SAVE_STEP_THRESHOLD: usize = 15;
+pub const WORKER_PROACTIVE_SAVE_MIN_PERCENT: usize = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextWatermarkTelemetry {
+    pub estimated_tokens: usize,
+    pub window_tokens: usize,
+    pub auto_rotate_percent: usize,
+    pub can_proactive_save: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextWatermarkTier {
+    Normal,
+    Suggest,
+    Urgent,
+}
+
+// @table:decisions object=ContextWatermarkPolicy module=repeat_tool_guard_op
+pub const CONTEXT_WATERMARK_POLICY_TABLE: &[(ContextWatermarkTier, usize, usize, &str)] = &[
+    (
+        ContextWatermarkTier::Urgent,
+        CONTEXT_WATERMARK_URGENT_PERCENT,
+        usize::MAX,
+        "上下文接近被动压缩阈值：请尽快调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩，避免被动截断（清场会自动保留项目目标与最近几步）。",
+    ),
+    (
+        ContextWatermarkTier::Suggest,
+        CONTEXT_WATERMARK_SUGGEST_PERCENT,
+        CONTEXT_WATERMARK_URGENT_PERCENT,
+        "上下文水位已过半：当前阶段结论落定后，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩（保留项目目标与最近几步）。",
+    ),
+];
+
+pub const WORKER_PROACTIVE_SAVE_STEP_NUDGE: &str =
+    "当前长链已累计多步：若子阶段结论已落定，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩（保留项目目标与最近几步）。";
+
+fn watermark_used_percent(telemetry: ContextWatermarkTelemetry) -> usize {
+    telemetry
+        .estimated_tokens
+        .saturating_mul(100)
+        .checked_div(telemetry.window_tokens)
+        .unwrap_or(0)
+}
+
+/// Formats live context window utilization for the end-of-round execution footer.
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).
-pub fn format_tool_round_execution_footer_with_slots(
+pub fn format_context_watermark_segment(telemetry: ContextWatermarkTelemetry) -> String {
+    let used_pct = watermark_used_percent(telemetry);
+    let est_k = telemetry.estimated_tokens / 1000;
+    let win_k = telemetry.window_tokens / 1000;
+    let auto_pct = telemetry.auto_rotate_percent;
+    format!("上下文={used_pct}%({est_k}k/{win_k}k, {auto_pct}%自动压缩)")
+}
+
+/// Evaluates whether the end-of-round footer should emit a proactive `checkpoint.op(action="save")`
+/// nudge. Strictly gated on `telemetry.can_proactive_save` so read-only roles are never prompted
+/// to invoke a masked mutating tool. Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn evaluate_proactive_compaction_nudge(
+    telemetry: ContextWatermarkTelemetry,
+    subagent_role: Option<ha_types::SubagentRole>,
+    turn_steps_used: usize,
+) -> Option<&'static str> {
+    let eligible = logic::and(telemetry.can_proactive_save, cmp::gt(telemetry.window_tokens, 0));
+    eligible
+        .then(|| {
+            let used_pct = watermark_used_percent(telemetry);
+            appsdk_table_engine::find_rule(CONTEXT_WATERMARK_POLICY_TABLE, |&(_, min_pct, max_excl, _)| {
+                logic::and(cmp::ge(used_pct, min_pct), cmp::lt(used_pct, max_excl))
+            })
+            .expect("CONTEXT_WATERMARK_POLICY_TABLE must stay unique")
+            .map(|&(_, _, _, nudge)| nudge)
+            .or_else(|| {
+                let worker_due = logic::and3(
+                    cmp::eq(subagent_role, Some(ha_types::SubagentRole::Worker)),
+                    cmp::ge(turn_steps_used, WORKER_PROACTIVE_SAVE_STEP_THRESHOLD),
+                    cmp::ge(used_pct, WORKER_PROACTIVE_SAVE_MIN_PERCENT),
+                );
+                worker_due.then_some(WORKER_PROACTIVE_SAVE_STEP_NUDGE)
+            })
+        })
+        .flatten()
+}
+
+/// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
+/// optional Swarm slot occupancy tag, optional context watermark segment, inline-step countdown
+/// or >10-step role reminder, and proactive compaction nudge).
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+#[allow(clippy::too_many_arguments)]
+pub fn format_tool_round_execution_footer_with_context(
     slot_name: &str,
     local_rfc3339: &str,
     utc_rfc3339: &str,
@@ -446,11 +534,20 @@ pub fn format_tool_round_execution_footer_with_slots(
     is_design_agent: bool,
     turn_steps_used: usize,
     swarm_slot_tag: Option<&str>,
+    watermark: Option<ContextWatermarkTelemetry>,
 ) -> String {
     let slot_segment = swarm_slot_tag
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| format!(" | {s}"))
+        .unwrap_or_default();
+    let watermark_segment = watermark
+        .filter(|w| cmp::gt(w.window_tokens, 0))
+        .map(|w| format!(" | {}", format_context_watermark_segment(w)))
+        .unwrap_or_default();
+    let compact_nudge_suffix = watermark
+        .and_then(|w| evaluate_proactive_compaction_nudge(w, subagent_role, turn_steps_used))
+        .map(|msg| format!(" {msg}"))
         .unwrap_or_default();
     let eligible = subagent_role.is_none() && !is_design_agent;
     let policy = eligible
@@ -467,28 +564,55 @@ pub fn format_tool_round_execution_footer_with_slots(
                 .then(|| {
                     let remaining = limit.saturating_sub(turn_steps_used);
                     format!(
-                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used}/{limit} 步，还可原地执行 {remaining} 次，之后应改派]"
+                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment}{watermark_segment} | 本轮已执行 {turn_steps_used}/{limit} 步，还可原地执行 {remaining} 次，之后应改派]{compact_nudge_suffix}"
                     )
                 })
                 .or_else(|| {
                     exact.then(|| {
                         format!(
-                            "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used}/{limit} 步，原地步数已满，下一步起应改派]"
+                            "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment}{watermark_segment} | 本轮已执行 {turn_steps_used}/{limit} 步，原地步数已满，下一步起应改派]{compact_nudge_suffix}"
                         )
                     })
                 })
                 .unwrap_or_else(|| {
                     let over = turn_steps_used.saturating_sub(limit);
                     format!(
-                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used}/{limit} 步（已超 {over} 次）] {guidance}"
+                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment}{watermark_segment} | 本轮已执行 {turn_steps_used}/{limit} 步（已超 {over} 次）] {guidance}{compact_nudge_suffix}"
                     )
                 })
         })
         .unwrap_or_else(|| {
             format!(
-                "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment} | 本轮已执行 {turn_steps_used} 步]"
+                "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment}{watermark_segment} | 本轮已执行 {turn_steps_used} 步]{compact_nudge_suffix}"
             )
         })
+}
+
+/// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
+/// optional Swarm slot occupancy tag, and inline-step countdown or >10-step role reminder).
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+#[allow(clippy::too_many_arguments)]
+pub fn format_tool_round_execution_footer_with_slots(
+    slot_name: &str,
+    local_rfc3339: &str,
+    utc_rfc3339: &str,
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    turn_steps_used: usize,
+    swarm_slot_tag: Option<&str>,
+) -> String {
+    format_tool_round_execution_footer_with_context(
+        slot_name,
+        local_rfc3339,
+        utc_rfc3339,
+        role,
+        subagent_role,
+        is_design_agent,
+        turn_steps_used,
+        swarm_slot_tag,
+        None,
+    )
 }
 
 /// Builds the single non-blocking end-of-round execution info footer without Swarm slot occupancy.
@@ -501,7 +625,7 @@ pub fn format_tool_round_execution_footer(
     is_design_agent: bool,
     turn_steps_used: usize,
 ) -> String {
-    format_tool_round_execution_footer_with_slots(
+    format_tool_round_execution_footer_with_context(
         slot_name,
         local_rfc3339,
         utc_rfc3339,
@@ -509,6 +633,7 @@ pub fn format_tool_round_execution_footer(
         subagent_role,
         is_design_agent,
         turn_steps_used,
+        None,
         None,
     )
 }

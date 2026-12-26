@@ -895,6 +895,7 @@ impl KernelRuntime {
                             checkpoint_count: layout.checkpoint_count,
                             seen_goal_patch_seq: layout.seen_goal_patch_seq,
                             folded_goal_patch_seq: layout.folded_goal_patch_seq,
+                            frozen_len: layout.frozen_len,
                             inbox: std::mem::take(&mut layout.inbox),
                         },
                     )

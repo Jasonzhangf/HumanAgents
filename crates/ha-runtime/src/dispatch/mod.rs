@@ -42,6 +42,7 @@ pub(crate) struct KernelToolCtx<'a> {
     pub call: &'a ToolCall,
     pub args: DispatchArgs<'a>,
     pub turn_file_changes: &'a [FileChangeRecord],
+    pub pre_save_messages: Option<&'a [ha_types::ModelMessage]>,
 }
 
 impl<'a> KernelToolCtx<'a> {
@@ -71,6 +72,7 @@ pub struct KernelToolCall {
     pub holder: String,
     pub call: ToolCall,
     pub turn_file_changes: Vec<FileChangeRecord>,
+    pub pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
 }
 
 pub enum KernelToolOutcome {
@@ -89,6 +91,7 @@ macro_rules! sync_tool {
                 call: &c.call,
                 args: ha_config::JsonOpArgs(&c.call.arguments),
                 turn_file_changes: &c.turn_file_changes,
+                pre_save_messages: c.pre_save_messages.as_deref(),
             };
             KernelToolOutcome::Ready($f(&ctx))
         }
@@ -108,6 +111,7 @@ macro_rules! async_tool {
                     call: &c.call,
                     args: ha_config::JsonOpArgs(&c.call.arguments),
                     turn_file_changes: &c.turn_file_changes,
+                    pre_save_messages: c.pre_save_messages.as_deref(),
                 };
                 $f(ctx).await
             }))
@@ -267,6 +271,19 @@ impl KernelRuntime {
         call: &ToolCall,
         turn_file_changes: &[FileChangeRecord],
     ) -> Option<ToolResult> {
+        self.handle_kernel_tool_with_save_tail(task_id, snap, holder, call, turn_file_changes, None)
+            .await
+    }
+
+    pub async fn handle_kernel_tool_with_save_tail(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        call: &ToolCall,
+        turn_file_changes: &[FileChangeRecord],
+        pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
+    ) -> Option<ToolResult> {
         let effective_call: std::borrow::Cow<'_, ToolCall> = if call.name == "tool.call"
             || ha_operators::tool_ops::vdag_op::is_high_density_mux_operator(&call.name)
         {
@@ -301,6 +318,9 @@ impl KernelRuntime {
             holder: holder.to_string(),
             call: call.clone(),
             turn_file_changes: turn_file_changes.to_vec(),
+            pre_save_messages: (call.name == "checkpoint.save")
+                .then_some(pre_save_messages)
+                .flatten(),
         };
         let outcome = match bound.invoke(invoke_args) {
             KernelToolOutcome::Ready(res) => res,

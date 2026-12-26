@@ -100,6 +100,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     call: shard_call,
                     args: ha_types::JsonOpArgs(&shard_call.arguments),
                     turn_file_changes: ctx.turn_file_changes,
+                    pre_save_messages: None,
                 };
                 results.push(execute_single_swarm_spawn(shard_ctx).await?);
             }

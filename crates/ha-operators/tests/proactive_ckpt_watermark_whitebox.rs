@@ -1,0 +1,282 @@
+use ha_config::RoleSurfaceMask;
+use ha_operators::tool_ops::core_tool_definitions_for_mask;
+use ha_operators::checkpoint_op::{
+    slice_agent_save_retained_tail, ACTIVE_GOAL_ANCHOR_TAG, AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS,
+};
+use ha_operators::fsm::{
+    evaluate_proactive_compaction_nudge, format_context_watermark_segment,
+    format_tool_round_execution_footer_with_context, ContextWatermarkTelemetry,
+    CONTEXT_WATERMARK_SUGGEST_PERCENT, CONTEXT_WATERMARK_URGENT_PERCENT,
+    WORKER_PROACTIVE_SAVE_STEP_NUDGE, WORKER_PROACTIVE_SAVE_STEP_THRESHOLD,
+};
+use ha_types::{ConsoleAgentRole, MessageRole, ModelMessage, SubagentRole, ToolCall};
+
+fn user_msg(content: &str) -> ModelMessage {
+    ModelMessage {
+        role: MessageRole::User,
+        content: content.to_string(),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    }
+}
+
+fn assistant_tool_msg(call_id: &str, name: &str) -> ModelMessage {
+    ModelMessage {
+        role: MessageRole::Assistant,
+        content: format!("calling {name} ({call_id})"),
+        images: Vec::new(),
+        tool_calls: vec![ToolCall {
+            call_id: call_id.to_string(),
+            name: name.to_string(),
+            arguments: Default::default(),
+        }],
+        tool_call_id: None,
+    }
+}
+
+fn tool_result_msg(call_id: &str, content: &str) -> ModelMessage {
+    ModelMessage {
+        role: MessageRole::Tool,
+        content: content.to_string(),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: Some(call_id.to_string()),
+    }
+}
+
+#[test]
+fn watermark_segment_formats_exact_utilization_and_threshold() {
+    let seg = format_context_watermark_segment(ContextWatermarkTelemetry {
+        estimated_tokens: 118_000,
+        window_tokens: 262_144,
+        auto_rotate_percent: 75,
+        can_proactive_save: true,
+    });
+    assert_eq!(seg, "上下文=45%(118k/262k, 75%自动压缩)");
+}
+
+#[test]
+fn proactive_compaction_nudge_respects_thresholds_and_masks_readonly_roles() {
+    let mk = |pct: usize, can_save: bool| ContextWatermarkTelemetry {
+        estimated_tokens: pct * 1_000,
+        window_tokens: 100_000,
+        auto_rotate_percent: 75,
+        can_proactive_save: can_save,
+    };
+
+    // Normal (<45%) emits no nudge for short worker or orchestrator turns.
+    assert_eq!(
+        evaluate_proactive_compaction_nudge(mk(20, true), Some(SubagentRole::Worker), 5),
+        None
+    );
+    assert_eq!(
+        evaluate_proactive_compaction_nudge(mk(44, true), None, 12),
+        None
+    );
+
+    // Worker long-chain step threshold emits proactive save nudge at >=15 steps and >=30%.
+    assert_eq!(
+        evaluate_proactive_compaction_nudge(
+            mk(29, true),
+            Some(SubagentRole::Worker),
+            WORKER_PROACTIVE_SAVE_STEP_THRESHOLD
+        ),
+        None
+    );
+    assert_eq!(
+        evaluate_proactive_compaction_nudge(
+            mk(30, true),
+            Some(SubagentRole::Worker),
+            WORKER_PROACTIVE_SAVE_STEP_THRESHOLD
+        ),
+        Some(WORKER_PROACTIVE_SAVE_STEP_NUDGE)
+    );
+
+    // Suggest (45..62) and Urgent (>=62) emit distinct nudges for writers.
+    let suggest = evaluate_proactive_compaction_nudge(
+        mk(CONTEXT_WATERMARK_SUGGEST_PERCENT, true),
+        None,
+        3,
+    )
+    .expect("suggest nudge");
+    assert!(suggest.contains("checkpoint.op(action=\"save\""));
+    assert!(suggest.contains("保留项目目标与最近几步"));
+
+    let urgent = evaluate_proactive_compaction_nudge(
+        mk(CONTEXT_WATERMARK_URGENT_PERCENT, true),
+        Some(SubagentRole::Worker),
+        2,
+    )
+    .expect("urgent nudge");
+    assert!(urgent.contains("接近被动压缩阈值"));
+    assert_ne!(urgent, suggest);
+
+    // High watermark (75%) still suppresses nudge when role cannot call checkpoint.save.
+    for sub in [
+        Some(SubagentRole::Reviewer),
+        Some(SubagentRole::Auditor),
+        None,
+    ] {
+        assert_eq!(
+            evaluate_proactive_compaction_nudge(mk(75, false), sub, 40),
+            None
+        );
+    }
+
+    let footer = format_tool_round_execution_footer_with_context(
+        "proj-a:implicit/worker",
+        "2026-12-26T00:40:00-08:00",
+        "2026-12-26T08:40:00Z",
+        ConsoleAgentRole::Implicit,
+        Some(SubagentRole::Worker),
+        false,
+        16,
+        None,
+        Some(mk(50, true)),
+    );
+    assert!(footer.contains("上下文=50%(50k/100k, 75%自动压缩)"));
+    assert!(footer.contains("checkpoint.op(action=\"save\""));
+
+    let ro_footer = format_tool_round_execution_footer_with_context(
+        "proj-a:implicit/reviewer",
+        "2026-12-26T00:40:00-08:00",
+        "2026-12-26T08:40:00Z",
+        ConsoleAgentRole::Implicit,
+        Some(SubagentRole::Reviewer),
+        false,
+        16,
+        None,
+        Some(mk(70, false)),
+    );
+    assert!(ro_footer.contains("上下文=70%(70k/100k, 75%自动压缩)"));
+    assert!(!ro_footer.contains("checkpoint.op(action=\"save\""));
+}
+
+#[test]
+fn checkpoint_op_l1_schema_exposes_proactive_compaction_and_param_descriptions() {
+    let defs = core_tool_definitions_for_mask(RoleSurfaceMask::SUB_WORKER);
+    let def = defs
+        .iter()
+        .find(|d| d.name == "checkpoint.op")
+        .expect("checkpoint.op wire tool definition");
+    assert!(def.description.contains("Proactive compact"));
+    assert!(def.description.contains(">=45%"));
+    assert!(def.description.contains("retains project goal & recent steps"));
+
+    let props = def.parameters["properties"].as_object().expect("properties");
+    for required_param in [
+        "action",
+        "checkpointId",
+        "title",
+        "conclusion",
+        "verifiedFacts",
+        "nextGoal",
+        "reason",
+        "lessonLearned",
+        "reclaimChildren",
+        "includeTrace",
+        "keyword",
+    ] {
+        let desc = props
+            .get(required_param)
+            .and_then(|v| v.get("description"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            !desc.trim().is_empty(),
+            "checkpoint.op L1 param `{required_param}` must have a non-empty description"
+        );
+    }
+}
+
+#[test]
+fn slice_agent_save_retained_tail_keeps_last_steps_pairs_tools_and_preserves_goal() {
+    let mut messages = vec![
+        user_msg("Initial system-like frozen directive"),
+        user_msg("Follow-up user goal: keep auth tokens compatible"),
+        assistant_tool_msg("c1", "read_file"),
+        tool_result_msg("c1", "step 1 result"),
+        assistant_tool_msg("c2", "read_file"),
+        tool_result_msg("c2", "step 2 result"),
+        assistant_tool_msg("c3", "edit_file"),
+        tool_result_msg("c3", "step 3 result"),
+        assistant_tool_msg("c4", "exec_command"),
+        tool_result_msg("c4", "step 4 result"),
+        assistant_tool_msg("c5", "read_file"),
+        tool_result_msg("c5", "step 5 result"),
+        // Unpaired dangling call (e.g. in-flight save) must never enter retained tail.
+        assistant_tool_msg("c6", "checkpoint.op"),
+    ];
+
+    let retained = slice_agent_save_retained_tail(
+        &messages,
+        1,
+        messages.len(),
+        AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS,
+        64_000,
+        Some("Follow-up user goal: keep auth tokens compatible"),
+        "Initial system-like frozen directive",
+    );
+    assert_eq!(retained.retained_steps, 3);
+    assert!(retained.goal_anchor_preserved);
+    assert_eq!(retained.messages[0].role, MessageRole::User);
+    assert!(retained.messages[0].content.starts_with(ACTIVE_GOAL_ANCHOR_TAG));
+    assert!(retained.messages[0]
+        .content
+        .contains("keep auth tokens compatible"));
+
+    let assistant_call_ids: Vec<&str> = retained
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Assistant)
+        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.as_str()))
+        .collect();
+    assert_eq!(assistant_call_ids, vec!["c3", "c4", "c5"]);
+
+    let tool_ids: Vec<&str> = retained
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Tool)
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    assert_eq!(tool_ids, vec!["c3", "c4", "c5"]);
+
+    // If the goal is already present inside a retained user message, do not duplicate an anchor.
+    messages.insert(10, user_msg("Follow-up user goal: keep auth tokens compatible"));
+    let deduped = slice_agent_save_retained_tail(
+        &messages,
+        1,
+        messages.len() - 1,
+        AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS,
+        64_000,
+        Some("Follow-up user goal: keep auth tokens compatible"),
+        "Initial system-like frozen directive",
+    );
+    assert!(deduped.goal_anchor_preserved);
+    assert!(!deduped
+        .messages
+        .iter()
+        .any(|m| m.content.starts_with(ACTIVE_GOAL_ANCHOR_TAG)));
+    assert_eq!(
+        deduped
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::User && m.content.contains("keep auth tokens compatible"))
+            .count(),
+        1
+    );
+
+    // Token cap trims oldest groups down to at least 1 group.
+    let big_messages = vec![
+        assistant_tool_msg("b1", "read_file"),
+        tool_result_msg("b1", &"x".repeat(4_000)),
+        assistant_tool_msg("b2", "read_file"),
+        tool_result_msg("b2", &"y".repeat(4_000)),
+        assistant_tool_msg("b3", "read_file"),
+        tool_result_msg("b3", &"z".repeat(120)),
+    ];
+    let capped = slice_agent_save_retained_tail(&big_messages, 0, big_messages.len(), 3, 500, None, "dir");
+    assert_eq!(capped.retained_steps, 1);
+    assert_eq!(capped.messages[0].tool_calls[0].call_id, "b3");
+}

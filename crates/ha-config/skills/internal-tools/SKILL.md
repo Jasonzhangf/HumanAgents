@@ -20,8 +20,8 @@ user-invocable: true
 - 联网检索与浏览器：按需读取 `web-search` Skill。
 
 ## 2. 上下文检查点与分支回溯（`Context Checkpointing & Branching`）
-- **何时主动 Check-in**：每当一个工作阶段告一段落（如调研/定位完成准备动代码、完成一轮代码修改准备集中验收、或长链路切换独立子目标前），主动调用 `checkpoint.op(action="save", title, conclusion, verifiedFacts?, nextGoal?)` 提交里程碑并即时折叠当前轮上下文；1–2 步简单问答或只读查询无需额外 save，直接 `turn.end`/`task.close` 收口即可。
-- `checkpoint.op(action="save", title, conclusion, verifiedFacts?, nextGoal?)`：持久化已验证里程碑并立即清理当前轮现场，配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）自动兜底释放窗口。
+- **水位感知与主动 Check-in**：每轮工具返回尾部 `[执行信息 | ... | 上下文=X%(...)]` 会报告实时上下文水位，并在 `>=45%`（提醒）/`>=62%`（紧急）或 Worker 长链多步（`>=15` 步且 `>=30%`）时显式提示主动压缩。每当工作阶段告一段落或达到水位阈值时，主动调用 `checkpoint.op(action="save", title, conclusion, verifiedFacts?, nextGoal?)` 提交里程碑并折叠早期噪声轨迹；1–2 步简单问答或只读查询无需额外 save，直接 `turn.end`/`task.close` 收口即可。
+- `checkpoint.op(action="save", title, conclusion, verifiedFacts?, nextGoal?)`：持久化已验证里程碑并折叠早期轨迹；清场会自动保留项目/任务目标（及最新用户指令）与最近已完成的几步（默认 3 步，`CheckpointTail` 持久化，跨重启保留），配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）自动兜底释放窗口。
 - `checkpoint.op(action="tree")` / `checkpoint.op(action="rollback", checkpointId, reason, lessonLearned, reclaimChildren?)`（兼容旧别名 `"load"`）：探索受阻时标记旧分支为 `Abandoned` 并从祖先节点分出新分支；仅注入精简 `<abandoned-branches>` 教训（最近 12 条），不自动回滚工作区磁盘文件，需配合 `git diff` 对齐。
 - `checkpoint.op(action="read", checkpointId, includeTrace=true)` / `checkpoint.op(action="search", keyword)`：摘要缺精确行号、报错原文或早期索引时按需回查（支持 `.pack.jsonl.idx` 冷归档透明回读），禁止盲猜或重跑重型命令。
 
