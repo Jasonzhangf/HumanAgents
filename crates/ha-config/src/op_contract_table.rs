@@ -2081,6 +2081,25 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     ),
     http_op("daemon.permissions_complete", "human_ui_only", &[]),
     http_op("daemon.restart", "human_ui_only", &[]),
+    http_op(
+        "daemon.rollback",
+        "human_ui_only",
+        &[
+            opt("targetReleaseId", Str, ""),
+            opt("reason", Str, ""),
+            opt("restart", Bool, ""),
+        ],
+    ),
+    http_op(
+        "daemon.reverse_rollback",
+        "human_ui_only",
+        &[opt("restart", Bool, "")],
+    ),
+    http_op(
+        "daemon.lkg_promote",
+        "human_ui_only",
+        &[opt("reason", Str, "")],
+    ),
     http_op("cluster.promote", "human_ui_only", &[]),
     http_op(
         "connection_route.update_policy",

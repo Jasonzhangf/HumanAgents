@@ -85,6 +85,14 @@ fn q_daemon_permissions((st, _q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_daemon_releases((st, _q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || crate::daemon::list_daemon_releases(st.runtime.data_root()))
+}
+
+fn q_daemon_snapshots((st, _q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || crate::daemon::list_state_snapshots_json(st.runtime.data_root()))
+}
+
 fn q_cluster_status((st, _q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| json!(st.runtime.cluster_status()))
 }
@@ -626,6 +634,8 @@ fn q_hot_override_telemetry((st, q): ResourceQueryCall) -> QueryFuture {
 // @table:protocols protocol=http_resource_query module=http_api
 pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("daemon.permissions", "RuntimeGovernanceState", None, "readonly_query", &[], q_daemon_permissions),
+    q_row("daemon.releases", "DaemonReleaseManifest", None, "readonly_query", &[], q_daemon_releases),
+    q_row("daemon.snapshots", "DaemonReleaseManifest", None, "readonly_query", &[], q_daemon_snapshots),
     q_row("cluster.status", "ClusterNodeState", None, "readonly_query", &[], q_cluster_status),
     q_row("qqbot.status", "Gateway", None, "readonly_query", &[], q_qqbot_status),
     q_row("provider.quota", "KernelTomlConfig", None, "readonly_query", &["id", "refresh"], q_provider_quota),
@@ -788,5 +798,15 @@ mod route_permission_tests {
             RESOURCE_QUERY_ROUTES.iter().any(|r| r.route == "fs.raw"),
             "fs.raw must be registered in RESOURCE_QUERY_ROUTES"
         );
+    }
+
+    #[test]
+    fn daemon_release_and_snapshot_queries_match_permission_matrix() {
+        let catalog = resource_query_catalog();
+        for route in ["daemon.releases", "daemon.snapshots"] {
+            assert!(catalog.resolve(route).is_some(), "{route} must resolve");
+            assert!(ha_config::authorize_route_permission("human", "http_query", route).is_ok());
+            assert!(ha_config::authorize_route_permission("cluster_peer", "http_query", route).is_err());
+        }
     }
 }
