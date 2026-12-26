@@ -16,22 +16,163 @@ mod approval;
 mod curation;
 mod reconcile;
 mod scan;
-///   1-based line numbers so agents can progressively expand sections via `read_file`.
+const MEMORY_TEMPLATE_SUBHEADING_NOISE: &[&str] = &[
+    "### 适用场景",
+    "### 核心方法或抽象规则",
+    "### 价值与边界",
+];
+
+const APPROVED_MEMORY_BULLET_PREFIXES: &[&str] = &[
+    "- [已审批]",
+    "* [已审批]",
+];
+
+fn extract_approved_memory_title(line_trimmed: &str) -> Option<String> {
+    let matched_prefix = APPROVED_MEMORY_BULLET_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| line_trimmed.starts_with(prefix))?;
+    let body = line_trimmed
+        .strip_prefix(matched_prefix)
+        .unwrap_or(line_trimmed)
+        .trim();
+    let before_colon = body
+        .split_once(':')
+        .or_else(|| body.split_once('：'))
+        .map(|(head, _)| head.trim())
+        .unwrap_or(body);
+    let clean = if before_colon.is_empty() {
+        body
+    } else {
+        before_colon
+    };
+    let clipped: String = clean.chars().take(80).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+fn collect_approved_memory_toc(trimmed: &str) -> Vec<String> {
+    trimmed
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            extract_approved_memory_title(line.trim())
+                .map(|title| format!("- L{}: {title}", idx + 1))
+        })
+        .collect()
+}
+
+fn is_template_subheading_noise(line_trimmed: &str) -> bool {
+    MEMORY_TEMPLATE_SUBHEADING_NOISE
+        .iter()
+        .any(|noise| line_trimmed.starts_with(noise))
+}
+
+/// Compact index-only Markdown summary for on-demand expansion (zero full bodies).
+/// Surfaces newest `max_items` approved entry titles with 1-based line numbers, capped at `max_chars`.
+pub(crate) fn build_compact_memory_index(
+    raw: &str,
+    path: &std::path::Path,
+    max_items: usize,
+    max_chars: usize,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    let approved_toc = collect_approved_memory_toc(trimmed);
+    if approved_toc.is_empty() {
+        return None;
+    }
+    let path_str = path.display().to_string();
+    let keep = max_items.max(1);
+    let header = format!(
+        "<project-memory-index path=\"{path_str}\" totalApproved=\"{}\">\n以下为最新已审批项目记忆标题与行号（零正文），仅在相关时调用 read_file 按行号按需展开：",
+        approved_toc.len()
+    );
+    let footer = "\n</project-memory-index>";
+    let budget = max_chars
+        .saturating_sub(header.chars().count())
+        .saturating_sub(footer.chars().count())
+        .saturating_sub(1);
+    let mut used = 0usize;
+    let mut selected = Vec::new();
+    for item in approved_toc.iter().rev().take(keep) {
+        let add_len = item.chars().count() + usize::from(used > 0);
+        if used + add_len > budget {
+            break;
+        }
+        used += add_len;
+        selected.push(item.as_str());
+    }
+    if selected.is_empty() {
+        return None;
+    }
+    Some(format!("{header}\n{}{footer}", selected.join("\n")))
+}
+
+/// Progressive two-tier memory renderer with approved-entry-first newest TOC indexing and
+/// 1-based line numbers so agents can expand sections on demand via `read_file`.
 pub(crate) fn format_two_tier_memory_doc(
     raw: &str,
     path: &std::path::Path,
     label: &str,
     head_byte_limit: usize,
 ) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
     let path_str = path.display().to_string();
-    ha_operators::subjects::s8_memory_approval_plan::format_two_tier_memory_doc_pure(
-        raw,
-        &path_str,
-        label,
-        head_byte_limit,
-        ha_operators::subjects::s8_memory_approval_plan::DEFAULT_MEMORY_APPROVAL_POLICY_TABLE
-            .core_memory_toc_max_items,
-    )
+    if trimmed.len() <= head_byte_limit {
+        return Some(format!("# {label}\n来源：`{path_str}`\n\n{trimmed}"));
+    }
+    let keep = ha_operators::subjects::s8_memory_approval_plan::DEFAULT_MEMORY_APPROVAL_POLICY_TABLE
+        .core_memory_toc_max_items
+        .max(1);
+    let approved_toc = collect_approved_memory_toc(trimmed);
+    if !approved_toc.is_empty() {
+        let mut lines: Vec<String> = approved_toc.iter().rev().take(keep).cloned().collect();
+        if approved_toc.len() > keep {
+            lines.push("- ... (更多历史条目请通过 read_file 展开)".to_string());
+        }
+        return Some(format!(
+            "# {label}\n来源：`{path_str}`（全文 {} 字节，共 {} 条已审批记忆；按需使用 read_file 按行号展开）\n\n## 目录索引（最新优先，按需使用 read_file 逐级展开）\n{}",
+            trimmed.len(),
+            approved_toc.len(),
+            lines.join("\n")
+        ));
+    }
+    let split_at = (0..=head_byte_limit.min(trimmed.len()))
+        .rev()
+        .find(|&i| trimmed.is_char_boundary(i))
+        .unwrap_or(0);
+    let head = trimmed[..split_at].trim_end();
+    let rest = &trimmed[split_at..];
+    let head_lines = head.lines().count();
+    let fallback_toc: Vec<String> = rest
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let ltrim = line.trim();
+            let is_heading = ltrim.starts_with('#') && !is_template_subheading_noise(ltrim);
+            let is_link = ltrim.contains("](")
+                && (ltrim.starts_with('-') || ltrim.starts_with('*'));
+            (is_heading || is_link).then(|| format!("- L{}: {ltrim}", head_lines + idx + 1))
+        })
+        .collect();
+    let mut fallback_lines: Vec<String> = fallback_toc.iter().rev().take(keep).cloned().collect();
+    if fallback_toc.len() > keep {
+        fallback_lines.push("- ... (更多目录项请通过 read_file 展开)".to_string());
+    }
+    let toc_block = if fallback_lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\n## 目录索引（最新优先，按需使用 read_file 逐级展开）\n{}",
+            fallback_lines.join("\n")
+        )
+    };
+    Some(format!(
+        "# {label}\n来源：`{path_str}`（首 {split_at} 字节核心摘要 + 目录索引，全文 {} 字节）\n\n{head}{toc_block}",
+        trimmed.len()
+    ))
 }
 
 fn extract_appsdk_active_requirements(val: &Value) -> Vec<Value> {

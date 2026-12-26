@@ -10,7 +10,7 @@ impl KernelRuntime {
         resolve_memory_target_file_path(&self.config.data_root, scope.clone(), project_id)
     }
 
-    fn stream_memory_path(&self, project_id: &str) -> PathBuf {
+    pub(super) fn stream_memory_path(&self, project_id: &str) -> PathBuf {
         let safe = sanitize_project_memory_stem(project_id);
         self.config
             .data_root

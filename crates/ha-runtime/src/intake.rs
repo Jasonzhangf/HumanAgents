@@ -1364,7 +1364,7 @@ impl KernelRuntime {
             });
         };
 
-        let parsed = match admitted.dispatch {
+        let (parsed, guard) = match admitted.dispatch {
             ha_types::ChatIntakeDispatchKind::SlashCommand { .. } => unreachable!(),
             ha_types::ChatIntakeDispatchKind::ResumeWaiting { waiting_task_id } => {
                 guard.update_stage("routing", 0, Some(&waiting_task_id), None);
@@ -1402,81 +1402,55 @@ impl KernelRuntime {
             }
             ha_types::ChatIntakeDispatchKind::SteerTask { task_id } => {
                 guard.update_stage("routing", 0, Some(&task_id), None);
-                IntakeParseResult {
-                    decision: ExplicitIntakeDecision::RouteTask {
-                        task_id,
-                        action: "steer".into(),
-                        directive: text.into(),
-                    },
-                    session_title: None,
-                }
-            }
-            ha_types::ChatIntakeDispatchKind::DirectLocalDispatch { title } => {
-                guard.update_stage("routing", 0, None, None);
-                if self.config.provider_mode != "fake" {
-                    match self
-                        .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
-                            agent: &agent,
-                            has_session_binding: session_id.is_some(),
-                            eff_session_id: &eff_session_id,
-                            explicit_task_id: task_id,
-                            text,
-                            images: &images,
-                            explicit_mode_is_steer: requested_mode_is_steer,
-                            cutoff,
-                            dispatch_title_override: Some(title),
-                            guard: &guard,
-                            chosen_provider: chosen_provider.as_deref(),
-                            chosen_model: chosen_model.as_deref(),
-                        })
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(err) => {
-                            guard.fail(&err.to_string());
-                            return Err(err);
-                        }
-                    }
-                } else {
+                (
                     IntakeParseResult {
-                        decision: ExplicitIntakeDecision::Dispatch {
-                            title,
+                        decision: ExplicitIntakeDecision::RouteTask {
+                            task_id,
+                            action: "steer".into(),
                             directive: text.into(),
-                            target_agent_key: None,
                         },
                         session_title: None,
-                    }
-                }
+                    },
+                    guard,
+                )
+            }
+            ha_types::ChatIntakeDispatchKind::DirectLocalDispatch { title } => {
+                self.dispatch_or_classify_intake(
+                    DeterministicIntakeFastpathInput {
+                        agent: &agent,
+                        has_session_binding: session_id.is_some(),
+                        eff_session_id: &eff_session_id,
+                        explicit_task_id: task_id,
+                        text,
+                        explicit_mode_is_steer: requested_mode_is_steer,
+                        cutoff,
+                        dispatch_title_override: Some(title),
+                    },
+                    &images,
+                    chosen_provider.as_deref(),
+                    chosen_model.as_deref(),
+                    guard,
+                )
+                .await?
             }
             ha_types::ChatIntakeDispatchKind::ClassifyNewOrSteer => {
-                guard.update_stage("routing", 0, None, None);
-                if self.config.provider_mode == "fake" {
-                    evaluate_fake_intake_parse_result(text)
-                } else {
-                    match self
-                        .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
-                            agent: &agent,
-                            has_session_binding: session_id.is_some(),
-                            eff_session_id: &eff_session_id,
-                            explicit_task_id: task_id,
-                            text,
-                            images: &images,
-                            explicit_mode_is_steer: requested_mode_is_steer,
-                            cutoff,
-                            dispatch_title_override: None,
-                            guard: &guard,
-                            chosen_provider: chosen_provider.as_deref(),
-                            chosen_model: chosen_model.as_deref(),
-                        })
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(err) => {
-                            guard.fail(&err.to_string());
-                            return Err(err);
-                        }
-                    }
-                }
+                self.dispatch_or_classify_intake(
+                    DeterministicIntakeFastpathInput {
+                        agent: &agent,
+                        has_session_binding: session_id.is_some(),
+                        eff_session_id: &eff_session_id,
+                        explicit_task_id: task_id,
+                        text,
+                        explicit_mode_is_steer: requested_mode_is_steer,
+                        cutoff,
+                        dispatch_title_override: None,
+                    },
+                    &images,
+                    chosen_provider.as_deref(),
+                    chosen_model.as_deref(),
+                    guard,
+                )
+                .await?
             }
         };
 
@@ -2676,6 +2650,54 @@ impl KernelRuntime {
         }
     }
 
+    async fn dispatch_or_classify_intake(
+        &self,
+        fastpath_args: DeterministicIntakeFastpathInput<'_>,
+        images: &[ImageAttachment],
+        chosen_provider: Option<&str>,
+        chosen_model: Option<&str>,
+        guard: ActiveIntakeGuard,
+    ) -> Result<(IntakeParseResult, ActiveIntakeGuard), KernelError> {
+        guard.update_stage("routing", 0, None, None);
+        if self.config.provider_mode == "fake" {
+            let parsed = match fastpath_args.dispatch_title_override {
+                Some(title) => IntakeParseResult {
+                    decision: ExplicitIntakeDecision::Dispatch {
+                        title,
+                        directive: fastpath_args.text.into(),
+                        target_agent_key: None,
+                    },
+                    session_title: None,
+                },
+                None => evaluate_fake_intake_parse_result(fastpath_args.text),
+            };
+            return Ok((parsed, guard));
+        }
+        match self
+            .resolve_intake_fastpath_or_fallback(IntakeFastpathFallbackInput {
+                agent: fastpath_args.agent,
+                has_session_binding: fastpath_args.has_session_binding,
+                eff_session_id: fastpath_args.eff_session_id,
+                explicit_task_id: fastpath_args.explicit_task_id,
+                text: fastpath_args.text,
+                images,
+                explicit_mode_is_steer: fastpath_args.explicit_mode_is_steer,
+                cutoff: fastpath_args.cutoff,
+                dispatch_title_override: fastpath_args.dispatch_title_override,
+                guard: &guard,
+                chosen_provider,
+                chosen_model,
+            })
+            .await
+        {
+            Ok(res) => Ok((res, guard)),
+            Err(err) => {
+                guard.fail(&err.to_string());
+                Err(err)
+            }
+        }
+    }
+
     async fn resolve_intake_fastpath_or_fallback(
         &self,
         input: IntakeFastpathFallbackInput<'_>,
@@ -2707,19 +2729,7 @@ impl KernelRuntime {
             },
         )?;
         match fastpath {
-            Some(direct) => {
-                if matches!(direct.decision, ExplicitIntakeDecision::Dispatch { .. }) {
-                    crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
-                        self,
-                        agent.canonical.as_str(),
-                        chosen_provider,
-                        chosen_model,
-                    )
-                    .await
-                    .map_err(|_| KernelError::from(IntakeFailure::Endpoint))?;
-                }
-                Ok(direct)
-            }
+            Some(direct) => Ok(direct),
             None => {
                 self.run_real_intake_with_cutoff_in_session(RealIntakeRun {
                     agent_key: agent.canonical.as_str(),
