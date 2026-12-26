@@ -77,6 +77,8 @@ pub struct StreamCanvasViewModel<'a> {
     pub drill_project_id: Option<String>,
     pub drill_project_name: String,
     pub live_hydrating: bool,
+    pub active_chat_loading: bool,
+    pub active_chat_error: Option<&'a str>,
     pub scene_approvals: Vec<ApprovalInboxItem>,
     pub turn_user_images: &'a std::collections::BTreeMap<String, Vec<String>>,
     pub approval_audit_advice: &'a std::collections::BTreeMap<String, crate::store::ApprovalAuditAdvice>,
@@ -415,6 +417,8 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         drill_project_id,
         drill_project_name,
         live_hydrating: store.live_hydrating,
+        active_chat_loading: store.is_active_chat_loading(),
+        active_chat_error: store.active_chat_error(),
         scene_approvals,
         turn_user_images: &store.turn_user_images,
         approval_audit_advice: &store.approval_audit_advice,
@@ -3008,13 +3012,36 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
                 render_chip_btn(&ChipBtn::attr("↑ 加载更早历史对话", "data-ui-act", "load-older-chat", false))
             )
         }, |_| String::new()));
-    out.push_str(&mux::mux2_lazy(vm.turns.is_empty(), (), |_| {
-            render_empty_group_notice(mux::mux2(
-                vm.live_hydrating,
-                "正在从守护进程加载真实会话历史...",
-                "当前会话暂无对话消息 · 在下方输入框发送指令即可直接与守护进程交互",
-            ))
-        }, |_| String::new()));
+    out.push_str(&mux::mux2_lazy(
+        vm.turns.is_empty(),
+        (),
+        |_| {
+            mux::mux_opt_lazy(
+                vm.active_chat_error,
+                |err_msg| {
+                    let msg = format!("会话历史加载失败（{err_msg}）");
+                    format!(
+                        r#"{}<div style="display:flex;justify-content:center;margin-top:8px;">{}</div>"#,
+                        render_empty_group_notice(&msg),
+                        render_chip_btn(&ChipBtn::attr(
+                            "重新加载",
+                            "data-ui-act",
+                            "retry-chat-history",
+                            false,
+                        ))
+                    )
+                },
+                || {
+                    render_empty_group_notice(mux::mux2(
+                        vm.live_hydrating || vm.active_chat_loading,
+                        "正在加载会话历史...",
+                        "当前会话暂无对话消息 · 在下方输入框发送指令即可直接与守护进程交互",
+                    ))
+                },
+            )
+        },
+        |_| String::new(),
+    ));
     out.push_str(&render_scene_approvals(vm));
     for turn in vm.turns {
         out.push_str(&render_turn_block(vm, turn));

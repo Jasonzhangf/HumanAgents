@@ -801,4 +801,57 @@ mod tests {
         assert!(!mobile.drawer.drawer_open);
         assert!(!d_html.to_ascii_lowercase().contains("3b82f6"));
     }
+
+    #[test]
+    fn open_panel_session_and_close_transient_popovers_clear_all_popovers() {
+        let mut store = UiV2AppStore::demo(390);
+        store.scope_menu_open = true;
+        store
+            .apply_action(UiV2Action::OpenPanel {
+                panel_tab: "session".to_string(),
+            })
+            .unwrap();
+        assert!(!store.scope_menu_open);
+
+        store.scope_menu_open = true;
+        store.composer_plus_open = true;
+        store.slash_menu_open = true;
+        store.skill_menu_open = true;
+        store.freshness_open = true;
+        store.provider_ui_open_cell = Some(("role".to_string(), "worker".to_string()));
+        store.folds.open("composer_more");
+        store.folds.open("proj_menu:humanagent");
+
+        store
+            .apply_action(UiV2Action::CloseTransientPopovers)
+            .unwrap();
+        assert!(!store.scope_menu_open);
+        assert!(!store.composer_plus_open);
+        assert!(!store.slash_menu_open);
+        assert!(!store.skill_menu_open);
+        assert!(!store.freshness_open);
+        assert!(store.provider_ui_open_cell.is_none());
+        assert!(!store.folds.is_open("composer_more"));
+        assert!(!store.folds.is_open("proj_menu:humanagent"));
+
+        store.scope_menu_open = true;
+        store
+            .apply_action(UiV2Action::SetSessionSubview {
+                subview: "workers".to_string(),
+            })
+            .unwrap();
+        assert!(!store.scope_menu_open);
+
+        store.scope_menu_open = true;
+        store
+            .apply_action(UiV2Action::FocusWorker {
+                task_id: "t-1".to_string(),
+            })
+            .unwrap();
+        assert!(!store.scope_menu_open);
+
+        store.scope_menu_open = true;
+        store.apply_action(UiV2Action::ExitDrill).unwrap();
+        assert!(!store.scope_menu_open);
+    }
 }

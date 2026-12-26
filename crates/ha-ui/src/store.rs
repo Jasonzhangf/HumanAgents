@@ -1073,6 +1073,7 @@ pub enum UiV2Action {
     ToggleScopeMenu,
     ToggleComposerPlus,
     CloseTransientPopovers,
+    RetryChatHistory,
     SetMobileExecTab {
         tab: String,
     },
@@ -1392,6 +1393,7 @@ impl UiV2Action {
             "toggle_scope_menu" => Ok(Self::ToggleScopeMenu),
             "toggle_composer_plus" => Ok(Self::ToggleComposerPlus),
             "close_transient_popovers" => Ok(Self::CloseTransientPopovers),
+            "retry_chat_history" => Ok(Self::RetryChatHistory),
             "set_mobile_exec_tab" => Ok(Self::SetMobileExecTab {
                 tab: str_field("tab"),
             }),
@@ -1474,6 +1476,9 @@ pub struct UiV2AppStore {
     pub more_menu_turn_id: Option<String>,
     pub chat_oldest_seq: BTreeMap<String, u64>,
     pub chat_has_more: BTreeMap<String, bool>,
+    pub chat_loading_slots: BTreeSet<String>,
+    pub chat_loaded_slots: BTreeSet<String>,
+    pub chat_error_slots: BTreeMap<String, String>,
     pub task_details: BTreeMap<String, TaskDetailView>,
     pub task_live_reasoning_stream: BTreeMap<String, String>,
     pub active_intakes: Vec<ActiveIntakeEntry>,
@@ -1628,6 +1633,9 @@ impl UiV2AppStore {
             more_menu_turn_id: None,
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
+            chat_loading_slots: BTreeSet::new(),
+            chat_loaded_slots: BTreeSet::new(),
+            chat_error_slots: BTreeMap::new(),
             task_details: BTreeMap::new(),
             task_live_reasoning_stream: BTreeMap::new(),
             active_intakes: Vec::new(),
@@ -2077,6 +2085,9 @@ impl UiV2AppStore {
             more_menu_turn_id: None,
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
+            chat_loading_slots: BTreeSet::new(),
+            chat_loaded_slots: BTreeSet::new(),
+            chat_error_slots: BTreeMap::new(),
             task_details: BTreeMap::new(),
             task_live_reasoning_stream: BTreeMap::new(),
             active_intakes: Vec::new(),
@@ -2834,6 +2845,23 @@ impl UiV2AppStore {
         &[]
     }
 
+    pub fn is_active_chat_loading(&self) -> bool {
+        if !self.live_sync_enabled {
+            return false;
+        }
+        let slot_key = self.active_session_slot_key();
+        self.live_hydrating
+            || self.chat_loading_slots.contains(&slot_key)
+            || (!self.chat_loaded_slots.contains(&slot_key)
+                && !self.chat_error_slots.contains_key(&slot_key)
+                && self.turns_for_active_session().is_empty())
+    }
+
+    pub fn active_chat_error(&self) -> Option<&str> {
+        let slot_key = self.active_session_slot_key();
+        self.chat_error_slots.get(&slot_key).map(String::as_str)
+    }
+
     pub fn is_approval_for_project(&self, item: &ApprovalInboxItem, project_id: &str) -> bool {
         let target = project_id.trim();
         if target.is_empty() {
@@ -3127,6 +3155,10 @@ impl UiV2AppStore {
         self.composer_plus_open = false;
         self.slash_menu_open = false;
         self.skill_menu_open = false;
+        self.freshness_open = false;
+        self.provider_ui_open_cell = None;
+        self.folds.close("composer_more");
+        self.folds.close_with_prefix("proj_menu:");
     }
 
     pub fn apply_action(&mut self, action: UiV2Action) -> Result<Vec<DomPatch>, String> {
@@ -3277,6 +3309,7 @@ impl UiV2AppStore {
                 }
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
+                self.close_transient_popovers();
                 self.collapse_live_folds();
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
@@ -3319,6 +3352,7 @@ impl UiV2AppStore {
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 self.active_agent_key = clean_ak.clone();
                 self.active_session_id = sid.clone();
+                self.close_transient_popovers();
                 self.collapse_live_folds();
                 if !self.is_ceo_agent_key(&clean_ak) {
                     self.active_session_by_agent
@@ -3381,6 +3415,7 @@ impl UiV2AppStore {
                 self.session_filter_query = query;
             }
             UiV2Action::OpenPanel { panel_tab } => {
+                self.close_transient_popovers();
                 let key = panel_tab.trim().to_ascii_lowercase();
                 let norm = match key.as_str() {
                     "" | "session" | "chat" => "session".to_string(),
@@ -3406,11 +3441,9 @@ impl UiV2AppStore {
                     self.collapse_live_folds();
                     self.drawer.close_overlays();
                 } else if norm == "approvals" {
-                    self.close_transient_popovers();
                     self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
                     live_sync::on_panel_opened(self, "inbox");
                 } else {
-                    self.close_transient_popovers();
                     if self.scene == PrimaryScene::ImplicitReadonlyDrill
                         || self.active_drill_task_id.is_some()
                     {
@@ -3429,6 +3462,7 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::SetSessionSubview { subview } => {
+                self.close_transient_popovers();
                 let clean = subview.trim();
                 self.session_subview = match clean {
                     "orchestrator" => "orchestrator".to_string(),
@@ -3438,6 +3472,7 @@ impl UiV2AppStore {
                 self.active_worker_focus.clear();
             }
             UiV2Action::FocusWorker { task_id } => {
+                self.close_transient_popovers();
                 self.session_subview = "workers".to_string();
                 self.active_worker_focus = task_id.trim().to_string();
             }
@@ -3474,6 +3509,7 @@ impl UiV2AppStore {
                 if clean_tid.is_empty() {
                     return Err("task_id 不能为空".to_string());
                 }
+                self.close_transient_popovers();
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
@@ -3486,6 +3522,7 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::ExitDrill => {
+                self.close_transient_popovers();
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
@@ -4580,6 +4617,13 @@ impl UiV2AppStore {
             UiV2Action::CloseTransientPopovers => {
                 self.close_transient_popovers();
             }
+            UiV2Action::RetryChatHistory => {
+                let slot_key = self.active_session_slot_key();
+                self.chat_error_slots.remove(&slot_key);
+                self.chat_loading_slots.insert(slot_key);
+                let ak = self.active_agent_key.clone();
+                live_sync::queue_session_hydration(self, &ak);
+            }
             UiV2Action::SetMobileExecTab { tab } => {
                 self.mobile_exec.active_tab = match tab.trim().to_ascii_lowercase().as_str() {
                     "shell" => "shell".to_string(),
@@ -4658,6 +4702,7 @@ fn build_seed_snapshot(
         provider_override_pinned: false,
         depends_on: Vec::new(),
         dependency_requirements: BTreeMap::new(),
+        parent_wake_policy: None,
         accepted_delivery_event_id: None,
         accepted_delivery_version: None,
         manager_rejection_reason: None,

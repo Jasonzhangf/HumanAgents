@@ -486,3 +486,117 @@
             "ask custom submit button must disappear immediately after resolve_ask_user"
         );
     }
+
+    #[test]
+    fn chat_history_url_includes_active_tasks_only_and_task_limit() {
+        let with_sid = chat_history_url("proj-48522357:explicit", Some("main"), 15);
+        assert!(with_sid.contains("agentKey=proj-48522357%3Aexplicit"));
+        assert!(with_sid.contains("sessionId=main"));
+        assert!(with_sid.contains("limit=15"));
+        assert!(with_sid.contains("activeTasksOnly=true"));
+        assert!(with_sid.contains("taskLimit=40"));
+
+        let without_sid = chat_history_url("proj-48522357:explicit", None, 15);
+        assert!(without_sid.contains("activeTasksOnly=true"));
+        assert!(without_sid.contains("taskLimit=40"));
+        assert!(!without_sid.contains("sessionId="));
+    }
+
+    #[test]
+    fn live_chat_loading_error_retry_and_out_of_order_session_guard() {
+        let mut store = UiV2AppStore::demo(390);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_chat"), None);
+        store.pending_http_effects.clear();
+        ingest_http_response(
+            &mut store,
+            "workspaces",
+            200,
+            "application/json",
+            r#"{"workspaces":[{"id":"ws-1","name":"FIClash","cwd":"/tmp/fi","projects":[{"id":"proj-fi","name":"FIClash","cwd":"/tmp/fi","agents":[{"key":"proj-fi:explicit","role":"explicit","name":"交互 Agent"}]}]}]}"#,
+        );
+        // Selecting project starts chat loading and must NOT show "暂无对话消息" prematurely.
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "proj-fi".to_string(),
+            })
+            .unwrap();
+        assert!(!store.live_hydrating);
+        assert!(store.is_active_chat_loading());
+        let loading_html = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(loading_html.contains("正在加载会话历史..."));
+        assert!(!loading_html.contains("当前会话暂无对话消息"));
+
+        // Network timeout (status_code=0) shows explicit error + retry button instead of empty lie.
+        ingest_http_response(
+            &mut store,
+            "chat:proj-fi:explicit",
+            0,
+            "text/plain",
+            "timeout",
+        );
+        assert!(!store.is_active_chat_loading());
+        assert_eq!(store.active_chat_error(), Some("网络波动或请求超时"));
+        let err_html = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(err_html.contains("会话历史加载失败"));
+        assert!(err_html.contains("retry-chat-history"));
+        assert!(!err_html.contains("当前会话暂无对话消息"));
+
+        // Retry clears error and re-queues chat:<ak>.
+        store.pending_http_effects.clear();
+        store
+            .apply_action(crate::store::UiV2Action::RetryChatHistory)
+            .unwrap();
+        assert!(store.is_active_chat_loading());
+        assert!(store.active_chat_error().is_none());
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "chat:proj-fi:explicit"
+                && e.request.url.contains("activeTasksOnly=true")));
+
+        // HTTP 502 also records an error.
+        ingest_http_response(
+            &mut store,
+            "chat:proj-fi:explicit",
+            502,
+            "application/json",
+            r#"{"error":"bad gateway"}"#,
+        );
+        assert_eq!(store.active_chat_error(), Some("bad gateway"));
+
+        // Switch to a sub-session, then receive an out-of-order response for "main":
+        // active_session_id must stay on "sess-new".
+        store
+            .apply_action(crate::store::UiV2Action::SelectChatSession {
+                agent_key: "proj-fi:explicit".to_string(),
+                session_id: "sess-new".to_string(),
+            })
+            .unwrap();
+        ingest_http_response(
+            &mut store,
+            "chat:proj-fi:explicit",
+            200,
+            "application/json",
+            r#"{"sessionId":"main","messages":[{"seq":1,"kind":"chat.message","data":{"role":"assistant","content":"旧主会话消息"}}]}"#,
+        );
+        assert_eq!(store.active_session_id, "sess-new");
+
+        // Switch back to main: cached turns appear and loading/error are cleared.
+        store
+            .apply_action(crate::store::UiV2Action::SelectChatSession {
+                agent_key: "proj-fi:explicit".to_string(),
+                session_id: "main".to_string(),
+            })
+            .unwrap();
+        ingest_http_response(
+            &mut store,
+            "chat:proj-fi:explicit",
+            200,
+            "application/json",
+            r#"{"sessionId":"main","messages":[{"seq":1,"kind":"chat.message","data":{"role":"assistant","content":"旧主会话消息"}}]}"#,
+        );
+        assert!(!store.is_active_chat_loading());
+        assert!(store.active_chat_error().is_none());
+        let ok_html = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(ok_html.contains("旧主会话消息"));
+    }
