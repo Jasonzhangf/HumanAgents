@@ -1491,8 +1491,8 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
         })),
         false,
     );
-    rt.propose_memory_for_approval_with_skill(ha_types::MemoryTargetScope::GlobalMemory, None, None, "全局记忆建议", "全局记忆内容", None);
-    rt.propose_memory_for_approval_with_skill(ha_types::MemoryTargetScope::ProjectMemory, Some(&proj_id), None, "项目记忆建议", "项目记忆内容", None);
+    rt.propose_memory_for_approval(ha_types::MemoryTargetScope::GlobalMemory, None, None, "全局记忆建议", "全局记忆内容");
+    rt.propose_memory_for_approval(ha_types::MemoryTargetScope::ProjectMemory, Some(&proj_id), None, "项目记忆建议", "项目记忆内容");
 
     let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

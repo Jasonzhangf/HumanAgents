@@ -3,14 +3,13 @@ use super::*;
 use crate::CreateTrustLevel;
 use ha_operators::memory_lifecycle_op::{
     lookup_memory_persona_role_policy, strip_marked_markdown_block,
-    upsert_erp_skill_markdown_section, upsert_marked_markdown_bullet,
+    upsert_marked_markdown_bullet,
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
     build_memory_proposal_entry_pure, canonical_memory_audit_agent_key,
     compose_explicit_persona_and_user_prompt_pure, evaluate_memory_audit_project_change_gate,
-    evaluate_memory_audit_trigger_mode,
-    fold_erp_friction_signals_pure, plan_complete_memory_independent_review_pure,
+    evaluate_memory_audit_trigger_mode, plan_complete_memory_independent_review_pure,
     plan_memory_independent_review_pure, plan_revise_pending_memory_pure,
     s8_memory_curation_activation_plan, s8_pending_memory_projection_plan,
     MemoryAuditDispatchDecision, MemoryAuditProjectChangeDecision,
@@ -168,25 +167,17 @@ fn inspect_project_git_changes_for_memory_audit(
 
 impl KernelRuntime {
 
-    pub fn propose_memory_for_approval_with_skill(
+    pub fn propose_memory_for_approval(
         &self,
         scope: MemoryTargetScope,
         project_id: Option<&str>,
         task_id: Option<&str>,
         title: &str,
         content: &str,
-        target_skill: Option<&str>,
     ) -> MemoryEntry {
         let (effective_scope, effective_proj) =
             self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content);
-        let normalized_skill =
-            target_skill.and_then(|raw| Self::sanitize_erp_skill_slug(raw).ok());
-        let target_path = match (&effective_scope, normalized_skill.as_ref()) {
-            (MemoryTargetScope::ErpSkill, Some(slug)) => {
-                self.config.data_root.join("skills").join(slug).join("SKILL.md")
-            }
-            _ => self.memory_target_file(&effective_scope, Some(&effective_proj)),
-        };
+        let target_path = self.memory_target_file(&effective_scope, Some(&effective_proj));
         let creator_id = task_id
             .and_then(|tid| self.get_task(tid))
             .and_then(|t| t.snapshot.creator_id);
@@ -198,7 +189,6 @@ impl KernelRuntime {
             creator_id.as_deref(),
             title,
             content,
-            normalized_skill,
             target_path.display().to_string(),
             chrono::Utc::now().to_rfc3339(),
         );
@@ -446,32 +436,6 @@ impl KernelRuntime {
         }
     }
 
-    /// Collects ERP workflow friction signals via `ERP_FRICTION_JOURNAL_RULE_TABLE`.
-    pub(super) fn collect_erp_friction_signals_for_task(&self, root_task_id: &str) -> Vec<String> {
-        let mut target_tids = vec![root_task_id.to_string()];
-        {
-            let st = self.read_scheduler();
-            for t in st.tasks.values() {
-                if t.parent_task_id.as_deref() == Some(root_task_id) {
-                    target_tids.push(t.task_id.clone());
-                }
-            }
-        }
-        let journals: Vec<(String, Vec<ha_types::JournalEntry>)> = target_tids
-            .into_iter()
-            .map(|tid| {
-                let entries = self.store.replay(&self.store.journal_path(&tid));
-                (tid, entries)
-            })
-            .collect();
-        fold_erp_friction_signals_pure(
-            &DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
-            journals
-                .iter()
-                .map(|(tid, entries)| (tid.as_str(), entries.as_slice())),
-        )
-    }
-
     pub fn activate_memory_agent_for_closed_task(
         self: &std::sync::Arc<Self>,
         closed: &ha_types::TaskSnapshot,
@@ -492,7 +456,6 @@ impl KernelRuntime {
             8,
             Some(closed.created_at.as_str()),
         );
-        let erp_friction_signals = self.collect_erp_friction_signals_for_task(&closed.task_id);
 
         let plan = {
             let st = self.read_scheduler();
@@ -519,7 +482,6 @@ impl KernelRuntime {
                 existing_tasks: &st.tasks,
                 resolved_cwd: resolved_cwd.as_deref(),
                 user_signals: &user_signals,
-                erp_friction_signals: &erp_friction_signals,
             };
             let res = s8_memory_curation_activation_plan().run(
                 &ctx,
@@ -1028,84 +990,9 @@ impl KernelRuntime {
         };
         match admitted.target {
             ha_types::MemorySettlementTarget::SkipMissing => {}
-            ha_types::MemorySettlementTarget::ErpSkillLedger => {
-                if let Some(ref entry) = admitted.entry {
-                    ok &= self.sync_erp_skill_memory_settlement(entry, admitted.approved);
-                }
-            }
             ha_types::MemorySettlementTarget::StandardMemoryDoc => {
                 if let Some(ref entry) = admitted.entry {
                     ok &= self.sync_standard_memory_doc_settlement(entry, admitted.approved);
-                }
-            }
-        }
-        ok
-    }
-
-    fn sync_erp_skill_memory_settlement(&self, entry: &MemoryEntry, approved: bool) -> bool {
-        let mut ok = true;
-        let erp_ledger =
-            self.memory_target_file(&MemoryTargetScope::ErpSkill, entry.project_id.as_deref());
-        let skill_tag = entry
-            .target_skill
-            .as_deref()
-            .map(|s| format!("[Skill: {s}] "))
-            .unwrap_or_default();
-
-        if approved {
-            let existing = std::fs::read_to_string(&erp_ledger).unwrap_or_default();
-            if let Some(updated) = upsert_marked_markdown_bullet(
-                &existing,
-                &entry.id,
-                &skill_tag,
-                &entry.title,
-                &entry.content,
-            ) {
-                if let Err(e) = ha_store::write_file_atomic(&erp_ledger, &updated) {
-                    eprintln!(
-                        "[ha-runtime] failed to write approved ERP memory ledger {}: {e}",
-                        erp_ledger.display()
-                    );
-                    ok = false;
-                }
-            }
-            if let Some(ref slug) = entry.target_skill {
-                for skill_path in self.erp_skill_target_files(slug, entry.project_id.as_deref()) {
-                    let existing_opt = std::fs::read_to_string(&skill_path).ok();
-                    if let Some(updated) = upsert_erp_skill_markdown_section(
-                        existing_opt.as_deref(),
-                        slug,
-                        ha_config::APPROVED_SKILL_UPDATES_MARKER,
-                        &entry.id,
-                        &entry.title,
-                        &entry.content,
-                    ) {
-                        if let Err(e) = ha_store::write_file_atomic(&skill_path, &updated) {
-                            eprintln!(
-                                "[ha-runtime] failed to update approved ERP skill doc {}: {e}",
-                                skill_path.display()
-                            );
-                            ok = false;
-                        }
-                    }
-                }
-            }
-        } else {
-            let mut clean_paths = vec![erp_ledger];
-            if let Some(ref slug) = entry.target_skill {
-                clean_paths.extend(self.erp_skill_target_files(slug, entry.project_id.as_deref()));
-            }
-            for p in clean_paths {
-                if let Ok(existing) = std::fs::read_to_string(&p) {
-                    if let Some(cleaned) = strip_marked_markdown_block(&existing, &entry.id) {
-                        if let Err(err) = ha_store::write_file_atomic(&p, &cleaned) {
-                            eprintln!(
-                                "[ha-runtime] failed to clean removed ERP skill update {}: {err}",
-                                p.display()
-                            );
-                            ok = false;
-                        }
-                    }
                 }
             }
         }

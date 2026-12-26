@@ -1,4 +1,4 @@
-use ha_config::{builtin_skill_entries, install_builtin_skills, APPROVED_SKILL_UPDATES_MARKER};
+use ha_config::{builtin_skill_entries, install_builtin_skills};
 use std::path::PathBuf;
 
 fn temp_root(tag: &str) -> PathBuf {
@@ -10,8 +10,16 @@ fn temp_root(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn repeated_install_keeps_builtin_skills_byte_stable() {
+fn repeated_install_overwrites_stale_skills_and_stays_byte_stable() {
     let root = temp_root("stable");
+    let stale_dir = root.join("skills").join("fsm-operator-architecture");
+    std::fs::create_dir_all(&stale_dir).expect("create stale skill dir");
+    std::fs::write(
+        stale_dir.join("SKILL.md"),
+        "---\nname: fsm-operator-architecture\n---\nstale\n\n<!-- ha:approved-erp-updates -->\nlegacy noise\n",
+    )
+    .expect("seed stale skill");
+
     for _ in 0..5 {
         install_builtin_skills(&root);
     }
@@ -21,11 +29,11 @@ fn repeated_install_keeps_builtin_skills_byte_stable() {
         assert_eq!(
             installed,
             format!("{}\n", body.trim_end()),
-            "installed builtin skill {name} must stay byte-identical after repeated installs"
+            "installed builtin skill {name} must stay byte-identical and overwrite stale copies"
         );
         assert!(
-            installed.matches(APPROVED_SKILL_UPDATES_MARKER).count() <= 1,
-            "installed builtin skill {name} must not accumulate duplicated approved markers"
+            !installed.contains("<!-- ha:approved-erp-updates -->"),
+            "installed builtin skill {name} must not contain legacy approved-erp-updates marker"
         );
     }
     let _ = std::fs::remove_dir_all(&root);

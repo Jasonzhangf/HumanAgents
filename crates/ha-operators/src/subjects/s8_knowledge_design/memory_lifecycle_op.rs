@@ -61,16 +61,6 @@ pub const MEMORY_SCOPE_SPEC_TABLE: &[MemoryScopeSpecRow] = &[
         global_rel_file: None,
         is_project_scoped: true,
     },
-    MemoryScopeSpecRow {
-        scope: MemoryTargetScope::ErpSkill,
-        wire_code: "erp_skill",
-        context_label: "ERP 流程与 Skill 优化",
-        grouped_label: "ERP 流程与 Skill 优化",
-        audit_label: "ERP 流程与 Skill 优化 (erp_skill)",
-        stored_fallback_title: "ERP 流程与 Skill 演进记录",
-        global_rel_file: Some("erp-improvements.md"),
-        is_project_scoped: false,
-    },
 ];
 
 pub fn lookup_memory_scope_spec(scope: MemoryTargetScope) -> &'static MemoryScopeSpecRow {
@@ -145,7 +135,6 @@ pub fn is_meta_reflection_proposal(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryScopeResolutionAction {
     KeepUserPreference,
-    KeepErpSkill,
     RouteExplicitProject,
     RouteSingleLineageProject,
     RouteSingleContentMatchedProject,
@@ -155,7 +144,6 @@ pub enum MemoryScopeResolutionAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryScopeResolutionRule {
     pub is_user_preference: Option<bool>,
-    pub is_erp_skill: Option<bool>,
     pub has_valid_explicit_project: Option<bool>,
     pub has_single_lineage_project: Option<bool>,
     pub has_single_content_project: Option<bool>,
@@ -166,7 +154,6 @@ pub struct MemoryScopeResolutionRule {
 pub const MEMORY_SCOPE_RESOLUTION_TABLE: &[MemoryScopeResolutionRule] = &[
     MemoryScopeResolutionRule {
         is_user_preference: Some(true),
-        is_erp_skill: None,
         has_valid_explicit_project: None,
         has_single_lineage_project: None,
         has_single_content_project: None,
@@ -174,15 +161,6 @@ pub const MEMORY_SCOPE_RESOLUTION_TABLE: &[MemoryScopeResolutionRule] = &[
     },
     MemoryScopeResolutionRule {
         is_user_preference: Some(false),
-        is_erp_skill: Some(true),
-        has_valid_explicit_project: None,
-        has_single_lineage_project: None,
-        has_single_content_project: None,
-        action: MemoryScopeResolutionAction::KeepErpSkill,
-    },
-    MemoryScopeResolutionRule {
-        is_user_preference: Some(false),
-        is_erp_skill: Some(false),
         has_valid_explicit_project: Some(true),
         has_single_lineage_project: None,
         has_single_content_project: None,
@@ -190,7 +168,6 @@ pub const MEMORY_SCOPE_RESOLUTION_TABLE: &[MemoryScopeResolutionRule] = &[
     },
     MemoryScopeResolutionRule {
         is_user_preference: Some(false),
-        is_erp_skill: Some(false),
         has_valid_explicit_project: Some(false),
         has_single_lineage_project: Some(true),
         has_single_content_project: None,
@@ -198,7 +175,6 @@ pub const MEMORY_SCOPE_RESOLUTION_TABLE: &[MemoryScopeResolutionRule] = &[
     },
     MemoryScopeResolutionRule {
         is_user_preference: Some(false),
-        is_erp_skill: Some(false),
         has_valid_explicit_project: Some(false),
         has_single_lineage_project: Some(false),
         has_single_content_project: Some(true),
@@ -206,7 +182,6 @@ pub const MEMORY_SCOPE_RESOLUTION_TABLE: &[MemoryScopeResolutionRule] = &[
     },
     MemoryScopeResolutionRule {
         is_user_preference: Some(false),
-        is_erp_skill: Some(false),
         has_valid_explicit_project: Some(false),
         has_single_lineage_project: Some(false),
         has_single_content_project: Some(false),
@@ -226,7 +201,6 @@ pub fn decide_memory_scope_and_project(
         .filter(|s| !s.is_empty());
     let fallback_pid = req_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string();
     let is_user_pref = requested_scope == MemoryTargetScope::UserPreference;
-    let is_erp = requested_scope == MemoryTargetScope::ErpSkill;
     let has_valid_explicit = req_pid
         .is_some_and(|pid| pid != DEFAULT_GLOBAL_PROJECT_ID && explicit_project_exists);
     let has_lineage = single_lineage_project.is_some();
@@ -235,7 +209,6 @@ pub fn decide_memory_scope_and_project(
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let action = appsdk_table_engine::find_rule(MEMORY_SCOPE_RESOLUTION_TABLE, |r| {
         m(r.is_user_preference, is_user_pref)
-            && m(r.is_erp_skill, is_erp)
             && m(r.has_valid_explicit_project, has_valid_explicit)
             && m(r.has_single_lineage_project, has_lineage)
             && m(r.has_single_content_project, has_content)
@@ -248,7 +221,6 @@ pub fn decide_memory_scope_and_project(
         MemoryScopeResolutionAction::KeepUserPreference => {
             (MemoryTargetScope::UserPreference, fallback_pid)
         }
-        MemoryScopeResolutionAction::KeepErpSkill => (MemoryTargetScope::ErpSkill, fallback_pid),
         MemoryScopeResolutionAction::RouteExplicitProject => (
             MemoryTargetScope::ProjectMemory,
             req_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string(),
@@ -501,92 +473,6 @@ pub fn fold_pending_memory_journal(entries: Vec<JournalEntry>) -> PendingMemoryL
     }
 
     proj
-}
-
-// ---------------------------------------------------------------------------
-// 6. ERP Friction Signal Extraction Table (`ERP_FRICTION_JOURNAL_RULE_TABLE`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErpFrictionExtractorKind {
-    FailedToolResult,
-    RejectedReviewReceipt,
-}
-
-// @table:protocols object=ErpFrictionJournalRule module=memory_lifecycle_op dir=event
-pub const ERP_FRICTION_JOURNAL_RULE_TABLE: &[(&str, ErpFrictionExtractorKind)] = &[
-    ("tool.result", ErpFrictionExtractorKind::FailedToolResult),
-    (
-        "review.receipt",
-        ErpFrictionExtractorKind::RejectedReviewReceipt,
-    ),
-];
-
-pub fn extract_erp_friction_signal_from_entry(
-    task_id: &str,
-    entry: &JournalEntry,
-) -> Option<(String, String)> {
-    let kind = lut::lookup_value(ERP_FRICTION_JOURNAL_RULE_TABLE, &entry.kind.as_str())
-        .expect("ERP_FRICTION_JOURNAL_RULE_TABLE must have unique kinds")?;
-    match kind {
-        ErpFrictionExtractorKind::FailedToolResult => {
-            let ok_flag = entry
-                .data
-                .get("ok")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            if ok_flag {
-                return None;
-            }
-            let tool_name = entry
-                .data
-                .get("name")
-                .or_else(|| entry.data.get("tool"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("tool");
-            let first_line: String = entry
-                .data
-                .get("output")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(180)
-                .collect();
-            if first_line.is_empty() {
-                return None;
-            }
-            Some((
-                format!("{tool_name}:{first_line}"),
-                format!("- [工具拒收 `{tool_name}` @ {task_id}] {first_line}"),
-            ))
-        }
-        ErpFrictionExtractorKind::RejectedReviewReceipt => {
-            let verdict = entry
-                .data
-                .get("verdict")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if verdict != "rejected" {
-                return None;
-            }
-            let summary: String = entry
-                .data
-                .get("summary")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .chars()
-                .take(180)
-                .collect();
-            Some((
-                format!("review_rej:{summary}"),
-                format!("- [Review 打回 @ {task_id}] {summary}"),
-            ))
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -977,36 +863,6 @@ pub fn upsert_marked_markdown_bullet(
     let end_tag = format!("<!-- /mem:{mem_id} -->");
     let block = format!("\n{marker}\n- [已审批] {prefix_tag}{title}: {content}\n{end_tag}\n");
     Some(format!("{existing}{block}"))
-}
-
-pub fn upsert_erp_skill_markdown_section(
-    existing_opt: Option<&str>,
-    slug: &str,
-    approved_updates_marker: &str,
-    mem_id: &str,
-    title: &str,
-    content: &str,
-) -> Option<String> {
-    let mut existing = existing_opt.map(ToString::to_string).unwrap_or_else(|| {
-        format!(
-            "---\nname: {slug}\ndescription: HumanAgent ERP workflow & Skill rules curated by Memory Agent.\n---\n\n# {slug}\n"
-        )
-    });
-    let marker = format!("<!-- mem:{mem_id} -->");
-    if existing.contains(&marker) {
-        return None;
-    }
-    let end_tag = format!("<!-- /mem:{mem_id} -->");
-    let has_marker_line = existing.lines().any(|line| line.trim() == approved_updates_marker);
-    if !has_marker_line {
-        existing = format!(
-            "{}\n\n{}\n\n## 已审批 ERP 流程演进规则（由记忆 Agent 沉淀）\n",
-            existing.trim_end(),
-            approved_updates_marker
-        );
-    }
-    let block = format!("\n{marker}\n### {title}\n\n{content}\n{end_tag}\n");
-    Some(format!("{}{block}", existing.trim_end()))
 }
 
 pub fn strip_marked_markdown_block(existing: &str, mem_id: &str) -> Option<String> {

@@ -7,7 +7,6 @@ pub enum MemoryTargetScope {
     UserPreference,
     GlobalMemory,
     ProjectMemory,
-    ErpSkill,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -44,8 +43,6 @@ pub struct MemoryEntry {
     pub checkpoint_id: Option<String>,
     pub title: String,
     pub content: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_skill: Option<String>,
     pub target_file: String,
     pub status: MemoryApprovalStatus,
     pub approved: bool,

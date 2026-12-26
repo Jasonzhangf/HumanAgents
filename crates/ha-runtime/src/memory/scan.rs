@@ -6,60 +6,6 @@ use ha_operators::memory_lifecycle_op::{
 use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
-    pub fn sanitize_erp_skill_slug(raw: &str) -> Result<String, String> {
-        let slug = raw.trim().to_ascii_lowercase();
-        if slug.is_empty() || slug.len() > 64 {
-            return Err("scope=\"erp_skill\" 必须填写合法的 targetSkill（1–64 字符，仅允许小写字母、数字、连字符 `-` 或下划线 `_`，例如 `internal-collaboration-ticket`、`internal-tools`、`patrol-sentinel-scripts`、`web-search`）。".to_string());
-        }
-        if !slug
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
-        {
-            return Err(format!(
-                "非法的 targetSkill `{raw}`：仅允许小写字母、数字、`-` 与 `_`，严禁包含路径分隔符或 `..`。"
-            ));
-        }
-        Ok(slug)
-    }
-
-    pub(super) fn erp_skill_target_files(
-        &self,
-        skill_slug: &str,
-        project_id: Option<&str>,
-    ) -> Vec<PathBuf> {
-        let mut out = vec![self
-            .config
-            .data_root
-            .join("skills")
-            .join(skill_slug)
-            .join("SKILL.md")];
-        if let Some(home) = ha_types::home_dir() {
-            if self.config.data_root == home.join(".humanagent") {
-                let home_skill = home
-                    .join(".agents")
-                    .join("skills")
-                    .join(skill_slug)
-                    .join("SKILL.md");
-                if !out.contains(&home_skill) {
-                    out.push(home_skill);
-                }
-            }
-        }
-        if let Some(pid) = project_id.filter(|s| !s.trim().is_empty() && !ha_types::is_global_project(s)) {
-            if let Some(cwd) = self.find_project_cwd(pid) {
-                let proj_skill = PathBuf::from(cwd)
-                    .join(".agents")
-                    .join("skills")
-                    .join(skill_slug)
-                    .join("SKILL.md");
-                if proj_skill.is_file() && !out.contains(&proj_skill) {
-                    out.push(proj_skill);
-                }
-            }
-        }
-        out
-    }
-
     pub(super) fn memory_target_file(&self, scope: &MemoryTargetScope, project_id: Option<&str>) -> PathBuf {
         resolve_memory_target_file_path(&self.config.data_root, scope.clone(), project_id)
     }
@@ -114,10 +60,7 @@ impl KernelRuntime {
             .filter(|pid| *pid != DEFAULT_GLOBAL_PROJECT_ID)
             .is_some_and(|pid| self.project_exists(pid));
 
-        let needs_inference = !matches!(
-            requested_scope,
-            MemoryTargetScope::UserPreference | MemoryTargetScope::ErpSkill
-        ) && !explicit_exists;
+        let needs_inference = requested_scope != MemoryTargetScope::UserPreference && !explicit_exists;
 
         let single_lineage_proj = if needs_inference {
             task_id

@@ -20,25 +20,24 @@ use crate::fsm::{
     MemoryCurationVerdict,
 };
 use crate::memory_lifecycle_op::{
-    evaluate_memory_review_verdict, extract_erp_friction_signal_from_entry,
-    is_meta_reflection_proposal, lookup_memory_persona_role_policy, lookup_memory_scope_spec,
+    evaluate_memory_review_verdict, is_meta_reflection_proposal,
+    lookup_memory_persona_role_policy, lookup_memory_scope_spec,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, is_global_project, reviewer_agent_for_project, ConsoleAgentRole,
-    DeliveryOutcome, DispatchPurpose, DispatchPurposeKind, JournalEntry, MemoryApprovalStatus,
+    DeliveryOutcome, DispatchPurpose, DispatchPurposeKind, MemoryApprovalStatus,
     MemoryAuditTriggerMode, MemoryEntry, MemoryReviewAdvice, MemoryReviewTrigger, MemoryTargetScope,
     TaskSnapshot, TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, fold, mux};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// Cold tunable policy parameters for memory approval, audit activation, and prompt caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryApprovalPolicyTable {
-    pub max_erp_friction_signals: usize,
     pub audit_title_max_chars: usize,
     pub inbox_summary_max_chars: usize,
     pub core_memory_head_bytes: usize,
@@ -52,7 +51,6 @@ pub struct MemoryApprovalPolicyTable {
 // Policy defaults for MemoryApprovalPolicy (single constant struct; not a row table).
 pub const DEFAULT_MEMORY_APPROVAL_POLICY_TABLE: MemoryApprovalPolicyTable =
     MemoryApprovalPolicyTable {
-        max_erp_friction_signals: 8,
         audit_title_max_chars: 40,
         inbox_summary_max_chars: 240,
         core_memory_head_bytes: 1000,
@@ -246,7 +244,6 @@ pub fn build_memory_proposal_entry_pure(
     task_creator_id: Option<&str>,
     title: &str,
     content: &str,
-    normalized_skill: Option<String>,
     target_file_display: String,
     created_at_rfc3339: String,
 ) -> MemoryEntry {
@@ -259,7 +256,6 @@ pub fn build_memory_proposal_entry_pure(
         checkpoint_id: None,
         title: title.to_string(),
         content: content.trim().to_string(),
-        target_skill: normalized_skill,
         target_file: target_file_display,
         status: MemoryApprovalStatus::Pending,
         approved: false,
@@ -267,27 +263,6 @@ pub fn build_memory_proposal_entry_pure(
         review_advice: None,
         is_meta_reflection,
     }
-}
-
-/// Pure deduplicated folding of ERP workflow friction signals over root + direct child journals.
-pub fn fold_erp_friction_signals_pure<'a, I>(
-    policy: &MemoryApprovalPolicyTable,
-    task_journals: I,
-) -> Vec<String>
-where
-    I: IntoIterator<Item = (&'a str, &'a [JournalEntry])>,
-{
-    let mut signals: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for (tid, entries) in task_journals {
-        for e in entries {
-            extract_erp_friction_signal_from_entry(tid, e).map(|(dedupe_key, line)| {
-                seen.insert(dedupe_key).then(|| signals.push(line));
-            });
-        }
-    }
-    signals.truncate(policy.max_erp_friction_signals);
-    signals
 }
 
 /// Pure character-capped Markdown clipper appending `\n...(truncated)` when truncated.
@@ -415,18 +390,13 @@ pub fn plan_revise_pending_memory_pure(
                 .get("scope")
                 .and_then(Value::as_str)
                 .unwrap_or("project_memory");
-            let target_skill_hint = entry
-                .get("targetSkill")
-                .and_then(Value::as_str)
-                .map(|s| format!(", targetSkill=\"{s}\""))
-                .unwrap_or_default();
             let orig_title = entry
                 .get("title")
                 .and_then(Value::as_str)
                 .unwrap_or("未命名记忆提案");
             let orig_content = entry.get("content").and_then(Value::as_str).unwrap_or("");
             let directive = format!(
-                "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\"{target_skill_hint}, title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{orig_title}\n【原内容】\n{orig_content}\n\n【用户修改意见】\n{trimmed}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。"
+                "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\", title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{orig_title}\n【原内容】\n{orig_content}\n\n【用户修改意见】\n{trimmed}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。"
             );
             Ok(Some(RevisePendingMemoryPlan {
                 memory_id: id.to_string(),
@@ -596,7 +566,6 @@ pub struct MemoryCurationActivationContext<'a> {
     pub existing_tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub resolved_cwd: Option<&'a str>,
     pub user_signals: &'a [String],
-    pub erp_friction_signals: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -731,17 +700,9 @@ fn synthesize_memory_audit_inbox_and_task_plan(
             ctx.user_signals.join("\n")
         ),
     );
-    let erp_friction_block = mux::mux2_owned(
-        ctx.erp_friction_signals.is_empty(),
-        String::new(),
-        format!(
-            "\n\n[本任务期 ERP 流程摩擦与执行错误信号（门禁拒收 / 工具失败 / Review 打回）]\n{}",
-            ctx.erp_friction_signals.join("\n")
-        ),
-    );
     let readonly_scope_block = mux::mux2(
         closed.delivery_outcome == Some(DeliveryOutcome::InvestigatedOnly),
-        "\n\n[本次闭环范围] 原任务交付类型为只读调研（investigated_only），未修改源码或运行态服务；请跳过代码库漂移扫描与本地 daemon HTTP 探测，仅评估是否存在高价值长期记忆或工作流摩擦。",
+        "\n\n[本次闭环范围] 原任务交付类型为只读调研（investigated_only），未修改源码或运行态服务；请跳过代码库漂移扫描与本地 daemon HTTP 探测，仅评估是否存在高价值长期记忆。",
         "",
     );
     let freshness_check_clause = mux::mux2(
@@ -750,12 +711,11 @@ fn synthesize_memory_audit_inbox_and_task_plan(
         "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；",
     );
     let directive = format!(
-        "[任务结案触发 · 独立记忆与 ERP 流程演进审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 6 项扫描：\n1. 语义与架构审计：若本次任务修改了源码或交付契约，核对改动是否符合项目架构、唯一 owner 与语义不变量；若仅做只读调研则跳过代码漂移全量重扫；\n{freshness_check_clause}\n3. ERP 流程与 Skill 进化优化（让 Agent 执行不用猜、流程更顺）：结合上方「ERP 流程摩擦与执行错误信号」、任务执行轨迹与现有 Skill（`internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools` 及项目 `.agents/skills/`），检查各角色（CEO / 显式 / 隐式 / Worker / Reviewer）在本次执行中哪些环节做错了、猜错了、反复试错或因流程文档不清导致卡顿；若发现可消除猜测、理顺状态流转或补齐明确选项的具体流程改进，调用 `memory.propose_approval(scope=\"erp_skill\", targetSkill=\"<目标 Skill 名>\", title=\"...\", content=\"...\")` 提交至记忆审批中心（用户批准后，内核将自动更新该 Skill 文档并归档至 `memory/erp-improvements.md`，下次执行立即生效）；\n4. 第一宝贵资产优先筛选（Ontology + 用户记忆习惯画像 + 重点防复发规则）：对照现有记忆与上方本任务期用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) 重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n5. 零过程流水账与无关探测禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要、宿主机 CPU/GPU/内存/磁盘遥测或探测本机 daemon HTTP 接口。若无法抽象为长期可复用的共有行为规则、ERP Skill 改进或真实记忆更新，不要调用 `memory.propose_approval`；\n6. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、ERP 执行摩擦与 Skill 优化提案以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+        "[任务结案触发 · 独立记忆审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 5 项扫描：\n1. 语义与架构审计：若本次任务修改了源码或交付契约，核对改动是否符合项目架构、唯一 owner 与语义不变量；若仅做只读调研则跳过代码漂移全量重扫；\n{freshness_check_clause}\n3. 第一宝贵资产优先筛选（Ontology + 用户记忆习惯画像 + 重点防复发规则）：对照现有记忆与上方本任务期用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) 重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n4. 零过程流水账与无关探测禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要、宿主机 CPU/GPU/内存/磁盘遥测或探测本机 daemon HTTP 接口。若无法抽象为长期可复用的共有行为规则或真实记忆更新，不要调用 `memory.propose_approval`；\n5. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
         closed.title,
         closed.task_id,
         ctx.outcome,
         summary,
-        erp_friction_block,
         user_signal_block,
         readonly_scope_block,
         memory_agent_key
