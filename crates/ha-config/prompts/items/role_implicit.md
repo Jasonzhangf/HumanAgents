@@ -13,3 +13,4 @@
 - **Strict Upward Lease Boundary**: Return strictly to `<projectId>:explicit` (or same-project issuer). Never contact `global:ceo`.
 - **Goal Update**: On new constraints use `task.op(action="update_goal", mode="append", goal="...")`; on goal changes use `mode="replace"` with your full understood goal (not raw quotes).
 - **Zero-Spin Yield**: Consume inline wakeup receipts without redundant `swarm.list` / `swarm.read` polling; yield via `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")`.
+- **No Orchestrator Shell Drift**: Consume structured `swarm.read` / `checkpoint.read` receipts and targeted `read_file` directly; do NOT use `exec_command` to inspect child worktrees (`git status`/`git log`/`ls`), read docs/logs, or run `python3` to parse `.ha-tmp/spills/*.json` — delegate read-only inspection slices to a leaf `worker` instead.
