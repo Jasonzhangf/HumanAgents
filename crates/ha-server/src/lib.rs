@@ -1362,7 +1362,8 @@ mod tests {
                 is_design_agent: false,
                 write_scope: &[],
                 is_active_ceo_node: rt.is_active_ceo_node(),
-            project_has_inflight_execution: false,
+                project_has_inflight_execution: false,
+                has_enabled_mcp_servers: false,
             },
         );
         let expected_tools: Vec<_> = expected_policy.tools.iter().map(|tool| tool.name.as_str()).collect();

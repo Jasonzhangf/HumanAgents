@@ -198,6 +198,7 @@ fn implicit_and_worker_are_authorized_for_checkpoint_search() {
             write_scope: &[],
             is_active_ceo_node: true,
             project_has_inflight_execution: false,
+            has_enabled_mcp_servers: false,
         });
         let decisions = authorize_turn_tool_calls(std::slice::from_ref(&lowered), &policy, &[]);
         assert!(
@@ -335,4 +336,64 @@ fn tool_round_execution_footer_reports_slot_time_countdown_and_overage() {
         explicit_prompt.contains("[执行信息 | slot="),
         "compiled explicit prompt must explain per-round execution footer"
     );
+}
+
+#[test]
+fn worker_mcp_tools_masked_when_disabled_and_implicit_footer_shows_swarm_slots() {
+    use ha_operators::fsm::{
+        format_swarm_slot_occupancy_tag, format_tool_round_execution_footer_with_slots,
+        resolve_turn_tool_policy, TurnToolPolicyInput,
+    };
+
+    let disabled = resolve_turn_tool_policy(&TurnToolPolicyInput {
+        role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Worker),
+        is_design_agent: false,
+        write_scope: &["src".into()],
+        is_active_ceo_node: false,
+        project_has_inflight_execution: false,
+        has_enabled_mcp_servers: false,
+    });
+    assert!(
+        !disabled.tools.iter().any(|t| matches!(t.name.as_str(), "mcp.call" | "mcp.list_tools" | "mcp.list_servers")),
+        "MCP tools must be masked when no MCP servers are enabled"
+    );
+
+    let enabled = resolve_turn_tool_policy(&TurnToolPolicyInput {
+        role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Worker),
+        is_design_agent: false,
+        write_scope: &["src".into()],
+        is_active_ceo_node: false,
+        project_has_inflight_execution: false,
+        has_enabled_mcp_servers: true,
+    });
+    assert!(
+        enabled.tools.iter().any(|t| t.name == "mcp.call"),
+        "mcp.call must stay exposed when MCP servers are enabled"
+    );
+
+    let worker_prompt =
+        ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
+    assert!(
+        worker_prompt.contains("swarm.op(action=\"read\""),
+        "compiled worker prompt must point to swarm.op(action=\"read\")"
+    );
+
+    let full_tag = format_swarm_slot_occupancy_tag(7, 7, 0);
+    assert_eq!(full_tag, "swarm槽位=7/7(满槽勿再spawn)");
+    let open_tag = format_swarm_slot_occupancy_tag(3, 7, 4);
+    assert_eq!(open_tag, "swarm槽位=3/7(余4)");
+
+    let footer = format_tool_round_execution_footer_with_slots(
+        "proj-1:implicit",
+        "2026-12-25T22:00:00-08:00",
+        "2026-12-26T06:00:00Z",
+        ConsoleAgentRole::Implicit,
+        None,
+        false,
+        4,
+        Some(&full_tag),
+    );
+    assert!(footer.contains("swarm槽位=7/7(满槽勿再spawn)"), "footer={footer}");
 }

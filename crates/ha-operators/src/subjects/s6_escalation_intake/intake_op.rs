@@ -722,7 +722,8 @@ pub fn authorize_intake(
                     is_design_agent: false,
                     write_scope: &[],
                     is_active_ceo_node: active_ceo,
-            project_has_inflight_execution: false,
+                    project_has_inflight_execution: false,
+                    has_enabled_mcp_servers: false,
                 })
                 .allow_ask_user
         }

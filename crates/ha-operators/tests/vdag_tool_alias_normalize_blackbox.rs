@@ -36,6 +36,7 @@ fn policy(role: ConsoleAgentRole, project_has_inflight_execution: bool) -> TurnT
         write_scope: &scope,
         is_active_ceo_node: true,
         project_has_inflight_execution,
+        has_enabled_mcp_servers: false,
     })
 }
 

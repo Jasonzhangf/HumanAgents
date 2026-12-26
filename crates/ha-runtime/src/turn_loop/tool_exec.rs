@@ -1244,7 +1244,30 @@ impl KernelRuntime {
             let now_local =
                 chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             let now_utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let footer = ha_operators::fsm::format_tool_round_execution_footer(
+            let swarm_slot_tag = (role == ConsoleAgentRole::Implicit
+                && snap.policy_subagent_role().is_none()
+                && !snap.is_design_member())
+            .then(|| {
+                let slots = self.compute_project_swarm_slots_json(
+                    snap.project_id
+                        .as_deref()
+                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                );
+                let active = slots
+                    .get("activeWorkers")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = slots
+                    .get("maxParallelFanout")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rem = slots
+                    .get("remainingSlots")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                ha_operators::fsm::format_swarm_slot_occupancy_tag(active, max, rem)
+            });
+            let footer = ha_operators::fsm::format_tool_round_execution_footer_with_slots(
                 &slot_name,
                 &now_local,
                 &now_utc,
@@ -1252,6 +1275,7 @@ impl KernelRuntime {
                 snap.policy_subagent_role(),
                 snap.is_design_member(),
                 state.turn_tool_calls_used,
+                swarm_slot_tag.as_deref(),
             );
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");

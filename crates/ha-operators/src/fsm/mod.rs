@@ -359,7 +359,9 @@ pub use output_cap_policy_op::{
 pub use repeat_tool_guard_op::{
     canonicalize_tool_arguments, classify_repeat_tool, evaluate_repeat_tool_call,
     evaluate_role_step_responsibility_reminder, format_execution_slot_name,
-    format_tool_round_execution_footer, RepeatChainAction, RepeatReminderTier, RepeatToolChain,
+    format_swarm_slot_occupancy_tag, format_tool_round_execution_footer,
+    format_tool_round_execution_footer_with_slots, RepeatChainAction, RepeatReminderTier,
+    RepeatToolChain,
     RepeatToolClass, REPEAT_ARG_PREVIEW_MAX_CHARS, REPEAT_TOOL_CLASS_TABLE,
     REPEAT_TOOL_THRESHOLD_TABLE, REPEAT_TOOL_TRANSITION_TABLE, ROLE_STEP_REMINDER_POLICY_TABLE,
     ROLE_STEP_REMINDER_THRESHOLD,
