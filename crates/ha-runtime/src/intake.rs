@@ -28,6 +28,7 @@ pub struct ActiveIntakeGuard {
     rt: Arc<KernelRuntime>,
     request_id: String,
     agent_key: String,
+    session_id: String,
     project_id: String,
     abort_rx: tokio::sync::watch::Receiver<bool>,
     settled: bool,
@@ -61,6 +62,7 @@ impl ActiveIntakeGuard {
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(self.request_id.clone()));
         entry.insert("agentKey".into(), Value::String(self.agent_key.clone()));
+        entry.insert("sessionId".into(), Value::String(self.session_id.clone()));
         entry.insert("projectId".into(), Value::String(self.project_id.clone()));
         entry.insert("stage".into(), Value::String(stage.to_string()));
         entry.insert("attempt".into(), Value::from(attempt));
@@ -87,6 +89,7 @@ impl ActiveIntakeGuard {
             json!({
                 "requestId": self.request_id,
                 "agentKey": self.agent_key,
+                "sessionId": self.session_id,
                 "projectId": self.project_id,
                 "stage": stage,
                 "attempt": attempt,
@@ -117,6 +120,7 @@ impl ActiveIntakeGuard {
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(self.request_id.clone()));
         entry.insert("agentKey".into(), Value::String(self.agent_key.clone()));
+        entry.insert("sessionId".into(), Value::String(self.session_id.clone()));
         entry.insert("projectId".into(), Value::String(self.project_id.clone()));
         entry.insert("stage".into(), Value::String("completed".into()));
         if let Some(tid) = task_id {
@@ -138,6 +142,7 @@ impl ActiveIntakeGuard {
             json!({
                 "requestId": self.request_id,
                 "agentKey": self.agent_key,
+                "sessionId": self.session_id,
                 "projectId": self.project_id,
                 "stage": "completed",
                 "taskId": task_id,
@@ -167,6 +172,7 @@ impl ActiveIntakeGuard {
         let entry = BTreeMap::from([
             ("requestId".into(), Value::String(self.request_id.clone())),
             ("agentKey".into(), Value::String(self.agent_key.clone())),
+            ("sessionId".into(), Value::String(self.session_id.clone())),
             ("projectId".into(), Value::String(self.project_id.clone())),
             ("stage".into(), Value::String("failed".into())),
             ("error".into(), Value::String(err_msg.to_string())),
@@ -187,6 +193,7 @@ impl ActiveIntakeGuard {
             json!({
                 "requestId": self.request_id,
                 "agentKey": self.agent_key,
+                "sessionId": self.session_id,
                 "projectId": self.project_id,
                 "stage": "failed",
                 "error": err_msg,
@@ -302,7 +309,7 @@ impl KernelRuntime {
         st: &mut crate::TaskSchedulerState,
         ids: &[String],
         reason: &str,
-    ) -> Vec<(String, String, String)> {
+    ) -> Vec<(String, String, String, String)> {
         let mut signalled = Vec::new();
         let now = chrono::Utc::now().to_rfc3339();
         for req_id in ids {
@@ -316,6 +323,7 @@ impl KernelRuntime {
                     signalled.push((
                         req_id.clone(),
                         rec.agent_key.clone(),
+                        ha_types::normalize_session_id(rec.session_id.as_deref()),
                         rec.project_id.clone(),
                     ));
                 }
@@ -326,17 +334,18 @@ impl KernelRuntime {
 
     fn broadcast_cancelled_intakes(
         &self,
-        signalled: Vec<(String, String, String)>,
+        signalled: Vec<(String, String, String, String)>,
         reason: &str,
     ) -> Vec<String> {
         if !signalled.is_empty() {
             self.bump_tasks_version();
-            for (id, ak, project_id) in &signalled {
+            for (id, ak, sid, project_id) in &signalled {
                 self.broadcast_update(
                     "intake.updated",
                     json!({
                         "requestId": id,
                         "agentKey": ak,
+                        "sessionId": sid,
                         "projectId": project_id,
                         "stage": "stopping",
                         "error": reason,
@@ -344,7 +353,7 @@ impl KernelRuntime {
                 );
             }
         }
-        signalled.into_iter().map(|(id, _, _)| id).collect()
+        signalled.into_iter().map(|(id, _, _, _)| id).collect()
     }
 
     pub fn cancel_active_intake_by_id(&self, request_id: &str, reason: &str) -> bool {
@@ -493,12 +502,13 @@ impl KernelRuntime {
                 }
             }
         };
-        for (old_id, old_agent, old_proj) in superseded {
+        for (old_id, old_agent, old_sid, old_proj) in superseded {
             self.broadcast_update(
                 "intake.updated",
                 json!({
                     "requestId": old_id,
                     "agentKey": old_agent,
+                    "sessionId": old_sid,
                     "projectId": old_proj,
                     "stage": "stopping",
                     "error": "已被新的转向请求取代",
@@ -508,6 +518,7 @@ impl KernelRuntime {
         let mut entry = BTreeMap::new();
         entry.insert("requestId".into(), Value::String(request_id.clone()));
         entry.insert("agentKey".into(), Value::String(agent_key.to_string()));
+        entry.insert("sessionId".into(), Value::String(norm_sid.clone()));
         entry.insert("projectId".into(), Value::String(project_id.to_string()));
         entry.insert("stage".into(), Value::String("accepted".into()));
         entry.insert("attempt".into(), Value::from(0u32));
@@ -529,6 +540,7 @@ impl KernelRuntime {
             json!({
                 "requestId": request_id,
                 "agentKey": agent_key,
+                "sessionId": norm_sid,
                 "projectId": project_id,
                 "stage": "accepted",
                 "attempt": 0,
@@ -538,6 +550,7 @@ impl KernelRuntime {
             rt: Arc::clone(self),
             request_id,
             agent_key: agent_key.to_string(),
+            session_id: norm_sid,
             project_id: project_id.to_string(),
             abort_rx,
             settled: false,

@@ -98,8 +98,8 @@ fn session_rows_for_agent(
     store: &UiV2AppStore,
     agent_key: &str,
     project_id: &str,
-    worker_count: usize,
-    pending_count: usize,
+    _worker_count: usize,
+    _pending_count: usize,
 ) -> Vec<SessionRowVm> {
     let mut sessions: Vec<ChatSessionSummary> = store
         .sessions_by_agent
@@ -127,15 +127,22 @@ fn session_rows_for_agent(
         .map(|s| {
             let is_main = s.is_main || s.session_id == main_id;
             let workers = mux::mux2(
-                is_main,
-                worker_count,
-                mux::mux2(s.has_live_task, 1, 0),
+                is_global_scope,
+                0,
+                store.count_working_workers_for_session(project_id, agent_key, &s.session_id),
             );
-            let pending = mux::mux2(is_main && !is_global_scope, pending_count, 0);
+            let pending = mux::mux2(
+                is_global_scope,
+                0,
+                store.count_pending_approvals_for_session(project_id, &s.session_id, is_main),
+            );
+            let has_live = s.has_live_task
+                || store.session_has_live_execution(agent_key, &s.session_id)
+                || workers > 0;
             let dot_cls = mux::mux2(
                 pending > 0,
                 "alert",
-                mux::mux2(workers > 0 || s.has_live_task, "live", "idle"),
+                mux::mux2(has_live, "live", "idle"),
             );
             let preview_raw = s.last_message_preview.trim();
             let preview_short: String = preview_raw.chars().take(26).collect();
@@ -162,7 +169,7 @@ fn session_rows_for_agent(
                 dot_cls,
                 worker_count: workers,
                 pending_count: pending,
-                is_history: s.archived || (!s.is_main && !s.has_live_task && !is_active),
+                is_history: s.archived || (!s.is_main && !has_live && !is_active),
             }
         })
         .collect()
@@ -1004,5 +1011,169 @@ mod tests {
         assert!(html.contains(r#"data-android-cmd="openPermissionSetup""#));
         assert!(html.contains(r#"data-android-cmd="openFileBrowser""#));
         assert!(html.contains(r#"data-open-drawer="mobile_exec""#));
+    }
+
+    #[test]
+    fn new_session_running_state_does_not_leak_into_old_main_session() {
+        let mut store = UiV2AppStore::new(1360);
+        store.live_sync_enabled = false;
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "iso-proj".into();
+        store.active_agent_key = "iso-proj:explicit".into();
+        store.active_session_id = "main".into();
+        store.projects.push(crate::store::WorkspaceProjectEntry {
+            id: "iso-proj".into(),
+            name: "IsoProj".into(),
+            raw_name: "iso-proj".into(),
+            workspace_id: "default".into(),
+            workspace_group: "default".into(),
+            host_id: "local".into(),
+            cwd: "/Volumes/extension/code/iso-proj".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 4,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 1,
+            alert_count: 0,
+            explicit_agent_key: "iso-proj:explicit".into(),
+            agents: Vec::new(),
+        });
+        store.sessions_by_agent.insert(
+            "iso-proj:explicit".into(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".into(),
+                    title: "主会话".into(),
+                    is_main: true,
+                    is_sub_session: false,
+                    has_live_task: false,
+                    last_message_preview: "old".into(),
+                    updated_at: "2026-12-26T00:00:00Z".into(),
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "sess-new".into(),
+                    title: "新会话".into(),
+                    is_main: false,
+                    is_sub_session: true,
+                    has_live_task: true,
+                    last_message_preview: "new".into(),
+                    updated_at: "2026-12-26T01:00:00Z".into(),
+                    archived: false,
+                },
+            ],
+        );
+
+        let old_done: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-old-done",
+            "title": "Old done task",
+            "directive": "Old",
+            "projectId": "iso-proj",
+            "agentKey": "iso-proj:explicit",
+            "sessionId": "main",
+            "ownerEpoch": 1,
+            "status": "succeeded",
+            "createdAt": "2026-12-26T00:00:00Z",
+            "updatedAt": "2026-12-26T00:01:00Z"
+        }))
+        .unwrap();
+        let new_live: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-new-live",
+            "title": "New live task",
+            "directive": "New",
+            "projectId": "iso-proj",
+            "agentKey": "iso-proj:explicit",
+            "sessionId": "sess-new",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-26T01:00:00Z",
+            "updatedAt": "2026-12-26T01:01:00Z"
+        }))
+        .unwrap();
+        let new_worker_direct: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-worker-direct",
+            "title": "Direct worker",
+            "directive": "Work",
+            "projectId": "iso-proj",
+            "agentKey": "iso-proj:worker-1",
+            "parentTaskId": "task-new-live",
+            "subagentRole": "worker",
+            "sessionId": "sess-new",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-26T01:01:00Z",
+            "updatedAt": "2026-12-26T01:02:00Z"
+        }))
+        .unwrap();
+        let new_worker_inherited: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-worker-inherited",
+            "title": "Inherited worker",
+            "directive": "Work",
+            "projectId": "iso-proj",
+            "agentKey": "iso-proj:worker-2",
+            "parentTaskId": "task-new-live",
+            "subagentRole": "worker",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-26T01:01:00Z",
+            "updatedAt": "2026-12-26T01:02:00Z"
+        }))
+        .unwrap();
+        store.sse_store.upsert_task_snapshot(None, old_done);
+        store.sse_store.upsert_task_snapshot(None, new_live);
+        store.sse_store.upsert_task_snapshot(None, new_worker_direct);
+        store.sse_store.upsert_task_snapshot(None, new_worker_inherited);
+
+        store.active_intakes.push(crate::store::ActiveIntakeEntry {
+            request_id: "req-new".into(),
+            agent_key: "iso-proj:explicit".into(),
+            session_id: "sess-new".into(),
+            project_id: Some("iso-proj".into()),
+            stage: "routing".into(),
+            attempt: 1,
+            task_id: None,
+            preview_text: "hello".into(),
+            started_at: "now".into(),
+            error: None,
+        });
+        store.pending_submission = Some(crate::store::PendingSubmissionEntry {
+            agent_key: "iso-proj:explicit".into(),
+            session_id: "sess-new".into(),
+            text: "hello".into(),
+            started_at_hint: "now".into(),
+        });
+
+        let space_vm = project_space_index_vm(&store).unwrap();
+        let proj_vm = space_vm.projects.iter().find(|p| p.id == "iso-proj").unwrap();
+        assert_eq!(proj_vm.worker_count, 2);
+        let main_row = proj_vm.sessions.iter().find(|s| s.session_id == "main").unwrap();
+        let new_row = proj_vm.sessions.iter().find(|s| s.session_id == "sess-new").unwrap();
+        assert_eq!(main_row.dot_cls, "idle");
+        assert_eq!(main_row.worker_count, 0);
+        assert_eq!(new_row.dot_cls, "live");
+        assert_eq!(new_row.worker_count, 2);
+
+        // Old `main` session must look completely idle in stream and composer.
+        let main_stream = crate::chips::borderless_stream_chip::render_borderless_stream_chip(&store).unwrap();
+        assert!(!main_stream.contains("New live task"));
+        assert!(!main_stream.contains("data-bop=\"runtime:iso-proj:explicit:stop_agent\""));
+        assert!(store.active_intakes.iter().all(|i| !store.intake_belongs_to_active_session(i)));
+        assert!(store.pending_submission_for_active_session().is_none());
+        let main_composer = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
+        assert!(!main_composer.contains("id=\"ha-composer-stop\""));
+
+        // New `sess-new` session must show live task, intake, pending submission, and Stop button.
+        store.active_session_id = "sess-new".into();
+        let new_stream = crate::chips::borderless_stream_chip::render_borderless_stream_chip(&store).unwrap();
+        assert!(new_stream.contains("New live task"));
+        assert!(new_stream.contains("data-bop=\"runtime:iso-proj:explicit:stop_agent\""));
+        assert_eq!(store.active_intakes.iter().filter(|i| store.intake_belongs_to_active_session(i)).count(), 1);
+        assert!(store.pending_submission_for_active_session().is_some());
+        let new_composer = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
+        assert!(new_composer.contains("id=\"ha-composer-stop\""));
     }
 }

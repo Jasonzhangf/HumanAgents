@@ -326,6 +326,25 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                     )
                     .map_err(|e| e.to_string())?;
             }
+            let child_sid_empty = plan
+                .task_input
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty);
+            let same_project = !plan.mint_cross_project_ticket
+                && plan.task_input.project_id.as_deref() == ctx.snap.project_id.as_deref();
+            if child_sid_empty && same_project {
+                if let Some(parent_sid) = ctx
+                    .snap
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    plan.task_input.session_id = Some(parent_sid.to_string());
+                }
+            }
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
                 if plan.mint_cross_project_ticket {
                     let admitted = crate::task_lifecycle::admit_task_create_via_chip(

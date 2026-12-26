@@ -324,11 +324,8 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         drill_project_name,
     } = scene_proj;
 
-    let session_has_live_task = all_tasks.iter().any(|t| {
-        t.status.is_live()
-            && (t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
-                || t.current_owner.as_deref() == Some(store.active_agent_key.as_str()))
-    });
+    let session_has_live_task =
+        store.session_has_live_execution(&store.active_agent_key, &store.active_session_id);
     let active_slot_key = store.active_session_slot_key();
     let has_older_chat = store
         .chat_has_more
@@ -341,30 +338,36 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     let session_strip_items = mux::mux2_lazy(
         session_strip_visible,
         store,
-        |store| store.sessions_for_agent(&store.active_agent_key),
+        |store| {
+            store
+                .sessions_for_agent(&store.active_agent_key)
+                .into_iter()
+                .map(|mut s| {
+                    let workers = mux::mux2(
+                        session_strip_is_ceo,
+                        0,
+                        store.count_working_workers_for_session(
+                            &store.active_project_id,
+                            &store.active_agent_key,
+                            &s.session_id,
+                        ),
+                    );
+                    s.has_live_task = s.has_live_task
+                        || store.session_has_live_execution(&store.active_agent_key, &s.session_id)
+                        || workers > 0;
+                    s
+                })
+                .collect()
+        },
         |_| Vec::new(),
     );
 
     let session_active_intakes: Vec<&ActiveIntakeEntry> = store
         .active_intakes
         .iter()
-        .filter(|i| {
-            i.agent_key == store.active_agent_key
-                || (i.agent_key.is_empty()
-                    && store.active_agent_key.ends_with(":explicit")
-                    && !store.active_project_id.is_empty()
-                    && i.project_id.as_deref() == Some(store.active_project_id.as_str()))
-                || (store.scene == PrimaryScene::CeoOriginHome
-                    && i.agent_key.is_empty()
-                    && i.project_id
-                        .as_deref()
-                        .is_none_or(ha_types::is_global_project))
-        })
+        .filter(|i| store.intake_belongs_to_active_session(i))
         .collect();
-    let pending_submission = store
-        .pending_submission
-        .as_ref()
-        .filter(|p| p.agent_key == store.active_agent_key);
+    let pending_submission = store.pending_submission_for_active_session();
 
     Ok(StreamCanvasViewModel {
         scene: store.scene,

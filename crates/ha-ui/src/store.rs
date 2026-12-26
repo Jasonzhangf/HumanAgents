@@ -710,6 +710,7 @@ impl Default for BrowserLiveState {
 pub struct ActiveIntakeEntry {
     pub request_id: String,
     pub agent_key: String,
+    pub session_id: String,
     pub project_id: Option<String>,
     pub stage: String,
     pub attempt: u32,
@@ -722,6 +723,7 @@ pub struct ActiveIntakeEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubmissionEntry {
     pub agent_key: String,
+    pub session_id: String,
     pub text: String,
     pub started_at_hint: String,
 }
@@ -2526,13 +2528,167 @@ impl UiV2AppStore {
         is_direct_actor_match
     }
 
+    pub fn resolve_task_session_id(&self, snap: &TaskSnapshot) -> String {
+        let mut cur = snap;
+        let mut visited = std::collections::HashSet::new();
+        for _ in 0..16 {
+            if let Some(sid) = cur
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return ha_types::normalize_session_id(Some(sid));
+            }
+            if !visited.insert(cur.task_id.as_str()) {
+                break;
+            }
+            let Some(parent_id) = cur
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                break;
+            };
+            let Some(parent) = self.sse_store.get_task(parent_id) else {
+                break;
+            };
+            cur = parent;
+        }
+        ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
+    }
+
+    pub fn task_belongs_to_session(
+        &self,
+        snap: &TaskSnapshot,
+        agent_key: &str,
+        project_id: &str,
+        session_id: &str,
+    ) -> bool {
+        if !self.task_belongs_to_session_lane(snap, agent_key, project_id) {
+            return false;
+        }
+        let ak = agent_key.trim();
+        if self.is_ceo_agent_key(ak) || self.is_multi_session_agent_key(ak) {
+            let target_sid = ha_types::normalize_session_id(Some(session_id));
+            return self.resolve_task_session_id(snap) == target_sid;
+        }
+        true
+    }
+
     /// Strict session-lane filter keeping `global:ceo`, `<project>:explicit`,
     /// `<project>:tech_master`, and internal roles completely independent.
     pub fn task_belongs_to_active_session_lane(&self, snap: &TaskSnapshot) -> bool {
         if self.scene == PrimaryScene::CeoOriginHome {
-            return self.task_belongs_to_session_lane(snap, &self.ceo_agent_key, "global");
+            return self.task_belongs_to_session(
+                snap,
+                &self.ceo_agent_key,
+                "global",
+                &self.active_session_id,
+            );
         }
-        self.task_belongs_to_session_lane(snap, &self.active_agent_key, &self.active_project_id)
+        self.task_belongs_to_session(
+            snap,
+            &self.active_agent_key,
+            &self.active_project_id,
+            &self.active_session_id,
+        )
+    }
+
+    pub fn session_has_live_execution(&self, agent_key: &str, session_id: &str) -> bool {
+        let ak = agent_key.trim();
+        if ak.is_empty() {
+            return false;
+        }
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        if self.sse_store.tasks().values().any(|t| {
+            t.status.is_live()
+                && (t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak))
+                && self.resolve_task_session_id(t) == target_sid
+        }) {
+            return true;
+        }
+        if self.active_intakes.iter().any(|it| {
+            it.agent_key == ak
+                && ha_types::normalize_session_id(Some(&it.session_id)) == target_sid
+        }) {
+            return true;
+        }
+        self.pending_submission.as_ref().is_some_and(|p| {
+            p.agent_key == ak
+                && ha_types::normalize_session_id(Some(&p.session_id)) == target_sid
+        })
+    }
+
+    pub fn count_working_workers_for_session(
+        &self,
+        project_id: &str,
+        endpoint_agent_key: &str,
+        session_id: &str,
+    ) -> usize {
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        self.sse_store
+            .tasks()
+            .values()
+            .filter(|t| {
+                self.task_belongs_to_project(t, project_id)
+                    && self.is_task_actually_working(t)
+                    && (t.parent_task_id.is_some()
+                        || t.subagent_role.is_some()
+                        || t.agent_key
+                            .as_deref()
+                            .is_some_and(|k| {
+                                k != endpoint_agent_key && !self.is_ceo_agent_key(k)
+                            }))
+                    && self.resolve_task_session_id(t) == target_sid
+            })
+            .count()
+    }
+
+    pub fn count_pending_approvals_for_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+        is_main: bool,
+    ) -> usize {
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        self.approvals_for_project(project_id)
+            .into_iter()
+            .filter(|it| {
+                if let Some(task) = self.sse_store.get_task(&it.id) {
+                    self.resolve_task_session_id(task) == target_sid
+                } else {
+                    is_main
+                }
+            })
+            .count()
+    }
+
+    pub fn intake_belongs_to_active_session(&self, intake: &ActiveIntakeEntry) -> bool {
+        let target_sid = ha_types::normalize_session_id(Some(&self.active_session_id));
+        if ha_types::normalize_session_id(Some(&intake.session_id)) != target_sid {
+            return false;
+        }
+        intake.agent_key == self.active_agent_key
+            || (intake.agent_key.is_empty()
+                && self.active_agent_key.ends_with(":explicit")
+                && !self.active_project_id.is_empty()
+                && intake.project_id.as_deref() == Some(self.active_project_id.as_str()))
+            || (self.scene == PrimaryScene::CeoOriginHome
+                && intake.agent_key.is_empty()
+                && intake
+                    .project_id
+                    .as_deref()
+                    .is_none_or(ha_types::is_global_project))
+    }
+
+    pub fn pending_submission_for_active_session(&self) -> Option<&PendingSubmissionEntry> {
+        let target_sid = ha_types::normalize_session_id(Some(&self.active_session_id));
+        self.pending_submission.as_ref().filter(|p| {
+            p.agent_key == self.active_agent_key
+                && ha_types::normalize_session_id(Some(&p.session_id)) == target_sid
+        })
     }
 
     /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
@@ -3821,6 +3977,7 @@ impl UiV2AppStore {
                 if self.live_sync_enabled {
                     self.pending_submission = Some(PendingSubmissionEntry {
                         agent_key: ak.clone(),
+                        session_id: ha_types::normalize_session_id(Some(&self.active_session_id)),
                         text: display_prompt.clone(),
                         started_at_hint: String::new(),
                     });

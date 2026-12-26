@@ -510,10 +510,12 @@ pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {
             .or_else(|| str_or(item, "createdAt", "updatedAt"))
             .unwrap_or("")
             .to_string();
+        let session_id = ha_types::normalize_session_id(str_or(item, "sessionId", "session_id"));
         let error = str_or(item, "error", "errorMessage").map(str::to_string);
         next.push(ActiveIntakeEntry {
             request_id: request_id.to_string(),
             agent_key,
+            session_id,
             project_id,
             stage,
             attempt,
