@@ -12,7 +12,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn temp_dir(label: &str) -> PathBuf {
-    let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
         "ha-agents-ssot-storm-{label}-{}",
         uuid::Uuid::new_v4().simple()
     ));

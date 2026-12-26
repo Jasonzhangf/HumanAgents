@@ -8,9 +8,14 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 fn make_rt(prefix: &str) -> (tempfile::TempDir, std::sync::Arc<KernelRuntime>, String) {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir()
+    };
     let tmp = tempfile::Builder::new()
         .prefix(prefix)
-        .tempdir_in("/Volumes/extension/tmp/humanagent")
+        .tempdir_in(temp_root)
         .expect("create tempdir");
     let dir = tmp.path().to_path_buf();
     let ws_dir = dir.join("ws");

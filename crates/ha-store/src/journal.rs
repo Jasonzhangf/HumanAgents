@@ -742,8 +742,15 @@ mod tests {
 
     #[test]
     fn crash_strike_counter_resets_on_checkpoint_and_task_handoff() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("ha-store-strikes-{}", uuid::Uuid::new_v4().simple()));
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = temp_root.join(format!(
+            "ha-store-strikes-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let store = JsonlStore::new(dir.clone());
         let tid = "task-strikes-1";

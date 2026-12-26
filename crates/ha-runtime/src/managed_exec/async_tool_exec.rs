@@ -339,9 +339,14 @@ mod tests {
     use crate::CreateTrustLevel;
 
     fn make_test_rt(prefix: &str, grace_ms: u64) -> (tempfile::TempDir, Arc<KernelRuntime>, String, String) {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
         let tmp = tempfile::Builder::new()
             .prefix(prefix)
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(temp_root)
             .expect("create tempdir");
         let dir = tmp.path().to_path_buf();
         let ws_dir = dir.join("ws");
