@@ -997,7 +997,8 @@ pub fn upsert_erp_skill_markdown_section(
         return None;
     }
     let end_tag = format!("<!-- /mem:{mem_id} -->");
-    if !existing.contains(approved_updates_marker) {
+    let has_marker_line = existing.lines().any(|line| line.trim() == approved_updates_marker);
+    if !has_marker_line {
         existing = format!(
             "{}\n\n{}\n\n## 已审批 ERP 流程演进规则（由记忆 Agent 沉淀）\n",
             existing.trim_end(),
