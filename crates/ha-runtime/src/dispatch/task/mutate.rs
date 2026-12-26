@@ -252,7 +252,12 @@ pub(super) fn op_task_reject(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 pub(super) fn op_task_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let t = ctx.rt.get_task(tid).ok_or_else(|| {
-        err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {tid}"))
+        err_text(
+            AgentErrorCode::ResourceNotFound,
+            &format!(
+                "unknown task: {tid}（该 taskId 不存在或非当前集群有效任务，请勿重复重试此 ID；请先调用 swarm.list 查看当前真实任务列表）"
+            ),
+        )
     })?;
     let now = chrono::Utc::now();
     let calc_idle_secs = |ts_str: &str| -> i64 {

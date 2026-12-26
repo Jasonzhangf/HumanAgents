@@ -406,9 +406,9 @@ impl KernelRuntime {
                         let (stdout_str, stderr_str) = sink.take_sync_streams().await;
                         let combined = format!("{stdout_str}{stderr_str}").trim().to_string();
                         let process_error = (!status.success()).then(|| {
-                            format!(
-                                "Command failed (exit code {}):\n{combined}",
-                                status.code().unwrap_or(-1)
+                            ha_operators::tool_ops::format_shell_command_failure(
+                                status.code().unwrap_or(-1),
+                                &combined,
                             )
                         });
                         match process_error {
