@@ -465,11 +465,11 @@ pub(crate) fn merge_task_live_telemetry(
     entry.input_tokens = entry.input_tokens.max(tele.input_tokens);
     entry.output_tokens = entry.output_tokens.max(tele.output_tokens);
     entry.cached_input_tokens = entry.cached_input_tokens.max(tele.cached_input_tokens);
-    if tele.last_request_input_tokens > 0 {
+    when(tele.last_request_input_tokens > 0, || {
         entry.last_request_input_tokens = tele.last_request_input_tokens;
         entry.last_request_output_tokens = tele.last_request_output_tokens;
         entry.last_request_cached_input_tokens = tele.last_request_cached_input_tokens;
-    }
+    });
     entry.total_tokens = entry.total_tokens.max(tele.total_tokens);
 }
 
@@ -1017,11 +1017,11 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
                 .next()
                 .unwrap_or("")
                 .trim();
-            if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(clean) {
-                String::new()
-            } else {
-                clean.to_string()
-            }
+            pipeline_runtime::operators::mux::mux2_owned(
+                crate::micro_chips::endpoint_account::is_loopback_or_empty_host(clean),
+                String::new(),
+                clean.to_string(),
+            )
         };
         let mut tailscale_host = n
             .get("tailscaleUrl")
@@ -1035,16 +1035,26 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             .and_then(Value::as_str)
             .map(strip_host)
             .unwrap_or_default();
-        if tailscale_host.is_empty() && lan_host.is_empty() {
-            if let Some(ep_raw) = n.get("endpointUrl").and_then(Value::as_str) {
-                let h = strip_host(ep_raw);
-                if h.starts_with("100.") {
-                    tailscale_host = h;
-                } else if !h.is_empty() {
-                    lan_host = h;
-                }
-            }
-        }
+        let fallback_host = (tailscale_host.is_empty() && lan_host.is_empty())
+            .then(|| {
+                n.get("endpointUrl")
+                    .and_then(Value::as_str)
+                    .map(strip_host)
+            })
+            .flatten()
+            .unwrap_or_default();
+        let fallback_is_tailscale = fallback_host.starts_with("100.");
+        let fallback_is_lan = !fallback_is_tailscale && !fallback_host.is_empty();
+        tailscale_host = pipeline_runtime::operators::mux::mux2_owned(
+            fallback_is_tailscale,
+            fallback_host.clone(),
+            tailscale_host,
+        );
+        lan_host = pipeline_runtime::operators::mux::mux2_owned(
+            fallback_is_lan,
+            fallback_host,
+            lan_host,
+        );
         let online = n.get("online").and_then(Value::as_bool).unwrap_or(true);
 
         when(is_self, || { on_some(n

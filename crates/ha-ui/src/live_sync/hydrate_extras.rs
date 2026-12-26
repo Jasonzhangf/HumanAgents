@@ -605,7 +605,7 @@ pub(crate) fn hydrate_zterm_machines(store: &mut UiV2AppStore, val: &Value) {
                 endpoint_url,
             });
             // Merge online ZTerm peers with real non-loopback LAN/Tailscale IPs into `store.hosts`.
-            if online && !is_local {
+            when(online && !is_local, || {
                 let clean_ip = |raw: Option<&str>| -> String {
                     let s = raw.unwrap_or("").trim();
                     let h = s
@@ -619,11 +619,11 @@ pub(crate) fn hydrate_zterm_machines(store: &mut UiV2AppStore, val: &Value) {
                         .next()
                         .unwrap_or("")
                         .trim();
-                    if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(h) {
-                        String::new()
-                    } else {
-                        h.to_string()
-                    }
+                    pipeline_runtime::operators::mux::mux2_owned(
+                        crate::micro_chips::endpoint_account::is_loopback_or_empty_host(h),
+                        String::new(),
+                        h.to_string(),
+                    )
                 };
                 let lan_ip = clean_ip(
                     str_or(dev, "lanUrl", "lanIp"),
@@ -631,30 +631,33 @@ pub(crate) fn hydrate_zterm_machines(store: &mut UiV2AppStore, val: &Value) {
                 let ts_ip = clean_ip(
                     str_or(dev, "tailscaleUrl", "tailscaleIp"),
                 );
-                if !lan_ip.is_empty() || !ts_ip.is_empty() {
-                    if let Some(existing) = store.hosts.iter_mut().find(|h| h.host_id == device_id) {
-                        if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&existing.lan_host) && !lan_ip.is_empty() {
-                            existing.lan_host = lan_ip;
-                        }
-                        if crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&existing.tailscale_host) && !ts_ip.is_empty() {
-                            existing.tailscale_host = ts_ip;
-                        }
-                        if existing.display_name == existing.host_id && !device_name.is_empty() {
-                            existing.display_name = device_name;
-                        }
-                    } else {
+                when(!lan_ip.is_empty() || !ts_ip.is_empty(), || {
+                    let has_existing = store.hosts.iter().any(|h| h.host_id == device_id);
+                    when(!has_existing, || {
                         store.hosts.push(crate::micro_chips::endpoint_account::DiscoveredHostNode {
                             host_id: device_id.to_string(),
-                            display_name: device_name,
+                            display_name: device_name.clone(),
                             lease_role_label: "remote".to_string(),
-                            tailscale_host: ts_ip,
-                            lan_host: lan_ip,
+                            tailscale_host: ts_ip.clone(),
+                            lan_host: lan_ip.clone(),
                             online: true,
                             is_self: false,
                         });
-                    }
-                }
-            }
+                    });
+                    let Some(existing) = store.hosts.iter_mut().find(|h| h.host_id == device_id) else {
+                        return;
+                    };
+                    when(crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&existing.lan_host) && !lan_ip.is_empty(), || {
+                        existing.lan_host = lan_ip;
+                    });
+                    when(crate::micro_chips::endpoint_account::is_loopback_or_empty_host(&existing.tailscale_host) && !ts_ip.is_empty(), || {
+                        existing.tailscale_host = ts_ip;
+                    });
+                    when(existing.display_name == existing.host_id && !device_name.is_empty(), || {
+                        existing.display_name = device_name;
+                    });
+                });
+            });
         }
         zt.machines = parsed;
         sync_zterm_selected_target(zt);
@@ -1197,15 +1200,12 @@ pub(crate) fn hydrate_sandbox_status(store: &mut UiV2AppStore, val: &Value) {
         for m in arr {
             let host = m.get("hostPath").and_then(Value::as_str).unwrap_or("").trim();
             let guest = m.get("guestPath").and_then(Value::as_str).unwrap_or("").trim();
-            if host.is_empty() || guest.is_empty() {
-                continue;
-            }
-            mounts.push(PRootSandboxBindMountState {
+            mounts.extend((!host.is_empty() && !guest.is_empty()).then(|| PRootSandboxBindMountState {
                 host_path: host.to_string(),
                 guest_path: guest.to_string(),
                 read_only: m.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
                 reason: m.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string(),
-            });
+            }));
         }
         sb.bind_mounts = mounts;
     });

@@ -1822,12 +1822,13 @@ mod checkpoint_version_transition_tests {
 
     #[test]
     fn implicit_wakeup_injects_live_children_digest_in_dynamic_tail() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "ha-implicit-live-children-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-implicit-live-children-")
+            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .expect("create implicit live children tempdir");
+        let dir = tmp.path().to_path_buf();
         let ws_dir = dir.join("ws");
-        let _ = std::fs::create_dir_all(&ws_dir);
+        std::fs::create_dir(&ws_dir).expect("create ws dir");
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -1908,8 +1909,6 @@ mod checkpoint_version_transition_tests {
         assert!(joined.contains("Child Alpha"));
         assert!(joined.contains(&child_b.snapshot.task_id));
         assert!(joined.contains("Child Beta"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

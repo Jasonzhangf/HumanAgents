@@ -1014,24 +1014,24 @@ mod tests {
     use ha_config::{resolve_kernel_config, ConfigOverrides};
     use ha_operators::mobile_device_op::MobileSecurityMode;
 
-    fn make_test_runtime(name: &str) -> (Arc<KernelRuntime>, PathBuf) {
-        let dir = PathBuf::from(format!(
-            "/Volumes/extension/tmp/humanagent/ha-mobile-pdp-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn make_test_runtime(name: &str) -> (Arc<KernelRuntime>, tempfile::TempDir) {
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("ha-mobile-pdp-{name}-"))
+            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .expect("create mobile pdp test tempdir");
+        let dir = tmp.path().to_path_buf();
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
+            data_root: Some(dir),
             provider: Some("fake".into()),
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, true);
-        (rt, dir)
+        (rt, tmp)
     }
 
     #[tokio::test]
     async fn device_security_config_round_trip_and_pdp_blocks_before_http() {
-        let (rt, dir) = make_test_runtime("roundtrip");
+        let (rt, _tmp) = make_test_runtime("roundtrip");
         let got = rt.get_mobile_device_security().expect("get defaults");
         assert_eq!(got["config"]["securityMode"], "daily_driver");
 
@@ -1104,15 +1104,13 @@ mod tests {
         assert_eq!(status_conflict, 200);
         assert_eq!(resp_conflict["ok"], false);
         assert_eq!(resp_conflict["conflictPaused"], true);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn loopback_dispatch_uses_token_and_maps_launch_app_and_preflight_conflict() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (rt, dir) = make_test_runtime("loopback");
-        std::fs::write(dir.join(VSCREEN_TOKEN_FILENAME), "abcdef0123456789\n").unwrap();
+        let (rt, tmp) = make_test_runtime("loopback");
+        ha_types::atomic_write_str(&tmp.path().join(VSCREEN_TOKEN_FILENAME), "abcdef0123456789\n").unwrap();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1206,6 +1204,5 @@ mod tests {
         assert_eq!(act_val["decision"], "deny");
 
         srv.abort();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

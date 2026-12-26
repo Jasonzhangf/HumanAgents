@@ -53,12 +53,13 @@ fn role_tool_surfaces_expose_required_swarm_visibility_tools() {
 
 #[tokio::test]
 async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_presented() {
-    let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-        "ha-dag-open-circuits-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let tmp = tempfile::Builder::new()
+        .prefix("ha-dag-open-circuits-")
+        .tempdir_in("/Volumes/extension/tmp/humanagent")
+        .expect("create dag open circuits tempdir");
+    let dir = tmp.path().to_path_buf();
     let ws_dir = dir.join("ws");
-    let _ = std::fs::create_dir_all(&ws_dir);
+    std::fs::create_dir(&ws_dir).expect("create ws dir");
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -163,6 +164,4 @@ async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_prese
         "expected turn.end success after inbox_presented: {}",
         allowed.output
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

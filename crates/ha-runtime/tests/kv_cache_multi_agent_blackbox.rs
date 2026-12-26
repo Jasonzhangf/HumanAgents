@@ -29,7 +29,7 @@ impl TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        drop(std::fs::remove_dir_all(&self.0));
     }
 }
 
@@ -177,8 +177,8 @@ async fn spawn_mock_model_server(
                     sse.len(),
                     sse
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.shutdown().await;
+                drop(socket.write_all(resp.as_bytes()).await);
+                drop(socket.shutdown().await);
             });
         }
     });
@@ -887,8 +887,8 @@ async fn spawn_mock_model_server_with_headers(
                     body_str.len(),
                     body_str
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.shutdown().await;
+                drop(socket.write_all(resp.as_bytes()).await);
+                drop(socket.shutdown().await);
             });
         }
     });
@@ -962,11 +962,13 @@ async fn blackbox_slot_pool_reuse_on_close_and_tree_conversation_id_layering() {
                 if s.contains("SLOT-WORKER-A") || s.contains("SLOT-WORKER-B") {
                     let n = workers_arrived.fetch_add(1, Ordering::SeqCst);
                     if n == 0 {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            workers_gate.notified(),
-                        )
-                        .await;
+                        drop(
+                            tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                workers_gate.notified(),
+                            )
+                            .await,
+                        );
                     } else {
                         workers_gate.notify_waiters();
                     }
@@ -1013,8 +1015,8 @@ async fn blackbox_slot_pool_reuse_on_close_and_tree_conversation_id_layering() {
                     sse.len(),
                     sse
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.shutdown().await;
+                drop(socket.write_all(resp.as_bytes()).await);
+                drop(socket.shutdown().await);
             });
         }
     });

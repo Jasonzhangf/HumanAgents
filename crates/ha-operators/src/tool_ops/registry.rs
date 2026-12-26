@@ -25,13 +25,16 @@ fn allowed_mux_actions_for_mask(
 }
 
 fn override_enum_prop(parameters: &mut Value, prop_name: &str, values: Vec<Value>) {
-    let _ = parameters
+    let Some(field) = parameters
         .as_object_mut()
         .and_then(|root| root.get_mut("properties"))
         .and_then(Value::as_object_mut)
         .and_then(|props| props.get_mut(prop_name))
         .and_then(Value::as_object_mut)
-        .map(|field| field.insert("enum".to_string(), Value::Array(values)));
+    else {
+        return;
+    };
+    field.insert("enum".to_string(), Value::Array(values));
 }
 
 fn project_tool_definition_for_mask(
@@ -42,19 +45,19 @@ fn project_tool_definition_for_mask(
     let mut parameters = compile_param_schema_l1_for_mask(row.params, mask);
     let is_mux = is_high_density_mux_operator(row.name);
     let mux_actions = is_mux.then(|| allowed_mux_actions_for_mask(row.name, mask, is_active_ceo_node));
-    let _ = mux_actions
-        .as_ref()
+    mux_actions
+        .iter()
         .filter(|list| !list.is_empty())
-        .map(|list| override_enum_prop(&mut parameters, "action", list.clone()));
+        .for_each(|list| override_enum_prop(&mut parameters, "action", list.clone()));
     let swarm_role_values = (row.name == "swarm.spawn").then(|| {
         allowed_swarm_roles_for_mask(mask)
             .iter()
             .map(|r| Value::String((*r).to_string()))
             .collect::<Vec<_>>()
     });
-    let _ = swarm_role_values.map(|values| {
+    swarm_role_values.iter().for_each(|values| {
         override_enum_prop(&mut parameters, "role", values.clone());
-        override_enum_prop(&mut parameters, "subagentRole", values);
+        override_enum_prop(&mut parameters, "subagentRole", values.clone());
     });
     let keep = mux_actions.is_none_or(|list| !list.is_empty());
     keep.then(|| ToolDefinition {

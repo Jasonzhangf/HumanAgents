@@ -209,14 +209,12 @@ impl StickyTurnOutcomeInput {
 
 /// Evaluates whether to upsert, keep, or invalidate the sticky `x-codex-turn-state`.
 pub fn evaluate_sticky_turn_action(input: StickyTurnOutcomeInput) -> StickyTurnAction {
-    let matched = appsdk_table_engine::find_rule(STICKY_TURN_DECISION_POLICY_TABLE, |row| {
+    appsdk_table_engine::find_rule(STICKY_TURN_DECISION_POLICY_TABLE, |row| {
         input.matches_row(row)
-    });
-    match matched {
-        Ok(Some(row)) => row.action,
-        Ok(None) => unreachable!("STICKY_TURN_DECISION_POLICY_TABLE must be exhaustive"),
-        Err(err) => panic!("STICKY_TURN_DECISION_POLICY_TABLE must be disjoint: {err}"),
-    }
+    })
+    .expect("STICKY_TURN_DECISION_POLICY_TABLE must be disjoint")
+    .expect("STICKY_TURN_DECISION_POLICY_TABLE must be exhaustive")
+    .action
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
