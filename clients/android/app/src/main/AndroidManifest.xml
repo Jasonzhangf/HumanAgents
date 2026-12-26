@@ -25,6 +25,12 @@
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="frb.axeron.manager" />
+        <package android:name="com.sukisu.ultra" />
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="com.rifsxd.ksunext" />
+        <package android:name="me.bmax.apatch" />
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="io.github.vvb2060.magisk" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

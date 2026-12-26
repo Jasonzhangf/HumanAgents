@@ -367,6 +367,65 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             },
+            onRequestRootPermission = {
+                thread(name = "ha-req-root", isDaemon = true) {
+                    val probe = RootPrivilegeHelper.requestOrCheckRoot(this@MainActivity)
+                    runOnUiThread {
+                        if (probe.rootGranted) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Root 已授权 (${probe.suBinaryPath})",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                probe.error,
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            if (probe.managerPackage != null) {
+                                RootPrivilegeHelper.openRootManager(this@MainActivity, probe.managerPackage)
+                            }
+                        }
+                    }
+                }
+            },
+            onGrantAllPermissionsViaRoot = {
+                thread(name = "ha-root-grant-all", isDaemon = true) {
+                    val res = RootPrivilegeHelper.grantAllPermissionsViaRoot(this@MainActivity)
+                    runOnUiThread {
+                        if (res.ok) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "已通过 Root 一键授予全部权限（含存储/无障碍/通知/悬浮窗）",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            pushStorageStatusToWebView(StoragePermissionManager.buildStatusJson(this@MainActivity))
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                res.error,
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            if (!res.rootGranted && res.managerPackage != null) {
+                                RootPrivilegeHelper.openRootManager(this@MainActivity, res.managerPackage)
+                            }
+                        }
+                    }
+                }
+            },
+            onOpenRootManager = {
+                runOnUiThread {
+                    val opened = RootPrivilegeHelper.openRootManager(this@MainActivity)
+                    if (!opened) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "未检测到已安装的 Root 管理器（SukiSU Ultra / KernelSU / Magisk / APatch）",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
 

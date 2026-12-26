@@ -2139,7 +2139,7 @@ fn render_zterm_remote_card(store: &UiV2AppStore) -> String {
         let relay_esc = escape_html(&zt.relay_base_url);
         let user_esc = escape_html(&zt.username);
         format!(
-            r#"<details class="group-box"><summary style="cursor:pointer;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{badge_cls}"></span><span>ZTerm 跨机账号 · 未登录</span></span><span style="color:var(--text-2);">点击登录 ›</span></summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-relay-url">中继地址（可选）</label><input type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" id="input-zterm-relay-url" class="mono-input" style="margin-top:0;" value="{relay_esc}" placeholder="默认官方中继" autocomplete="off" /></div><div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-username">ZTerm 用户名</label><input type="text" id="input-zterm-username" class="mono-input" style="margin-top:0;" value="{user_esc}" placeholder="用户名" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-password">密码</label><input type="password" id="input-zterm-password" class="mono-input" style="margin-top:0;" placeholder="密码" autocomplete="current-password" /></div></div>{auth_err_html}<div class="v2-form-actions" style="justify-content:space-between;"><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新状态</button><button type="button" class="mini-pill-action" data-bop-form="zterm-login" style="background:var(--text);color:var(--bg);font-weight:650;">登录 ZTerm</button></div></div></div></details>"#
+            r#"<details class="group-box"><summary style="cursor:pointer;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{badge_cls}"></span><span>ZTerm 跨机账号 · 未登录</span></span><span style="color:var(--text-2);">点击登录 ›</span></summary><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-relay-url">中继地址（可选）</label><input type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" id="input-zterm-relay-url" class="mono-input" style="margin-top:0;" value="{relay_esc}" placeholder="https://relay.codewhisper.cc:18443/relay" autocomplete="off" /></div><div class="v2-form-grid-2"><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-username">ZTerm 用户名</label><input type="text" id="input-zterm-username" class="mono-input" style="margin-top:0;" value="{user_esc}" placeholder="用户名" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-field"><label class="v2-form-label" for="input-zterm-password">密码</label><input type="password" id="input-zterm-password" class="mono-input" style="margin-top:0;" placeholder="密码" autocomplete="current-password" /></div></div>{auth_err_html}<div class="v2-form-actions" style="justify-content:space-between;"><button type="button" class="text-link-mini" data-bop="zterm:local:refresh">刷新状态</button><button type="button" class="mini-pill-action" data-bop-form="zterm-login" style="background:var(--text);color:var(--bg);font-weight:650;">登录 ZTerm</button></div></div></div></details>"#
         )
     };
     let logged_in_body = || {
@@ -2447,12 +2447,19 @@ fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {
 }
 
 fn render_settings_client(store: &UiV2AppStore) -> String {
-    let mut out = render_endpoint_account_chip_with_bootstrap(
+    let mut out = String::new();
+    if is_storage_bridge_client(&store.bootstrap) {
+        out.push_str(&render_sec_label("本机权限与 Root 一键授权", "Android"));
+        out.push_str(
+            r#"<div class="group-box ha-mobile-toolbox"><button type="button" class="group-item" data-android-cmd="openPermissionSetup"><div style="min-width:0;"><div style="font-weight:600;font-size:13px;">一键申请全部权限（Root / 无障碍 / 存储 / 悬浮窗）</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">打开权限向导，支持 Root 一键全授权、SukiSU/KernelSU 跳转与逐项授权</div></div><span style="font-size:12px;color:var(--text-2);flex-shrink:0;">打开 ›</span></button><div class="mono-field-row" style="display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid var(--edge);"><button type="button" class="mini-pill-action" data-android-cmd="grantAllPermissionsViaRoot" style="background:var(--text);color:var(--bg);font-weight:650;">⚡ Root 一键全授权</button><button type="button" class="mini-pill-action" data-android-cmd="requestRootPermission">申请 Root</button><button type="button" class="mini-pill-action" data-android-cmd="openRootManager">打开 Root 管理器</button><button type="button" class="mini-pill-action" data-android-cmd="requestShizukuPermission">Shizuku 授权</button></div></div>"#,
+        );
+    }
+    out.push_str(&render_endpoint_account_chip_with_bootstrap(
         &store.conn,
         &store.hosts,
         store.auth_issue,
         Some(&store.bootstrap),
-    );
+    ));
     out.push_str(&render_zterm_remote_card(store));
     out.push_str(
         r#"<div class="group-box" style="margin-top:12px;"><button type="button" class="group-item" id="ha-debug-toggle" data-ui-act="toggle-debug" aria-pressed="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>调试模式</span><span class="debug-only">ON</span></button></div>"#,

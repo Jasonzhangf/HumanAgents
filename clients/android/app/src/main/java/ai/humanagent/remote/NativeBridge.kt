@@ -37,6 +37,9 @@ class NativeBridge(
     private val onGetA11yStatus: () -> String = { "{}" },
     private val onRequestShizukuPermission: () -> Unit = {},
     private val onRepairAccessibilityWithShizuku: () -> Unit = {},
+    private val onRequestRootPermission: () -> Unit = {},
+    private val onGrantAllPermissionsViaRoot: () -> Unit = {},
+    private val onOpenRootManager: () -> Unit = {},
 ) {
     companion object {
         /**
@@ -139,6 +142,9 @@ class NativeBridge(
             "getA11yStatus" -> onGetA11yStatus()
             "requestShizukuPermission" -> onRequestShizukuPermission()
             "repairAccessibilityWithShizuku" -> onRepairAccessibilityWithShizuku()
+            "requestRootPermission" -> onRequestRootPermission()
+            "grantAllPermissionsViaRoot" -> onGrantAllPermissionsViaRoot()
+            "openRootManager" -> onOpenRootManager()
         }
     }
 

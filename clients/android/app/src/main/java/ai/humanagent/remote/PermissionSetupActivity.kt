@@ -47,6 +47,7 @@ class SequentialPermissionQueue(
         PermissionStep.OVERLAY,
         PermissionStep.INSTALL_PACKAGES,
         PermissionStep.BATTERY_OPTIMIZATION,
+        PermissionStep.ACCESSIBILITY,
     ),
 ) {
     private val promptedKeys = LinkedHashSet<String>()
@@ -387,16 +388,26 @@ class PermissionSetupActivity : AppCompatActivity() {
             PermissionStep.INSTALL_PACKAGES,
             PermissionStep.BATTERY_OPTIMIZATION,
         )
+        val allSteps = listOf(
+            PermissionStep.NOTIFICATIONS,
+            PermissionStep.STORAGE,
+            PermissionStep.OVERLAY,
+            PermissionStep.INSTALL_PACKAGES,
+            PermissionStep.BATTERY_OPTIMIZATION,
+            PermissionStep.ACCESSIBILITY,
+        )
+        val grantedAll = allSteps.count(::isStepGranted)
         val grantedCore = coreSteps.count(::isStepGranted)
-        summaryText.text = if (grantedCore == coreSteps.size) {
-            "核心权限已全部就绪 ($grantedCore/${coreSteps.size})"
+        summaryText.text = if (grantedAll == allSteps.size) {
+            "全部权限已就绪 ($grantedAll/${allSteps.size})"
         } else {
-            "核心权限进度：$grantedCore/${coreSteps.size}"
+            "核心权限：$grantedCore/${coreSteps.size} · 总进度：$grantedAll/${allSteps.size}"
         }
         summaryText.setTextColor(
-            Color.parseColor(if (grantedCore == coreSteps.size) "#34D399" else "#FBBF24"),
+            Color.parseColor(if (grantedAll == allSteps.size) "#34D399" else "#FBBF24"),
         )
-        primaryBtn.visibility = if (grantedCore == coreSteps.size) View.GONE else View.VISIBLE
+        primaryBtn.text = "一键依次申请全部系统权限"
+        primaryBtn.visibility = if (grantedAll == allSteps.size) View.GONE else View.VISIBLE
 
         val priv = VScreenPrivilegeManager.probePrivileges(this)
         val vscreenHint = buildString {
@@ -418,6 +429,127 @@ class PermissionSetupActivity : AppCompatActivity() {
         )
 
         listContainer.removeAllViews()
+
+        // Top Root Privilege Card (populated asynchronously so UI never blocks waiting on su prompt)
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#18181B", 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+        }
+        val rootTitle = TextView(this).apply {
+            text = "Root 超级用户 · 正在检测..."
+            setTextColor(Color.WHITE)
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val rootDesc = TextView(this).apply {
+            text = "检测 su / SukiSU Ultra / KernelSU / Magisk / APatch 状态"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 12f
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        val rootBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        rootCard.addView(rootTitle)
+        rootCard.addView(rootDesc)
+        rootCard.addView(rootBtnRow)
+        listContainer.addView(rootCard)
+
+        kotlin.concurrent.thread(name = "ha-root-probe-ui", isDaemon = true) {
+            val probe = RootPrivilegeHelper.requestOrCheckRoot(this@PermissionSetupActivity)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                rootBtnRow.removeAllViews()
+                if (probe.rootGranted) {
+                    rootTitle.text = "Root 已授权 (uid=0)"
+                    rootTitle.setTextColor(Color.parseColor("#34D399"))
+                    rootDesc.text = "可通过 Root 一键授予通知、存储、悬浮窗、安装未知应用、电池白名单与无障碍。"
+                    val grantAllBtn = Button(this@PermissionSetupActivity).apply {
+                        text = "⚡ Root 一键授予全部权限"
+                        isAllCaps = false
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.parseColor("#0D0F11"))
+                        background = roundedBg("#34D399", 10)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(42),
+                        )
+                        setOnClickListener {
+                            isEnabled = false
+                            text = "正在通过 Root 授权..."
+                            kotlin.concurrent.thread(name = "ha-root-grant-ui", isDaemon = true) {
+                                val res = RootPrivilegeHelper.grantAllPermissionsViaRoot(this@PermissionSetupActivity)
+                                runOnUiThread {
+                                    android.widget.Toast.makeText(
+                                        this@PermissionSetupActivity,
+                                        if (res.ok) "已通过 Root 一键授予全部权限" else res.error,
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                    refreshUi()
+                                }
+                            }
+                        }
+                    }
+                    rootBtnRow.addView(grantAllBtn)
+                } else if (probe.managerPackage != null) {
+                    val mgrLabel = probe.managerLabel ?: "Root 管理器"
+                    rootTitle.text = "未在 $mgrLabel 授权 Root"
+                    rootTitle.setTextColor(Color.parseColor("#FBBF24"))
+                    rootDesc.text = "KernelSU/SukiSU 会对未授权应用隐藏 su，请先在管理器为 HumanAgent 开启超级用户权限。"
+                    val openMgrBtn = Button(this@PermissionSetupActivity).apply {
+                        text = "打开 $mgrLabel"
+                        isAllCaps = false
+                        textSize = 12.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.parseColor("#0D0F11"))
+                        background = roundedBg("#FBBF24", 10)
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
+                        setOnClickListener {
+                            RootPrivilegeHelper.openRootManager(this@PermissionSetupActivity, probe.managerPackage)
+                        }
+                    }
+                    val retryBtn = Button(this@PermissionSetupActivity).apply {
+                        text = "重新申请 Root"
+                        isAllCaps = false
+                        textSize = 12.5f
+                        setTextColor(Color.WHITE)
+                        background = roundedBg("#27272A", 10)
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                        setOnClickListener { refreshUi() }
+                    }
+                    rootBtnRow.addView(openMgrBtn)
+                    rootBtnRow.addView(retryBtn)
+                } else {
+                    rootTitle.text = "未检测到 Root 授权"
+                    rootTitle.setTextColor(Color.parseColor("#D4D4D8"))
+                    rootDesc.text = probe.error
+                    val reqSuBtn = Button(this@PermissionSetupActivity).apply {
+                        text = "申请 Root 权限 (su)"
+                        isAllCaps = false
+                        textSize = 13f
+                        setTextColor(Color.WHITE)
+                        background = roundedBg("#27272A", 10)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(40),
+                        )
+                        setOnClickListener { refreshUi() }
+                    }
+                    rootBtnRow.addView(reqSuBtn)
+                }
+            }
+        }
+
         for ((step, title, desc) in items) {
             val granted = isStepGranted(step)
             val card = LinearLayout(this).apply {

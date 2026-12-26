@@ -2339,6 +2339,10 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
   .ha-mobile-toolbox,.ha-ui-v2-shell .group-box{border-radius:12px;border-color:color-mix(in srgb,var(--text) 10%,transparent);overflow:hidden}
   .ha-stream-canvas pre,.ha-stream-canvas .code-block,.ha-stream-canvas .diff-block,.v2-live-stream pre{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
   .ha-ui-v2-shell .group-item{padding:11px 12px}
+  .ha-ui-v2-shell.v1-replica .composer-toolbar{flex-wrap:nowrap;gap:4px}
+  .ha-ui-v2-shell.v1-replica .composer-toolbar-left{flex:1 1 auto;min-width:0;flex-wrap:nowrap;gap:4px;overflow:hidden}
+  .ha-ui-v2-shell.v1-replica .composer-provider-picker-btn{flex:1 1 auto;min-width:0;max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ha-ui-v2-shell.v1-replica .composer-more-btn{flex-shrink:0;white-space:nowrap;padding:0 7px}
 }
 
 /* Foldable / tablet-width windows: keep docked sidebar compact so the session column stays comfortable. */

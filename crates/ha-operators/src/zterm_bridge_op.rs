@@ -1289,7 +1289,7 @@ pub fn is_zterm_cli_binary_available(path: &std::path::Path) -> bool {
 // ============================================================================
 
 pub const ZTERM_STANDALONE_AUTH_FILENAME: &str = "zterm-standalone-auth.json";
-pub const ZTERM_DEFAULT_RELAY_URL: &str = "https://relay.zterm.internal";
+pub const ZTERM_DEFAULT_RELAY_URL: &str = "https://relay.codewhisper.cc:18443/relay";
 pub const ZTERM_PEER_EXEC_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const ZTERM_DEFAULT_PEER_HTTP_PORT: u64 = 10086;
 
