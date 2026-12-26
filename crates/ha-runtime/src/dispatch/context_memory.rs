@@ -1286,9 +1286,10 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .or_else(|| full_snap_opt.as_ref().and_then(|s| s.ticket_id.as_deref()))
         .and_then(|btid| ctx.rt.get_structured_ticket(btid));
 
-    let (eff_status_opt, avail_ops_opt, sorted_children): (
+    let (eff_status_opt, avail_ops_opt, total_children, sorted_children): (
         Option<ha_types::TaskStatus>,
         Option<Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>>>,
+        usize,
         Vec<Value>,
     ) = {
         let (es, ao) = if let Some(ref s) = full_snap_opt {
@@ -1314,45 +1315,79 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .cmp(&a.updated_at)
                 .then_with(|| a.task_id.cmp(&b.task_id))
         });
-        let kid_vals = kids
-            .iter()
+        let total_kids = kids.len();
+        let sched = ctx.rt.read_scheduler();
+        let kids_with_status: Vec<(ha_types::TaskSnapshot, ha_types::TaskStatus)> = kids
+            .into_iter()
             .map(|c| {
-                let k_eff =
-                    crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_scheduler(), c);
-                let mut item = json!({
-                    "taskId": c.task_id,
-                    "title": c.title,
-                    "swarmRole": classify_swarm_role_label(c),
-                    "subagentRole": c.subagent_role,
-                    "interactiveMode": c.interactive_mode,
-                    "status": k_eff,
-                    "stage": c.stage,
-                    "boardLane": ha_operators::fsm::classify_board_lane(c),
-                    "checkpoint": if compact {
-                        compact_checkpoint_json(&c.checkpoint)
+                let k_eff = crate::KernelRuntime::effective_task_status_in_state(&sched, &c);
+                (c, k_eff)
+            })
+            .collect();
+        drop(sched);
+        let selected_kids: Vec<(ha_types::TaskSnapshot, ha_types::TaskStatus)> = if compact {
+            let mut terminal_kept = 0usize;
+            kids_with_status
+                .into_iter()
+                .filter(|(_, k_eff)| {
+                    if !k_eff.is_terminal() {
+                        true
+                    } else if terminal_kept < 15 {
+                        terminal_kept += 1;
+                        true
                     } else {
-                        serde_json::to_value(&c.checkpoint).unwrap_or(Value::Null)
-                    },
-                    "updatedAt": c.updated_at,
-                });
-                if !compact {
+                        false
+                    }
+                })
+                .collect()
+        } else {
+            kids_with_status
+        };
+        let kid_vals = selected_kids
+            .iter()
+            .map(|(c, k_eff)| {
+                let mut item = if compact {
+                    json!({
+                        "taskId": c.task_id,
+                        "title": c.title,
+                        "swarmRole": classify_swarm_role_label(c),
+                        "subagentRole": c.subagent_role,
+                        "status": k_eff,
+                        "stage": c.stage,
+                        "checkpoint": compact_checkpoint_json(&c.checkpoint),
+                        "updatedAt": c.updated_at,
+                    })
+                } else {
                     let k_ops = compute_task_available_ops(
                         ctx.rt,
                         c,
                         ctx.holder,
                         ctx.snap.policy_subagent_role(),
                     );
-                    if let Some(obj) = item.as_object_mut() {
-                        obj.insert(
-                            "availableOperations".into(),
-                            serde_json::to_value(&k_ops).unwrap_or(Value::Null),
-                        );
+                    json!({
+                        "taskId": c.task_id,
+                        "title": c.title,
+                        "swarmRole": classify_swarm_role_label(c),
+                        "subagentRole": c.subagent_role,
+                        "interactiveMode": c.interactive_mode,
+                        "status": k_eff,
+                        "stage": c.stage,
+                        "boardLane": ha_operators::fsm::classify_board_lane(c),
+                        "checkpoint": serde_json::to_value(&c.checkpoint).unwrap_or(Value::Null),
+                        "availableOperations": serde_json::to_value(&k_ops).unwrap_or(Value::Null),
+                        "updatedAt": c.updated_at,
+                    })
+                };
+                if let Some(obj) = item.as_object_mut() {
+                    if compact {
+                        obj.remove("interactiveMode");
+                        obj.remove("boardLane");
                     }
                 }
                 item
             })
             .collect();
-        (es, ao, kid_vals)
+        (es, ao, total_kids, kid_vals)
     };
 
     if let Some(obj) = inspect_val.as_object_mut() {
@@ -1360,6 +1395,26 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             obj.remove("accountedDeliverySources");
             obj.remove("availableOperations");
             obj.remove("checkpoints");
+            if let Some(consumed) = obj.remove("consumedDeliveryIds") {
+                if let Some(arr) = consumed.as_array() {
+                    if !arr.is_empty() {
+                        obj.insert("consumedDeliveryCount".into(), Value::from(arr.len()));
+                    }
+                }
+            }
+            obj.remove("proseUpdates");
+            if let Some(changed) = obj.get_mut("changedFiles").and_then(Value::as_array_mut) {
+                if changed.len() > 30 {
+                    let full_len = changed.len();
+                    changed.truncate(30);
+                    obj.insert("changedFilesTotal".into(), Value::from(full_len));
+                }
+            }
+            if let Some(live_obs) = obj.get_mut("liveObservation").and_then(Value::as_object_mut) {
+                live_obs.remove("children");
+                live_obs.insert("childrenTotal".into(), Value::from(total_children));
+            }
+            obj.insert("childrenTotal".into(), Value::from(total_children));
             if let Some(dir_str) = obj.get("directive").and_then(Value::as_str) {
                 if dir_str.chars().count() > 1500 {
                     let truncated =

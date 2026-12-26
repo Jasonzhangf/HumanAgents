@@ -223,6 +223,13 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
     assert!(implicit_prompt.contains(".ha-tmp/spills/*.json"));
     assert!(implicit_prompt.contains("Transient Swarm Cap"));
     assert!(implicit_prompt.contains("timer.schedule"));
+    assert!(implicit_prompt.contains("Cohesive Slices & Self-Contained Handoffs"));
+    assert!(implicit_prompt.contains("Handoff Pre-Check"));
+    assert!(implicit_prompt.contains("沿用 task-xxx 原指令"));
+    let worker_prompt =
+        ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
+    assert!(worker_prompt.contains("do NOT call `swarm.read` on self or parent on turn 1"));
+    assert!(worker_prompt.contains("skip routine progress chatter"));
     let exec_spec = ha_config::OPERATION_CONTRACT_TABLE
         .iter()
         .find(|row| row.name == "exec_command")

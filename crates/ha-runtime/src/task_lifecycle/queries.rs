@@ -492,9 +492,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn origin_reference(&self, task_id: &str) -> Option<String> {
-        self.with_origin(task_id, |root| {
-            format!("Original request: swarm.read(taskId=\"{}\", includeTranscript=false)", root.task_id)
-        })
+        self.with_origin(task_id, |root| format_origin_reference(&root.task_id))
     }
 
     pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
@@ -538,6 +536,27 @@ impl KernelRuntime {
             .map(str::trim)
             .map(|s| !s.is_empty())
             .unwrap_or(false)
+    }
+}
+
+fn format_origin_reference(root_task_id: &str) -> String {
+    format!(
+        "Origin rootTaskId={root_task_id} (reference only; brief above is self-contained — call swarm.read only if required details are missing)"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_origin_reference;
+
+    #[test]
+    fn origin_reference_is_non_imperative() {
+        let out = format_origin_reference("task-root-1");
+        assert!(out.contains("Origin rootTaskId=task-root-1"), "got: {out}");
+        assert!(
+            !out.contains("Original request: swarm.read("),
+            "must not inject imperative swarm.read call: {out}"
+        );
     }
 }
 
