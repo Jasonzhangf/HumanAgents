@@ -142,6 +142,63 @@ class PermissionSetupActivity : AppCompatActivity() {
     private lateinit var summaryText: TextView
     private lateinit var primaryBtn: Button
     private var waitingForSettingsReturn = false
+    private var autoGrantAfterShizuku = false
+
+    private val shizukuStateListener: () -> Unit = {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) refreshUi()
+        }
+    }
+
+    private val shizukuPermListener: (Boolean) -> Unit = { granted ->
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (granted && autoGrantAfterShizuku) {
+                autoGrantAfterShizuku = false
+                runShizukuOneTapGrant()
+            } else {
+                autoGrantAfterShizuku = false
+                android.widget.Toast.makeText(
+                    this,
+                    if (granted) "Shizuku 授权成功" else "Shizuku 授权被拒绝",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+                refreshUi()
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ShizukuPrivilegeBridge.addStateListener(shizukuStateListener)
+        ShizukuPrivilegeBridge.addPermissionResultListener(shizukuPermListener)
+    }
+
+    override fun onStop() {
+        ShizukuPrivilegeBridge.removeStateListener(shizukuStateListener)
+        ShizukuPrivilegeBridge.removePermissionResultListener(shizukuPermListener)
+        super.onStop()
+    }
+
+    private fun runShizukuOneTapGrant() {
+        android.widget.Toast.makeText(
+            this,
+            "正在通过 Shizuku 一键授予全部权限...",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+        kotlin.concurrent.thread(name = "ha-shizuku-grant-setup", isDaemon = true) {
+            val res = ShizukuPrivilegeBridge.grantAllPermissionsViaShizuku(this@PermissionSetupActivity)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                android.widget.Toast.makeText(
+                    this@PermissionSetupActivity,
+                    if (res.ok) "已通过 Shizuku 授予全部权限（含存储/无障碍/通知/悬浮窗）" else "授权失败：${res.stderr.ifBlank { res.stdout }}",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+                refreshUi()
+            }
+        }
+    }
 
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -154,6 +211,7 @@ class PermissionSetupActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ShizukuPrivilegeBridge.init()
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
@@ -430,8 +488,8 @@ class PermissionSetupActivity : AppCompatActivity() {
 
         listContainer.removeAllViews()
 
-        // Top Root Privilege Card (populated asynchronously so UI never blocks waiting on su prompt)
-        val rootCard = LinearLayout(this).apply {
+        // Top Shizuku Quick-Grant Card (recommended non-root mode)
+        val shizukuCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg("#18181B", 12)
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -440,115 +498,144 @@ class PermissionSetupActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(12) }
         }
-        val rootTitle = TextView(this).apply {
-            text = "Root 超级用户 · 正在检测..."
-            setTextColor(Color.WHITE)
+        val shizukuInstalled = ShizukuPrivilegeBridge.isInstalled(this)
+        val shizukuBinder = ShizukuPrivilegeBridge.isBinderAlive()
+        val shizukuGranted = ShizukuPrivilegeBridge.isPermissionGranted()
+        val shizukuReady = shizukuBinder && shizukuGranted
+        val shizukuMgrLabel = ShizukuPrivilegeBridge.managerDisplayName(
+            ShizukuPrivilegeBridge.installedManagerPackage(this),
+        )
+        val shizukuTitle = TextView(this).apply {
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
+            text = when {
+                shizukuReady -> "Shizuku 已就绪（推荐 · 无需 Root）"
+                shizukuBinder -> "Shizuku 运行中 · 点击一键授权"
+                shizukuInstalled -> "$shizukuMgrLabel 已安装 · 服务未启动"
+                else -> "Shizuku 快捷授权（推荐 · 无需 Root）"
+            }
+            setTextColor(
+                Color.parseColor(
+                    when {
+                        shizukuReady -> "#34D399"
+                        shizukuBinder -> "#FBBF24"
+                        else -> "#E5E7EB"
+                    },
+                ),
+            )
         }
-        val rootDesc = TextView(this).apply {
-            text = "检测 su / SukiSU Ultra / KernelSU / Magisk / APatch 状态"
-            setTextColor(Color.parseColor("#9CA3AF"))
+        val shizukuDesc = TextView(this).apply {
             textSize = 12f
+            setTextColor(Color.parseColor("#9CA3AF"))
             setPadding(0, dp(4), 0, dp(8))
+            text = when {
+                shizukuReady -> "服务 UID ${ShizukuPrivilegeBridge.getServerUid()} · 可一键授予通知、存储、悬浮窗、安装未知应用、电池白名单与无障碍。"
+                shizukuBinder -> "点击下方按钮弹出 Shizuku 授权框，允许后将自动授予全部 6 项核心权限。"
+                shizukuInstalled -> "请先在 $shizukuMgrLabel 中启动服务，再回来一键授权全部权限。"
+                else -> "安装 Shizuku 或 AXManager 后可免 Root 一键授权全部权限；或直接使用下方「一键依次申请全部系统权限」。"
+            }
         }
-        val rootBtnRow = LinearLayout(this).apply {
+        val shizukuBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
-        rootCard.addView(rootTitle)
-        rootCard.addView(rootDesc)
-        rootCard.addView(rootBtnRow)
-        listContainer.addView(rootCard)
-
-        kotlin.concurrent.thread(name = "ha-root-probe-ui", isDaemon = true) {
-            val probe = RootPrivilegeHelper.requestOrCheckRoot(this@PermissionSetupActivity)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                rootBtnRow.removeAllViews()
-                if (probe.rootGranted) {
-                    rootTitle.text = "Root 已授权 (uid=0)"
-                    rootTitle.setTextColor(Color.parseColor("#34D399"))
-                    rootDesc.text = "可通过 Root 一键授予通知、存储、悬浮窗、安装未知应用、电池白名单与无障碍。"
-                    val grantAllBtn = Button(this@PermissionSetupActivity).apply {
-                        text = "⚡ Root 一键授予全部权限"
+        when {
+            shizukuReady -> {
+                shizukuBtnRow.addView(
+                    Button(this).apply {
+                        text = "⚡ Shizuku 一键授予全部权限（无需 Root）"
                         isAllCaps = false
                         textSize = 13f
                         typeface = Typeface.DEFAULT_BOLD
                         setTextColor(Color.parseColor("#0D0F11"))
                         background = roundedBg("#34D399", 10)
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(42),
-                        )
-                        setOnClickListener {
-                            isEnabled = false
-                            text = "正在通过 Root 授权..."
-                            kotlin.concurrent.thread(name = "ha-root-grant-ui", isDaemon = true) {
-                                val res = RootPrivilegeHelper.grantAllPermissionsViaRoot(this@PermissionSetupActivity)
-                                runOnUiThread {
-                                    android.widget.Toast.makeText(
-                                        this@PermissionSetupActivity,
-                                        if (res.ok) "已通过 Root 一键授予全部权限" else res.error,
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                    refreshUi()
-                                }
-                            }
-                        }
-                    }
-                    rootBtnRow.addView(grantAllBtn)
-                } else if (probe.managerPackage != null) {
-                    val mgrLabel = probe.managerLabel ?: "Root 管理器"
-                    rootTitle.text = "未在 $mgrLabel 授权 Root"
-                    rootTitle.setTextColor(Color.parseColor("#FBBF24"))
-                    rootDesc.text = "KernelSU/SukiSU 会对未授权应用隐藏 su，请先在管理器为 HumanAgent 开启超级用户权限。"
-                    val openMgrBtn = Button(this@PermissionSetupActivity).apply {
-                        text = "打开 $mgrLabel"
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+                        setOnClickListener { runShizukuOneTapGrant() }
+                    },
+                )
+            }
+            shizukuBinder -> {
+                shizukuBtnRow.addView(
+                    Button(this).apply {
+                        text = "一键申请 Shizuku 并自动授予全部权限"
                         isAllCaps = false
                         textSize = 12.5f
                         typeface = Typeface.DEFAULT_BOLD
                         setTextColor(Color.parseColor("#0D0F11"))
                         background = roundedBg("#FBBF24", 10)
-                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
                         setOnClickListener {
-                            RootPrivilegeHelper.openRootManager(this@PermissionSetupActivity, probe.managerPackage)
+                            autoGrantAfterShizuku = true
+                            ShizukuPrivilegeBridge.requestPermission()
                         }
-                    }
-                    val retryBtn = Button(this@PermissionSetupActivity).apply {
-                        text = "重新申请 Root"
+                    },
+                )
+            }
+            shizukuInstalled -> {
+                shizukuBtnRow.addView(
+                    Button(this).apply {
+                        text = "打开 $shizukuMgrLabel 启动服务"
+                        isAllCaps = false
+                        textSize = 12.5f
+                        setTextColor(Color.WHITE)
+                        background = roundedBg("#27272A", 10)
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
+                        setOnClickListener { ShizukuPrivilegeBridge.openShizukuManager(this@PermissionSetupActivity) }
+                    },
+                )
+                shizukuBtnRow.addView(
+                    Button(this).apply {
+                        text = "重新检测"
                         isAllCaps = false
                         textSize = 12.5f
                         setTextColor(Color.WHITE)
                         background = roundedBg("#27272A", 10)
                         layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                         setOnClickListener { refreshUi() }
-                    }
-                    rootBtnRow.addView(openMgrBtn)
-                    rootBtnRow.addView(retryBtn)
-                } else {
-                    rootTitle.text = "未检测到 Root 授权"
-                    rootTitle.setTextColor(Color.parseColor("#D4D4D8"))
-                    rootDesc.text = probe.error
-                    val reqSuBtn = Button(this@PermissionSetupActivity).apply {
-                        text = "申请 Root 权限 (su)"
+                    },
+                )
+            }
+            else -> {
+                shizukuBtnRow.addView(
+                    Button(this).apply {
+                        text = "打开 Shizuku 详情页"
                         isAllCaps = false
-                        textSize = 13f
+                        textSize = 12.5f
                         setTextColor(Color.WHITE)
                         background = roundedBg("#27272A", 10)
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(40),
-                        )
-                        setOnClickListener { refreshUi() }
-                    }
-                    rootBtnRow.addView(reqSuBtn)
-                }
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
+                        setOnClickListener {
+                            startActivity(Intent(this@PermissionSetupActivity, ShizukuPermissionActivity::class.java))
+                        }
+                    },
+                )
             }
         }
+        shizukuCard.addView(shizukuTitle)
+        shizukuCard.addView(shizukuDesc)
+        shizukuCard.addView(shizukuBtnRow)
+        if (shizukuInstalled) {
+            shizukuCard.addView(
+                Button(this).apply {
+                    text = "Shizuku 详细状态与修复 ›"
+                    isAllCaps = false
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#A1A1AA"))
+                    background = roundedBg("#18181B", 8)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(34),
+                    ).apply { topMargin = dp(4) }
+                    setOnClickListener {
+                        startActivity(Intent(this@PermissionSetupActivity, ShizukuPermissionActivity::class.java))
+                    }
+                },
+            )
+        }
+        listContainer.addView(shizukuCard)
 
         for ((step, title, desc) in items) {
             val granted = isStepGranted(step)
@@ -716,6 +803,42 @@ class PermissionSetupActivity : AppCompatActivity() {
             }
             listContainer.addView(repairBtn)
         }
+        // Compact optional Root fallback entry at bottom (keeps normal Shizuku mode front-and-center)
+        val rootRowBtn = Button(this).apply {
+            text = "高级：Root 授权选项（可选）"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#9CA3AF"))
+            background = roundedBg("#141416", 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(38),
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                kotlin.concurrent.thread(name = "ha-root-opt", isDaemon = true) {
+                    val probe = RootPrivilegeHelper.requestOrCheckRoot(this@PermissionSetupActivity)
+                    if (probe.rootGranted) {
+                        val res = RootPrivilegeHelper.grantAllPermissionsViaRoot(this@PermissionSetupActivity)
+                        runOnUiThread {
+                            android.widget.Toast.makeText(
+                                this@PermissionSetupActivity,
+                                if (res.ok) "已通过 Root 一键授予全部权限" else res.error,
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                            refreshUi()
+                        }
+                    } else {
+                        runOnUiThread {
+                            android.widget.Toast.makeText(this@PermissionSetupActivity, probe.error, android.widget.Toast.LENGTH_LONG).show()
+                            if (probe.managerPackage != null) {
+                                RootPrivilegeHelper.openRootManager(this@PermissionSetupActivity, probe.managerPackage)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        listContainer.addView(rootRowBtn)
     }
 
     private fun roundedBg(hex: String, radiusDp: Int): GradientDrawable {

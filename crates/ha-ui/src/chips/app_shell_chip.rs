@@ -694,8 +694,9 @@ mod tests {
             .unwrap();
         let settings_html = render_app_shell_chip(&mobile).unwrap();
         assert!(settings_html.contains("is-bottom-open"));
-        assert!(settings_html.contains("1. 本机 / 远端"));
-        assert!(settings_html.contains("2. 远端 Provider 与设置"));
+        assert!(settings_html.contains("v2-settings-home"));
+        assert!(settings_html.contains("连接与节点"));
+        assert!(settings_html.contains("模型与 Provider"));
 
         // 16:9 tablet (800px): left project sidebar remains docked instead of collapsing to a sheet.
         mobile

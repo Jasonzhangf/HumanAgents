@@ -119,6 +119,8 @@ pub fn resolve_v2_submit_mode(explicit_mode: Option<&str>, default_busy_mode: &s
 
 pub struct ComposerDockViewModel<'a> {
     pub scene: PrimaryScene,
+    pub active_agent_key: &'a str,
+    pub session_has_live_task: bool,
     pub active_session_label: String,
     pub drill_owner_session: Option<&'a str>,
     pub drill_owner_label: Option<String>,
@@ -177,8 +179,19 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
             (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
         },
     );
+    let ak = store.active_agent_key.as_str();
+    let session_has_live_task = store.sse_store.tasks().values().any(|t| {
+        t.status.is_live()
+            && (t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak))
+    }) || store.active_intakes.iter().any(|it| it.agent_key == ak)
+        || store
+            .pending_submission
+            .as_ref()
+            .is_some_and(|p| p.agent_key == ak);
     Ok(ComposerDockViewModel {
         scene: store.scene,
+        active_agent_key: ak,
+        session_has_live_task,
         active_session_label,
         drill_owner_session,
         drill_owner_label,
@@ -339,8 +352,19 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
     let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
     let send_title = alt.send_title;
     let quick_buttons = emit_composer_quick_toolbar(vm, alt);
+    let stop_btn = mux::mux2_lazy(
+        vm.session_has_live_task,
+        vm.active_agent_key,
+        |ak| {
+            let ak_esc = escape_html(ak);
+            format!(
+                r#"<button type="button" id="ha-composer-stop" class="composer-stop-btn" data-bop="runtime:{ak_esc}:stop_agent" title="停止当前会话执行与重试" aria-label="停止"><svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg></button>"#
+            )
+        },
+        |_| String::new(),
+    );
     format!(
-        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}</div><div class="composer-toolbar-right"><button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div></form>"#,
+        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}</div><div class="composer-toolbar-right">{stop_btn}<button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div></form>"#,
         escape_html(&placeholder),
         escape_html(vm.draft),
         escape_html(send_title),
@@ -682,7 +706,7 @@ pub fn render_allowed_paths_drawer_chip(store: &UiV2AppStore) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::UiV2Action;
+    use crate::store::{PendingSubmissionEntry, UiV2Action};
 
     #[test]
     fn renders_slash_popup_queued_steer_bar_and_multimodal_mc09_mc11_drawer() {
@@ -730,5 +754,22 @@ mod tests {
         let turbo_drawer = render_composer_inject_drawer_chip(&store);
         assert!(!turbo_drawer.contains("授权工作区目录"));
         assert!(turbo_drawer.contains("相册与截图直传"));
+    }
+
+    #[test]
+    fn composer_shows_stop_button_only_when_session_has_live_task_or_intake() {
+        let mut store = UiV2AppStore::new(392);
+        store.active_agent_key = "global:ceo".into();
+        let idle_dock = render_composer_dock_chip(&store).unwrap();
+        assert!(!idle_dock.contains("id=\"ha-composer-stop\""));
+
+        store.pending_submission = Some(PendingSubmissionEntry {
+            agent_key: "global:ceo".into(),
+            text: "test".into(),
+            started_at_hint: "now".into(),
+        });
+        let live_dock = render_composer_dock_chip(&store).unwrap();
+        assert!(live_dock.contains("id=\"ha-composer-stop\""));
+        assert!(live_dock.contains(r#"data-bop="runtime:global:ceo:stop_agent""#));
     }
 }

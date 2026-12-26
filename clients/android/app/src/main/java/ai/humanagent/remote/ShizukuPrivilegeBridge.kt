@@ -1,19 +1,27 @@
 package ai.humanagent.remote
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.util.Log
+import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuRemoteProcess
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * Clean-room MIT Shizuku / AXManager (Sui) privilege bridge.
  *
- * Detects manager installation, binder readiness, permission state, and executes bounded
- * shell commands via `Shizuku.newProcess` (invoked through reflection for API 13 visibility).
+ * Detects manager installation, binder readiness, permission state, registers sticky
+ * binder & permission listeners, and executes bounded shell commands via `Shizuku.newProcess`
+ * (invoked through reflection for API 13 visibility).
  */
 object ShizukuPrivilegeBridge {
     private const val TAG = "HA-Shizuku"
@@ -31,6 +39,61 @@ object ShizukuPrivilegeBridge {
         val stderr: String,
     )
 
+    private val initialized = AtomicBoolean(false)
+    private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val permissionListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        Log.i(TAG, "Shizuku binder received (uid=${getServerUid()}, version=${getServerVersion()})")
+        notifyStateChanged()
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        Log.w(TAG, "Shizuku binder died")
+        notifyStateChanged()
+    }
+
+    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == REQ_CODE_PERMISSION) {
+            val granted = grantResult == PackageManager.PERMISSION_GRANTED
+            Log.i(TAG, "Shizuku permission result: granted=$granted")
+            permissionListeners.forEach { cb -> runCatching { cb(granted) } }
+            notifyStateChanged()
+        }
+    }
+
+    fun init() {
+        if (!initialized.compareAndSet(false, true)) return
+        runCatching { Shizuku.addBinderReceivedListenerSticky(binderReceivedListener) }
+            .onFailure { Log.w(TAG, "Failed to register binderReceived listener: ${it.message}") }
+        runCatching { Shizuku.addBinderDeadListener(binderDeadListener) }
+            .onFailure { Log.w(TAG, "Failed to register binderDead listener: ${it.message}") }
+        runCatching { Shizuku.addRequestPermissionResultListener(permissionResultListener) }
+            .onFailure { Log.w(TAG, "Failed to register permission listener: ${it.message}") }
+    }
+
+    fun addStateListener(cb: () -> Unit) {
+        init()
+        stateListeners.add(cb)
+    }
+
+    fun removeStateListener(cb: () -> Unit) {
+        stateListeners.remove(cb)
+    }
+
+    fun addPermissionResultListener(cb: (Boolean) -> Unit) {
+        init()
+        permissionListeners.add(cb)
+    }
+
+    fun removePermissionResultListener(cb: (Boolean) -> Unit) {
+        permissionListeners.remove(cb)
+    }
+
+    private fun notifyStateChanged() {
+        stateListeners.forEach { cb -> runCatching { cb() } }
+    }
+
     fun installedManagerPackage(context: Context): String? {
         val pm = context.packageManager
         return COMPATIBLE_MANAGERS.firstOrNull { pkg ->
@@ -39,6 +102,22 @@ object ShizukuPrivilegeBridge {
                 true
             }.getOrDefault(false)
         }
+    }
+
+    fun managerDisplayName(packageName: String?): String = when (packageName) {
+        "moe.shizuku.privileged.api" -> "Shizuku"
+        "frb.axeron.manager" -> "AXManager"
+        else -> "Shizuku"
+    }
+
+    fun openShizukuManager(context: Context): Boolean {
+        val pkg = installedManagerPackage(context) ?: return false
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     fun isInstalled(context: Context): Boolean = installedManagerPackage(context) != null
@@ -51,17 +130,87 @@ object ShizukuPrivilegeBridge {
 
     fun isReady(): Boolean = isBinderAlive() && isPermissionGranted()
 
+    fun getServerUid(): Int = if (isBinderAlive()) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
+
+    fun getServerVersion(): Int = if (isBinderAlive()) runCatching { Shizuku.getVersion() }.getOrDefault(-1) else -1
+
+    fun buildStatusJson(context: Context): JSONObject {
+        val mgrPkg = installedManagerPackage(context)
+        val binderAlive = isBinderAlive()
+        val granted = isPermissionGranted()
+        return JSONObject().apply {
+            put("installed", mgrPkg != null)
+            put("managerPackage", mgrPkg ?: "")
+            put("managerLabel", managerDisplayName(mgrPkg))
+            put("binderAlive", binderAlive)
+            put("granted", granted)
+            put("ready", binderAlive && granted)
+            put("serverUid", getServerUid())
+            put("serverVersion", getServerVersion())
+        }
+    }
+
     fun requestPermission(): Boolean {
+        init()
         if (!isBinderAlive()) return false
         return runCatching {
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) return true
-            if (Shizuku.shouldShowRequestPermissionRationale()) {
-                Shizuku.requestPermission(REQ_CODE_PERMISSION)
-            } else {
-                Shizuku.requestPermission(REQ_CODE_PERMISSION)
-            }
+            Shizuku.requestPermission(REQ_CODE_PERMISSION)
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Grants core Android permissions (notifications, all-files storage, overlay,
+     * unknown-app installs, restricted settings unlock, battery idle whitelist, and
+     * Accessibility service enablement) over normal Shizuku mode without enabling Root.
+     */
+    fun grantAllPermissionsViaShizuku(context: Context): ShellResult {
+        if (!isReady()) {
+            return ShellResult(false, -1, "", "Shizuku 尚未就绪或未授权")
+        }
+        val a11yComp = "${context.packageName}/${HumanAgentAccessibilityService::class.java.name}"
+        val script = RootPrivilegeHelper.buildRootGrantScript(context.packageName, a11yComp)
+        val res = execCommand(script, timeoutMs = 15_000L)
+        if (res.ok && res.stdout.contains("HA_ROOT_GRANT_OK")) {
+            HumanAgentAccessibilityService.markEverGranted(context)
+            persistShizukuStorageGranted(context)
+        }
+        return res
+    }
+
+    private fun persistShizukuStorageGranted(context: Context) {
+        val policyFile = PRootSandboxManager.storagePolicyFile(context)
+        policyFile.parentFile?.mkdirs()
+        val existing = runCatching {
+            if (policyFile.exists()) JSONObject(policyFile.readText(Charsets.UTF_8)) else JSONObject()
+        }.getOrElse { JSONObject() }
+        // Keep rootEnabled untouched so pure Shizuku mode stays non-root.
+        existing.put("permissionGranted", true)
+        if (existing.has("externalReadOnlyByDefault") && existing.has("readOnlyByDefault")) {
+            existing.remove("readOnlyByDefault")
+        } else if (!existing.has("externalReadOnlyByDefault") && !existing.has("readOnlyByDefault")) {
+            existing.put("externalReadOnlyByDefault", true)
+        }
+        if (!existing.has("rootEnabled")) existing.put("rootEnabled", false)
+        policyFile.writeText(existing.toString(2), Charsets.UTF_8)
+        runCatching { PRootSandboxManager.regenerateWrapper(context) }
+
+        thread(name = "ha-sync-shizuku-policy", isDaemon = true) {
+            runCatching {
+                val conn = (URL("${PRootSandboxManager.LOCAL_API_URL}/api/android/storage-policy")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PUT"
+                    doOutput = true
+                    connectTimeout = 3000
+                    readTimeout = 3000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(existing.toString().toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
     }
 
     fun execCommand(cmd: String, timeoutMs: Long = 10_000L): ShellResult {

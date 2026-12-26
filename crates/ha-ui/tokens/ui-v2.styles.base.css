@@ -2318,6 +2318,31 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
   .ha-ui-v2-shell.v1-replica .composer-more-btn{flex-shrink:0;white-space:nowrap;padding:0 7px}
 }
 
+/* OpenMinis-inspired grouped 2-level hierarchical settings menu */
+.v2-settings-home{display:flex;flex-direction:column;gap:14px;padding:4px 0 18px}
+.v2-settings-section{display:flex;flex-direction:column;gap:6px}
+.v2-settings-section-title{padding:0 6px;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--text-muted)}
+.v2-settings-list{display:flex;flex-direction:column;border:1px solid color-mix(in srgb,var(--text) 9%,transparent);border-radius:14px;background:var(--surface);overflow:hidden}
+.v2-settings-row{width:100%;min-height:52px;padding:10px 12px;display:flex;align-items:center;gap:11px;border:none;border-bottom:1px solid color-mix(in srgb,var(--text) 6%,transparent);background:transparent;color:var(--text);text-align:left;cursor:pointer}
+.v2-settings-row:last-child{border-bottom:none}
+.v2-settings-row:active{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.v2-settings-row-icon{width:30px;height:30px;flex:0 0 30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.v2-settings-row-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.v2-settings-row-title{font-size:13.5px;font-weight:580;color:var(--text);line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v2-settings-row-sub{font-size:11.5px;color:var(--text-muted);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v2-settings-row-meta{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;max-width:42%;font-size:11.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v2-settings-chevron{flex:0 0 auto;font-size:16px;line-height:1;color:var(--text-muted)}
+.v2-settings-subhead{position:sticky;top:0;z-index:4;display:flex;align-items:center;gap:10px;padding:6px 0 10px;margin-bottom:8px;background:var(--surface);border-bottom:1px solid color-mix(in srgb,var(--text) 8%,transparent)}
+.v2-settings-back-btn{flex:0 0 auto;min-height:34px;padding:0 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--text) 10%,transparent);background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text);font-size:12.5px;font-weight:580;cursor:pointer;white-space:nowrap}
+.v2-settings-subhead-title{flex:1 1 auto;min-width:0;font-size:14.5px;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v2-settings-subbody{display:flex;flex-direction:column;gap:8px;padding-bottom:18px}
+
+/* Always-visible Stop controls on live turn cards and composer dock */
+.composer-toolbar-right{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.composer-stop-btn{width:30px;height:30px;padding:0;border-radius:999px;border:1px solid color-mix(in srgb,var(--status-danger) 55%,transparent);background:color-mix(in srgb,var(--status-danger) 16%,var(--surface));color:var(--status-danger);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}
+.composer-stop-btn:active{background:color-mix(in srgb,var(--status-danger) 28%,var(--surface))}
+.v2-live-inline-head .v2-live-stop-link{margin-left:auto;padding:2px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--status-danger) 48%,transparent);background:color-mix(in srgb,var(--status-danger) 12%,transparent);color:var(--status-danger);font-size:11px;font-weight:600;line-height:1.4;cursor:pointer;white-space:nowrap;flex-shrink:0}
+
 /* Foldable / tablet-width windows: keep docked sidebar compact so the session column stays comfortable. */
 @media (min-width:720px) and (max-width:1024px){
   .ha-ui-v2-shell.v1-replica{--ha-sidebar-width:clamp(220px,24vw,260px)}

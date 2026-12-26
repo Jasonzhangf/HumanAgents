@@ -40,6 +40,8 @@ class NativeBridge(
     private val onRequestRootPermission: () -> Unit = {},
     private val onGrantAllPermissionsViaRoot: () -> Unit = {},
     private val onOpenRootManager: () -> Unit = {},
+    private val onOpenShizukuSetup: () -> Unit = {},
+    private val onGrantAllPermissionsViaShizuku: () -> Unit = {},
 ) {
     companion object {
         /**
@@ -145,6 +147,8 @@ class NativeBridge(
             "requestRootPermission" -> onRequestRootPermission()
             "grantAllPermissionsViaRoot" -> onGrantAllPermissionsViaRoot()
             "openRootManager" -> onOpenRootManager()
+            "openShizukuSetup" -> onOpenShizukuSetup()
+            "grantAllPermissionsViaShizuku" -> onGrantAllPermissionsViaShizuku()
         }
     }
 

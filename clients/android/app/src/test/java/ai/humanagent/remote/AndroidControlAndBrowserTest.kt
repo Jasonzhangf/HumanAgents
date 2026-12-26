@@ -52,6 +52,8 @@ class AndroidControlAndBrowserTest {
     @Test
     fun quotesShizukuShellArgsSafelyAndDecodesJsStrings() {
         assertEquals("'a'\"'\"'b'", ShizukuPrivilegeBridge.shellQuote("a'b"))
+        assertEquals("Shizuku", ShizukuPrivilegeBridge.managerDisplayName("moe.shizuku.privileged.api"))
+        assertEquals("AXManager", ShizukuPrivilegeBridge.managerDisplayName("frb.axeron.manager"))
         assertEquals("hello", AndroidBrowserEngine.decodeJsJsonString("\"hello\""))
         assertEquals("", AndroidBrowserEngine.decodeJsJsonString("null"))
     }

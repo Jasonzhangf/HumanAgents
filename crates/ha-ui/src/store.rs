@@ -3178,9 +3178,7 @@ impl UiV2AppStore {
             },
             UiV2Action::SetSettingsLayer { layer } => {
                 self.drawer.open_settings(layer);
-                if layer == SettingsLayer::RemoteServerAndProviders {
-                    live_sync::on_settings_opened(self);
-                }
+                live_sync::on_settings_opened(self);
             }
             UiV2Action::SetServerSettingsTab { tab } => {
                 self.drawer.settings_server_tab = tab;

@@ -169,7 +169,11 @@ object RootPrivilegeHelper {
         }.getOrElse { JSONObject() }
         existing.put("rootEnabled", true)
         existing.put("permissionGranted", true)
-        if (!existing.has("readOnlyByDefault")) existing.put("readOnlyByDefault", true)
+        if (existing.has("externalReadOnlyByDefault") && existing.has("readOnlyByDefault")) {
+            existing.remove("readOnlyByDefault")
+        } else if (!existing.has("externalReadOnlyByDefault") && !existing.has("readOnlyByDefault")) {
+            existing.put("externalReadOnlyByDefault", true)
+        }
         policyFile.writeText(existing.toString(2), Charsets.UTF_8)
         runCatching { PRootSandboxManager.regenerateWrapper(context) }
 
