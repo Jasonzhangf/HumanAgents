@@ -946,19 +946,19 @@ mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
-    fn make_test_runtime(name: &str) -> (std::sync::Arc<KernelRuntime>, PathBuf) {
-        let dir = PathBuf::from(format!(
-            "/Volumes/extension/tmp/humanagent/ha-chat-search-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&dir).unwrap();
+    fn make_test_runtime(name: &str) -> (std::sync::Arc<KernelRuntime>, tempfile::TempDir) {
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("ha-chat-search-{name}-"))
+            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .expect("create chat search test tempdir");
+        let dir = tmp.path().to_path_buf();
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
+            data_root: Some(dir),
             provider: Some("fake".into()),
             ..Default::default()
         }));
         let rt = KernelRuntime::new(cfg, true);
-        (rt, dir)
+        (rt, tmp)
     }
 
     fn seed_session(
@@ -1006,7 +1006,7 @@ mod tests {
 
     #[test]
     fn search_covers_multi_project_single_project_and_over_12_archived_sessions() {
-        let (rt, dir) = make_test_runtime("multi-archived");
+        let (rt, _tmp) = make_test_runtime("multi-archived");
 
         for i in 0..18 {
             let sid = format!("arch-{i:02}");
@@ -1053,12 +1053,11 @@ mod tests {
         assert_eq!(active["state"], "active");
         assert_eq!(active["total"], 0);
 
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn search_respects_include_body_with_utf8_safe_snippet_and_full_history() {
-        let (rt, dir) = make_test_runtime("body-utf8");
+        let (rt, _tmp) = make_test_runtime("body-utf8");
         let ak = "proj-utf8:explicit";
         let sid = "sess-deep";
 
@@ -1104,12 +1103,11 @@ mod tests {
         assert!(!snippet.contains('\n'), "snippet must be single-line: {snippet}");
         assert!(snippet.starts_with('…') && snippet.ends_with('…'), "snippet={snippet}");
 
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn search_orders_exact_title_before_partial_title_and_updated_at_desc() {
-        let (rt, dir) = make_test_runtime("sort");
+        let (rt, _tmp) = make_test_runtime("sort");
         seed_session(&rt, "p1:explicit", "s-body", "Other", Some("deploy"), "2026-12-20T00:00:00Z", false);
         seed_session(&rt, "p1:explicit", "s-sub-new", "Deploy checklist", None, "2026-12-19T00:00:00Z", false);
         seed_session(&rt, "p1:explicit", "s-sub-old", "Deploy notes", None, "2026-12-18T00:00:00Z", false);
@@ -1124,6 +1122,5 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["s-exact", "s-sub-new", "s-sub-old", "s-body"]);
 
-        let _ = fs::remove_dir_all(&dir);
     }
 }

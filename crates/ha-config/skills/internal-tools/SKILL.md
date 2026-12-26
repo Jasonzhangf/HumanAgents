@@ -12,9 +12,9 @@ user-invocable: true
 ## 1. 文件、代码检索与异步卸载（`Sync-to-Async Job Offloading`）
 - `read_file` / `write_file` / `edit_file` & `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`
 - `read_image({ path })`（单次多模态读图，后续轮次保留路径占位保护 KV-Cache）& `image.generate(...)`（详见 `image-generation` Skill）
-- `exec_command({ command, timeoutSecs?, wakePolicy? })`（`shell`）与 `remote.exec({ device, command, session?, cwd?, ttl?, useSudo?, timeoutSec?, wakePolicy?, purpose? })`：
-  - 单轨卸载引擎：`<= 5s` 内联同步返回；`> 5s` 自动卸载为持久化 `ManagedExecJob` 返回 `jobId` 与超时上限（默认 `600s`，最大 `3600s`；守护进程重启后未完进程组自动标记 `InterruptedByRestart` 并对账唤醒）。
-  - 运行中可通过 `exec.set_timeout({ jobId, timeoutSecs })` 调整超时；唤醒后通过 `exec.status({ jobId })` 读取状态与 `logTail`。
+- 统一长耗时托管引擎（覆盖 `exec_command`、`remote.exec`、`browser.takeover`、`browser.op`、`mcp.call`、`cua.op`/`cua.batch`、`image.generate`、`node.upgrade`、`file.deliver(send)`、`file.hub(put|pull)`、`file.sync(publish|pull)`、`vscreen.create`/`launch_app`/`observe`/`act`）：
+  - 单轨卸载引擎：`<= 12s` 内联同步返回；`> 12s`（或显式传 `managed=true`；请勿传 `timeoutSecs=5` 试图脱管，最小总超时 `15s`）自动卸载为持久化 `ManagedExecJob` 返回 `jobId` 与超时上限（默认 `600s`、最大 `3600s`；守护进程重启后未完进程组自动标记 `InterruptedByRestart` 并对账唤醒）。
+  - 运行中可通过 `exec.set_timeout({ jobId, timeoutSecs })` 调整超时（或 `exec.cancel({ jobId })` 取消）；唤醒后通过 `exec.status({ jobId })` 读取状态与 `logTail`。
   - 返回 `autoDetached: true` 且无其他独立动作时，立即调用 `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")` 执行 `Run-to-Yield` 让出槽位（在途作业未完时严禁传 `executed_pending_review` 或原地 `sleep`/轮询）。
   - `wakePolicy="each"`（默认）对同任务并发兄弟作业启用 30s 合并唤醒窗；传 `wakePolicy="all"` 等整批完成一次性唤醒。
 - 联网检索与浏览器：按需读取 `web-search` Skill。
@@ -43,5 +43,5 @@ user-invocable: true
   - `mode="spec_confirm"`（仅真实需求歧义或方案权衡）：必填 `specSummary`、`executionPlan`、`acceptanceCriteria`、`options`。
   - `mode="approval_blocker"`（默认，仅不可逆高危或必须人类授权的阻塞）：必填 6 项审批要素与 `options`。
 - `permission.request` / `approval.approve` / `approval.reject` / `approval.escalate` / `ask.agent`（内部 Agent 间请示，`requiresHuman=false`） / `plan.update` / `turn.end`
-- `timer.schedule(...)`：持久化定时器（`once` 用于 `>120s` 零空转等待，跨重启保留于 `pending-timers.json`；`interval`/`daily` 承载单项目周期调度）。
+- `timer.schedule(...)` / `schedule.op(action="timer", ...)`：持久化定时器（跨重启保留于 `pending-timers.json`）。所有非记忆角色（含 `Worker`/`Reviewer`/`Auditor`/`TechMaster`）均可为自身任务创建、查看与取消一次性延迟唤醒（`scheduleKind="once"`，用于 `>120s` 零空转等待）；`interval`/`daily` 周期调度仅限 `CEO`/`Explicit`/`Implicit`/`Patrol` 编排角色。
 - **Swarm Board 中断分级**：`kind="note" | "progress"` 静默落盘不唤醒；仅 `kind="question" | "blocker" | "status"` 触发事件唤醒。

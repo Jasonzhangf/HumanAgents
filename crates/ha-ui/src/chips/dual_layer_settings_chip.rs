@@ -1671,16 +1671,16 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
         },
     );
     let mut safety_rows = Vec::new();
-    if is_storage_bridge_client(&store.bootstrap) {
-        safety_rows.push(PlanarGroupRow::interactive(
+    safety_rows.extend(is_storage_bridge_client(&store.bootstrap).then(|| {
+        PlanarGroupRow::interactive(
             Some((IconId::SysGear, DotSemantic::Normal)),
             "Android 系统权限向导",
             Some("一次性检查通知、存储、悬浮窗与电池优化权限".into()),
             "打开向导 ›",
             "data-bop",
             "android:local:open_permission_setup",
-        ));
-    }
+        )
+    }));
     safety_rows.extend(pending_rows);
     safety_rows.push(PlanarGroupRow {
         leading_icon: Some((
@@ -1710,9 +1710,10 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
         highlighted: false,
     });
     let mut out = String::new();
-    if is_storage_bridge_client(&store.bootstrap) {
-        out.push_str(&render_android_storage_policy_section(store));
-    }
+    out.extend(
+        is_storage_bridge_client(&store.bootstrap)
+            .then(|| render_android_storage_policy_section(store)),
+    );
     out.push_str(&render_planar_group_box(&safety_rows));
     out.push_str(&render_sec_label(
         &format!(
@@ -2727,9 +2728,9 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
         "channels",
         "",
     ));
-    if is_local_android {
+    runtime_rows.extend(is_local_android.then(|| {
         let sb_badge = sandbox_status_badge(store.sandbox_state.installed, store.sandbox_state.enabled);
-        runtime_rows.push_str(&render_settings_nav_row(
+        render_settings_nav_row(
             IconId::SysGear,
             mux::mux2(
                 store.sandbox_state.installed && store.sandbox_state.enabled,
@@ -2742,8 +2743,8 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             "data-server-tab",
             "sandbox",
             "",
-        ));
-    }
+        )
+    }));
 
     let storage_section = mux::mux2_lazy(
         is_bridge,
@@ -2781,8 +2782,9 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
     );
 
     let mut perm_rows = String::new();
-    if is_bridge {
-        perm_rows.push_str(&render_settings_nav_row(
+    perm_rows.extend(is_bridge.then(|| {
+        let mut block = String::new();
+        block.push_str(&render_settings_nav_row(
             IconId::ToolGuard,
             DotSemantic::Normal,
             "系统权限（一键申请）",
@@ -2792,7 +2794,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             "openPermissionSetup",
             "",
         ));
-        perm_rows.push_str(&render_settings_nav_row(
+        block.push_str(&render_settings_nav_row(
             IconId::SysGear,
             DotSemantic::Normal,
             "Shizuku 提权与无障碍",
@@ -2802,10 +2804,11 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             "openShizukuSetup",
             "",
         ));
-    }
-    if is_local_android {
+        block
+    }));
+    perm_rows.extend(is_local_android.then(|| {
         let vs_badge = vscreen_channel_badge(&store.vscreen_state.channel);
-        perm_rows.push_str(&render_settings_nav_row(
+        render_settings_nav_row(
             IconId::ToolGuard,
             mux::mux2(
                 store.vscreen_state.channel == "shizuku_adb" || store.vscreen_state.channel == "root",
@@ -2818,8 +2821,8 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             "data-server-tab",
             "vscreen",
             "",
-        ));
-    }
+        )
+    }));
     let vault_meta = format!("{} 台凭证", store.vault_entries.len());
     perm_rows.push_str(&render_settings_nav_row(
         IconId::ToolGuard,
@@ -2837,8 +2840,8 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
     ));
 
     let mut sys_rows = String::new();
-    if is_local_android {
-        sys_rows.push_str(&render_settings_nav_row(
+    sys_rows.extend(is_local_android.then(|| {
+        render_settings_nav_row(
             IconId::SysGear,
             DotSemantic::Normal,
             "后台运行与内置工具",
@@ -2847,8 +2850,8 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             "data-server-tab",
             "background",
             "",
-        ));
-    }
+        )
+    }));
     let ota_meta = mux::mux2_owned(
         store.remote_flags.ota_staged_version.is_some(),
         "有新版本".to_string(),
@@ -2946,36 +2949,53 @@ fn render_providers_routing_page(store: &UiV2AppStore) -> String {
     out
 }
 
+fn render_settings_nodes_page(store: &UiV2AppStore) -> String {
+    render_endpoint_account_chip_with_bootstrap(
+        &store.conn,
+        &store.hosts,
+        store.auth_issue,
+        Some(&store.bootstrap),
+    )
+}
+
+fn render_settings_mcp_page(store: &UiV2AppStore) -> String {
+    render_mcp_picker_chip(
+        &store.mcp_servers,
+        &store.mcp_candidates,
+        &store.selected_mcp_servers,
+        true,
+    )
+}
+
+fn render_settings_background_page(_store: &UiV2AppStore) -> String {
+    render_background_tools_sub_tab()
+}
+
 fn render_settings_subpage(store: &UiV2AppStore) -> String {
     let raw_tab = store.drawer.settings_server_tab.as_str();
     let sub = mux::mux2(raw_tab.is_empty(), "providers", raw_tab);
     let page_title = lookup_settings_page_title(sub);
-    let body = match sub {
-        "nodes" => render_endpoint_account_chip_with_bootstrap(
-            &store.conn,
-            &store.hosts,
-            store.auth_issue,
-            Some(&store.bootstrap),
-        ),
-        "zterm" => render_zterm_remote_card(store),
-        "providers" => render_providers_pool_page(store),
-        "routing" => render_providers_routing_page(store),
-        "mcp" => render_mcp_picker_chip(
-            &store.mcp_servers,
-            &store.mcp_candidates,
-            &store.selected_mcp_servers,
-            true,
-        ),
-        "channels" => render_channels_sub_tab(store),
-        "sandbox" => render_proot_sandbox_card(store),
-        "storage" => render_android_storage_policy_section(store),
-        "vscreen" | "mobile" => render_vscreen_security_card(store),
-        "safety" => render_safety_sub_tab(store),
-        "background" => render_background_tools_sub_tab(),
-        "ota" => render_ota_sub_tab(store),
-        "appearance" => render_appearance_sub_tab(store),
-        _ => render_providers_pool_page(store),
-    };
+    let renderers: [(&str, fn(&UiV2AppStore) -> String); 14] = [
+        ("nodes", render_settings_nodes_page),
+        ("zterm", render_zterm_remote_card),
+        ("providers", render_providers_pool_page),
+        ("routing", render_providers_routing_page),
+        ("mcp", render_settings_mcp_page),
+        ("channels", render_channels_sub_tab),
+        ("sandbox", render_proot_sandbox_card),
+        ("storage", render_android_storage_policy_section),
+        ("vscreen", render_vscreen_security_card),
+        ("mobile", render_vscreen_security_card),
+        ("safety", render_safety_sub_tab),
+        ("background", render_settings_background_page),
+        ("ota", render_ota_sub_tab),
+        ("appearance", render_appearance_sub_tab),
+    ];
+    let body = renderers
+        .iter()
+        .find(|(key, _)| *key == sub)
+        .map(|(_, render)| (*render)(store))
+        .unwrap_or_else(|| render_providers_pool_page(store));
     format!(
         r#"<div class="v2-settings-subhead"><button type="button" class="v2-settings-back-btn" data-s-layer="client" aria-label="返回设置">‹ 设置</button><div class="v2-settings-subhead-title">{}</div></div><div class="v2-settings-subbody">{body}</div>"#,
         escape_html(page_title),

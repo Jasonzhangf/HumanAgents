@@ -20,7 +20,8 @@ use crate::subjects::s5_tool_sandbox::{
 pub use fs_sandbox::{
     build_line_diff,
     detect_bulk_delete_shell_command_for_sandbox, discover_linked_git_worktree_roots,
-    extract_outside_workspace_path, writable_roots, ShellGuardRejection,
+    extract_outside_workspace_path, resolve_git_main_repo_root, writable_roots,
+    ShellGuardRejection,
 };
 use ha_types::{FileChangeRecord, SandboxConfig, ToolCall, ToolResult};
 use pipeline_runtime::ontology::CompositeChip;
@@ -148,7 +149,7 @@ fn resolve_android_exec_shell(
 pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -> Command {
     #[cfg(target_os = "android")]
     {
-        let _ = seatbelt_profile;
+        let _seatbelt_profile = seatbelt_profile;
         let mut sh_cmd = Command::new("/system/bin/sh");
         if let Some(wrapper) =
             resolve_android_exec_shell(std::env::var_os("HA_PROOT_SHELL").as_deref())
@@ -637,7 +638,7 @@ mod android_storage_enforcement_tests {
         fs::write(&policy_path, "{not-valid-json").unwrap();
         assert!(load_android_storage_policy_if_active(&dir).is_err());
 
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -786,7 +787,7 @@ mod android_storage_enforcement_tests {
         .expect_err("symlink escape must be denied");
         assert!(deny.output.contains("symlink_escape_denied"), "got: {}", deny.output);
 
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[cfg(unix)]
@@ -854,7 +855,7 @@ mod android_storage_enforcement_tests {
         .expect_err("parent traversal must remain denied");
         assert!(deny_trav.output.contains("path_traversal_denied"), "got: {}", deny_trav.output);
 
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -868,6 +869,6 @@ mod android_storage_enforcement_tests {
         let tmp = std::env::temp_dir().join(format!("ha-proot-sh-{}", uuid::Uuid::new_v4().simple()));
         fs::write(&tmp, "#!/bin/sh\n").unwrap();
         assert_eq!(resolve_android_exec_shell(Some(tmp.as_os_str())), Some(tmp.clone()));
-        let _ = fs::remove_file(&tmp);
+        drop(fs::remove_file(&tmp));
     }
 }

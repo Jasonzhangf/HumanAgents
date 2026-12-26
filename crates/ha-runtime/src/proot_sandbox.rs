@@ -10,8 +10,8 @@ use ha_operators::android_storage_policy_op::{
     build_sandbox_bind_mounts, evaluate_android_storage_access, evaluate_sandbox_exec_policy,
     project_sandbox_status, resolve_alpine_mirror, should_retry_proot_without_seccomp,
     validate_android_storage_policy_config, AndroidStoragePolicyConfig, PRootSandboxStateFile,
-    PRootSandboxStatus, SandboxExecDecision, SandboxShellMode, StorageAccessKind,
-    StorageDecision, ALPINE_MIRROR_PRESETS_TABLE, ANDROID_STORAGE_POLICY_FILENAME,
+    PRootSandboxStatus, SandboxExecDecision, SandboxExecPolicyInput, SandboxShellMode,
+    StorageAccessKind, StorageDecision, ALPINE_MIRROR_PRESETS_TABLE, ANDROID_STORAGE_POLICY_FILENAME,
     DEFAULT_ALPINE_BRANCH, PROOT_ROOTFS_REL_PATH, PROOT_SANDBOX_STATE_FILENAME,
     PROOT_WRAPPER_REL_PATH,
 };
@@ -152,10 +152,10 @@ fn clear_dir_contents(path: &Path) -> (u64, u64) {
         if let Ok(meta) = std::fs::symlink_metadata(&p) {
             if meta.is_dir() && !meta.file_type().is_symlink() {
                 freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&p, 20_000));
-                if std::fs::remove_dir_all(&p).is_ok() {
+                if ha_store::remove_dir_all_if_exists(&p).is_ok() {
                     removed_files += 1;
                 }
-            } else if std::fs::remove_file(&p).is_ok() {
+            } else if ha_store::remove_file_if_exists(&p).is_ok() {
                 freed_bytes = freed_bytes.saturating_add(meta.len());
                 removed_files += 1;
             }
@@ -386,7 +386,7 @@ impl KernelRuntime {
 
         let removed_rootfs_bytes = if rootfs.exists() {
             let sz = dir_size_bytes(&rootfs, 100_000);
-            std::fs::remove_dir_all(&rootfs)
+            ha_store::remove_dir_all_if_exists(&rootfs)
                 .map_err(|e| format!("failed to remove rootfs {}: {e}", rootfs.display()))?;
             sz
         } else {
@@ -665,7 +665,7 @@ impl KernelRuntime {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.ends_with(".old") || name.ends_with(".log.1") || name.ends_with(".bak") {
                     if let Ok(meta) = entry.metadata() {
-                        if meta.is_file() && std::fs::remove_file(entry.path()).is_ok() {
+                        if meta.is_file() && ha_store::remove_file_if_exists(&entry.path()).is_ok() {
                             rotated_logs_removed += 1;
                             rotated_logs_bytes = rotated_logs_bytes.saturating_add(meta.len());
                         }
@@ -750,17 +750,17 @@ impl KernelRuntime {
             }
         }
 
-        let decision = evaluate_sandbox_exec_policy(
-            &data_root,
-            &policy,
-            cmd,
-            is_dangerous,
-            &write_refs,
-            state.installed,
-            state.enabled,
+        let decision = evaluate_sandbox_exec_policy(SandboxExecPolicyInput {
+            data_root: &data_root,
+            policy: &policy,
+            command: cmd,
+            dangerous_command: is_dangerous,
+            write_paths: &write_refs,
+            sandbox_installed: state.installed,
+            sandbox_enabled: state.enabled,
             wrapper_exists,
             require_proot,
-        );
+        });
 
         let (shell_mode, policy_reason) = match decision {
             SandboxExecDecision::Allow { shell_mode, reason } => (shell_mode, reason),

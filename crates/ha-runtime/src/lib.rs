@@ -236,6 +236,7 @@ pub(crate) struct TaskSchedulerState {
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) inference_pause: pause_control::InferencePauseState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
+    pub(crate) backoff_wake_scheduled: HashSet<String>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
     pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
     pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
@@ -369,6 +370,8 @@ pub struct KernelRuntime {
         std::sync::Mutex<ha_operators::cache_slot_op::StickyTurnStateTable>,
     pub(crate) cluster_relay_backoff:
         std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32)>>,
+    pub(crate) error_storm_tracker:
+        std::sync::Mutex<ha_operators::fsm::ErrorStormTracker>,
     pub(crate) logged_checkpoint_mismatches:
         std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
@@ -525,6 +528,7 @@ impl KernelRuntime {
                 startup_inference_gate: StartupInferenceGateState::default(),
                 inference_pause: initial_inference_pause,
                 task_error_backoff: HashMap::new(),
+                backoff_wake_scheduled: HashSet::new(),
                 approval_audits: HashMap::new(),
                 active_intakes: HashMap::new(),
                 active_intake_aborts: HashMap::new(),
@@ -592,6 +596,9 @@ impl KernelRuntime {
                 ha_operators::cache_slot_op::StickyTurnStateTable::default(),
             ),
             cluster_relay_backoff: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            error_storm_tracker: std::sync::Mutex::new(
+                ha_operators::fsm::ErrorStormTracker::default(),
+            ),
             logged_checkpoint_mismatches: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             task_live_stats: RwLock::new(HashMap::new()),
             latest_usage_input_tokens: RwLock::new(HashMap::new()),

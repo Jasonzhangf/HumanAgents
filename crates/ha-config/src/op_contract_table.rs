@@ -841,10 +841,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Workspace).expose(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.edit. `oldText` must match exact existing text including whitespace."),
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
-        "Run shell (>5s detaches; default timeout 600s, max 3600s).",
-        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Total timeout seconds (5..3600, default 600)."), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
+        "Run shell (>12s detaches; default timeout 600s, max 3600s).",
+        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Total timeout seconds (15..3600, default 600; use managed=true for immediate detach)."), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
         .with_group(G::Workspace).with_hot(R::NONE)
-        .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs. Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
+        .with_l2("Alias: shell. Commands >12s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs (do NOT pass timeoutSecs=5 to detach; use managed=true). Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Search text and files.",
         &[req("query", Str, ""), opt("scope", Str, ""), opt("limit", Num, "")])
@@ -1123,25 +1123,25 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::BugTicket).with_hot(R::NONE),
 
     // 8. Patrol, Timers, Plan & Checkpoint Management (19)
-    kr_mut("timer.schedule", R::ORCH, perm("all_agents", "bounded_timer", SRC),
-        "Schedule one-shot or recurring project timer (or list/cancel).",
-        &[opt("action", StrEnum(&["schedule", "list", "cancel"]), "'schedule' (default), 'list', or 'cancel'."), opt("timerId", Str, "Required when action='cancel'."), opt("scheduleKind", StrEnum(&["once", "interval", "daily"]), "'once', 'interval', or 'daily'."), opt("recurring", Bool, "True for recurring project timer."), opt("delaySecs", Int, "One-shot wakeup seconds (5..86400, default 180)."), opt("intervalMinutes", Int, "Interval minutes (1..43200)."), opt("timeOfDay", Str, "Daily HH:MM."), opt("weekdays", IntArray, "ISO weekdays 1=Mon..7=Sun."), opt("timezone", Str, "IANA timezone (default 'Asia/Shanghai')."), opt("title", Str, "Optional short title."), opt("reason", Str, "Action/condition when woken."), opt("taskId", Str, "Target taskId for one-shot wakeup."), opt("projectId", Str, "Optional projectId scope."), opt("deliverToAgentKey", Str, "Target agent key for recurring wakeup.")])
+    kr_mut("timer.schedule", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "bounded_timer", SRC),
+        "Schedule one-shot (all non-memory roles) or recurring project timer (orchestrators only), or list/cancel.",
+        &[opt("action", StrEnum(&["schedule", "list", "cancel"]), "'schedule' (default), 'list', or 'cancel'."), opt("timerId", Str, "Required when action='cancel'."), opt("scheduleKind", StrEnum(&["once", "interval", "daily"]), "'once', 'interval', or 'daily'."), opt("recurring", Bool, "True for recurring project timer (orchestrators only)."), opt("delaySecs", Int, "One-shot wakeup seconds (5..86400, default 180)."), opt("intervalMinutes", Int, "Interval minutes (1..43200)."), opt("timeOfDay", Str, "Daily HH:MM."), opt("weekdays", IntArray, "ISO weekdays 1=Mon..7=Sun."), opt("timezone", Str, "IANA timezone (default 'Asia/Shanghai')."), opt("title", Str, "Optional short title."), opt("reason", Str, "Action/condition when woken."), opt("taskId", Str, "Target taskId for one-shot wakeup."), opt("projectId", Str, "Optional projectId scope."), opt("deliverToAgentKey", Str, "Target agent key for recurring wakeup.")])
         .with_group(G::Patrol).with_hot(R::NONE)
-        .with_l2("MANDATORY for waits >120s instead of shell sleep. Single-project periodic tasks MUST use timer.schedule (not Patrol). Example: timer.schedule(scheduleKind=\"once\", delaySecs=180, reason=\"Check deploy\")."),
+        .with_l2("MANDATORY for waits >120s instead of shell sleep. All non-memory roles can schedule/list/cancel one-shot timers (scheduleKind=\"once\") for their own task; recurring ('interval'/'daily') schedules are restricted to Orchestrator/Explicit/CEO/Patrol. Example: timer.schedule(scheduleKind=\"once\", delaySecs=180, reason=\"Check deploy\")."),
     kr_ro("exec.status", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "scoped_read", SRC),
-        "Snapshot detached async shell/remote exec jobs (same-project read visibility).",
+        "Snapshot detached async ManagedExecJob operations (shell/remote/browser/mcp/cua/image/upgrade/file/vscreen).",
         &[opt("jobId", Str, "Optional jobId (readable by any task in the same project); omit to list."), opt("scope", StrEnum(&["task", "project"]), "Optional scope when jobId is omitted: 'task' (default) or 'project'."), opt("tailLines", Int, "Trailing log lines (default 40, max 200).")])
         .with_group(G::Workspace).with_hot(R::NONE)
-        .with_l2("Same-turn spin-polling on a Running job is rejected; terminal/timeout queries always succeed. Includes timeoutSecs, remainingSecs, defaultTimeoutSecs, maxTimeoutSecs, and logTail."),
+        .with_l2("Inspect any ManagedExecJob (local/remote shell, browser.takeover, browser.op, mcp.call, cua.*, image.generate, node.upgrade, file.*, vscreen.*). Includes timeoutSecs, remainingSecs, defaultTimeoutSecs, maxTimeoutSecs, and logTail."),
     kr_mut("exec.cancel", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "live_task_only", SRC),
-        "Cancel a running async shell/remote exec job.",
+        "Cancel a running async ManagedExecJob (shell/remote/browser/mcp/cua/image/upgrade/file/vscreen).",
         &[req("jobId", Str, "Managed exec jobId."), opt("reason", Str, "Cancellation reason.")])
         .with_group(G::Workspace).with_hot(R::NONE),
     kr_mut("exec.set_timeout", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "live_task_only", SRC),
-        "Adjust timeout (5..3600s) on a running managed exec job without restarting it.",
-        &[req("jobId", Str, "Running managed exec jobId."), req("timeoutSecs", Int, "New total timeout seconds from job start (5..3600).")])
+        "Adjust timeout (15..3600s) on a running ManagedExecJob without restarting it.",
+        &[req("jobId", Str, "Running managed exec jobId."), req("timeoutSecs", Int, "New total timeout seconds from job start (15..3600).")])
         .with_group(G::Workspace).with_hot(R::NONE)
-        .with_l2("Modifies the active deadline of a Running local or remote ManagedExecJob in place. If the job already timed out, call exec.status(jobId) to inspect status/logTail."),
+        .with_l2("Modifies the active deadline of any Running ManagedExecJob (shell, remote, browser, mcp, cua, image, upgrade, file, vscreen) in place. If already timed out, call exec.status(jobId) to inspect status/logTail."),
     kr_ro("patrol.status", R::MGR_PATROL, perm("explicit", "readonly_query", SRC),
         "Inspect active patrol subscriptions and framework anomalies.", &[])
         .with_group(G::Patrol).with_hot(R::NONE),
@@ -1217,13 +1217,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("purpose", Str, "")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("remote.exec", R::EDGE_EXEC.or(R::CEO), perm("explicit", "zterm_credential_and_safety", SRC),
-        "Run remote shell command via ZTerm (auto-detaches >5s; default timeout 600s, max 3600s).",
-        &[req("device", Str, "Target device ID or name"), req("command", Str, "Remote shell command"), opt("session", Str, "Remote session name (default 'main')"), opt("cwd", Str, "Persistent remote working directory"), opt("ttl", Str, "Session idle TTL (e.g. '30m', '2h', '0')"), opt("useSudo", Bool, "Inject stored sudo password via stdin"), opt("timeoutSec", Int, "Total timeout seconds (5..3600, default 600)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' (default) or 'all'."), opt("purpose", Str, "Concise purpose")])
+        "Run remote shell command via ZTerm (auto-detaches >12s; default timeout 600s, max 3600s).",
+        &[req("device", Str, "Target device ID or name"), req("command", Str, "Remote shell command"), opt("session", Str, "Remote session name (default 'main')"), opt("cwd", Str, "Persistent remote working directory"), opt("ttl", Str, "Session idle TTL (e.g. '30m', '2h', '0')"), opt("useSudo", Bool, "Inject stored sudo password via stdin"), opt("timeoutSec", Int, "Total timeout seconds (15..3600, default 600)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' (default) or 'all'."), opt("purpose", Str, "Concise purpose")])
         .with_group(G::Edge).with_hot(R::NONE)
-        .with_l2("Fast commands (<=5s) return inline with timeoutSecs/defaultTimeoutSecs; >5s (or managed=true) auto-detach into ManagedExecJob and return jobId—call turn.end to wait, exec.set_timeout to adjust live, or exec.status on timeout."),
+        .with_l2("Fast commands (<=12s) return inline with timeoutSecs/defaultTimeoutSecs; >12s (or managed=true) auto-detach into ManagedExecJob and return jobId—call turn.end to wait, exec.set_timeout to adjust live, or exec.status on timeout."),
     kr_mut("node.upgrade", R::MGR, perm("ceo", "cluster_ota_only", SRC),
         "Trigger remote OTA upgrade on one or all silent cluster nodes.",
-        &[req("nodeId", Str, "Peer nodeId or 'all'"), opt("onlySilentPlatforms", Bool, "Skip macOS/Android (default true)"), opt("force", Bool, "Default true"), opt("downloadUrl", Str, "Optional binary URL"), opt("version", Str, "Optional target version"), opt("restart", Bool, "Default true")])
+        &[req("nodeId", Str, "Peer nodeId or 'all'"), opt("onlySilentPlatforms", Bool, "Skip macOS/Android (default true)"), opt("force", Bool, "Default true"), opt("downloadUrl", Str, "Optional binary URL"), opt("version", Str, "Optional target version"), opt("restart", Bool, "Default true"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("vault.request_credential", R::MGR, perm("explicit", "explicit_only", SRC),
         "Prompt UI Password Vault dialog for missing machine credential.",
@@ -1235,41 +1235,41 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("browser.op", R::EDGE_EXEC.or(R::CEO), perm("explicit", "arbitrator_agent_active", "crates/ha-operators/src/browser_bridge_op.rs:332"),
         "Execute atomic browser op (open/navigate/snapshot/click/fill/extract/screenshot/wait/close/status).",
-        &[opt("device", Str, "Target deviceId (default 'local')"), req("sessionId", Str, "Browser session ID"), req("op", StrEnum(&["open", "navigate", "snapshot", "click", "fill", "extract", "screenshot", "wait", "close", "status"]), ""), opt("url", Str, "URL"), opt("selector", Str, "Selector or ref"), opt("text", Str, "Input text"), opt("script", Str, "JS expression"), opt("timeoutMs", Int, "Default 15000"), opt("spaceName", Str, "ego-browser TaskSpace"), opt("cdpPort", Int, "Chrome CDP port (default 9222)")])
+        &[opt("device", Str, "Target deviceId (default 'local')"), req("sessionId", Str, "Browser session ID"), req("op", StrEnum(&["open", "navigate", "snapshot", "click", "fill", "extract", "screenshot", "wait", "close", "status"]), ""), opt("url", Str, "URL"), opt("selector", Str, "Selector or ref"), opt("text", Str, "Input text"), opt("script", Str, "JS expression"), opt("timeoutMs", Int, "Default 15000"), opt("spaceName", Str, "ego-browser TaskSpace"), opt("cdpPort", Int, "Chrome CDP port (default 9222)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE)
         .with_l2("Example: browser.op(sessionId=\"s1\", op=\"open\", url=\"https://example.com\")."),
     kr_mut("browser.takeover", R::MGR.or(R::TECH_MASTER), perm("explicit", "arbitrator_human_handoff", "crates/ha-operators/src/browser_bridge_op.rs:332"),
-        "Hand over browser session to human via ZTerm takeover page.",
-        &[opt("device", Str, "Target deviceId (default 'local')"), req("sessionId", Str, "Browser session ID"), req("reason", Str, "Reason takeover is needed"), opt("waitForResume", Bool, "Default true"), opt("timeoutSec", Int, "Default 300, max 1800")])
+        "Hand over browser session to human via ZTerm takeover page (auto-detaches >12s when waiting).",
+        &[opt("device", Str, "Target deviceId (default 'local')"), req("sessionId", Str, "Browser session ID"), req("reason", Str, "Reason takeover is needed"), opt("waitForResume", Bool, "Default true"), opt("timeoutSec", Int, "Default 300, max 1800"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("file.deliver", R::EXEC_WRITERS, perm("exec_agents", "zterm_delivery_guard", SRC),
         "Deliver file/image to mobile/desktop via ZTerm.",
-        &[opt("action", StrEnum(&["send", "list", "status"]), ""), opt("path", Str, ""), opt("target", Str, "'mobile'|'all'|device"), opt("message", Str, ""), opt("attachmentId", Str, "")])
+        &[opt("action", StrEnum(&["send", "list", "status"]), ""), opt("path", Str, ""), opt("target", Str, "'mobile'|'all'|device"), opt("message", Str, ""), opt("attachmentId", Str, ""), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE)
         .with_l2("Calls live ZTerm /api/v1/deliveries. Online mobile clients receive immediately in Download/zterm with notification; offline clients receive on reconnect (48h queue)."),
     kr_mut("file.hub", R::EXEC_WRITERS, perm("exec_agents", "zterm_file_hub_guard", SRC),
         "Interact with ZTerm shared File Hub (T2S NAS): config, list, put, pull, or delete.",
-        &[req("action", StrEnum(&["config", "list", "put", "pull", "delete"]), ""), opt("path", Str, "Local file path for action='put'"), opt("fileName", Str, "Optional override filename for action='put'"), opt("note", Str, "Optional note for action='put'"), opt("itemId", Str, "Item ID for pull/delete"), opt("destDir", Str, "Optional destination dir for action='pull'")])
+        &[req("action", StrEnum(&["config", "list", "put", "pull", "delete"]), ""), opt("path", Str, "Local file path for action='put'"), opt("fileName", Str, "Optional override filename for action='put'"), opt("note", Str, "Optional note for action='put'"), opt("itemId", Str, "Item ID for pull/delete"), opt("destDir", Str, "Optional destination dir for action='pull'"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE)
         .with_l2("Calls live ZTerm /v1/file-hub/* (SHA-256 verified pull, streaming put for large files)."),
     kr_mut("file.sync", R::EXEC_WRITERS, perm("exec_agents", "zterm_sync_guard", SRC),
         "Incremental folder sync via `zterm sync` (publish/pull/status --json).",
-        &[req("action", StrEnum(&["publish", "pull", "status"]), ""), opt("source", Str, "Local/remote source dir or URL"), opt("target", Str, "Target dir or URL (--dest for pull)"), opt("channel", Str, "Optional sync channel name"), opt("exclude", Str, "Comma-separated exclude globs for publish"), opt("preserve", Str, "Comma-separated preserve globs for pull")])
+        &[req("action", StrEnum(&["publish", "pull", "status"]), ""), opt("source", Str, "Local/remote source dir or URL"), opt("target", Str, "Target dir or URL (--dest for pull)"), opt("channel", Str, "Optional sync channel name"), opt("exclude", Str, "Comma-separated exclude globs for publish"), opt("preserve", Str, "Comma-separated preserve globs for pull"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("image.generate", R::EXEC_WRITERS, perm("exec_agents", "provider_image_gen_guard", SRC),
         "Generate or edit an image via image_gen route.",
-        &[req("prompt", Str, ""), opt("referenceImages", StrArray, ""), opt("size", Str, ""), opt("aspectRatio", Str, ""), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, ""), opt("outputPath", Str, ""), opt("providerId", Str, ""), opt("model", Str, ""), opt("deliverToMobile", Bool, "")])
+        &[req("prompt", Str, ""), opt("referenceImages", StrArray, ""), opt("size", Str, ""), opt("aspectRatio", Str, ""), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, ""), opt("outputPath", Str, ""), opt("providerId", Str, ""), opt("model", Str, ""), opt("deliverToMobile", Bool, ""), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Workspace).with_hot(R::NONE)
         .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
     // Built-in native macOS Computer Use (Layer-2 cold only; zero L1 tools[] bloat or MCP header pollution) (3)
     kr_mut("cua.op", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
         "Execute one native macOS Computer Use op (call op=\"help\" for full op table).",
-        &[req("op", Str, "CUA op name (e.g. help, capabilities, list_apps, get_app, list_windows, ax_tree, invoke, click, type_text, press_key, paste, screenshot)"), opt("params", AnyObj, "Op parameters object")])
+        &[req("op", Str, "CUA op name (e.g. help, capabilities, list_apps, get_app, list_windows, ax_tree, invoke, click, type_text, press_key, paste, screenshot)"), opt("params", AnyObj, "Op parameters object"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"cua.op\", arguments={\"op\":\"capabilities\"}). Screenshots save a PNG to screenshotPath for inspection via read_image."),
     kr_mut("cua.batch", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
         "Execute ordered CUA ops in one session with automatic held-input cleanup on failure.",
-        &[req("ops", ObjArray(&[req("op", Str, "CUA op name"), opt("params", AnyObj, "Op parameters")]), "Ordered list of {op, params?} calls"), opt("stopOnError", Bool, "Stop on first error (default true)"), opt("releaseHeldOnError", Bool, "Release held keys/mouse on error (default true)")])
+        &[req("ops", ObjArray(&[req("op", Str, "CUA op name"), opt("params", AnyObj, "Op parameters")]), "Ordered list of {op, params?} calls"), opt("stopOnError", Bool, "Stop on first error (default true)"), opt("releaseHeldOnError", Bool, "Release held keys/mouse on error (default true)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("cua.reset", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
         "Release all held CUA inputs (LIFO) and clear session app/AX bindings.",
@@ -1279,7 +1279,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     // Android VirtualDisplay / Dual-Mode Mobile Control (Layer-2 cold only; PDP-gated by mobile_device_op) (5)
     kr_mut("vscreen.create", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
         "Create an offscreen Android VirtualDisplay on local or remote peer device.",
-        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), opt("width", Int, "VirtualDisplay width px"), opt("height", Int, "VirtualDisplay height px"), opt("dpi", Int, "VirtualDisplay DPI"), opt("name", Str, "Display label"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), opt("width", Int, "VirtualDisplay width px"), opt("height", Int, "VirtualDisplay height px"), opt("dpi", Int, "VirtualDisplay DPI"), opt("name", Str, "Display label"), opt("humanConfirmed", Bool, "True only after explicit human confirmation"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("vscreen.destroy", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
         "Destroy an Android VirtualDisplay by displayId.",
@@ -1287,15 +1287,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("vscreen.launch_app", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
         "Launch an Android app on a VirtualDisplay (gated by sensitive-package PDP and Display 0 conflict guard).",
-        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("packageName", Str, "Android package name"), opt("activity", Str, "Optional activity name"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("packageName", Str, "Android package name"), opt("activity", Str, "Optional activity name"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_ro("vscreen.observe", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
         "Observe an Android VirtualDisplay UI tree and/or JPEG screenshot.",
-        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), opt("includeTree", Bool, "Include accessibility/UI node tree"), opt("includeScreenshot", Bool, "Include base64 JPEG screenshot"), opt("maxWidth", Int, "Optional max screenshot width px"), opt("quality", Int, "Optional JPEG quality (1-100)"), opt("packageName", Str, "Optional known package hint for PDP"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), opt("includeTree", Bool, "Include accessibility/UI node tree"), opt("includeScreenshot", Bool, "Include base64 JPEG screenshot"), opt("maxWidth", Int, "Optional max screenshot width px"), opt("quality", Int, "Optional JPEG quality (1-100)"), opt("packageName", Str, "Optional known package hint for PDP"), opt("humanConfirmed", Bool, "True only after explicit human confirmation"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("vscreen.act", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
         "Send tap/swipe/text/keyevent action to an Android VirtualDisplay (conflict-guarded & PDP-gated).",
-        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("action", StrEnum(&["tap", "swipe", "text", "keyevent"]), "Input action kind"), opt("args", AnyObj, "Action arguments ({x,y,x2,y2,durationMs,text,keycode})"), opt("packageName", Str, "Optional target package name for PDP & conflict check"), opt("activity", Str, "Optional target activity name for PDP"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("action", StrEnum(&["tap", "swipe", "text", "keyevent"]), "Input action kind"), opt("args", AnyObj, "Action arguments ({x,y,x2,y2,durationMs,text,keycode})"), opt("packageName", Str, "Optional target package name for PDP & conflict check"), opt("activity", Str, "Optional target activity name for PDP"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
 
     // 9b. Lazy MCP Client Operations (Layer-2 Cold Only — Zero Dynamic Schema Churn in L1 tools[]) (5)
@@ -1311,9 +1311,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: tool.call(name=\"mcp.list_tools\", arguments={\"server\":\"demo\"}). Results enter append-only conversation tail to preserve KV-cache prefix."),
     kr_mut("mcp.call", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_call_admission_guard", SRC),
         "Invoke an external MCP server tool ONLY (never for built-in swarm/ledger/exec/fs/task/checkpoint tools).",
-        &[req("server", Str, "Configured MCP server name"), req("tool", Str, "Remote MCP tool name"), opt("arguments", AnyObj, "JSON argument object")])
+        &[req("server", Str, "Configured MCP server name"), req("tool", Str, "Remote MCP tool name"), opt("arguments", AnyObj, "JSON argument object"), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), ""), opt("timeoutSecs", Int, "")])
         .with_group(G::Mcp).expose(R::MCP_EXECUTORS)
-        .with_l2("Example: mcp.call(server=\"demo\", tool=\"echo\", arguments={\"text\":\"hi\"}). Readonly roles require readOnlyHint=true or readonlyTools allowlist."),
+        .with_l2("Example: mcp.call(server=\"demo\", tool=\"echo\", arguments={\"text\":\"hi\"}). Readonly roles require readOnlyHint=true or readonlyTools allowlist. Calls >12s auto-detach into ManagedExecJob."),
     kr_ro("mcp.list_resources", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "List resources exposed by an MCP server.",
         &[req("server", Str, "Configured MCP server name")])
@@ -1437,7 +1437,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Code).expose(R::ALL),
     kr_mut("exec.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
-        "Shell (>5s->jobId): run(command,timeoutSecs?)|remote_run(device,command)|status(jobId?)|cancel|machines.",
+        "Shell (>12s->jobId): run(command,timeoutSecs?)|remote_run(device,command)|status(jobId?)|cancel|machines.",
         &[
             req("action", StrEnum(&["run", "remote_run", "status", "cancel", "set_timeout", "machines"]), ""),
             opt("command", Str, ""),
@@ -1534,7 +1534,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("params", AnyObj, ""),
         ])
         .with_group(G::BugTicket).expose(R::ORCH.or(R::MEMORY).or(R::VERIFIER)),
-    kr_mut("schedule.op", R::ORCH, perm("all_agents", "bounded_timer", SRC),
+    kr_mut("schedule.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "bounded_timer", SRC),
         "Timers & patrol.",
         &[
             req("action", StrEnum(&["timer", "patrol_status", "patrol_subscribe", "patrol_unsubscribe", "patrol_create", "patrol_list", "patrol_update", "patrol_silence", "patrol_delete", "patrol_trigger"]), ""),
@@ -1544,7 +1544,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("jobId", Str, ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Patrol).expose(R::ORCH),
+        .with_group(G::Patrol).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

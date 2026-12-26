@@ -105,10 +105,8 @@ fn session_rows_for_agent(
         .sessions_by_agent
         .get(agent_key)
         .cloned()
-        .unwrap_or_default();
-    if sessions.is_empty() {
-        sessions = store.sessions_for_agent(agent_key);
-    }
+        .filter(|sessions| !sessions.is_empty())
+        .unwrap_or_else(|| store.sessions_for_agent(agent_key));
     sessions.sort_by(|a, b| {
         let a_live = !a.archived && (a.has_live_task || a.is_main);
         let b_live = !b.archived && (b.has_live_task || b.is_main);
@@ -417,9 +415,14 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let proj_state = project_state_html(proj);
     let pending_badge = project_pending_badge_html(proj);
     let new_session_btn = {
-        let agent_key = project_explicit_agent_key(&proj.id);
+        let agent_key = mux::mux2_owned(
+            proj.is_global,
+            format!("{}:ceo", mux::mux2(proj.id == "global", "global", proj.id.as_str())),
+            project_explicit_agent_key(&proj.id),
+        );
+        let kind = mux::mux2(proj.is_global, "sub", "new");
         format!(
-            r#"<button type="button" class="proj-new-session-btn" data-create-chat-session="{agent}" data-create-session-kind="new" title="New Session" aria-label="New Session">+ New</button>"#,
+            r#"<button type="button" class="proj-new-session-btn" data-create-chat-session="{agent}" data-create-session-kind="{kind}" title="New Session" aria-label="New Session">+ New</button>"#,
             agent = escape_html(&agent_key),
         )
     };
@@ -573,13 +576,17 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         out.push_str(&emit_ceo_pin_html(ceo));
     }
     out.push_str(&format!(
-        r#"<div class="sb-section-label"><span>Sessions</span><span class="sb-session-count">{total_sessions}</span></div><div class="proj-list" id="workspace-tree">"#
+        r#"<div class="sb-section-label"><span class="sb-section-title"><span>Sessions</span><span class="sb-session-count">{total_sessions}</span></span><button type="button" class="sb-new-ws-btn" data-goto-panel="workspaces" title="添加新工作区 (New Workspace)" aria-label="New Workspace">{plus_ic}<span>New Workspace</span></button></div><div class="proj-list" id="workspace-tree">"#
     ));
     let mut projects_html = String::new();
     for proj in &vm.projects {
         projects_html.push_str(&emit_project_node_html(proj));
     }
-    let empty_text = mux::mux2(vm.live_hydrating, "正在同步会话…", "暂无项目");
+    let empty_text = mux::mux2(
+        vm.live_hydrating,
+        "正在同步会话…",
+        "暂无工作区或会话 · 点击上方「+ New Workspace」添加",
+    );
     out.push_str(&mux::mux2_lazy(
         vm.projects.is_empty(),
         (),

@@ -281,3 +281,101 @@ fn review_return_epoch_conflict_has_no_review_wakeup_or_delivery_side_effects() 
 
     std::fs::remove_dir_all(dir).expect("remove test data root");
 }
+
+#[tokio::test]
+async fn midturn_task_input_epoch_advance_allows_same_owner_turn_end() {
+    let (rt, dir) = runtime("midturn-input-cas");
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "explicit mid-turn input".into(),
+                directive: "initial".into(),
+                project_id: Some("proj-midturn".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some("proj-midturn:explicit".into()),
+                agent_key: Some("proj-midturn:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create explicit task");
+    let task_id = created.snapshot.task_id.clone();
+
+    let running_snap = rt
+        .store
+        .with_task_journal(&task_id, |journal| {
+            journal
+                .append(
+                    &journal.journal_path(&task_id),
+                    "task.started",
+                    std::collections::BTreeMap::from([(
+                        "holder".into(),
+                        serde_json::json!("proj-midturn:explicit"),
+                    )]),
+                )
+                .expect("append task.started");
+            let started = journal.rebuild_task_snapshot(&task_id).expect("started");
+            Ok::<_, KernelError>(started)
+        })
+        .expect("with_task_journal")
+        .expect("started result");
+    let base_epoch = running_snap.owner_epoch;
+
+    for idx in 1..=2u64 {
+        let expect_ep = base_epoch + idx - 1;
+        rt.store
+            .cas_task_transition(&task_id, expect_ep, "task.input", |_, _| {
+                std::collections::BTreeMap::from([
+                    ("rawUserText".into(), serde_json::json!(format!("follow-up-{idx}"))),
+                    ("isHumanOrigin".into(), serde_json::json!(false)),
+                ])
+            })
+            .expect("append mid-turn task.input");
+    }
+
+    let advanced = rt
+        .store
+        .rebuild_task_snapshot(&task_id)
+        .expect("rebuilt advanced snapshot");
+    assert_eq!(advanced.owner_epoch, base_epoch + 2);
+    assert_eq!(advanced.status, ha_types::TaskStatus::Running);
+
+    let journal_entries = rt.store.replay(&rt.store.journal_path(&task_id));
+    assert!(
+        ha_operators::cache_slot_op::is_midturn_input_only_epoch_advance(
+            &running_snap,
+            &advanced,
+            &journal_entries,
+        ),
+        "mid-turn task.input-only advance must pass fail-closed predicate"
+    );
+
+    let turn_end_call = ha_types::ToolCall {
+        call_id: "call-turn-end-midturn".into(),
+        name: "turn.end".into(),
+        arguments: std::collections::BTreeMap::from([
+            ("outcome".into(), serde_json::json!("succeeded")),
+            ("summary".into(), serde_json::json!("done after mid-turn input")),
+            ("userSummary".into(), serde_json::json!("已收到并将在下一轮处理")),
+            ("deliveryOutcome".into(), serde_json::json!("handed_off")),
+        ]),
+    };
+    let turn_end_res = rt
+        .handle_kernel_tool(
+            &task_id,
+            &running_snap,
+            "proj-midturn:explicit",
+            &turn_end_call,
+            &[],
+        )
+        .await
+        .expect("turn.end must be handled");
+    assert!(
+        turn_end_res.ok,
+        "real turn.end dispatch must succeed across mid-turn task.input-only epoch advance, got: {:?}",
+        turn_end_res.output
+    );
+
+    std::fs::remove_dir_all(dir).expect("remove test data root");
+}

@@ -980,19 +980,31 @@ pub fn project_sandbox_status(
     }
 }
 
+pub struct SandboxExecPolicyInput<'a> {
+    pub data_root: &'a Path,
+    pub policy: &'a AndroidStoragePolicyConfig,
+    pub command: &'a str,
+    pub dangerous_command: bool,
+    pub write_paths: &'a [(&'a Path, Option<&'a Path>)],
+    pub sandbox_installed: bool,
+    pub sandbox_enabled: bool,
+    pub wrapper_exists: bool,
+    pub require_proot: bool,
+}
+
 /// Evaluates whether a sandbox shell command and its explicit write targets are permitted.
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_sandbox_exec_policy(
-    data_root: &Path,
-    policy: &AndroidStoragePolicyConfig,
-    command: &str,
-    dangerous_command: bool,
-    write_paths: &[(&Path, Option<&Path>)],
-    sandbox_installed: bool,
-    sandbox_enabled: bool,
-    wrapper_exists: bool,
-    require_proot: bool,
-) -> SandboxExecDecision {
+pub fn evaluate_sandbox_exec_policy(input: SandboxExecPolicyInput<'_>) -> SandboxExecDecision {
+    let SandboxExecPolicyInput {
+        data_root,
+        policy,
+        command,
+        dangerous_command,
+        write_paths,
+        sandbox_installed,
+        sandbox_enabled,
+        wrapper_exists,
+        require_proot,
+    } = input;
     let command_empty = command.trim().is_empty();
     let mut denied_path = None;
     for (req, canon) in write_paths {
@@ -1320,17 +1332,17 @@ mod tests {
 
         let ro_policy = AndroidStoragePolicyConfig::default();
         assert_eq!(
-            evaluate_sandbox_exec_policy(
-                data_root(),
-                &ro_policy,
-                "echo hi > /storage/emulated/0/Download/a.txt",
-                false,
-                &[(Path::new("/storage/emulated/0/Download/a.txt"), None)],
-                true,
-                true,
-                true,
-                true,
-            ),
+            evaluate_sandbox_exec_policy(SandboxExecPolicyInput {
+                data_root: data_root(),
+                policy: &ro_policy,
+                command: "echo hi > /storage/emulated/0/Download/a.txt",
+                dangerous_command: false,
+                write_paths: &[(Path::new("/storage/emulated/0/Download/a.txt"), None)],
+                sandbox_installed: true,
+                sandbox_enabled: true,
+                wrapper_exists: true,
+                require_proot: true,
+            }),
             SandboxExecDecision::Deny {
                 reason: "write_path_policy_denied",
                 denied_path: Some("/storage/emulated/0/Download/a.txt".to_string()),
@@ -1344,51 +1356,51 @@ mod tests {
             mounted_folders: Vec::new(),
         };
         assert_eq!(
-            evaluate_sandbox_exec_policy(
-                data_root(),
-                &allowlisted,
-                "echo hi",
-                false,
-                &[(Path::new("/storage/emulated/0/Download/a.txt"), None)],
-                true,
-                true,
-                true,
-                true,
-            ),
+            evaluate_sandbox_exec_policy(SandboxExecPolicyInput {
+                data_root: data_root(),
+                policy: &allowlisted,
+                command: "echo hi",
+                dangerous_command: false,
+                write_paths: &[(Path::new("/storage/emulated/0/Download/a.txt"), None)],
+                sandbox_installed: true,
+                sandbox_enabled: true,
+                wrapper_exists: true,
+                require_proot: true,
+            }),
             SandboxExecDecision::Allow {
                 shell_mode: SandboxShellMode::Proot,
                 reason: "proot_active",
             }
         );
         assert_eq!(
-            evaluate_sandbox_exec_policy(
-                data_root(),
-                &allowlisted,
-                "echo hi",
-                false,
-                &[],
-                true,
-                false,
-                true,
-                true,
-            ),
+            evaluate_sandbox_exec_policy(SandboxExecPolicyInput {
+                data_root: data_root(),
+                policy: &allowlisted,
+                command: "echo hi",
+                dangerous_command: false,
+                write_paths: &[],
+                sandbox_installed: true,
+                sandbox_enabled: false,
+                wrapper_exists: true,
+                require_proot: true,
+            }),
             SandboxExecDecision::Deny {
                 reason: "proot_not_active",
                 denied_path: None,
             }
         );
         assert_eq!(
-            evaluate_sandbox_exec_policy(
-                data_root(),
-                &allowlisted,
-                "echo hi",
-                false,
-                &[],
-                false,
-                false,
-                false,
-                false,
-            ),
+            evaluate_sandbox_exec_policy(SandboxExecPolicyInput {
+                data_root: data_root(),
+                policy: &allowlisted,
+                command: "echo hi",
+                dangerous_command: false,
+                write_paths: &[],
+                sandbox_installed: false,
+                sandbox_enabled: false,
+                wrapper_exists: false,
+                require_proot: false,
+            }),
             SandboxExecDecision::Allow {
                 shell_mode: SandboxShellMode::SystemSh,
                 reason: "system_sh_fallback",

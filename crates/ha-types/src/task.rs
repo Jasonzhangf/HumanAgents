@@ -982,6 +982,14 @@ pub fn command_looks_like_verification(cmd: &str) -> bool {
 pub enum ManagedExecKind {
     LocalShell,
     RemoteExec,
+    BrowserTakeover,
+    McpCall,
+    CuaOp,
+    ImageGenerate,
+    NodeUpgrade,
+    FileTransfer,
+    BrowserOp,
+    VscreenOp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

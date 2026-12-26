@@ -1806,77 +1806,151 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
     out
 }
 
+fn normalize_dir_key(raw: &str) -> &str {
+    raw.trim().trim_end_matches('/')
+}
+
+fn is_dir_registered(store: &UiV2AppStore, candidate: &str) -> bool {
+    let key = normalize_dir_key(candidate);
+    !key.is_empty()
+        && store
+            .workspaces
+            .iter()
+            .any(|ws| normalize_dir_key(&ws.cwd) == key)
+}
+
+fn build_ws_breadcrumbs_html(current_path: &str) -> String {
+    let clean = current_path.trim();
+    mux::mux2_lazy(
+        clean.is_empty(),
+        (),
+        |_| r#"<span class="ws-crumb-muted">尚未加载目录</span>"#.to_string(),
+        |_| {
+            let root_btn = r#"<button type="button" class="ws-crumb-btn" data-browse-dir="/">/</button>"#;
+            let segments: Vec<&str> = clean
+                .split('/')
+                .filter(|seg| !seg.is_empty())
+                .collect();
+            let (_, trail) = segments.iter().fold(
+                (String::new(), vec![root_btn.to_string()]),
+                |(mut acc, mut parts), seg| {
+                    acc.push('/');
+                    acc.push_str(seg);
+                    let esc_path = escape_html(&acc);
+                    let esc_seg = escape_html(seg);
+                    parts.push(format!(
+                        r#"<span class="ws-crumb-sep" aria-hidden="true">/</span><button type="button" class="ws-crumb-btn" data-browse-dir="{esc_path}">{esc_seg}</button>"#
+                    ));
+                    (acc, parts)
+                },
+            );
+            trail.join("")
+        },
+    )
+}
+
 fn render_workspaces_panel(store: &UiV2AppStore) -> String {
-    let mut out = String::new();
-    out.push_str(&mux::mux2_lazy(
-        store.workspaces.is_empty(),
+    let browser = &store.ws_dir_browser;
+    let cur = browser.current_path.trim();
+    let cur_esc = escape_html(cur);
+    let base_name = mux::mux2(
+        browser.basename.trim().is_empty(),
+        cur.rsplit('/').find(|s| !s.is_empty()).unwrap_or(""),
+        browser.basename.trim(),
+    );
+    let base_esc = escape_html(base_name);
+    let filter_raw = browser.filter_query.trim();
+    let filter_lower = filter_raw.to_ascii_lowercase();
+    let filter_esc = escape_html(&browser.filter_query);
+
+    let parent_btn = mux::mux_opt_lazy(
+        browser.parent_path.as_deref(),
+        |parent| {
+            let esc_parent = escape_html(parent);
+            format!(r#"<button type="button" class="ws-root-btn" data-browse-dir="{esc_parent}">↑ 上一级</button>"#)
+        },
+        || r#"<button type="button" class="ws-root-btn" disabled>↑ 上一级</button>"#.to_string(),
+    );
+    let cur_action_html = mux::mux2_lazy(
+        cur.is_empty(),
         (),
         |_| String::new(),
         |_| {
-            let mut ws_out = render_sec_label("已注册工作空间管理与项目 CRUD（新建 / 重命名 / 目录修改 / 移除）", "Workspaces");
-            for ws in &store.workspaces {
-                let wid = escape_html(&ws.id);
-                let ws_name_esc = escape_html(&ws.name);
-                let ws_cwd_esc = escape_html(&ws.cwd);
-                let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
-                let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
-                let ws_update_row = format!(
-                    r#"<div class="ws-edit-row"><input type="text" id="input-ws-update-name-{wid}" class="mono-input" style="margin-top:0;flex:1;min-width:120px;" value="{ws_name_esc}" placeholder="工作区名称" autocomplete="off" /><input type="text" id="input-ws-update-cwd-{wid}" class="mono-input" style="margin-top:0;flex:2;min-width:180px;" value="{ws_cwd_esc}" placeholder="工作区目录 cwd" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="workspace-update:{wid}" style="flex-shrink:0;">保存工作区</button></div>"#
-                );
-                let mut proj_rows = String::new();
-                for p in store.projects.iter().filter(|p| {
-                    p.workspace_id == ws.id
-                        || (p.workspace_id.is_empty() && p.workspace_group == ws.name)
-                }) {
-                    let pid = escape_html(&p.id);
-                    let p_name = pipeline_runtime::operators::mux::mux2(
-                        p.raw_name.trim().is_empty(),
-                        p.name.as_str(),
-                        p.raw_name.as_str(),
-                    );
-                    let p_name_esc = escape_html(p_name);
-                    let p_cwd_esc = escape_html(&p.cwd);
-                    proj_rows.push_str(&format!(
-                        r#"<div class="ws-proj-edit-row"><div class="ws-proj-edit-head"><span class="ws-proj-edit-name">{p_name_esc}</span><span class="ws-proj-edit-id">{pid}</span><button type="button" class="text-link-mini" data-bop="project:{pid}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div><div class="ws-edit-row"><input type="text" id="input-proj-update-name-{pid}" class="mono-input" style="margin-top:0;flex:1;min-width:120px;" value="{p_name_esc}" placeholder="项目名称" autocomplete="off" /><input type="text" id="input-proj-update-cwd-{pid}" class="mono-input" style="margin-top:0;flex:2;min-width:180px;" value="{p_cwd_esc}" placeholder="项目目录 cwd" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="project-update:{pid}" style="flex-shrink:0;">保存项目</button></div></div>"#
-                    ));
-                }
-                let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: &in_id,
-                    value: "",
-                    placeholder: "在此工作区下新建项目（可留空自动命名）",
-                    submit_label: "+ 新建项目",
-                    submit_attr: "data-bop-form",
-                    submit_val: &form_op,
-                    chip_submit: true,
-                });
-                let extra = format!(
-                    r#"<div class="ws-manage-block"><div class="ws-manage-label">工作区 CRUD</div>{ws_update_row}<div class="ws-manage-label">项目 CRUD</div>{proj_row}{proj_rows}</div>"#
-                );
-                ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
-                    title: &ws.name,
-                    right_html: &del_btn,
-                    subtitle: Some(&ws.cwd),
-                    mono_subtitle: true,
-                    extra_html: &extra,
-                    btns: &[],
-                }));
-            }
-            ws_out
+            mux::mux2_lazy(
+                is_dir_registered(store, cur),
+                (),
+                |_| r#"<span class="ws-dir-added-pill">当前目录已添加</span>"#.to_string(),
+                |_| {
+                    format!(
+                        r#"<button type="button" class="ws-dir-add-primary" data-quick-add-ws="{cur_esc}" data-ws-name="{base_esc}">+ 添加当前目录</button>"#
+                    )
+                },
+            )
         },
-    ));
+    );
+    let crumbs_html = build_ws_breadcrumbs_html(cur);
 
-    out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
-    out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
-        render_inline_input_submit_row(&InlineSubmitRowSpec {
-            input_id: "input-ws-cwd",
-            value: "",
-            placeholder: "/Volumes/extension/code/my-service",
-            submit_label: "+ 注册工作区",
-            submit_attr: "data-ui-act",
-            submit_val: "create-workspace",
-            chip_submit: false,
+    let matched_dirs: Vec<_> = browser
+        .dirs
+        .iter()
+        .filter(|d| {
+            filter_lower.is_empty() || d.name.to_ascii_lowercase().contains(&filter_lower)
         })
+        .collect();
+    let folder_ic = render_icon_svg(IconId::ActFolder, 15, DotSemantic::None);
+    let list_inner_html = mux::priority_mux_lazy(
+        (store, browser, &matched_dirs, folder_ic.as_str()),
+        [
+            (browser.loading && browser.dirs.is_empty(), |_| {
+                render_empty_group_notice("正在读取目录...")
+            }),
+            (browser.error.is_some(), |(_, b, _, _)| {
+                let msg = b.error.as_deref().unwrap_or("读取目录失败");
+                format!(
+                    r#"<div class="ws-dir-error">{}</div>"#,
+                    escape_html(msg)
+                )
+            }),
+            (matched_dirs.is_empty(), |_| {
+                render_empty_group_notice(
+                    "当前目录没有匹配的子文件夹，可直接点击上方「+ 添加当前目录」",
+                )
+            }),
+        ],
+        |(st, _, dirs, ic)| {
+            dirs.iter()
+                .map(|d| {
+                    let path_esc = escape_html(&d.path);
+                    let name_esc = escape_html(&d.name);
+                    let action_html = mux::mux2_lazy(
+                        is_dir_registered(st, &d.path),
+                        (),
+                        |_| r#"<span class="ws-dir-added-pill">已添加</span>"#.to_string(),
+                        |_| {
+                            format!(
+                                r#"<button type="button" class="ws-dir-add-btn" data-quick-add-ws="{path_esc}" data-ws-name="{name_esc}">+ 添加</button>"#
+                            )
+                        },
+                    );
+                    format!(
+                        r#"<div class="ws-dir-row"><button type="button" class="ws-dir-open-btn" data-browse-dir="{path_esc}">{ic}<span class="ws-dir-name">{name_esc}</span><span class="ws-dir-chevron" aria-hidden="true">›</span></button>{action_html}</div>"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        },
+    );
+
+    let name_placeholder = mux::mux2_owned(
+        base_name.is_empty(),
+        "工作区名称（可选，默认目录名）".to_string(),
+        format!("默认：{base_name}"),
+    );
+    let name_placeholder_esc = escape_html(&name_placeholder);
+
+    let mut out = render_sec_label("选择目录添加工作区 (New Workspace)", "Directory Picker");
+    out.push_str(&format!(
+        r#"<div class="group-box ws-picker-shell"><div class="ws-picker-bar"><div class="ws-picker-roots">{parent_btn}<button type="button" class="ws-root-btn" data-browse-dir="">~ 主目录</button><button type="button" class="ws-root-btn" data-browse-dir="/Volumes">/Volumes</button></div>{cur_action_html}</div><div class="ws-breadcrumbs" aria-label="当前路径">{crumbs_html}</div><input type="search" id="input-ws-dir-filter" class="mono-input ws-dir-filter" data-ws-dir-filter="1" value="{filter_esc}" placeholder="筛选当前目录下的文件夹..." autocomplete="off" /><div class="ws-dir-list">{list_inner_html}</div><div class="ws-picker-footer"><div class="ws-picker-foot-row"><input type="text" id="input-ws-cwd" class="mono-input" data-sync-value="1" value="{cur_esc}" placeholder="/Volumes/extension/code/my-service" autocomplete="off" /><button type="button" class="subtle-btn ws-jump-btn" data-ui-act="browse-workspace-cwd">跳转</button></div><div class="ws-picker-foot-row"><input type="text" id="input-ws-name" class="mono-input" placeholder="{name_placeholder_esc}" autocomplete="off" /><button type="button" class="mini-pill-action ws-submit-btn" data-ui-act="create-workspace">+ 添加工作区</button></div></div></div>"#
     ));
     out
 }

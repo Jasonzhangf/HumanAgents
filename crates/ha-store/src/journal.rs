@@ -602,8 +602,8 @@ impl JsonlStore {
         self.replay_fold(&self.journal_path(task_id), 0usize, |strikes, entry| {
             match entry.kind.as_str() {
                 "task.startup_self_check" => *strikes = strikes.saturating_add(1),
-                "turn.end" | "task.closed" | "task.completed" | "task.quarantined"
-                | "task.reopened" | "task.resumed" => *strikes = 0,
+                "turn.end" | "checkpoint" | "task.handoff" | "task.closed" | "task.completed"
+                | "task.quarantined" | "task.reopened" | "task.resumed" => *strikes = 0,
                 _ => {}
             }
         })
@@ -738,6 +738,44 @@ mod tests {
         data3.insert("message".into(), json!("third"));
         let entry3 = store.append(&path, "test.event", data3).unwrap();
         assert_eq!(entry3.seq, 100); // 99 + 1
+    }
+
+    #[test]
+    fn crash_strike_counter_resets_on_checkpoint_and_task_handoff() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = temp_root.join(format!(
+            "ha-store-strikes-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = JsonlStore::new(dir.clone());
+        let tid = "task-strikes-1";
+        let jpath = store.journal_path(tid);
+
+        for _ in 0..2 {
+            store.append(&jpath, "task.startup_self_check", BTreeMap::new()).unwrap();
+        }
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 2);
+
+        store.append(&jpath, "checkpoint", BTreeMap::new()).unwrap();
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 0);
+
+        for _ in 0..2 {
+            store.append(&jpath, "task.startup_self_check", BTreeMap::new()).unwrap();
+        }
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 2);
+
+        store.append(&jpath, "task.handoff", BTreeMap::new()).unwrap();
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 0);
+
+        store.append(&jpath, "task.startup_self_check", BTreeMap::new()).unwrap();
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 1);
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
 

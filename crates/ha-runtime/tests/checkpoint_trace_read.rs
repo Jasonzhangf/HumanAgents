@@ -9,8 +9,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn make_temp_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
-    let dir = PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ha-ckpt-trace-{tag}-{}",
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
+        "ha-ckpt-trace-{tag}-{}",
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).expect("create temp data root");

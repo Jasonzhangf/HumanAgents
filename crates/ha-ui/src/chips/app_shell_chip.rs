@@ -353,11 +353,22 @@ fn step_assemble_slots_opts(
                 format!("{active_worker_cnt}·{total_pending_cnt}!"),
                 format!("{active_worker_cnt}·{total_pending_cnt}"),
             );
-            let full_lbl = mux::mux2_owned(
-                conflict_paused,
-                format!("{active_worker_cnt} Workers · {total_pending_cnt} 待审批 · 冲突暂停"),
-                format!("{active_worker_cnt} Workers · {total_pending_cnt} 待审批"),
+            let workers_part = mux::mux2_owned(
+                active_worker_cnt > 0,
+                format!("{active_worker_cnt} Workers"),
+                String::new(),
             );
+            let pending_part = mux::mux2_owned(
+                total_pending_cnt > 0,
+                format!("待审批 · {total_pending_cnt}"),
+                String::new(),
+            );
+            let conflict_part = mux::mux2(conflict_paused, "冲突暂停", "");
+            let full_lbl = [workers_part.as_str(), pending_part.as_str(), conflict_part]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
             let full_esc = escape_html(&full_lbl);
             format!(
                 r#"<button type="button" class="busy-pill tabular" id="ha-busy-pill" {target_attr} title="{full_esc}" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#

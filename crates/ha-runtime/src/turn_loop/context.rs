@@ -596,6 +596,35 @@ impl KernelRuntime {
             .clear();
     }
 
+    /// Resolves the canonical repository root used strictly for loading `AGENTS.md` and
+    /// project-level skills. Prefers the project's registered main repo `cwd` (never an
+    /// isolated worktree's stale copy), delegating linked Git worktree resolution to the
+    /// single owner `ha_operators::tool_ops::resolve_git_main_repo_root`.
+    pub(crate) fn canonical_instructions_cwd(
+        &self,
+        project_id: Option<&str>,
+        task_workspace_cwd: Option<&str>,
+    ) -> Option<String> {
+        let registered_cwd = project_id
+            .map(str::trim)
+            .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
+            .and_then(|pid| self.find_project_cwd(pid))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let base_cwd = registered_cwd.or_else(|| {
+            task_workspace_cwd
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })?;
+        let base_path = std::path::Path::new(&base_cwd);
+        Some(
+            ha_operators::tool_ops::resolve_git_main_repo_root(base_path)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(base_cwd),
+        )
+    }
+
     pub fn load_cached_workspace_instructions_scan(
         &self,
         workspace_cwd: Option<&str>,
@@ -696,9 +725,16 @@ impl KernelRuntime {
         let effective_cwd = latest_task
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
+        let instructions_cwd = self.canonical_instructions_cwd(
+            latest_task.and_then(|t| t.snapshot.project_id.as_deref()),
+            effective_cwd.as_deref(),
+        );
         let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim().to_owned();
-        let system_prompt =
-            self.assemble_static_prompt_for_role_cached(role, subagent_role, effective_cwd.as_deref());
+        let system_prompt = self.assemble_static_prompt_for_role_cached(
+            role,
+            subagent_role,
+            instructions_cwd.as_deref(),
+        );
         let tools = self.turn_tool_policy(role, latest_task.map(|t| &t.snapshot)).tools;
         AgentDebugContextProjection { role, system_prompt, role_prompt, tools, effective_cwd }
     }
@@ -743,10 +779,14 @@ impl KernelRuntime {
             Vec::new()
         };
         let policy_subagent_role = snap.policy_subagent_role();
+        let instructions_cwd = self.canonical_instructions_cwd(
+            snap.project_id.as_deref(),
+            snap.workspace_cwd.as_deref(),
+        );
         let static_system_prompt = self.assemble_static_prompt_for_role_and_task_cached(
             role,
             policy_subagent_role,
-            snap.workspace_cwd.as_deref(),
+            instructions_cwd.as_deref(),
             Some(task_id),
         );
         let (mut memory_prompt, persona_prompt) = if policy_subagent_role.is_none() {
@@ -832,12 +872,8 @@ impl KernelRuntime {
             None
         };
 
-        let effective_cwd = snap
-            .workspace_cwd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let raw_skills_scan = self.load_cached_workspace_instructions_scan(effective_cwd);
+        let raw_skills_scan =
+            self.load_cached_workspace_instructions_scan(instructions_cwd.as_deref());
         let load_skills_block =
             |text: &str, seen: &mut std::collections::HashSet<String>| -> Option<String> {
                 let matched = ha_operators::context_op::extract_user_triggered_skills(
@@ -1170,13 +1206,19 @@ impl KernelRuntime {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     if is_human && !text.contains("<user-triggered-skills>") && text.contains('$') {
-                        let task_cwd = self
+                        let (task_proj, task_cwd) = self
                             .read_scheduler()
                             .tasks
                             .get(task_id)
-                            .and_then(|s| s.workspace_cwd.clone())
-                            .filter(|s| !s.trim().is_empty());
-                        let scan = self.load_cached_workspace_instructions_scan(task_cwd.as_deref());
+                            .map(|s| (s.project_id.clone(), s.workspace_cwd.clone()))
+                            .unwrap_or((None, None));
+                        let instructions_cwd = self.canonical_instructions_cwd(
+                            task_proj.as_deref(),
+                            task_cwd.as_deref(),
+                        );
+                        let scan = self.load_cached_workspace_instructions_scan(
+                            instructions_cwd.as_deref(),
+                        );
                         let matched = ha_operators::context_op::extract_user_triggered_skills(
                             &scan.all_skills,
                             &[text.as_str()],
@@ -1822,12 +1864,18 @@ mod checkpoint_version_transition_tests {
 
     #[test]
     fn implicit_wakeup_injects_live_children_digest_in_dynamic_tail() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "ha-implicit-live-children-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-implicit-live-children-")
+            .tempdir_in(temp_root)
+            .expect("create implicit live children tempdir");
+        let dir = tmp.path().to_path_buf();
         let ws_dir = dir.join("ws");
-        let _ = std::fs::create_dir_all(&ws_dir);
+        std::fs::create_dir(&ws_dir).expect("create ws dir");
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -1908,8 +1956,6 @@ mod checkpoint_version_transition_tests {
         assert!(joined.contains("Child Alpha"));
         assert!(joined.contains(&child_b.snapshot.task_id));
         assert!(joined.contains("Child Beta"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

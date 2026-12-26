@@ -984,25 +984,25 @@ fn render_live_inline_telemetry_html(
         .or_else(|| (!task.created_at.trim().is_empty()).then_some(task.created_at.trim()))
         .unwrap_or("");
     let mut items: Vec<String> = Vec::new();
-    if !started_at.is_empty() {
-        items.push(format!(
+    items.extend((!started_at.is_empty()).then(|| {
+        format!(
             r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
             escape_html(started_at)
-        ));
-    }
-    if !last_activity_at.is_empty() {
-        items.push(format!(
+        )
+    }));
+    items.extend((!last_activity_at.is_empty()).then(|| {
+        format!(
             r#"<span class="v2-live-meta-item" data-live-activity-at="{}" data-live-activity-prefix="距上次执行 ">距上次执行 刚刚</span>"#,
             escape_html(last_activity_at)
-        ));
-    }
-    if let Some(t) = tele {
-        if t.step_count > 0 {
-            items.push(format!(
+        )
+    }));
+    tele.iter().for_each(|t| {
+        items.extend((t.step_count > 0).then(|| {
+            format!(
                 r#"<span class="v2-live-meta-item">共 {} 步</span>"#,
                 t.step_count
-            ));
-        }
+            )
+        }));
         let last_input = t.last_request_input_tokens;
         let last_output = t.last_request_output_tokens;
         let last_cached = t.last_request_cached_input_tokens;
@@ -1011,36 +1011,42 @@ fn render_live_inline_telemetry_html(
             fmt_cache_pct_int(last_cached, last_input),
             fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
         );
-        if let Some(pct) = cache_pct {
-            items.push(format!(
+        items.extend(cache_pct.map(|pct| {
+            format!(
                 r#"<span class="v2-live-meta-item">缓存命中 {}</span>"#,
                 escape_html(&pct)
-            ));
-        }
-        if last_input > 0 {
-            items.push(format!(
+            )
+        }));
+        items.extend((last_input > 0).then(|| {
+            format!(
                 r#"<span class="v2-live-meta-item">上下文 {}</span>"#,
                 escape_html(&fmt_compact_tokens_int(last_input))
-            ));
+            )
+        }));
+        items.extend((last_input > 0).then(|| {
             let single = last_input.saturating_add(last_output);
-            items.push(format!(
+            format!(
                 r#"<span class="v2-live-meta-item">单次请求 {}</span>"#,
                 escape_html(&fmt_compact_tokens_int(single))
-            ));
-        }
-        if !t.model.trim().is_empty() {
-            items.push(format!(
+            )
+        }));
+        items.extend((!t.model.trim().is_empty()).then(|| {
+            format!(
                 r#"<span class="v2-live-meta-item v2-live-model">模型 {}</span>"#,
                 escape_html(t.model.trim())
-            ));
-        }
-    }
-    if items.is_empty() {
-        return String::new();
-    }
-    format!(
-        r#"<div class="v2-live-telemetry-row v2-live-inline-telemetry">{}</div>"#,
-        items.join(r#"<span class="v2-live-sep">·</span>"#)
+            )
+        }));
+    });
+    mux::mux2_lazy(
+        items.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="v2-live-telemetry-row v2-live-inline-telemetry">{}</div>"#,
+                items.join(r#"<span class="v2-live-sep">·</span>"#)
+            )
+        },
     )
 }
 
@@ -1281,21 +1287,23 @@ fn render_live_inline_turn_html(
         |_| String::new(),
         |_| {
             let mut body = String::new();
-            if !visible_steps.is_empty() {
-                body.push_str(
+            let steps_block = (!visible_steps.is_empty()).then(|| {
+                let mut block = String::from(
                     r#"<div class="v2-live-stream-body v2-live-stream-tools-live"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
                 );
                 for step in &visible_steps {
-                    body.push_str(&render_live_turn_step_html(step));
+                    block.push_str(&render_live_turn_step_html(step));
                 }
-                body.push_str("</div></div>");
-            }
-            if !prose.is_empty() {
-                body.push_str(&format!(
+                block.push_str("</div></div>");
+                block
+            });
+            body.extend(steps_block);
+            body.extend((!prose.is_empty()).then(|| {
+                format!(
                     r#"<div class="v2-live-stream-body v2-live-stream-prose-body"><div class="v2-live-stream-prose v2-live-prose md-prose">{}</div></div>"#,
                     render_safe_markdown_html(prose)
-                ));
-            }
+                )
+            }));
             body
         },
     );
@@ -3560,7 +3568,7 @@ mod tests {
             asked_by: None,
             multi_select: false,
         });
-        let _ = store.sse_store.upsert_task_snapshot(None, task);
+        let _merged = store.sse_store.upsert_task_snapshot(None, task);
         store.task_details.insert(
             "task-ask-ui".into(),
             TaskDetailView {

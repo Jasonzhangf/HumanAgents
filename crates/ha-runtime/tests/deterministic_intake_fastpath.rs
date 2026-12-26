@@ -12,8 +12,13 @@ use tokio::net::TcpListener;
 struct TempDataRoot(PathBuf);
 impl TempDataRoot {
     fn new(label: &str) -> Self {
-        let dir = PathBuf::from(format!(
-            "/Volumes/extension/tmp/humanagent/q2-{label}-{}",
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = temp_root.join(format!(
+            "q2-{label}-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).expect("create temp data root");

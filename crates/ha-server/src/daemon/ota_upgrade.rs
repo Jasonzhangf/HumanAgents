@@ -1188,8 +1188,12 @@ mod gc_tests {
     #[cfg(unix)]
     #[test]
     fn prune_historical_releases_keeps_protected_and_recent() {
-        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("ota-gc-test-{}", uuid::Uuid::new_v4().simple()));
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let base = temp_root.join(format!("ota-gc-test-{}", uuid::Uuid::new_v4().simple()));
         let rel_dir = base.join("releases");
         std::fs::create_dir_all(rel_dir.join("pending").join("rel-pending")).unwrap();
         std::fs::create_dir_all(rel_dir.join("lkg").join("rel-lkg")).unwrap();

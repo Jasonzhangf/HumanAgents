@@ -712,7 +712,19 @@ impl ha_runtime::plugins::ExecutionBackend for PiCliBackendPlugin {
                 let native_payload = if resume_session.is_some() {
                     agy_payload
                 } else {
-                    build_pi_prompt_payload(
+                    let timer_hint = crate::ext_cli_common::format_ext_cli_timer_hint(
+                        rt.config.port,
+                        task_id,
+                        mode != "native",
+                    );
+                    if !system_prompt.contains("[HumanAgent 定时回调能力提示]") {
+                        system_prompt = if system_prompt.trim().is_empty() {
+                            timer_hint.clone()
+                        } else {
+                            format!("{system_prompt}\n\n{timer_hint}")
+                        };
+                    }
+                    let built = build_pi_prompt_payload(
                         mode,
                         snap.subagent_role,
                         readonly,
@@ -722,7 +734,12 @@ impl ha_runtime::plugins::ExecutionBackend for PiCliBackendPlugin {
                         rt.config.port,
                         &system_prompt,
                         &user_prompt,
-                    )
+                    );
+                    if built.contains("[HumanAgent 定时回调能力提示]") {
+                        built
+                    } else {
+                        format!("{timer_hint}\n\n{built}")
+                    }
                 };
 
                 let session_id = reusable

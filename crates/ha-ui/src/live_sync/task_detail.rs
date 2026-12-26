@@ -625,40 +625,51 @@ fn append_live_markdown_block(acc: &mut String, raw: &str) {
 }
 
 fn compact_path_token(raw: &str) -> String {
-    let (prefix, core, suffix) = {
-        let trimmed = raw.trim();
-        let quote = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'').or_else(|| {
-            trimmed.chars().last().filter(|c| *c == '"' || *c == '\'')
+    let trimmed = raw.trim();
+    let quote = trimmed
+        .chars()
+        .next()
+        .filter(|c| *c == '"' || *c == '\'')
+        .or_else(|| {
+            trimmed
+                .chars()
+                .last()
+                .filter(|c| *c == '"' || *c == '\'')
         });
-        match quote {
-            Some(q) if trimmed.len() >= 2 && trimmed.starts_with(q) && trimmed.ends_with(q) => {
-                let inner = &trimmed[1..trimmed.len() - 1];
-                let p: String = q.to_string();
-                (p.clone(), inner.to_string(), p)
-            }
-            _ => (String::new(), trimmed.to_string(), String::new()),
-        }
-    };
-    if core.starts_with("http://") || core.starts_with("https://") || !(core.contains('/') || core.contains('\\')) {
-        return raw.to_string();
-    }
-    let (path, line_suffix) = {
-        let mut parts = core.rsplitn(2, ':');
-        let tail = parts.next().unwrap_or("");
-        let head = parts.next();
-        let looks_line = !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit());
-        match head {
-            Some(h) if looks_line && (h.contains('/') || h.contains('\\')) => (h.to_string(), format!(":{tail}")),
-            _ => (core.clone(), String::new()),
-        }
-    };
-    let seg = path
-        .trim_end_matches(|c| c == '/' || c == '\\')
-        .rsplit(|c| c == '/' || c == '\\')
-        .find(|s| !s.is_empty())
-        .unwrap_or(path.as_str());
-    let seg = seg.strip_suffix(".app").unwrap_or(seg);
-    format!("{prefix}{seg}{line_suffix}{suffix}")
+    let quoted = quote.filter(|q| {
+        trimmed.len() >= 2 && trimmed.starts_with(*q) && trimmed.ends_with(*q)
+    });
+    let (prefix, core, suffix) = quoted
+        .map(|q| {
+            let inner = &trimmed[1..trimmed.len() - 1];
+            let p: String = q.to_string();
+            (p.clone(), inner.to_string(), p)
+        })
+        .unwrap_or_else(|| (String::new(), trimmed.to_string(), String::new()));
+    let passthrough = core.starts_with("http://")
+        || core.starts_with("https://")
+        || !(core.contains('/') || core.contains('\\'));
+    mux2_lazy(
+        passthrough,
+        || raw.to_string(),
+        || {
+            let mut parts = core.rsplitn(2, ':');
+            let tail = parts.next().unwrap_or("");
+            let head = parts.next();
+            let looks_line = !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit());
+            let (path, line_suffix) = head
+                .filter(|h| looks_line && (h.contains('/') || h.contains('\\')))
+                .map(|h| (h.to_string(), format!(":{tail}")))
+                .unwrap_or_else(|| (core.clone(), String::new()));
+            let seg = path
+                .trim_end_matches(|c| c == '/' || c == '\\')
+                .rsplit(|c| c == '/' || c == '\\')
+                .find(|s| !s.is_empty())
+                .unwrap_or(path.as_str());
+            let seg = seg.strip_suffix(".app").unwrap_or(seg);
+            format!("{prefix}{seg}{line_suffix}{suffix}")
+        },
+    )
 }
 
 /// Turn raw tool targets (long absolute/relative paths, chained shell commands, app binary
@@ -670,42 +681,42 @@ pub(crate) fn compact_tool_target(tool: &str, target: &str) -> String {
     let pathish = !has_shell_ops
         && (raw.contains('/') || raw.contains('\\'))
         && (!is_exec_tool || !raw.chars().any(char::is_whitespace) || raw.ends_with(".app"));
-    if pathish {
-        return compact_path_token(raw);
-    }
-    let segments: Vec<&str> = raw
-        .split(|c: char| c == ';' || c == '|')
-        .flat_map(|part| part.split("&&"))
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    let first_meaningful = segments
-        .iter()
-        .copied()
-        .find(|seg| !seg.starts_with("cd ") && !seg.starts_with("pushd "))
-        .or_else(|| segments.first().copied())
-        .unwrap_or(raw);
-    let commandish = !pathish && !raw.starts_with('/') && !raw.starts_with("~/");
-    let words: Vec<String> = first_meaningful
-        .split_whitespace()
-        .map(|word| {
-            if word.contains('/') || word.contains('\\') {
-                compact_path_token(word)
-            } else if tool.contains("shell") || tool.contains("exec") || tool.contains("cmd") || commandish {
-                word.to_string()
-            } else {
-                word.to_string()
-            }
-        })
-        .collect();
-    let joined = words.join(" ");
-    let clipped: String = joined.chars().take(72).collect();
-    let suffix: String = joined.chars().skip(72).take(1).collect();
-    if suffix.is_empty() {
-        clipped
-    } else {
-        format!("{clipped}…")
-    }
+    mux2_lazy(
+        pathish,
+        || compact_path_token(raw),
+        || {
+            let segments: Vec<&str> = raw
+                .split(|c: char| c == ';' || c == '|')
+                .flat_map(|part| part.split("&&"))
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            let first_meaningful = segments
+                .iter()
+                .copied()
+                .find(|seg| !seg.starts_with("cd ") && !seg.starts_with("pushd "))
+                .or_else(|| segments.first().copied())
+                .unwrap_or(raw);
+            let words: Vec<String> = first_meaningful
+                .split_whitespace()
+                .map(|word| {
+                    mux2_lazy(
+                        word.contains('/') || word.contains('\\'),
+                        || compact_path_token(word),
+                        || word.to_string(),
+                    )
+                })
+                .collect();
+            let joined = words.join(" ");
+            let clipped: String = joined.chars().take(72).collect();
+            let suffix: String = joined.chars().skip(72).take(1).collect();
+            mux2_lazy(
+                suffix.is_empty(),
+                || clipped.clone(),
+                || format!("{clipped}…"),
+            )
+        },
+    )
 }
 
 pub(crate) fn short_ts(raw: &str) -> &str {

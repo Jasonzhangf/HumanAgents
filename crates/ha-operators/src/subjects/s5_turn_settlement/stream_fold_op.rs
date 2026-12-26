@@ -6,8 +6,7 @@ use ha_types::SubagentRole;
 use serde_json::{json, Value};
 use pipeline_runtime::operators::{lut, parse_gate};
 
-pub const AGY_READONLY_SETTINGS_JSON: &str =
-    r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
+pub const AGY_READONLY_SETTINGS_JSON: &str = r#"{"permissions":{"allow":["read_file(*)","command(git status)","command(git log)","command(git diff)","command(git show)","command(git rev-parse)","command(ls)","command(find)","command(rg)","command(grep)","command(cat)","command(head)","command(tail)","command(wc)","command(pwd)"],"deny":["write_file(*)","edit_file(*)"]}}"#;
 
 // ---------------------------------------------------------------------------
 // 3. AGY CLI Subprocess Policy, CLI Args, Prompt, Tool Step & Quota Tables
@@ -33,7 +32,7 @@ pub const AGY_PERMISSION_FLAG_TABLE: &[AgyPermissionFlagRule] = &[
     AgyPermissionFlagRule {
         is_readonly_role: Some(true),
         is_turbo: None,
-        flags: &["--settings", AGY_READONLY_SETTINGS_JSON],
+        flags: &["--mode", "accept-edits", "--settings", AGY_READONLY_SETTINGS_JSON],
     },
     AgyPermissionFlagRule {
         is_readonly_role: Some(false),
@@ -62,6 +61,8 @@ pub fn build_agy_single_turn_args(
     let timeout_arg = format!("{}s", timeout_secs.max(1));
     args.extend(
         [
+            "--mode",
+            "accept-edits",
             "--settings",
             AGY_READONLY_SETTINGS_JSON,
             "--disable-slash-commands",

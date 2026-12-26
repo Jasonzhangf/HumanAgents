@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-arch-gates-20261225",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0180",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/android_storage_policy_op.rs",
+    "crates/ha-operators/src/mcp_op.rs",
+    "crates/ha-operators/src/tool_ops/registry.rs",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/live_sync/hydrate_extras.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/micro_chips/endpoint_account.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "python3 scripts/tools/chip-netlist.py build --root . --strict",
+    "exit_code": 2,
+    "stdout_tail": "zero_branch_errors: 61",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T06:10:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node scripts/quality-gates.mjs",
+    "exit_code": 1,
+    "stdout_tail": "quality-gates violations: 14 (swallow/panics/allows/fsEffects); table_tool DUPLICATE_TABLE_KEY protocols:route:internal:checkpoint",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T06:10:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "python3 scripts/tools/chip-netlist.py build --root . --strict",
+    "exit_code": 0,
+    "stdout_tail": "zero_branch_errors: 0; topology_errors: 0; registry_errors: 0; reuse_errors: 0",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T07:17:41Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-operators --lib && cargo test -p ha-ui --lib && cargo test -p ha-runtime --test dag_open_circuits_blackbox --test kv_cache_multi_agent_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "ha-operators 51 passed; ha-ui 85 passed; dag_open_circuits_blackbox 2 passed; kv_cache_multi_agent_blackbox 5 passed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T07:17:41Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 565,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 159,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 440,
+    "permissions": 259,
+    "sealed_refs": 8,
+    "indexed_files": 267,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-26T07:17:41Z"
+}

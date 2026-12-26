@@ -53,12 +53,19 @@ fn role_tool_surfaces_expose_required_swarm_visibility_tools() {
 
 #[tokio::test]
 async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_presented() {
-    let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-        "ha-dag-open-circuits-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    std::fs::create_dir_all(&temp_root).expect("create temp root");
+    let tmp = tempfile::Builder::new()
+        .prefix("ha-dag-open-circuits-")
+        .tempdir_in(temp_root)
+        .expect("create dag open circuits tempdir");
+    let dir = tmp.path().to_path_buf();
     let ws_dir = dir.join("ws");
-    let _ = std::fs::create_dir_all(&ws_dir);
+    std::fs::create_dir(&ws_dir).expect("create ws dir");
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -137,6 +144,13 @@ async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_prese
         "unexpected error: {}",
         rejected.output
     );
+    assert!(
+        rejected.output.contains("刚到达的托管命令回投摘要")
+            && rejected.output.contains("exec-5328a5ac")
+            && rejected.output.contains("exitCode=0"),
+        "rejected turn.end must inline unread managed_exec output summary: {}",
+        rejected.output
+    );
     let still_open = rt.store.rebuild_task_snapshot(&wid).unwrap();
     assert!(
         !still_open.status.is_terminal(),
@@ -163,6 +177,4 @@ async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_prese
         "expected turn.end success after inbox_presented: {}",
         allowed.output
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

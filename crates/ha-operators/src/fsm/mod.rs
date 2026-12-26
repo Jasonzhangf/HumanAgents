@@ -22,10 +22,20 @@ pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
 pub mod error_catalog;
 pub mod error_fsm_op;
+pub mod error_storm_op;
 pub mod hot_override_fsm_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
     AGENT_ERROR_CATALOG,
+};
+pub use error_storm_op::{
+    evaluate_admit_epoch_mismatch, evaluate_error_storm_admission_gate,
+    evaluate_error_storm_backoff_ms, evaluate_error_storm_log_throttle,
+    AdmitEpochMismatchDisposition, ErrorStormAdmissionDisposition, ErrorStormDomain,
+    ErrorStormLogDisposition, ErrorStormOutcome, ErrorStormTracker, ADMIT_EPOCH_MISMATCH_TABLE,
+    ERROR_STORM_ADMISSION_BREAKER_STREAK, ERROR_STORM_ADMISSION_GATE_TABLE,
+    ERROR_STORM_BACKOFF_TABLE, ERROR_STORM_LOG_HEARTBEAT_MS, ERROR_STORM_LOG_THROTTLE_TABLE,
+    ERROR_STORM_TRACKER_MAX_KEYS,
 };
 pub mod inbox_fsm_op;
 pub mod managed_exec_fsm_op;

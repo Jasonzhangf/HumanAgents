@@ -677,6 +677,10 @@ pub fn ingest_http_response(
         when(tag == "chat_sessions_search", || {
             store.global_search_loading = false;
         });
+        when(tag == "fs_dirs", || {
+            store.ws_dir_browser.loading = false;
+            store.ws_dir_browser.error = Some(format!("读取目录失败 (HTTP {status_code})"));
+        });
         let detail = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
@@ -741,12 +745,67 @@ pub fn ingest_http_response(
     store.live_hydrating = false;
 
     let Ok(val) = serde_json::from_str::<Value>(body) else {
+        when(tag == "fs_dirs", || {
+            store.ws_dir_browser.loading = false;
+            store.ws_dir_browser.error = Some("读取目录失败：响应格式无效".to_string());
+        });
         return;
     };
 
     when(tag == "meta", || hydrate_meta(store, &val));
     when(tag == "startup_gate", || hydrate_startup_gate(store, &val));
     when(tag == "workspaces", || hydrate_workspaces(store, &val));
+    when(tag == "fs_dirs", || {
+        let current = val
+            .get("current")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let parent = val
+            .get("parent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let basename = val
+            .get("basename")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let exists = val.get("exists").and_then(Value::as_bool).unwrap_or(true);
+        let dirs = val
+            .get("dirs")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let path = item
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())?;
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(path);
+                        Some(crate::store::FsDirEntry {
+                            name: name.to_string(),
+                            path: path.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        store.ws_dir_browser.current_path = current;
+        store.ws_dir_browser.parent_path = parent;
+        store.ws_dir_browser.basename = basename;
+        store.ws_dir_browser.exists = exists;
+        store.ws_dir_browser.loading = false;
+        store.ws_dir_browser.error = None;
+        store.ws_dir_browser.dirs = dirs;
+    });
     when(tag == "providers_config", || hydrate_providers_config(store, &val));
     when(tag == "mcp_servers", || hydrate_mcp_servers(store, &val));
     when(tag == "mcp_candidates", || hydrate_mcp_candidates(store, &val));

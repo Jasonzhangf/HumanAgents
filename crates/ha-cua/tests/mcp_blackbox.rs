@@ -25,8 +25,13 @@ fn recv_id(reader: &mut impl BufRead, expected_id: u64) -> Value {
 
 #[test]
 fn mcp_stdio_end_to_end() {
-    let home = PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ha-cua-mcp-e2e-{}",
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+    let home = temp_root.join(format!(
+        "ha-cua-mcp-e2e-{}",
         std::process::id()
     ));
     if home.exists() {
@@ -108,7 +113,7 @@ fn mcp_stdio_end_to_end() {
     let caps = recv_id(&mut reader, 4);
     assert_eq!(caps["result"]["isError"], false);
     let caps_json: Value = serde_json::from_str(caps["result"]["content"][0]["text"].as_str().expect("caps")).expect("json");
-    assert_eq!(caps_json["platform"], "macos");
+    assert_eq!(caps_json["platform"], std::env::consts::OS);
     assert!(caps_json["permissions"]["accessibility"].is_boolean());
     assert!(caps_json["permissions"]["screenRecording"].is_boolean());
 

@@ -478,7 +478,7 @@ try {
   assert.deepEqual(staleWaitingLabels, [], 'no non-clickable 待确认/待审批 label may remain after approvals drain');
 
   // V3 navigation & capability proofs: scope menu -> Board -> Session, Cmd+K global search modal,
-  // + capability slot, Mobile Exec L3 drawer, and workspace creation via API reflected in sidebar.
+  // + capability slot -> Mobile Exec L3 drawer.
   await page.click('#btn-scope-trigger');
   await page.locator('#ha-scope-menu').waitFor({ state: 'visible', timeout: 10000 });
   await page.locator('#ha-scope-menu [data-goto-panel="board"]').click();
@@ -505,34 +505,39 @@ try {
     return !el || el.hasAttribute('hidden');
   }, null, { timeout: 10000 });
 
-  const wsDir = join(TMP_ROOT, `v2e2e-ws-${stamp}`);
+  // Workspace proof through the V2 browser UI: open the interactive directory picker, browse into an isolated parent dir, and add a real folder with one click.
+  const wsParent = join(TMP_ROOT, `v2e2e-parent-${stamp}`);
+  const wsName = `v2e2e-ws-${stamp}`;
+  const wsDir = join(wsParent, wsName);
   mkdirSync(wsDir, { recursive: true });
-  const wsName = `verify-ws-${stamp}`;
-  const wsRenamed = `${wsName}-renamed`;
-  const createWsRes = await fetch(`${baseUrl}/api/op/workspace/new`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op: 'create', name: wsName, cwd: wsDir }),
-    signal: AbortSignal.timeout(5000),
-  });
-  assert.ok([200, 201].includes(createWsRes.status), `POST /api/op/workspace/new must succeed, got ${createWsRes.status}`);
-  const createdBody = await createWsRes.json();
-  const createdWs = createdBody.workspace || createdBody;
+  const newWsBtn = page.locator('[data-goto-panel="workspaces"]').first();
+  await newWsBtn.waitFor({ state: 'visible', timeout: 10000 });
+  assert.match(await newWsBtn.innerText(), /New Workspace/, 'sidebar New Workspace button must display clear label');
+  await newWsBtn.click();
+  await page.waitForSelector('.ws-dir-list', { timeout: 10000 });
+  await page.fill('#input-ws-cwd', wsParent);
+  await page.locator('[data-ui-act="browse-workspace-cwd"]').first().click();
+  await page.waitForSelector(`[data-quick-add-ws="${wsDir}"]`, { timeout: 10000 });
+  await page.fill('#input-ws-dir-filter', wsName);
+  await page.locator(`[data-quick-add-ws="${wsDir}"]`).first().click();
+
+  const wsDeadline = Date.now() + 12000;
+  let createdWs = null;
+  for (;;) {
+    const wsRes = await (await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(5000) })).json();
+    createdWs = (wsRes.workspaces || []).find((w) => w.name === wsName && w.cwd === wsDir) || null;
+    if (createdWs) break;
+    assert.ok(Date.now() < wsDeadline, `quick-add workspace via V2 directory picker did not register "${wsName}"; got ${JSON.stringify((wsRes.workspaces || []).map((w) => [w.id, w.name]))}`);
+    await new Promise((r) => setTimeout(r, 120));
+  }
   assert.ok(createdWs.id, 'created workspace must get an id');
-  const renameRes = await fetch(`${baseUrl}/api/op/workspace/${encodeURIComponent(createdWs.id)}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op: 'update', name: wsRenamed }),
-    signal: AbortSignal.timeout(5000),
-  });
-  assert.equal(renameRes.status, 200, `POST /api/op/workspace/:id update must succeed, got ${renameRes.status}`);
-  await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
-    (name) => document.body.innerText.includes(name),
-    wsRenamed,
+    () => (document.querySelector('.ws-dir-list')?.innerText || '').includes('已添加'),
+    null,
     { timeout: 10000 },
   );
-  rmSync(wsDir, { recursive: true, force: true });
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('已注册工作空间管理')), false, 'workspaces panel must not render redundant existing workspace CRUD list');
+  rmSync(wsParent, { recursive: true, force: true });
 
   // Debug mode is behind explicit settings toggle (OpenMinis 2-level -> Appearance) and reveals raw developer details only when enabled.
   await page.click('#btn-tr-settings');

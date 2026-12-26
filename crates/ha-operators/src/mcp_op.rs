@@ -404,7 +404,7 @@ pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry])
     ))
 }
 
-// @table:protocols object=McpBuiltinNamespaceRedirect module=mcp_op
+// @table:protocols object=McpBuiltinNamespaceRedirect module=mcp_op protocol=mcp_builtin_namespace dir=alias
 pub const MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE: &[(&str, &str)] = &[
     ("swarm", "swarm.op(action=\"read\"|\"list\"|\"spawn\"|\"send\"|\"stop\"|\"post\"|\"board\")"),
     ("humanagent", "对应内置原生工具（read_file / write_file / edit_file / exec.op / swarm.op(action=\"read\"|\"list\"|\"spawn\"|\"send\") / task.op(action=\"write_review\"|\"close\") / ledger.op / checkpoint.op）"),
