@@ -1120,18 +1120,71 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             &options,
         );
     }
-    ctx.rt
-        .send_agent_comm(
-            ctx.holder,
-            &issuer,
-            &format!("待上游决策 / 审批（{}）", ctx.snap.title),
-            q,
-        )
-        .map_err(|e| e.to_string())?;
-    let relay_target = projected
-        .snapshot
-        .pending_approval
-        .as_ref()
+    let pending_approval = projected.snapshot.pending_approval.as_ref();
+    let current_approver = pending_approval.map(|a| a.current_approver.as_str());
+    let approval_id = pending_approval
+        .map(|a| a.approval_id.as_str())
+        .unwrap_or("unknown");
+    // Avoid duplicate agent-comm spam when `escalate_task_agent_ask` already notified the same approver.
+    if current_approver != Some(issuer.as_str()) {
+        ctx.rt
+            .send_agent_comm(
+                ctx.holder,
+                &issuer,
+                &format!("待上游决策 / 审批（{}）", ctx.snap.title),
+                q,
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    // Wake the live parent Implicit orchestrator directly so it can adjudicate its own subagent's ask
+    // without blocking behind Explicit's human approval queue.
+    if ctx.snap.subagent_role.is_some() {
+        if let Some(parent_tid) = ctx.snap.parent_task_id.as_deref() {
+            let parent_is_live_implicit = {
+                let st = ctx.rt.read_scheduler();
+                st.tasks.get(parent_tid).is_some_and(|p| {
+                    !p.archived
+                        && !p.status.is_terminal()
+                        && p.agent_key.as_deref().is_some_and(|ak| {
+                            ha_types::ConsoleAgentRole::from_agent_key(ak)
+                                == ha_types::ConsoleAgentRole::Implicit
+                        })
+                })
+            };
+            if parent_is_live_implicit {
+                let event_id = format!("subagent_ask:{}:{approval_id}", ctx.task_id);
+                let msg = format!(
+                    "[子任务请示] 子任务「{}」（`{}`）发起 ask.agent 请示：\n{q}\n\n可直接裁决：\n- `approval.approve(taskId=\"{}\", note=\"...\", grantWriteScope=[...])`\n- `approval.reject(taskId=\"{}\", note=\"...\")`",
+                    ctx.snap.title, ctx.task_id, ctx.task_id, ctx.task_id
+                );
+                if let Err(err) = ctx.rt.deliver_and_wake_task(
+                    crate::task_lifecycle::SessionDeliveryRequest {
+                        task_id: parent_tid,
+                        title: "子任务请示",
+                        directive: &msg,
+                        formatted_text: None,
+                        raw_user_text: Some(&msg),
+                        ticket_id: None,
+                        images: &[],
+                        banner_tag: "子任务请示",
+                        reopen_reason: "子任务请示",
+                        input_source: "ticket_wakeup",
+                        delivery_event_id: Some(&event_id),
+                        wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
+                            drain_immediately: true,
+                            park_on_approval_wait: false,
+                        },
+                    },
+                ) {
+                    eprintln!(
+                        "[ha-runtime][ask.agent] failed to wake parent implicit task {parent_tid} for {}: {err}",
+                        ctx.task_id
+                    );
+                }
+            }
+        }
+    }
+    let relay_target = pending_approval
         .map(|a| a.origin_initiator.clone())
         .unwrap_or_else(|| issuer.clone());
     ok_payload(json!({

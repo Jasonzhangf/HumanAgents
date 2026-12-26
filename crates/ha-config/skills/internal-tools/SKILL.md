@@ -13,7 +13,7 @@ user-invocable: true
 - `read_file` / `write_file` / `edit_file` & `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`
 - `read_image({ path })`（单次多模态读图，后续轮次保留路径占位保护 KV-Cache）& `image.generate(...)`（详见 `image-generation` Skill）
 - 统一长耗时托管引擎（覆盖 `exec_command`、`remote.exec`、`browser.takeover`、`browser.op`、`mcp.call`、`cua.op`/`cua.batch`、`image.generate`、`node.upgrade`、`file.deliver(send)`、`file.hub(put|pull)`、`file.sync(publish|pull)`、`vscreen.create`/`launch_app`/`observe`/`act`）：
-  - 单轨卸载引擎：`<= 5s` 内联同步返回；`> 5s`（或显式传 `managed=true`）自动卸载为持久化 `ManagedExecJob` 返回 `jobId` 与超时上限（默认 `600s`、最大 `3600s`；守护进程重启后未完进程组自动标记 `InterruptedByRestart` 并对账唤醒）。
+  - 单轨卸载引擎：`<= 12s` 内联同步返回；`> 12s`（或显式传 `managed=true`；请勿传 `timeoutSecs=5` 试图脱管，最小总超时 `15s`）自动卸载为持久化 `ManagedExecJob` 返回 `jobId` 与超时上限（默认 `600s`、最大 `3600s`；守护进程重启后未完进程组自动标记 `InterruptedByRestart` 并对账唤醒）。
   - 运行中可通过 `exec.set_timeout({ jobId, timeoutSecs })` 调整超时（或 `exec.cancel({ jobId })` 取消）；唤醒后通过 `exec.status({ jobId })` 读取状态与 `logTail`。
   - 返回 `autoDetached: true` 且无其他独立动作时，立即调用 `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")` 执行 `Run-to-Yield` 让出槽位（在途作业未完时严禁传 `executed_pending_review` 或原地 `sleep`/轮询）。
   - `wakePolicy="each"`（默认）对同任务并发兄弟作业启用 30s 合并唤醒窗；传 `wakePolicy="all"` 等整批完成一次性唤醒。
