@@ -524,7 +524,31 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
 
     let runtime = KernelRuntime::new(cfg.clone(), false);
     let tier_profile = runtime.power_tier_profile();
+    #[cfg(feature = "bundled-plugins")]
     ha_plugins::install_default_plugins(&runtime);
+    match ha_runtime::plugin_host::SidecarPluginDiscovery::discover_and_start_active(
+        &runtime.plugin_host,
+    )
+    .await
+    {
+        Ok(report) => {
+            if !report.spawned.is_empty() || !report.errors.is_empty() {
+                eprintln!(
+                    "[ha-server][main] sidecar discovery: discovered={} spawned={} skipped={} errors={}",
+                    report.discovered,
+                    report.spawned.len(),
+                    report.skipped.len(),
+                    report.errors.len()
+                );
+            }
+            for err in report.errors {
+                eprintln!("[ha-server][main] sidecar discovery warning: {err}");
+            }
+        }
+        Err(err) => {
+            eprintln!("[ha-server][main] sidecar discovery failed: {err}");
+        }
+    }
     if tier_profile.enable_patrol_comparator {
         runtime.restore_and_spawn_patrol_jobs();
     }
@@ -934,7 +958,16 @@ async fn async_main(args: Vec<String>) {
             }
             if action == ServerCliAction::Acp {
                 let runtime = KernelRuntime::new(cfg, false);
+                #[cfg(feature = "bundled-plugins")]
                 ha_plugins::install_default_plugins(&runtime);
+                if let Err(err) =
+                    ha_runtime::plugin_host::SidecarPluginDiscovery::discover_and_start_active(
+                        &runtime.plugin_host,
+                    )
+                    .await
+                {
+                    eprintln!("[ha-server][acp] sidecar discovery failed: {err}");
+                }
                 runtime.restore_and_spawn_patrol_jobs();
                 ha_server::acp::run_acp_stdio(runtime, Arc::new(AllowAllPolicy)).await;
                 return;

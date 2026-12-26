@@ -7,6 +7,10 @@ edition.workspace = true
 name = "humanagent-rs"
 path = "src/main.rs"
 
+[features]
+default = ["bundled-plugins"]
+bundled-plugins = ["dep:ha-plugins"]
+
 [dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }
 appsdk-table-engine.workspace = true
@@ -15,7 +19,7 @@ ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-operators = { path = "../ha-operators" }
 ha-runtime = { path = "../ha-runtime" }
-ha-plugins = { path = "../ha-plugins" }
+ha-plugins = { path = "../ha-plugins", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true
