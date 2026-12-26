@@ -939,6 +939,43 @@ fn compute_task_available_ops(
     )
 }
 
+fn compact_checkpoint_json(ckpt: &Option<ha_types::CheckpointData>) -> Value {
+    let Some(c) = ckpt else {
+        return Value::Null;
+    };
+    let summary = pipeline_runtime::operators::parse_gate::truncate_chars(&c.summary, 240, "...").0;
+    json!({
+        "checkpointId": c.checkpoint_id,
+        "outcome": c.outcome,
+        "turnCount": c.turn_count,
+        "summary": summary,
+        "createdAt": c.created_at,
+    })
+}
+
+fn compact_ticket_json(t: &ha_types::TicketRecord) -> Value {
+    json!({
+        "ticketId": t.ticket_id,
+        "title": t.title,
+        "status": t.status,
+        "kind": t.kind,
+        "assigneeAgentKey": t.assignee_agent_key,
+        "linkedTaskId": t.linked_task_id,
+        "updatedAt": t.updated_at,
+    })
+}
+
+fn compact_bug_json(b: &ha_types::BugRecord) -> Value {
+    json!({
+        "bugId": b.bug_id,
+        "title": b.title,
+        "status": b.status,
+        "severity": b.severity,
+        "linkedTicketIds": b.linked_ticket_ids,
+        "updatedAt": b.updated_at,
+    })
+}
+
 pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let vis = ha_operators::fsm::lookup_scope_visibility(
         ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
@@ -953,6 +990,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let only_subagents = ctx.args.bool_or("onlySubagents", false);
     let include_tickets = ctx.args.bool_or("includeTickets", true);
     let include_history = ctx.args.bool_or("includeHistory", false);
+    let compact = ctx.args.bool_or("compact", true);
     let limit = ctx.args.u64_or("limit", 40).clamp(1, 200) as usize;
 
     let (raw_subagents, live_task_ids): (Vec<(String, Value)>, HashSet<String>) = {
@@ -1004,7 +1042,6 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .iter()
             .take(limit)
             .map(|c| {
-                let ops = compute_task_available_ops(ctx.rt, c, ctx.holder, ctx.snap.policy_subagent_role());
                 let st = ctx.rt.read_scheduler();
                 let eff_status = crate::KernelRuntime::effective_task_status_in_state(&st, c);
                 let blocked_reason = c
@@ -1013,29 +1050,44 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     .map(|p| p.reason.as_str())
                     .or_else(|| c.error.as_ref().map(|e| e.message.as_str()))
                     .or(c.waiting_question.as_deref());
-                (
-                    c.task_id.clone(),
-                    json!({
-                        "taskId": c.task_id,
-                        "title": c.title,
-                        "swarmRole": classify_swarm_role_label(c),
-                        "subagentRole": c.subagent_role,
-                        "interactiveMode": c.interactive_mode,
-                        "taskKind": c.task_kind,
-                        "agentKey": c.agent_key,
-                        "ticketId": c.ticket_id,
-                        "status": eff_status,
-                        "persistedStatus": c.status,
-                        "stage": c.stage,
-                        "boardLane": ha_operators::fsm::classify_board_lane(c),
-                        "isActivelyRunning": st.active.contains(&c.task_id),
-                        "isQueued": st.queue.iter().any(|q| q == &c.task_id),
-                        "blockedReason": blocked_reason,
-                        "checkpoint": c.checkpoint,
-                        "availableOperations": ops,
-                        "updatedAt": c.updated_at,
-                    }),
-                )
+                let mut item = json!({
+                    "taskId": c.task_id,
+                    "title": c.title,
+                    "swarmRole": classify_swarm_role_label(c),
+                    "subagentRole": c.subagent_role,
+                    "interactiveMode": c.interactive_mode,
+                    "taskKind": c.task_kind,
+                    "agentKey": c.agent_key,
+                    "ticketId": c.ticket_id,
+                    "status": eff_status,
+                    "persistedStatus": c.status,
+                    "stage": c.stage,
+                    "boardLane": ha_operators::fsm::classify_board_lane(c),
+                    "isActivelyRunning": st.active.contains(&c.task_id),
+                    "isQueued": st.queue.iter().any(|q| q == &c.task_id),
+                    "blockedReason": blocked_reason,
+                    "checkpoint": if compact {
+                        compact_checkpoint_json(&c.checkpoint)
+                    } else {
+                        serde_json::to_value(&c.checkpoint).unwrap_or(Value::Null)
+                    },
+                    "updatedAt": c.updated_at,
+                });
+                if !compact {
+                    let ops = compute_task_available_ops(
+                        ctx.rt,
+                        c,
+                        ctx.holder,
+                        ctx.snap.policy_subagent_role(),
+                    );
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert(
+                            "availableOperations".into(),
+                            serde_json::to_value(&ops).unwrap_or(Value::Null),
+                        );
+                    }
+                }
+                (c.task_id.clone(), item)
             })
             .collect();
         (items, live_ids)
@@ -1065,7 +1117,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "scope": scope,
     });
     if let Some(obj) = out.as_object_mut() {
-        if !only_subagents {
+        if !only_subagents && !compact {
             obj.insert(
                 "board".into(),
                 ctx.rt.unified_state_snapshot(ctx.holder, pid),
@@ -1088,7 +1140,13 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             let tickets: Vec<Value> = raw_tickets
                 .into_iter()
                 .take(limit)
-                .map(|t| ctx.rt.project_ticket_with_ops(&t, &live_task_ids))
+                .map(|t| {
+                    if compact {
+                        compact_ticket_json(&t)
+                    } else {
+                        ctx.rt.project_ticket_with_ops(&t, &live_task_ids)
+                    }
+                })
                 .collect();
 
             let bugs: Vec<Value> = ctx
@@ -1098,16 +1156,20 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     view.items
                         .into_iter()
                         .map(|item| {
-                            let mut bv =
-                                serde_json::to_value(&item.bug).unwrap_or(Value::Null);
-                            if let Some(bobj) = bv.as_object_mut() {
-                                bobj.insert(
-                                    "availableOperations".into(),
-                                    serde_json::to_value(&item.operations)
-                                        .unwrap_or(Value::Null),
-                                );
+                            if compact {
+                                compact_bug_json(&item.bug)
+                            } else {
+                                let mut bv =
+                                    serde_json::to_value(&item.bug).unwrap_or(Value::Null);
+                                if let Some(bobj) = bv.as_object_mut() {
+                                    bobj.insert(
+                                        "availableOperations".into(),
+                                        serde_json::to_value(&item.operations)
+                                            .unwrap_or(Value::Null),
+                                    );
+                                }
+                                bv
                             }
-                            bv
                         })
                         .collect()
                 })
@@ -1129,7 +1191,8 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let explicit_task_id = ctx.args.trimmed("taskId");
     let ticket_id_arg = ctx.args.trimmed("ticketId");
     let ckpt_filter = ctx.args.opt_str_any(&["checkpointId", "indexId"]);
-    let include_transcript = ctx.args.bool_or("includeTranscript", true);
+    let compact = ctx.args.bool_or("compact", true);
+    let include_transcript = ctx.args.bool_or("includeTranscript", !compact);
 
     if explicit_task_id.is_none() {
         if let Some(tkt_id) = ticket_id_arg {
@@ -1145,7 +1208,11 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .and_then(|ltid| ctx.rt.get_task_full(ltid));
             return ok_payload(json!({
                 "ok": true,
-                "ticket": ctx.rt.project_single_ticket(&ticket),
+                "ticket": if compact {
+                    compact_ticket_json(&ticket)
+                } else {
+                    ctx.rt.project_single_ticket(&ticket)
+                },
                 "linkedTask": linked_task,
             }));
         }
@@ -1201,8 +1268,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .map(|c| {
                 let k_eff =
                     crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_scheduler(), c);
-                let k_ops = compute_task_available_ops(ctx.rt, c, ctx.holder, ctx.snap.policy_subagent_role());
-                json!({
+                let mut item = json!({
                     "taskId": c.task_id,
                     "title": c.title,
                     "swarmRole": classify_swarm_role_label(c),
@@ -1211,19 +1277,51 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     "status": k_eff,
                     "stage": c.stage,
                     "boardLane": ha_operators::fsm::classify_board_lane(c),
-                    "checkpoint": c.checkpoint,
-                    "availableOperations": k_ops,
+                    "checkpoint": if compact {
+                        compact_checkpoint_json(&c.checkpoint)
+                    } else {
+                        serde_json::to_value(&c.checkpoint).unwrap_or(Value::Null)
+                    },
                     "updatedAt": c.updated_at,
-                })
+                });
+                if !compact {
+                    let k_ops = compute_task_available_ops(
+                        ctx.rt,
+                        c,
+                        ctx.holder,
+                        ctx.snap.policy_subagent_role(),
+                    );
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert(
+                            "availableOperations".into(),
+                            serde_json::to_value(&k_ops).unwrap_or(Value::Null),
+                        );
+                    }
+                }
+                item
             })
             .collect();
         (es, ao, kid_vals)
     };
 
     if let Some(obj) = inspect_val.as_object_mut() {
+        if compact {
+            obj.remove("accountedDeliverySources");
+            obj.remove("availableOperations");
+            obj.remove("checkpoints");
+            if let Some(dir_str) = obj.get("directive").and_then(Value::as_str) {
+                if dir_str.chars().count() > 1500 {
+                    let truncated =
+                        pipeline_runtime::operators::parse_gate::truncate_chars(dir_str, 1500, "...").0;
+                    obj.insert("directive".into(), Value::String(truncated));
+                }
+            }
+        }
         if let Some(ref s) = full_snap_opt {
             obj.insert("swarmRole".into(), Value::from(classify_swarm_role_label(s)));
-            if obj.get("checkpoint").is_none() || obj.get("checkpoint") == Some(&Value::Null) {
+            if compact {
+                obj.insert("checkpoint".into(), compact_checkpoint_json(&s.checkpoint));
+            } else if obj.get("checkpoint").is_none() || obj.get("checkpoint") == Some(&Value::Null) {
                 obj.insert(
                     "checkpoint".into(),
                     serde_json::to_value(&s.checkpoint).unwrap_or(Value::Null),
@@ -1233,27 +1331,40 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         if let Some(es) = eff_status_opt {
             obj.insert("status".into(), serde_json::to_value(es).unwrap_or(Value::Null));
         }
-        if let Some(ops) = avail_ops_opt {
-            obj.insert(
-                "availableOperations".into(),
-                serde_json::to_value(ops).unwrap_or(Value::Null),
-            );
+        if !compact {
+            if let Some(ops) = avail_ops_opt {
+                obj.insert(
+                    "availableOperations".into(),
+                    serde_json::to_value(ops).unwrap_or(Value::Null),
+                );
+            }
         }
         obj.insert(
             "bugIds".into(),
             Value::from(resolve_projected_task_bug_ids(ctx.rt, tid)),
         );
         obj.insert("children".into(), Value::Array(sorted_children));
-        obj.insert(
-            "indexLayers".into(),
-            serde_json::to_value(layers).unwrap_or(Value::Null),
-        );
-        obj.insert(
-            "checkpoints".into(),
-            serde_json::to_value(ckpts).unwrap_or(Value::Null),
-        );
+        if !compact || ckpt_filter.is_some() {
+            obj.insert(
+                "indexLayers".into(),
+                serde_json::to_value(layers).unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "checkpoints".into(),
+                serde_json::to_value(ckpts).unwrap_or(Value::Null),
+            );
+        } else {
+            obj.insert("checkpointCount".into(), Value::from(ckpts.len()));
+        }
         if let Some(tkt) = linked_ticket {
-            obj.insert("ticket".into(), ctx.rt.project_single_ticket(&tkt));
+            obj.insert(
+                "ticket".into(),
+                if compact {
+                    compact_ticket_json(&tkt)
+                } else {
+                    ctx.rt.project_single_ticket(&tkt)
+                },
+            );
         }
         if include_transcript {
             let transcript: Vec<Value> = ctx

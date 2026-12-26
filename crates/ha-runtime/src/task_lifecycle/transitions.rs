@@ -760,6 +760,9 @@ impl KernelRuntime {
             let Some(snap) = snap_opt else {
                 continue;
             };
+            if snap.status.is_terminal() || snap.stage == Some(TaskStage::Closed) {
+                continue;
+            }
             let stop_summary = format!("任务「{}」已停止：{cascade_reason}", snap.title);
             if let Err(err) = commit_checkpoint(
                 &self.store,
@@ -780,6 +783,13 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             ) {
+                if self
+                    .store
+                    .rebuild_task_snapshot(tid)
+                    .is_some_and(|s| s.status.is_terminal() || s.stage == Some(TaskStage::Closed))
+                {
+                    continue;
+                }
                 eprintln!("[leader-guard] sync checkpoint failed for {tid}: {err}");
                 continue;
             }

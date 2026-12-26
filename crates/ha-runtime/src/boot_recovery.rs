@@ -404,6 +404,13 @@ impl KernelRuntime {
             Option<(String, String)>,
             bool,
         );
+        let is_planned_restart = if skip_recovery {
+            false
+        } else {
+            crate::pause_control::consume_planned_restart_marker(&self.config.data_root, 600)
+        };
+        let mut ckpt_mismatch_count: usize = 0;
+        let mut ckpt_mismatch_samples: Vec<String> = Vec::new();
         let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
 
         for mut item in loaded_tasks {
@@ -480,10 +487,18 @@ impl KernelRuntime {
                     Value::String(format!("{:?}", item.snap.status)),
                 );
                 sm.insert("currentStatus".into(), Value::String("Stopped".into()));
-                sm.insert(
-                    "reason".into(),
-                    Value::String("server_restart_interrupted".into()),
-                );
+                if is_planned_restart {
+                    sm.insert(
+                        "reason".into(),
+                        Value::String("planned_ota_restart".into()),
+                    );
+                    sm.insert("plannedRestart".into(), Value::Bool(true));
+                } else {
+                    sm.insert(
+                        "reason".into(),
+                        Value::String("server_restart_interrupted".into()),
+                    );
+                }
                 if let Err(err) = self.store.append(
                     &self.store.journal_path(&item.tid),
                     "task.startup_self_check",
@@ -578,29 +593,20 @@ impl KernelRuntime {
                         }
                     }
                     if let Some(ckpt) = crate::turn_loop::context::active_resumed_checkpoint(&item.snap) {
-                        if let ha_types::CheckpointVersionCompat::Mismatch {
-                            checkpoint_policy,
-                            current_policy,
-                            checkpoint_tool_schema,
-                            current_tool_schema,
-                            ..
-                        } = ha_types::CheckpointVersionCompat::evaluate(ckpt)
-                        {
+                        if matches!(
+                            ha_types::CheckpointVersionCompat::evaluate(ckpt),
+                            ha_types::CheckpointVersionCompat::Mismatch { .. }
+                        ) {
                             let first_time = self
                                 .logged_checkpoint_mismatches
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert((item.tid.clone(), ckpt.checkpoint_id.clone()));
                             if first_time {
-                                eprintln!(
-                                    "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
-                                    item.tid,
-                                    ckpt.checkpoint_id,
-                                    checkpoint_policy.as_deref().unwrap_or("legacy"),
-                                    current_policy,
-                                    checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
-                                    current_tool_schema,
-                                );
+                                ckpt_mismatch_count += 1;
+                                if ckpt_mismatch_samples.len() < 3 {
+                                    ckpt_mismatch_samples.push(item.tid.clone());
+                                }
                             }
                         }
                     }
@@ -614,6 +620,13 @@ impl KernelRuntime {
                 item.last_review_wakeup,
                 is_unsettled_review,
             ));
+        }
+
+        if ckpt_mismatch_count > 0 {
+            eprintln!(
+                "[ha-runtime][boot_recovery] checkpoint version mismatch on {ckpt_mismatch_count} task(s) (samples: {}); tool schema will reset on resume",
+                ckpt_mismatch_samples.join(", ")
+            );
         }
 
         let mut latest_main_by_agent: std::collections::HashMap<String, (TaskStatus, Option<TaskStage>, String)> =
@@ -815,9 +828,7 @@ impl KernelRuntime {
             .collect();
         drop(self.rehydrate_runtime_topology(&resuming_ids));
 
-        // Planned OTA Restart vs Crash-Loop Storm Gate:
-        let is_planned_restart =
-            crate::pause_control::consume_planned_restart_marker(&self.config.data_root, 180);
+        // Planned OTA Restart vs Crash-Loop Storm Gate (marker consumed once before task hydration):
         let recent_restarts = if is_planned_restart {
             0
         } else {

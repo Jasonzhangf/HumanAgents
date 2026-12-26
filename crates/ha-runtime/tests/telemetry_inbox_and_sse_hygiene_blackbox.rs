@@ -441,3 +441,157 @@ async fn runtime_turn_sends_zero_turn_telemetry_and_settles_claimed_inbox_on_wai
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn swarm_list_and_read_default_to_compact_mode() {
+    let tmp = TempRunDir::new("swarm_compact");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let proj_id = "proj-compact".to_string();
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Compact root".into(),
+                directive: "x".repeat(2500),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create root task");
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Compact child".into(),
+                directive: "do child work".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                parent_task_id: Some(root.snapshot.task_id.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create child task");
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    // swarm.list defaults to compact
+    let list_compact = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sl-1".into(),
+                name: "swarm.list".into(),
+                arguments: mk_args(json!({})),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.list compact");
+    assert!(list_compact.ok, "{}", list_compact.output);
+    let lc: Value = serde_json::from_str(&list_compact.output).unwrap();
+    assert_eq!(lc["subagentCount"], 1);
+    assert!(lc.get("swarmSlots").is_some());
+    assert!(lc.get("board").is_none(), "compact swarm.list must omit board");
+    assert!(
+        lc.get("projectCenter").is_none(),
+        "compact swarm.list must omit projectCenter"
+    );
+    assert!(
+        lc["subagents"][0].get("availableOperations").is_none(),
+        "compact swarm.list subagent must omit availableOperations"
+    );
+
+    // swarm.list compact=false restores full shape
+    let list_full = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sl-2".into(),
+                name: "swarm.list".into(),
+                arguments: mk_args(json!({ "compact": false })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.list full");
+    let lf: Value = serde_json::from_str(&list_full.output).unwrap();
+    assert!(lf.get("board").is_some(), "compact=false must restore board");
+    assert!(
+        lf.get("projectCenter").is_some(),
+        "compact=false must restore projectCenter"
+    );
+    assert!(
+        lf["subagents"][0].get("availableOperations").is_some(),
+        "compact=false must restore availableOperations"
+    );
+
+    // swarm.read defaults to compact
+    let read_compact = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-1".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": root.snapshot.task_id })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read compact");
+    let rc: Value = serde_json::from_str(&read_compact.output).unwrap();
+    assert!(rc.get("swarmRole").is_some());
+    assert!(rc.get("status").is_some());
+    assert!(rc.get("liveObservation").is_some());
+    assert!(rc.get("availableOperations").is_none());
+    assert!(rc.get("checkpoints").is_none());
+    assert!(rc.get("checkpointCount").is_some());
+    assert!(rc.get("recentTranscript").is_none());
+    assert!(rc.get("accountedDeliverySources").is_none());
+    assert!(rc["directive"].as_str().unwrap().chars().count() <= 1503);
+    assert!(rc["children"][0].get("availableOperations").is_none());
+    assert_eq!(rc["children"][0]["taskId"], child.snapshot.task_id);
+
+    // swarm.read compact=false restores full shape
+    let read_full = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-2".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": root.snapshot.task_id, "compact": false })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read full");
+    let rf: Value = serde_json::from_str(&read_full.output).unwrap();
+    assert!(rf.get("availableOperations").is_some());
+    assert!(rf.get("checkpoints").is_some());
+    assert!(rf["children"][0].get("availableOperations").is_some());
+}

@@ -650,10 +650,12 @@ impl KernelRuntime {
                         entry.0 = now_ms.saturating_add(delay_ms);
                         (entry.1, delay_ms / 1000)
                     };
-                    eprintln!(
-                        "[ha-runtime][cluster] relay_cluster_envelope_to_peers to {target_dev} failed (streak={}, backoff={}s): {err}",
-                        next_failures.0, next_failures.1
-                    );
+                    if next_failures.0 == 1 || next_failures.0 % 10 == 0 {
+                        eprintln!(
+                            "[ha-runtime][cluster] relay_cluster_envelope_to_peers to {target_dev} failed (streak={}, backoff={}s): {err}",
+                            next_failures.0, next_failures.1
+                        );
+                    }
                 }
             }
         }

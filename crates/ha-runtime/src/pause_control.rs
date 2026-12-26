@@ -22,7 +22,7 @@ struct PlannedRestartMarker {
     created_at_epoch: i64,
 }
 
-pub(crate) fn write_planned_restart_marker(data_root: &Path, reason: &str) {
+pub fn write_planned_restart_marker(data_root: &Path, reason: &str) {
     let path = data_root.join(PLANNED_RESTART_MARKER_FILE);
     let marker = PlannedRestartMarker {
         reason: reason.to_string(),

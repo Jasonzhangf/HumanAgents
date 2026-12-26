@@ -601,7 +601,21 @@ impl JsonlStore {
     pub fn count_consecutive_task_crash_strikes(&self, task_id: &str) -> usize {
         self.replay_fold(&self.journal_path(task_id), 0usize, |strikes, entry| {
             match entry.kind.as_str() {
-                "task.startup_self_check" => *strikes = strikes.saturating_add(1),
+                "task.startup_self_check" => {
+                    let is_planned = entry
+                        .data
+                        .get("plannedRestart")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                        || entry
+                            .data
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            == Some("planned_ota_restart");
+                    if !is_planned {
+                        *strikes = strikes.saturating_add(1);
+                    }
+                }
                 "turn.end" | "checkpoint" | "task.handoff" | "task.closed" | "task.completed"
                 | "task.quarantined" | "task.reopened" | "task.resumed" => *strikes = 0,
                 _ => {}
@@ -773,6 +787,16 @@ mod tests {
         assert_eq!(store.count_consecutive_task_crash_strikes(tid), 0);
 
         store.append(&jpath, "task.startup_self_check", BTreeMap::new()).unwrap();
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 1);
+
+        let mut planned_flag = BTreeMap::new();
+        planned_flag.insert("plannedRestart".into(), Value::Bool(true));
+        store.append(&jpath, "task.startup_self_check", planned_flag).unwrap();
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 1);
+
+        let mut planned_reason = BTreeMap::new();
+        planned_reason.insert("reason".into(), Value::String("planned_ota_restart".into()));
+        store.append(&jpath, "task.startup_self_check", planned_reason).unwrap();
         assert_eq!(store.count_consecutive_task_crash_strikes(tid), 1);
 
         drop(std::fs::remove_dir_all(&dir));
