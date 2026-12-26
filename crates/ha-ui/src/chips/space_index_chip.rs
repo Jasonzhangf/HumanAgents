@@ -545,10 +545,10 @@ fn emit_sidebar_footer_html(vm: &SpaceIndexViewModel) -> String {
         vm.is_android_client,
         (),
         |_| {
-            r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-android-cmd="openPermissionSetup">权限</button><button type="button" class="sb-quick-chip" data-android-cmd="openFileBrowser" data-android-tab="workspace">文件</button>"#
+            r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-android-cmd="openPermissionSetup">权限</button><button type="button" class="sb-quick-chip" data-android-cmd="openFileBrowser" data-android-tab="workspace">文件</button>"#
         },
         |_| {
-            r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#
+            r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#
         },
     );
     let gear_ic = render_icon_svg(IconId::SysGear, 15, DotSemantic::None);

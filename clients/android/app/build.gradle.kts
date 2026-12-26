@@ -97,8 +97,8 @@ android {
         applicationId = "ai.humanagent.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.4.8"
+        versionCode = 31
+        versionName = "0.4.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

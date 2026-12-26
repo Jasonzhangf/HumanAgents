@@ -197,8 +197,9 @@ fn render_scope_menu(
     live_drill_tid: Option<&str>,
 ) -> String {
     let proj_esc = escape_html(proj_label);
-    let sess_cur = mux::mux2(store.active_center_tab != "board", "当前", "切换");
+    let sess_cur = mux::mux2(store.active_center_tab == "session", "当前", "切换");
     let board_cur = mux::mux2(store.active_center_tab == "board", "当前", "L3 ›");
+    let stats_cur = mux::mux2(store.active_center_tab == "stats", "当前", "统计 ›");
     let appr_meta = mux::mux2_lazy(
         total_pending_cnt > 0,
         total_pending_cnt,
@@ -220,7 +221,7 @@ fn render_scope_menu(
         || r#"data-route="nav.ceo_pulse""#.to_string(),
     );
     format!(
-        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button></div></div>"#
+        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button></div></div>"#
     )
 }
 
@@ -260,24 +261,24 @@ fn step_assemble_slots_opts(
         |_| "CEO".to_string(),
         |_| store.project_display_name(Some(&store.active_project_id), None),
     );
-    let header_title = mux::mux2_lazy(
-        store.active_center_tab == "board",
-        (),
-        |_| "Board".to_string(),
-        |_| proj_display.clone(),
+    let header_title = mux::priority_mux_lazy(
+        &proj_display,
+        [
+            (store.active_center_tab == "board", |_| "Board".to_string()),
+            (store.active_center_tab == "stats", |_| "用量统计".to_string()),
+        ],
+        |p| p.clone(),
     );
-    let scope_sub_raw = mux::mux2_lazy(
-        store.active_center_tab == "board",
-        (),
-        |_| proj_display.clone(),
-        |_| {
-            mux::mux2_lazy(
-                store.scene == PrimaryScene::ProjectExplicitSession,
-                (),
-                |_| store.session_display_label(&store.active_agent_key),
-                |_| String::new(),
-            )
-        },
+    let scope_sub_raw = mux::priority_mux_lazy(
+        (store, &proj_display),
+        [
+            (store.active_center_tab == "board", |(_, p)| p.clone()),
+            (store.active_center_tab == "stats", |(_, p)| p.clone()),
+            (store.scene == PrimaryScene::ProjectExplicitSession, |(s, _)| {
+                s.session_display_label(&s.active_agent_key)
+            }),
+        ],
+        |_| String::new(),
     );
     let scope_sub_html = mux::mux2_lazy(
         !scope_sub_raw.is_empty() && scope_sub_raw != header_title,

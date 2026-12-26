@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="4326c3f50ffcf3eb" />
+  <meta name="ha-ui-build-id" content="1ef83adc7a0ac46d" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -324,7 +324,7 @@
       { menu: '.proj-action-menu', trigger: '[data-sidebar-project-menu]' },
       { menu: '.v2-prov-popover-row', trigger: '.v2-prov-cell-btn, [data-bop*="provider_cell"]' },
     ];
-    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop]';
+    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh]';
 
     function isPopoverVisible(el) {
       return Boolean(el && !el.hasAttribute('hidden') && el.getClientRects && el.getClientRects().length > 0);
@@ -742,7 +742,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
     let globalSearchDebounceTimer = 0;
     const localSearchDebounceTimers = new Map();
     function inferShellTier(widthPx) {
@@ -2390,7 +2390,7 @@
       }
 
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-mobile-exec-tab], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       const ds = btn.dataset;
@@ -2773,6 +2773,22 @@
       if (ds.gotoPanel) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
+      }
+      if (ds.statsRange) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'set_stats_range', range: ds.statsRange }, true);
+      }
+      if (ds.statsScope) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'set_stats_scope', scope: ds.statsScope }, true);
+      }
+      if (ds.statsTab) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'set_stats_breakdown_tab', tab: ds.statsTab });
+      }
+      if (ds.statsRefresh) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'refresh_stats' }, true);
       }
       if (ds.pTab) {
         blurDrawerInputOnUserCommit();

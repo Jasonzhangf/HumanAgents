@@ -117,9 +117,61 @@
             "usage_stats",
             200,
             "application/json",
-            r#"{"summary":{"totalTokens":125400,"inputTokens":90000,"outputTokens":35400,"calls":18,"avgLatencyMs":420,"cacheHitRate":74,"errorCalls":0},"byModel":[{"model":"gpt-5.3-codex","calls":12,"totalTokens":98000,"cacheHitRate":80}]}"#,
+            r#"{"rangeKey":"last_week","timezone":"Asia/Shanghai","summary":{"totalTokens":125400,"inputTokens":90000,"outputTokens":35400,"cachedInputTokens":66600,"calls":18,"avgLatencyMs":420,"cacheHitRate":74,"errorCalls":1},"timeSeries":[{"label":"12-25","totalTokens":45000,"calls":6,"errors":0},{"label":"12-26","totalTokens":80400,"calls":12,"errors":1}],"byModel":[{"model":"gpt-5.3-codex","calls":12,"totalTokens":98000,"cacheHitRate":80}],"byProject":[{"projectId":"p1","projectName":"HumanAgent","calls":18,"totalTokens":125400,"cacheHitRate":74}],"byWorkRole":[{"key":"worker","label":"执行 Worker","calls":14,"totalTokens":100000,"cacheHitRate":76}],"byTask":[{"taskId":"t1","taskTitle":"实现统计页","workRoleLabel":"Worker","totalTokens":62000,"cacheHitRate":78}],"cacheAnomalies":{"status":"warning","activeAlerts":[{"targetLabel":"gpt-5.3-codex","currentHitRate":40,"baselineHitRate":78,"severity":"warning","summary":"缓存命中下降 38 点"}]}}"#,
         );
-        assert!(store.usage_kpis.is_some());
+        let kpi = store.usage_kpis.as_ref().expect("usage_kpis populated");
+        assert_eq!(kpi.range_key, "last_week");
+        assert_eq!(kpi.timezone, "Asia/Shanghai");
+        assert_eq!(kpi.time_series.len(), 2);
+        assert_eq!(kpi.time_series[1].height_pct, 100);
+        assert_eq!(kpi.by_model_rows.len(), 1);
+        assert_eq!(kpi.by_project_rows.len(), 1);
+        assert_eq!(kpi.by_role_rows.len(), 1);
+        assert_eq!(kpi.by_task_rows.len(), 1);
+        assert_eq!(kpi.cache_anomaly_status, "warning");
+        assert_eq!(kpi.cache_anomaly_rows.len(), 1);
+
+        // Verify SetStatsRange / SetStatsScope / SetStatsBreakdownTab / RefreshStats
+        store.live_sync_enabled = true;
+        store.active_project_id = "proj-usage".to_string();
+        store.scene = crate::ops::PrimaryScene::ProjectExplicitSession;
+        store.pending_http_effects.clear();
+        store
+            .apply_action(crate::store::UiV2Action::SetStatsRange {
+                range: "last_week".into(),
+            })
+            .unwrap();
+        assert_eq!(store.stats_range, "last_week");
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.request.url.ends_with("api/stats/usage?range=last_week")));
+        store.pending_http_effects.clear();
+        store
+            .apply_action(crate::store::UiV2Action::SetStatsScope {
+                scope: "project".into(),
+            })
+            .unwrap();
+        assert_eq!(store.stats_scope, "project");
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.request.url.ends_with("api/stats/usage?range=last_week&projectId=proj-usage")));
+        store.pending_http_effects.clear();
+        store
+            .apply_action(crate::store::UiV2Action::SetStatsBreakdownTab {
+                tab: "anomaly".into(),
+            })
+            .unwrap();
+        assert_eq!(store.stats_breakdown_tab, "anomaly");
+        assert!(store.pending_http_effects.is_empty());
+        store
+            .apply_action(crate::store::UiV2Action::RefreshStats)
+            .unwrap();
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.request.url.ends_with("api/stats/usage?range=last_week&projectId=proj-usage")));
     }
 
     #[test]
