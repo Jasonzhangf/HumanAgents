@@ -15,6 +15,8 @@ pub use ha_config::{
     TOOLS_DESIGN_READONLY as DESIGN_READONLY_ALLOWED_TOOLS,
 };
 
+const MCP_DISABLED_MASKED_TOOLS: &[&str] = &["mcp.call", "mcp.list_tools", "mcp.list_servers"];
+
 const WORKSPACE_MUTATING_FILE_TOOLS: &[&str] = &[
     "write_file",
     "file.write",
@@ -241,14 +243,8 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     // to preserve byte-0 KV cache; busy-mode write prohibition (`gate.denied_names`) is enforced
     // physically by `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
     let mut tools = core_tool_definitions_for_mask_with_ceo(mask, input.is_active_ceo_node);
-    let exclude_mcp_tools = !input.has_enabled_mcp_servers;
-    tools.retain(|t| {
-        !exclude_mcp_tools
-            || !matches!(
-                t.name.as_str(),
-                "mcp.call" | "mcp.list_tools" | "mcp.list_servers"
-            )
-    });
+    let mcp_enabled = input.has_enabled_mcp_servers;
+    tools.retain(|t| mcp_enabled || !MCP_DISABLED_MASKED_TOOLS.contains(&t.name.as_str()));
 
     TurnToolPolicy {
         profile,

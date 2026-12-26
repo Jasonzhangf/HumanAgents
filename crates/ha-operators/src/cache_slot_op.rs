@@ -1,7 +1,9 @@
+// @chip:circuit-pure
 //! Pure table-driven cache slot lease pool, ID layering builders, and persistent
 //! sticky `x-codex-turn-state` table. Zero I/O and zero internal hashing.
 
 use ha_types::{ProviderProtocol, TaskStage, TaskStatus};
+use pipeline_runtime::operators::mux;
 use std::collections::BTreeMap;
 
 /// Idle lease TTL for dynamic cache slots (5 minutes).
@@ -28,6 +30,15 @@ pub fn is_local_cluster_relay_target(target_dev: &str, local_node_id: &str) -> b
         || target == local_node_id.trim()
 }
 
+const NON_INPUT_DISRUPTIVE_KINDS: &[&str] = &[
+    "task.handoff",
+    "task.closed",
+    "task.failed",
+    "task.stopped",
+    "task.reopened",
+    "task.started",
+];
+
 /// Returns `true` iff `current` advanced past `expected.owner_epoch` strictly via
 /// mid-turn `task.input` appends while preserving the exact same active running owner
 /// (zero intervening ownership handoffs, restarts, or terminal transitions).
@@ -36,58 +47,32 @@ pub fn is_midturn_input_only_epoch_advance(
     current: &ha_types::TaskSnapshot,
     journal_entries: &[ha_types::JournalEntry],
 ) -> bool {
-    if current.task_id != expected.task_id
-        || current.owner_epoch <= expected.owner_epoch
-        || current.current_owner != expected.current_owner
-        || current.status != TaskStatus::Running
-        || current.stage == Some(TaskStage::Closed)
-    {
-        return false;
-    }
-
-    let mut first_advance_idx: Option<usize> = None;
-    let mut max_epoch_seen: u64 = 0;
-
-    for (idx, entry) in journal_entries.iter().enumerate() {
-        let Some(ep) = entry
-            .data
-            .get("ownerEpoch")
-            .and_then(serde_json::Value::as_u64)
-        else {
-            continue;
-        };
-        if ep <= expected.owner_epoch {
-            continue;
-        }
-        if entry.kind != "task.input" {
-            return false;
-        }
-        if first_advance_idx.is_none() {
-            first_advance_idx = Some(idx);
-        }
-        if ep > max_epoch_seen {
-            max_epoch_seen = ep;
-        }
-    }
-
-    let Some(start_idx) = first_advance_idx else {
-        return false;
-    };
-    if max_epoch_seen != current.owner_epoch {
-        return false;
-    }
-
-    !journal_entries[start_idx..].iter().any(|entry| {
-        matches!(
-            entry.kind.as_str(),
-            "task.handoff"
-                | "task.closed"
-                | "task.failed"
-                | "task.stopped"
-                | "task.reopened"
-                | "task.started"
-        )
-    })
+    let basic_ok = current.task_id == expected.task_id
+        && current.owner_epoch > expected.owner_epoch
+        && current.current_owner == expected.current_owner
+        && current.status == TaskStatus::Running
+        && current.stage != Some(TaskStage::Closed);
+    let advanced: Vec<(usize, &str, u64)> = journal_entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| {
+            entry
+                .data
+                .get("ownerEpoch")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&ep| ep > expected.owner_epoch)
+                .map(|ep| (idx, entry.kind.as_str(), ep))
+        })
+        .collect();
+    let start_idx = advanced.first().map(|&(idx, _, _)| idx);
+    let max_epoch = advanced.iter().map(|&(_, _, ep)| ep).max().unwrap_or(0);
+    let all_inputs = advanced.iter().all(|&(_, kind, _)| kind == "task.input");
+    let no_disruption = start_idx.is_some_and(|idx| {
+        !journal_entries[idx..]
+            .iter()
+            .any(|entry| NON_INPUT_DISRUPTIVE_KINDS.contains(&entry.kind.as_str()))
+    });
+    basic_ok && !advanced.is_empty() && all_inputs && max_epoch == current.owner_epoch && no_disruption
 }
 /// Maximum byte length allowed for `prompt_cache_key`.
 pub const MAX_PROMPT_CACHE_KEY_LEN: usize = 64;
@@ -259,33 +244,32 @@ pub fn should_release_slot_on_state(stage: Option<TaskStage>, status: TaskStatus
 }
 
 fn sanitize_id_segment(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "default".to_string();
-    }
-    let mut out = String::with_capacity(trimmed.len());
-    for ch in trimmed.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-            out.push(ch);
-        } else {
-            out.push('-');
-        }
-    }
+    let out: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            mux::mux2(
+                ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'),
+                ch,
+                '-',
+            )
+        })
+        .collect();
     let cleaned = out.trim_matches('-');
-    if cleaned.is_empty() {
-        "default".to_string()
-    } else {
-        cleaned.to_string()
-    }
+    mux::mux2_owned(
+        cleaned.is_empty(),
+        "default".to_string(),
+        cleaned.to_string(),
+    )
 }
 
 fn sanitize_project_scope(project_scope: &str) -> String {
     let trimmed = project_scope.trim();
-    let effective = if trimmed.is_empty() {
-        ha_types::DEFAULT_GLOBAL_PROJECT_ID
-    } else {
-        trimmed
-    };
+    let effective = mux::mux2(
+        trimmed.is_empty(),
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+        trimmed,
+    );
     sanitize_id_segment(effective)
 }
 
@@ -308,20 +292,15 @@ pub fn build_slot_prompt_cache_key(project_scope: &str, role_tag: &str, slot_ind
     let prefix = "ha-slot-";
     let suffix = format!("-{role}-s{slot_index}");
     let max_proj = MAX_PROMPT_CACHE_KEY_LEN.saturating_sub(prefix.len() + suffix.len());
-    if proj.len() <= max_proj {
-        return format!("{prefix}{proj}{suffix}");
-    }
     let truncated: String = proj
         .chars()
         .take(max_proj)
         .collect::<String>()
         .trim_end_matches('-')
         .to_string();
-    if truncated.is_empty() {
-        format!("{prefix}p{suffix}")
-    } else {
-        format!("{prefix}{truncated}{suffix}")
-    }
+    let clamped = mux::mux2_owned(truncated.is_empty(), "p".to_string(), truncated);
+    let effective_proj = mux::mux2_owned(proj.len() <= max_proj, proj, clamped);
+    format!("{prefix}{effective_proj}{suffix}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,59 +337,46 @@ impl CacheSlotPoolState {
         let role = sanitize_id_segment(role_tag);
         let pool_key = (proj.clone(), role.clone());
 
-        let existing_same_pool = match self.by_task.get(task_id) {
-            Some((old_proj, old_role, old_idx)) if old_proj == &proj && old_role == &role => {
-                Some(*old_idx)
-            }
-            Some(_) => {
-                self.release_task(task_id);
-                None
-            }
-            None => None,
-        };
+        let old_entry = self.by_task.get(task_id).cloned();
+        let existing_same_pool = old_entry
+            .as_ref()
+            .filter(|(old_proj, old_role, _)| old_proj == &proj && old_role == &role)
+            .map(|(_, _, old_idx)| *old_idx);
+        old_entry
+            .filter(|(old_proj, old_role, _)| old_proj != &proj || old_role != &role)
+            .into_iter()
+            .for_each(|_| {
+                let _released = self.release_task(task_id);
+            });
 
         let pool = self.pools.entry(pool_key.clone()).or_default();
         let expired_indices: Vec<usize> = pool
             .iter()
             .filter_map(|(idx, lease)| {
-                if lease.task_id != task_id && now_ms.saturating_sub(lease.last_active_ms) > SLOT_IDLE_TTL_MS
-                {
-                    Some(*idx)
-                } else {
-                    None
-                }
+                (lease.task_id != task_id
+                    && now_ms.saturating_sub(lease.last_active_ms) > SLOT_IDLE_TTL_MS)
+                    .then_some(*idx)
             })
             .collect();
-        for idx in expired_indices {
-            if let Some(evicted) = pool.remove(&idx) {
-                if self
-                    .by_task
-                    .get(&evicted.task_id)
-                    .is_some_and(|(ep, er, ei)| ep == &proj && er == &role && *ei == idx)
-                {
+        expired_indices.into_iter().for_each(|idx| {
+            pool.remove(&idx)
+                .filter(|evicted| {
+                    self.by_task
+                        .get(&evicted.task_id)
+                        .is_some_and(|(ep, er, ei)| ep == &proj && er == &role && *ei == idx)
+                })
+                .into_iter()
+                .for_each(|evicted| {
                     self.by_task.remove(&evicted.task_id);
-                }
-            }
-        }
+                });
+        });
 
-        if let Some(slot_index) = existing_same_pool {
-            pool.insert(
-                slot_index,
-                SlotLease {
-                    task_id: task_id.to_string(),
-                    last_active_ms: now_ms,
-                },
-            );
-            return SlotLeaseReceipt {
-                slot_index,
-                cache_key: build_slot_prompt_cache_key(&proj, &role, slot_index),
-                reused_existing: true,
-            };
-        }
-
-        let slot_index = (0usize..)
-            .find(|idx| !pool.contains_key(idx))
-            .unwrap_or(pool.len());
+        let reused_existing = existing_same_pool.is_some();
+        let slot_index = existing_same_pool.unwrap_or_else(|| {
+            (0usize..)
+                .find(|idx| !pool.contains_key(idx))
+                .unwrap_or(pool.len())
+        });
         pool.insert(
             slot_index,
             SlotLease {
@@ -423,7 +389,7 @@ impl CacheSlotPoolState {
         SlotLeaseReceipt {
             slot_index,
             cache_key: build_slot_prompt_cache_key(&proj, &role, slot_index),
-            reused_existing: false,
+            reused_existing,
         }
     }
 
@@ -431,17 +397,13 @@ impl CacheSlotPoolState {
     pub fn release_task(&mut self, task_id: &str) -> Option<String> {
         let (proj, role, slot_index) = self.by_task.remove(task_id)?;
         let pool_key = (proj.clone(), role.clone());
-        if let Some(pool) = self.pools.get_mut(&pool_key) {
-            if pool
-                .get(&slot_index)
+        let became_empty = self.pools.get_mut(&pool_key).is_some_and(|pool| {
+            pool.get(&slot_index)
                 .is_some_and(|lease| lease.task_id == task_id)
-            {
-                pool.remove(&slot_index);
-            }
-            if pool.is_empty() {
-                self.pools.remove(&pool_key);
-            }
-        }
+                .then(|| pool.remove(&slot_index));
+            pool.is_empty()
+        });
+        became_empty.then(|| self.pools.remove(&pool_key));
         Some(build_slot_prompt_cache_key(&proj, &role, slot_index))
     }
 
@@ -451,13 +413,18 @@ impl CacheSlotPoolState {
     }
 }
 
+const PROTOCOL_SORT_KEY_TABLE: &[(ProviderProtocol, u8)] = &[
+    (ProviderProtocol::Responses, 0),
+    (ProviderProtocol::CodexResponses, 1),
+    (ProviderProtocol::Anthropic, 2),
+    (ProviderProtocol::OpenAiChat, 3),
+];
+
 fn protocol_sort_key(protocol: ProviderProtocol) -> u8 {
-    match protocol {
-        ProviderProtocol::Responses => 0,
-        ProviderProtocol::CodexResponses => 1,
-        ProviderProtocol::Anthropic => 2,
-        ProviderProtocol::OpenAiChat => 3,
-    }
+    appsdk_table_engine::find_rule(PROTOCOL_SORT_KEY_TABLE, |row| row.0 == protocol)
+        .expect("PROTOCOL_SORT_KEY_TABLE must be disjoint")
+        .expect("PROTOCOL_SORT_KEY_TABLE must be exhaustive")
+        .1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,29 +481,30 @@ pub struct StickyTurnStateTable {
 impl StickyTurnStateTable {
     /// Returns the sticky `x-codex-turn-state` value if present and within TTL.
     pub fn get(&self, key: &StickyTurnKey, now_ms: u64) -> Option<&str> {
-        let entry = self.entries.get(key)?;
-        if now_ms.saturating_sub(entry.updated_at_ms) <= entry.ttl_ms {
-            Some(entry.turn_state.as_str())
-        } else {
-            None
-        }
+        self.entries
+            .get(key)
+            .filter(|entry| now_ms.saturating_sub(entry.updated_at_ms) <= entry.ttl_ms)
+            .map(|entry| entry.turn_state.as_str())
     }
 
     /// Inserts or updates a sticky `x-codex-turn-state` value. Empty strings remove the entry.
     pub fn put(&mut self, key: StickyTurnKey, turn_state: String, ttl_ms: u64, now_ms: u64) {
-        let trimmed = turn_state.trim();
-        if trimmed.is_empty() {
-            self.entries.remove(&key);
-            return;
-        }
-        self.entries.insert(
-            key,
-            StickyTurnEntry {
-                turn_state: trimmed.to_string(),
-                updated_at_ms: now_ms,
-                ttl_ms,
-            },
-        );
+        let trimmed = turn_state.trim().to_string();
+        (!trimmed.is_empty())
+            .then(|| {
+                self.entries.insert(
+                    key.clone(),
+                    StickyTurnEntry {
+                        turn_state: trimmed,
+                        updated_at_ms: now_ms,
+                        ttl_ms,
+                    },
+                );
+            })
+            .or_else(|| {
+                self.entries.remove(&key);
+                Some(())
+            });
     }
 
     /// Removes any sticky `x-codex-turn-state` entry for `key`.
@@ -553,17 +521,16 @@ impl StickyTurnStateTable {
         ttl_ms: u64,
         now_ms: u64,
     ) {
-        match action {
-            StickyTurnAction::Upsert => {
-                if let Some(val) = turn_state_update {
-                    self.put(key, val.to_string(), ttl_ms, now_ms);
-                }
-            }
-            StickyTurnAction::Keep => {}
-            StickyTurnAction::Invalidate => {
-                self.invalidate(&key);
-            }
-        }
+        (action == StickyTurnAction::Invalidate)
+            .then(|| {
+                let _removed = self.invalidate(&key);
+            })
+            .or_else(|| {
+                (action == StickyTurnAction::Upsert)
+                    .then_some(turn_state_update)
+                    .flatten()
+                    .map(|val| self.put(key, val.to_string(), ttl_ms, now_ms))
+            });
     }
 }
 

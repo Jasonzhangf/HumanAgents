@@ -128,4 +128,4 @@
 
 ## Registry & Reuse Metrics
 
-- Registered chips: 125 (L0: 2, L1: 26, L2: 97)  |  Reused step fns: 2  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 158  |  Zero-branch errors: 0
+- Registered chips: 125 (L0: 2, L1: 26, L2: 97)  |  Reused step fns: 2  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 159  |  Zero-branch errors: 0

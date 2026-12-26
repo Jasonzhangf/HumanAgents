@@ -6,8 +6,6 @@
   "root_cause_layer": "chip_operator",
   "covered_files": [
     "crates/ha-operators/src/android_storage_policy_op.rs",
-    "crates/ha-operators/src/cache_slot_op.rs",
-    "crates/ha-operators/src/fsm/turn_tool_policy_op.rs",
     "crates/ha-operators/src/mcp_op.rs",
     "crates/ha-operators/src/tool_ops/registry.rs",
     "crates/ha-ui/src/chips/app_shell_chip.rs",
@@ -38,21 +36,21 @@
     "exit_code": 0,
     "stdout_tail": "zero_branch_errors: 0; topology_errors: 0; registry_errors: 0; reuse_errors: 0",
     "stderr_tail": "",
-    "ran_at": "2026-12-26T07:15:29Z"
+    "ran_at": "2026-12-26T07:17:41Z"
   },
   "blackbox_green": {
     "cmd": "cargo test -p ha-operators --lib && cargo test -p ha-ui --lib && cargo test -p ha-runtime --test dag_open_circuits_blackbox --test kv_cache_multi_agent_blackbox",
     "exit_code": 0,
     "stdout_tail": "ha-operators 51 passed; ha-ui 85 passed; dag_open_circuits_blackbox 2 passed; kv_cache_multi_agent_blackbox 5 passed",
     "stderr_tail": "",
-    "ran_at": "2026-12-26T07:15:29Z"
+    "ran_at": "2026-12-26T07:17:41Z"
   },
   "netlist_summary": {
     "files_scanned": 565,
     "circuits": 119,
     "chips": 260,
     "registered_chips": 125,
-    "circuit_pure_files": 158,
+    "circuit_pure_files": 159,
     "objects": 32,
     "relations": 21,
     "transitions": 440,
@@ -68,5 +66,5 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-26T07:15:29Z"
+  "updated_at": "2026-12-26T07:17:41Z"
 }
