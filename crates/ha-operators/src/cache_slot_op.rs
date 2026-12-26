@@ -20,6 +20,7 @@ pub const STICKY_TURN_STATE_RETENTION_24H_TTL_SECS: u64 = 86_400;
 pub struct StickyTurnStateTtlPolicyRow {
     pub is_24h: bool,
     pub ttl_secs: u64,
+    pub retention_label: &'static str,
 }
 
 // @table:decisions object=StickyTurnStateTtlPolicy module=cache_slot_op
@@ -27,10 +28,12 @@ pub const STICKY_TURN_STATE_TTL_POLICY_TABLE: &[StickyTurnStateTtlPolicyRow] = &
     StickyTurnStateTtlPolicyRow {
         is_24h: true,
         ttl_secs: STICKY_TURN_STATE_RETENTION_24H_TTL_SECS,
+        retention_label: "24h",
     },
     StickyTurnStateTtlPolicyRow {
         is_24h: false,
         ttl_secs: STICKY_TURN_STATE_DEFAULT_TTL_SECS,
+        retention_label: "default_10m",
     },
 ];
 
@@ -110,21 +113,29 @@ pub const STICKY_TURN_DECISION_POLICY_TABLE: &[StickyTurnDecisionPolicyRow] = &[
     },
 ];
 
-/// Evaluates whether to upsert, keep, or invalidate the sticky `x-codex-turn-state`.
-pub fn evaluate_sticky_turn_action(input: StickyTurnOutcomeInput) -> StickyTurnAction {
-    appsdk_table_engine::find_rule(STICKY_TURN_DECISION_POLICY_TABLE, |row| {
-        row.is_failover.is_none_or(|v| v == input.is_failover)
+impl StickyTurnOutcomeInput {
+    fn matches_row(self, row: &StickyTurnDecisionPolicyRow) -> bool {
+        row.is_failover.is_none_or(|v| v == self.is_failover)
             && row
                 .has_transport_or_sse_error
-                .is_none_or(|v| v == input.has_transport_or_sse_error)
-            && row.is_2xx.is_none_or(|v| v == input.is_2xx)
+                .is_none_or(|v| v == self.has_transport_or_sse_error)
+            && row.is_2xx.is_none_or(|v| v == self.is_2xx)
             && row
                 .has_non_empty_header
-                .is_none_or(|v| v == input.has_non_empty_header)
-    })
-    .expect("STICKY_TURN_DECISION_POLICY_TABLE must be disjoint")
-    .expect("STICKY_TURN_DECISION_POLICY_TABLE must be exhaustive")
-    .action
+                .is_none_or(|v| v == self.has_non_empty_header)
+    }
+}
+
+/// Evaluates whether to upsert, keep, or invalidate the sticky `x-codex-turn-state`.
+pub fn evaluate_sticky_turn_action(input: StickyTurnOutcomeInput) -> StickyTurnAction {
+    let matched = appsdk_table_engine::find_rule(STICKY_TURN_DECISION_POLICY_TABLE, |row| {
+        input.matches_row(row)
+    });
+    match matched {
+        Ok(Some(row)) => row.action,
+        Ok(None) => unreachable!("STICKY_TURN_DECISION_POLICY_TABLE must be exhaustive"),
+        Err(err) => panic!("STICKY_TURN_DECISION_POLICY_TABLE must be disjoint: {err}"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

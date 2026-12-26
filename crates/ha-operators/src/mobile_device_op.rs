@@ -1003,15 +1003,16 @@ pub fn classify_a11y_action(action: &str) -> Result<MobileActionClass, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AndroidSearchEngineRow {
     pub engine: &'static str,
+    pub display_name: &'static str,
     pub url_template: &'static str,
 }
 
 // @table:config object=AndroidSearchEngine module=mobile_device_op
 pub const ANDROID_SEARCH_ENGINE_TABLE: &[AndroidSearchEngineRow] = &[
-    AndroidSearchEngineRow { engine: "bing", url_template: "https://www.bing.com/search?q={q}" },
-    AndroidSearchEngineRow { engine: "duckduckgo", url_template: "https://duckduckgo.com/?q={q}" },
-    AndroidSearchEngineRow { engine: "baidu", url_template: "https://www.baidu.com/s?wd={q}" },
-    AndroidSearchEngineRow { engine: "google", url_template: "https://www.google.com/search?q={q}" },
+    AndroidSearchEngineRow { engine: "bing", display_name: "Bing", url_template: "https://www.bing.com/search?q={q}" },
+    AndroidSearchEngineRow { engine: "duckduckgo", display_name: "DuckDuckGo", url_template: "https://duckduckgo.com/?q={q}" },
+    AndroidSearchEngineRow { engine: "baidu", display_name: "Baidu", url_template: "https://www.baidu.com/s?wd={q}" },
+    AndroidSearchEngineRow { engine: "google", display_name: "Google", url_template: "https://www.google.com/search?q={q}" },
 ];
 
 /// Resolves an Android on-device WebView search engine preset (defaults to `bing`).

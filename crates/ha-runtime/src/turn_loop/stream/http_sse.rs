@@ -46,7 +46,7 @@ impl KernelRuntime {
         used_failover: bool,
         mut tried_providers: std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
-        cache_key: Option<String>,
+        mut cache_key: Option<String>,
         session_id: Option<String>,
         conversation_id: Option<String>,
         debug_path: PathBuf,
@@ -279,7 +279,7 @@ impl KernelRuntime {
                                 self.fail_context_preparation(task_id, &reason, &turn_file_changes);
                                 ControlFlow::Break(())
                             }
-                            Ok(req) => {
+                            Ok(mut req) => {
                                 let prepared_route = route_stream_step(
                                     task_id, turn, StreamStepStage::Prepared, *abort_rx.borrow(),
                                 )?;
@@ -303,7 +303,7 @@ impl KernelRuntime {
                                             );
                                             let renew_ms =
                                                 chrono::Utc::now().timestamp_millis().max(0) as u64;
-                                            let _ = self
+                                            let receipt = self
                                                 .cache_slot_pool
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner())
@@ -313,6 +313,15 @@ impl KernelRuntime {
                                                     slot_role_tag,
                                                     renew_ms,
                                                 );
+                                            if cache_key.as_deref() != Some(receipt.cache_key.as_str()) {
+                                                cache_key = Some(receipt.cache_key);
+                                                req.cache_key = cache_key.clone();
+                                                codec = self.seed_codec_session_for_endpoint(
+                                                    &req.endpoint,
+                                                    cache_key.as_deref(),
+                                                    session_id.as_deref(),
+                                                );
+                                            }
                                             let attempt_sticky_key = sticky_turn_key_for_attempt(
                                                 &req.endpoint,
                                                 req.cache_key.as_deref(),
@@ -1288,10 +1297,19 @@ impl KernelRuntime {
         session_id: Option<&str>,
     ) {
         if let Some(key) = sticky_turn_key_for_attempt(endpoint, cache_key, session_id) {
+            let action = ha_operators::cache_slot_op::evaluate_sticky_turn_action(
+                ha_operators::cache_slot_op::StickyTurnOutcomeInput {
+                    is_2xx: false,
+                    has_non_empty_header: false,
+                    is_failover: true,
+                    has_transport_or_sse_error: false,
+                },
+            );
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
             self.sticky_turn_states
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .invalidate(&key);
+                .apply_action(key, action, None, 0, now_ms);
         }
     }
 }
