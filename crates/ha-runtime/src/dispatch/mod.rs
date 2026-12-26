@@ -329,6 +329,46 @@ impl KernelRuntime {
         })
     }
 
+    /// Returns current project swarm worker concurrency slot visibility (observability only).
+    pub(crate) fn compute_project_swarm_slots_json(&self, project_id: &str) -> serde_json::Value {
+        let canon_target = ha_types::canonical_project_id(project_id);
+        let policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
+            &self.get_project_concurrency(Some(project_id)),
+        );
+        let st = self.read_scheduler();
+        let active_workers = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && ha_operators::shared_chips::shared_actor_role_identity(
+                        "",
+                        t.subagent_role,
+                        false,
+                    )
+                    .is_worker
+                    && ha_types::canonical_project_id(
+                        t.project_id
+                            .as_deref()
+                            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+                    ) == canon_target
+                    && !crate::KernelRuntime::effective_task_status_in_state(&st, t).is_terminal()
+                    && t.depends_on.iter().all(|dep_id| {
+                        st.tasks.get(dep_id).is_none_or(|dep| {
+                            crate::KernelRuntime::effective_task_status_in_state(&st, dep)
+                                .is_terminal()
+                        })
+                    })
+            })
+            .count();
+        let remaining_slots = policy.max_parallel_fanout.saturating_sub(active_workers);
+        serde_json::json!({
+            "activeWorkers": active_workers,
+            "maxParallelFanout": policy.max_parallel_fanout,
+            "remainingSlots": remaining_slots,
+        })
+    }
+
     /// Dispatches a local `exec_command` / `exec.op(action="run")` tool call through the
     /// unified sandbox planner and managed async executor (`execute_local_shell_unified`).
     pub async fn handle_local_shell_tool(

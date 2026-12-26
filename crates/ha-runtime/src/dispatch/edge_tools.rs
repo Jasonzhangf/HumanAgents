@@ -118,6 +118,14 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "remote.exec requires non-empty `device` and `command`",
             );
         };
+        if ha_operators::tool_ops::vdag_op::is_local_path_like_device(device) {
+            return err_outcome(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "remote.exec `device` 必须是远端 ZTerm 节点 ID（可先调用 exec.op(action=\"machines\") 查看），不能传本地目录路径 `{device}`；本地目录执行请直接调用 exec.op(action=\"run\", command=\"cd ... && ...\")。"
+                ),
+            );
+        }
         if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(raw_cmd) {
             return err_outcome(
                 AgentErrorCode::SandboxBulkDeleteDenied,

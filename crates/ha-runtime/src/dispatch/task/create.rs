@@ -17,6 +17,7 @@ struct ShardedSpawnPayload {
     ok: bool,
     sharded: bool,
     count: usize,
+    swarm_slots: Value,
     tasks: Vec<SwarmSpawnPayload>,
 }
 
@@ -69,6 +70,7 @@ struct CreatedSpawnPayload {
     swarm_role: &'static str,
     canonical_dispatch_kind: &'static str,
     inherited_bug_ids: Vec<String>,
+    swarm_slots: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     write_scope_stripped_for_readonly_role: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +107,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ok: true,
                 sharded: true,
                 count: results.len(),
+                swarm_slots: ctx.rt.compute_project_swarm_slots_json(target_pid),
                 tasks: results,
             });
         }
@@ -595,6 +598,11 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 }
             }
             let snapshot = created_task.snapshot.clone();
+            let slots_pid = snapshot
+                .project_id
+                .as_deref()
+                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+            let swarm_slots = ctx.rt.compute_project_swarm_slots_json(slots_pid);
             created_task.snapshot.canonical_dispatch_kind = None;
             Ok(SwarmSpawnPayload::Created(Box::new(CreatedSpawnPayload {
                 task: created_task,
@@ -602,6 +610,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 swarm_role: plan.swarm_role_label,
                 canonical_dispatch_kind: plan.admission.wire_name,
                 inherited_bug_ids: plan.bug_ids,
+                swarm_slots,
                 write_scope_stripped_for_readonly_role: plan
                     .write_scope_stripped_for_readonly
                     .then_some(true),

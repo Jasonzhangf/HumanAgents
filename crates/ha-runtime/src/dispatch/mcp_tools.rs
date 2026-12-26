@@ -9,7 +9,8 @@ use super::{err_text, ok_payload, BoxToolFuture, KernelToolCtx};
 use ha_operators::fsm::turn_tool_policy_op::{resolve_tool_surface, ToolPolicyProfile};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::mcp_op::{
-    evaluate_mcp_role_task_scope_admission, resolve_effective_mcp_servers_for_role,
+    evaluate_mcp_role_task_scope_admission, is_mcp_permission_error_message,
+    lookup_builtin_mcp_namespace_hint, resolve_effective_mcp_servers_for_role,
     resolve_mcp_role_access_policy, McpRoleAccessPolicy,
 };
 use ha_types::ConsoleAgentRole;
@@ -102,6 +103,14 @@ pub(super) fn op_mcp_list_tools(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "mcp.list_tools requires non-empty `server`",
             ));
         };
+        if let Some(native_hint) = lookup_builtin_mcp_namespace_hint(server) {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "`{server}` 是 HumanAgent 内置能力，不是外部 MCP 插件；请直接调用原生工具：{native_hint}。"
+                ),
+            ));
+        }
         let policy = caller_mcp_policy(&ctx);
         let configured_enabled = configured_enabled_server_names(&ctx).await;
         if let Err(err) = evaluate_mcp_role_task_scope_admission(
@@ -135,6 +144,14 @@ pub(super) fn op_mcp_call(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "mcp.call requires non-empty `tool`",
             ));
         };
+        if let Some(native_hint) = lookup_builtin_mcp_namespace_hint(server) {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "`{server}` 是 HumanAgent 内置能力，不是外部 MCP 插件；请直接调用原生工具：{native_hint}。"
+                ),
+            ));
+        }
         let policy = caller_mcp_policy(&ctx);
         let configured_enabled = configured_enabled_server_names(&ctx).await;
         if let Err(err) = evaluate_mcp_role_task_scope_admission(
@@ -180,7 +197,14 @@ pub(super) fn op_mcp_call(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     ))
                 }
             }
-            Err(err) => Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err)),
+            Err(err) => {
+                let code = if is_mcp_permission_error_message(&err) {
+                    AgentErrorCode::RoleToolNotAllowed
+                } else {
+                    AgentErrorCode::OperationFailed
+                };
+                Err(err_text(code, &err))
+            }
         }
     })
 }

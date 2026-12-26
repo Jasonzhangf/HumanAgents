@@ -404,6 +404,40 @@ pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry])
     ))
 }
 
+// @table:protocols object=McpBuiltinNamespaceRedirect module=mcp_op
+pub const MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE: &[(&str, &str)] = &[
+    ("swarm", "swarm.spawn / swarm.send / swarm.stop / swarm.list / swarm.read / swarm.post / swarm.board"),
+    ("humanagent", "对应内置原生工具（read_file / write_file / edit_file / exec.op / swarm.spawn / task.op / ledger.op / checkpoint.op）"),
+    ("tool", "直接调用原生工具名，不要通过 mcp.call 包装"),
+    ("ledger", "ledger.op(action=\"bug_search\"|\"bug_create\"|\"bug_update\"|\"ticket_create\"|\"ticket_resolve\")"),
+    ("exec", "exec.op(action=\"run\"|\"remote_run\"|\"status\"|\"cancel\"|\"machines\")"),
+    ("fs", "read_file / write_file / edit_file"),
+    ("code", "code.op(action=\"query\"|\"search\"|\"symbols\"|\"calls\"|\"value_flow\")"),
+    ("task", "task.op(action=\"set_title\"|\"plan\"|\"accept\"|\"reject\"|\"write_review\"|\"close\")"),
+    ("checkpoint", "checkpoint.op(action=\"save\"|\"rollback\"|\"load\"|\"read\"|\"tree\"|\"search\")"),
+    ("escalate", "escalate.op(action=\"ask_agent\"|\"request_permission\"|\"approve\"|\"reject\"|\"escalate\"|\"inbox\"|\"comm_inbox\")"),
+    ("schedule", "schedule.op(action=\"timer\"|\"patrol_status\"|\"patrol_list\"|\"patrol_update\")"),
+    ("user", "user.reply / ask.user / user.present"),
+    ("edge", "remote.exec / browser.op / file.deliver / qqbot.send"),
+];
+
+pub fn lookup_builtin_mcp_namespace_hint(server: &str) -> Option<&'static str> {
+    let key = server.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE, |r| r.0 == key)
+        .expect("MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE keys must be unique")
+        .map(|r| r.1)
+}
+
+pub fn is_mcp_permission_error_message(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    err.contains("白名单")
+        || err.contains("不允许")
+        || lower.contains("readonly")
+        || lower.contains("read_only")
+        || lower.contains("readonlyhint")
+        || lower.contains("denied")
+}
+
 pub fn build_mcp_initialize_request(id: u64) -> Value {
     json!({
         "jsonrpc": "2.0",

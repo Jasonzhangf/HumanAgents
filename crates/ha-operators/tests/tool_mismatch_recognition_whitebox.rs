@@ -1,0 +1,338 @@
+//! Focused whitebox tests for tool-mismatch recognition and role-scoped schema projection.
+
+use ha_config::{RoleSurfaceMask, ROLE_TOOL_SURFACE_BUDGET_TABLE};
+use ha_operators::context_op::budget::tool_tokens;
+use ha_operators::fsm::turn_tool_policy_op::{
+    authorize_turn_tool_calls, resolve_turn_tool_policy, unwrap_meta_tool_call,
+    TurnToolAuthDecision, TurnToolPolicyInput,
+};
+use ha_operators::tool_ops::core_tool_definitions_for_mask;
+use ha_operators::tool_ops::vdag_op::{is_local_path_like_device, lower_high_density_tool_call};
+use ha_types::{ConsoleAgentRole, SubagentRole, ToolCall};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+fn enum_strings(defs: &[ha_types::ToolDefinition], tool: &str, prop: &str) -> Vec<String> {
+    let td = defs
+        .iter()
+        .find(|d| d.name == tool)
+        .unwrap_or_else(|| panic!("tool `{tool}` not found in role definitions"));
+    td.parameters["properties"][prop]["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("`{tool}.{prop}` missing enum array: {}", td.parameters))
+        .iter()
+        .filter_map(Value::as_str)
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn exec_op_recognizes_shell_command_placed_in_action() {
+    let call = ToolCall {
+        call_id: "c1".into(),
+        name: "exec.op".into(),
+        arguments: BTreeMap::from([("action".into(), json!("cd /tmp && ls"))]),
+    };
+    let lowered = lower_high_density_tool_call(&call).expect("shell command in action lowers");
+    assert_eq!(lowered.name, "exec_command");
+    assert_eq!(
+        lowered.arguments.get("command").and_then(Value::as_str),
+        Some("cd /tmp && ls")
+    );
+
+    let unknown = ToolCall {
+        call_id: "c2".into(),
+        name: "exec.op".into(),
+        arguments: BTreeMap::from([("action".into(), json!("unknown_word"))]),
+    };
+    let err = lower_high_density_tool_call(&unknown).expect_err("bare unknown word must fail");
+    assert!(
+        err.output.contains("valid actions:"),
+        "expected valid actions list, got: {}",
+        err.output
+    );
+    assert!(err.output.contains("run") && err.output.contains("remote_run"));
+}
+
+#[test]
+fn exec_op_distinguishes_local_path_device_from_remote_node_id() {
+    assert!(is_local_path_like_device("/Volumes/extension/playground/repo"));
+    assert!(is_local_path_like_device("~/code"));
+    assert!(is_local_path_like_device("./subdir"));
+    assert!(is_local_path_like_device("../parent"));
+    assert!(!is_local_path_like_device("coder2"));
+    assert!(!is_local_path_like_device("mac-studio"));
+
+    let local_call = ToolCall {
+        call_id: "c1".into(),
+        name: "exec.op".into(),
+        arguments: BTreeMap::from([
+            ("action".into(), json!("run")),
+            ("device".into(), json!("/Volumes/extension/playground/repo")),
+            ("command".into(), json!("git status")),
+        ]),
+    };
+    let lowered_local = lower_high_density_tool_call(&local_call).expect("local path stays local");
+    assert_eq!(lowered_local.name, "exec_command");
+    assert!(!lowered_local.arguments.contains_key("device"));
+    assert_eq!(
+        lowered_local.arguments.get("command").and_then(Value::as_str),
+        Some("cd '/Volumes/extension/playground/repo' && git status")
+    );
+
+    let quoted_call = ToolCall {
+        call_id: "c2".into(),
+        name: "exec.op".into(),
+        arguments: BTreeMap::from([
+            ("action".into(), json!("run")),
+            ("device".into(), json!("/tmp/it's a dir")),
+            ("command".into(), json!("pwd")),
+        ]),
+    };
+    let lowered_quoted = lower_high_density_tool_call(&quoted_call).expect("quoted path lowers");
+    assert_eq!(
+        lowered_quoted.arguments.get("command").and_then(Value::as_str),
+        Some("cd '/tmp/it'\\''s a dir' && pwd")
+    );
+
+    let remote_call = ToolCall {
+        call_id: "c3".into(),
+        name: "exec.op".into(),
+        arguments: BTreeMap::from([
+            ("action".into(), json!("run")),
+            ("device".into(), json!("coder2")),
+            ("command".into(), json!("uname -a")),
+        ]),
+    };
+    let lowered_remote = lower_high_density_tool_call(&remote_call).expect("remote node routes");
+    assert_eq!(lowered_remote.name, "remote.exec");
+    assert_eq!(
+        lowered_remote.arguments.get("device").and_then(Value::as_str),
+        Some("coder2")
+    );
+}
+
+#[test]
+fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
+    let worker_defs = core_tool_definitions_for_mask(RoleSurfaceMask::SUB_WORKER);
+    let worker_escalate = enum_strings(&worker_defs, "escalate.op", "action");
+    assert!(worker_escalate.contains(&"ask_agent".to_string()));
+    assert!(worker_escalate.contains(&"request_permission".to_string()));
+    for forbidden in ["inbox", "comm_inbox", "approve", "reject", "escalate"] {
+        assert!(
+            !worker_escalate.contains(&forbidden.to_string()),
+            "SUB_WORKER escalate.op must exclude `{forbidden}`, got: {worker_escalate:?}"
+        );
+    }
+
+    let worker_ckpt = enum_strings(&worker_defs, "checkpoint.op", "action");
+    assert!(worker_ckpt.contains(&"search".to_string()));
+    assert!(!worker_ckpt.contains(&"edit".to_string()));
+    assert!(!worker_ckpt.contains(&"prune".to_string()));
+
+    let implicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::IMPLICIT);
+    let implicit_roles = enum_strings(&implicit_defs, "swarm.spawn", "role");
+    assert!(implicit_roles.contains(&"worker".to_string()));
+    assert!(implicit_roles.contains(&"reviewer".to_string()));
+    assert!(implicit_roles.contains(&"auditor".to_string()));
+    assert!(
+        !implicit_roles.contains(&"lead".to_string()),
+        "IMPLICIT swarm.spawn must exclude `lead`, got: {implicit_roles:?}"
+    );
+    let implicit_sched = enum_strings(&implicit_defs, "schedule.op", "action");
+    assert!(!implicit_sched.contains(&"patrol_create".to_string()));
+    assert!(!implicit_sched.contains(&"patrol_delete".to_string()));
+
+    let explicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::EXPLICIT);
+    let explicit_roles = enum_strings(&explicit_defs, "swarm.spawn", "role");
+    assert!(explicit_roles.contains(&"worker".to_string()));
+    assert!(explicit_roles.contains(&"reviewer".to_string()));
+    assert!(
+        !explicit_roles.contains(&"auditor".to_string()),
+        "EXPLICIT swarm.spawn must exclude `auditor`, got: {explicit_roles:?}"
+    );
+
+    let memory_defs = core_tool_definitions_for_mask(RoleSurfaceMask::MEMORY);
+    let memory_ledger = enum_strings(&memory_defs, "ledger.op", "action");
+    assert!(!memory_ledger.contains(&"bug_create".to_string()));
+    assert!(!memory_ledger.contains(&"ticket_create".to_string()));
+
+    // Verify L1 token counts stay reported; assert tight ceiling per tool-schema-v2 baseline.
+    let mut report = Vec::new();
+    for row in ROLE_TOOL_SURFACE_BUDGET_TABLE {
+        let defs = core_tool_definitions_for_mask(row.mask);
+        let tokens = tool_tokens(&defs);
+        report.push(format!("{}={}/{}", row.name, tokens, row.max_l1_tokens));
+        assert!(
+            tokens <= 2_500,
+            "role {} unexpectedly bloated L1 surface: {}",
+            row.name,
+            tokens
+        );
+    }
+    eprintln!("L1 tool surface tokens: {}", report.join(", "));
+}
+
+#[test]
+fn implicit_and_worker_are_authorized_for_checkpoint_search() {
+    let call = ToolCall {
+        call_id: "cs1".into(),
+        name: "checkpoint.op".into(),
+        arguments: BTreeMap::from([
+            ("action".into(), json!("search")),
+            ("keyword".into(), json!("test")),
+        ]),
+    };
+    let lowered = unwrap_meta_tool_call(&call).expect("checkpoint.op search lowers");
+    assert_eq!(lowered.name, "checkpoint.search");
+
+    for (role, sub) in [
+        (ConsoleAgentRole::Implicit, None),
+        (ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+        (ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+    ] {
+        let policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role,
+            subagent_role: sub,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: false,
+        });
+        let decisions = authorize_turn_tool_calls(std::slice::from_ref(&lowered), &policy, &[]);
+        assert!(
+            matches!(decisions[0].1, TurnToolAuthDecision::Allowed(_)),
+            "role={role:?} sub={sub:?} must allow checkpoint.search, got {:?}",
+            decisions[0].1
+        );
+    }
+}
+
+#[test]
+fn role_step_responsibility_reminder_triggers_after_step_10_for_orchestrators() {
+    use ha_operators::fsm::evaluate_role_step_responsibility_reminder;
+
+    for role in [
+        ConsoleAgentRole::Explicit,
+        ConsoleAgentRole::Implicit,
+        ConsoleAgentRole::Ceo,
+    ] {
+        assert!(
+            evaluate_role_step_responsibility_reminder(role, None, false, "exec_command", 1)
+                .is_none()
+        );
+        assert!(
+            evaluate_role_step_responsibility_reminder(role, None, false, "exec_command", 10)
+                .is_none()
+        );
+        for step in [11, 12, 25] {
+            let msg =
+                evaluate_role_step_responsibility_reminder(role, None, false, "exec_command", step)
+                    .expect("expected responsibility reminder after step 10");
+            assert!(
+                msg.contains(&format!("当前已执行 {step} 步")),
+                "missing step count in reminder: {msg}"
+            );
+            assert!(msg.contains("职责"), "missing role guidance in reminder: {msg}");
+        }
+        for exempt in ["swarm.spawn", "turn.end", "user.reply", "task.close"] {
+            assert!(
+                evaluate_role_step_responsibility_reminder(role, None, false, exempt, 15).is_none(),
+                "exempt tool `{exempt}` must not emit step reminder"
+            );
+        }
+    }
+
+    assert!(evaluate_role_step_responsibility_reminder(
+        ConsoleAgentRole::Implicit,
+        Some(SubagentRole::Worker),
+        false,
+        "exec_command",
+        20
+    )
+    .is_none());
+    assert!(evaluate_role_step_responsibility_reminder(
+        ConsoleAgentRole::Implicit,
+        Some(SubagentRole::Reviewer),
+        false,
+        "exec_command",
+        20
+    )
+    .is_none());
+    assert!(evaluate_role_step_responsibility_reminder(
+        ConsoleAgentRole::Explicit,
+        None,
+        true,
+        "exec_command",
+        20
+    )
+    .is_none());
+}
+
+#[test]
+fn tool_round_execution_footer_reports_slot_time_countdown_and_overage() {
+    use ha_operators::fsm::{format_execution_slot_name, format_tool_round_execution_footer};
+
+    assert_eq!(
+        format_execution_slot_name("proj-1:explicit", None),
+        "proj-1:explicit"
+    );
+    assert_eq!(
+        format_execution_slot_name("proj-1:implicit", Some(SubagentRole::Worker)),
+        "proj-1:implicit/worker"
+    );
+
+    let local = "2026-12-25T17:44:00-08:00";
+    let utc = "2026-12-26T01:44:00Z";
+
+    for role in [
+        ConsoleAgentRole::Explicit,
+        ConsoleAgentRole::Implicit,
+        ConsoleAgentRole::Ceo,
+    ] {
+        let slot = format_execution_slot_name("proj-1:orch", None);
+        let f3 = format_tool_round_execution_footer(&slot, local, utc, role, None, false, 3);
+        assert!(f3.contains("slot=proj-1:orch"), "missing slot: {f3}");
+        assert!(f3.contains(local) && f3.contains(utc), "missing time: {f3}");
+        assert!(
+            f3.contains("本轮已执行 3/10 步，还可原地执行 7 次，之后应改派"),
+            "unexpected countdown footer: {f3}"
+        );
+
+        let f10 = format_tool_round_execution_footer(&slot, local, utc, role, None, false, 10);
+        assert!(
+            f10.contains("本轮已执行 10/10 步，原地步数已满，下一步起应改派"),
+            "unexpected exact-limit footer: {f10}"
+        );
+
+        let f12 = format_tool_round_execution_footer(&slot, local, utc, role, None, false, 12);
+        assert!(
+            f12.contains("本轮已执行 12/10 步（已超 2 次）"),
+            "unexpected overage footer: {f12}"
+        );
+        assert!(f12.contains("职责"), "missing role guidance on overage: {f12}");
+    }
+
+    let worker_slot = format_execution_slot_name("proj-1:implicit", Some(SubagentRole::Worker));
+    let fw = format_tool_round_execution_footer(
+        &worker_slot,
+        local,
+        utc,
+        ConsoleAgentRole::Implicit,
+        Some(SubagentRole::Worker),
+        false,
+        12,
+    );
+    assert!(fw.contains("slot=proj-1:implicit/worker"), "missing worker slot: {fw}");
+    assert!(fw.contains(local) && fw.contains(utc), "missing time: {fw}");
+    assert!(
+        fw.contains("本轮已执行 12 步]") && !fw.contains("改派"),
+        "leaf worker should not get orchestrator handoff nag: {fw}"
+    );
+
+    let explicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+    assert!(
+        explicit_prompt.contains("[执行信息 | slot="),
+        "compiled explicit prompt must explain per-round execution footer"
+    );
+}

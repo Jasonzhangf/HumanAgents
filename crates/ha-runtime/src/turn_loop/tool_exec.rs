@@ -805,6 +805,7 @@ impl KernelRuntime {
         let mut spin_reason = None;
         let mut tool_failure_nudge: Option<String> = None;
         let mut repeat_tool_reminder: Option<String> = None;
+        let messages_len_before_batch = state.messages.len();
 
         // Only authorized reads may have run ahead. Commit every other slot before starting the next.
         for (idx, call) in tool_calls.iter().enumerate() {
@@ -1233,6 +1234,28 @@ impl KernelRuntime {
                 for msg in batch.paired_messages {
                     state.messages.push(to_model_message(msg, Vec::new()));
                 }
+            }
+        }
+        if !turn_ended && state.messages.len() > messages_len_before_batch {
+            let slot_name = ha_operators::fsm::format_execution_slot_name(
+                holder,
+                snap.policy_subagent_role(),
+            );
+            let now_local =
+                chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+            let now_utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let footer = ha_operators::fsm::format_tool_round_execution_footer(
+                &slot_name,
+                &now_local,
+                &now_utc,
+                role,
+                snap.policy_subagent_role(),
+                snap.is_design_member(),
+                state.turn_tool_calls_used,
+            );
+            if let Some(last_msg) = state.messages.last_mut() {
+                last_msg.content.push_str("\n\n");
+                last_msg.content.push_str(&footer);
             }
         }
         if let Some(spin_reason) = spin_reason {
