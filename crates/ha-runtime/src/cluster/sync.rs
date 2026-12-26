@@ -595,16 +595,35 @@ impl KernelRuntime {
     }
 
     pub(crate) async fn relay_cluster_envelope_to_peers(&self, env: &ClusterEnvelope) {
-        let targets = {
+        let (local_node_id, targets) = {
             let cluster = self.read_cluster();
-            resolve_peer_relay_targets(&cluster, env)
+            (
+                cluster.local_node_id.clone(),
+                resolve_peer_relay_targets(&cluster, env),
+            )
         };
         if targets.is_empty() {
             return;
         }
         let payload = serde_json::to_value(env).unwrap_or_else(|_| json!({}));
         for target_dev in targets {
-            if let Err(err) = self
+            if ha_operators::cache_slot_op::is_local_cluster_relay_target(
+                &target_dev,
+                &local_node_id,
+            ) {
+                continue;
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let in_cooldown = self
+                .cluster_relay_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&target_dev)
+                .is_some_and(|(until_ms, _)| now_ms < *until_ms);
+            if in_cooldown {
+                continue;
+            }
+            match self
                 .send_remote_envelope(
                     &target_dev,
                     CLUSTER_PROTOCOL_VERSION,
@@ -613,9 +632,29 @@ impl KernelRuntime {
                 )
                 .await
             {
-                eprintln!(
-                    "[ha-runtime][cluster] relay_cluster_envelope_to_peers to {target_dev} failed: {err}"
-                );
+                Ok(_) => {
+                    self.cluster_relay_backoff
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&target_dev);
+                }
+                Err(err) => {
+                    let next_failures = {
+                        let mut map = self
+                            .cluster_relay_backoff
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let entry = map.entry(target_dev.clone()).or_insert((0, 0));
+                        entry.1 = entry.1.saturating_add(1);
+                        let delay_ms = ha_operators::cache_slot_op::cluster_relay_backoff_ms(entry.1);
+                        entry.0 = now_ms.saturating_add(delay_ms);
+                        (entry.1, delay_ms / 1000)
+                    };
+                    eprintln!(
+                        "[ha-runtime][cluster] relay_cluster_envelope_to_peers to {target_dev} failed (streak={}, backoff={}s): {err}",
+                        next_failures.0, next_failures.1
+                    );
+                }
             }
         }
     }

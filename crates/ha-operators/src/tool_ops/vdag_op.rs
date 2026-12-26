@@ -219,18 +219,22 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
     if !is_high_density_mux_operator(mux_op) {
         return Ok(call.clone());
     }
-    let action = call
+    let action = match call
         .arguments
         .get("action")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            denied_result(
+    {
+        Some(a) => a,
+        None if mux_op == "exec.op" && has_non_empty_command(&call.arguments) => "run",
+        None => {
+            return Err(denied_result(
                 call,
                 &format!("`{}` requires a non-empty string `action`", call.name),
-            )
-        })?;
+            ));
+        }
+    };
 
     let (mut target_op, command_from_action) = match lookup_high_density_target(mux_op, action) {
         Some(target) => (target, false),
@@ -671,5 +675,29 @@ pub fn evaluate_vdag_when(
         Value::Object(o) => !o.is_empty(),
     };
     Ok(if negated { !truthy } else { truthy })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_op_defaults_missing_action_to_run_when_command_present() {
+        let call = ToolCall {
+            call_id: "c1".into(),
+            name: "exec.op".into(),
+            arguments: BTreeMap::from([("command".into(), serde_json::json!("echo hi"))]),
+        };
+        let lowered = lower_high_density_tool_call(&call).expect("should normalize to run");
+        assert_eq!(lowered.name, "exec_command");
+        assert_eq!(lowered.arguments.get("command").and_then(Value::as_str), Some("echo hi"));
+
+        let empty = ToolCall {
+            call_id: "c2".into(),
+            name: "exec.op".into(),
+            arguments: BTreeMap::new(),
+        };
+        assert!(lower_high_density_tool_call(&empty).is_err());
+    }
 }
 

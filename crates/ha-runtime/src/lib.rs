@@ -367,6 +367,10 @@ pub struct KernelRuntime {
         std::sync::Mutex<ha_operators::cache_slot_op::CacheSlotPoolState>,
     pub(crate) sticky_turn_states:
         std::sync::Mutex<ha_operators::cache_slot_op::StickyTurnStateTable>,
+    pub(crate) cluster_relay_backoff:
+        std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32)>>,
+    pub(crate) logged_checkpoint_mismatches:
+        std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
     pub(crate) latest_usage_input_tokens: RwLock<HashMap<(String, String), u64>>,
     pub(crate) tickets_cache: ha_store::IncrementalJsonlFoldCache<
@@ -587,6 +591,8 @@ impl KernelRuntime {
             sticky_turn_states: std::sync::Mutex::new(
                 ha_operators::cache_slot_op::StickyTurnStateTable::default(),
             ),
+            cluster_relay_backoff: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            logged_checkpoint_mismatches: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             task_live_stats: RwLock::new(HashMap::new()),
             latest_usage_input_tokens: RwLock::new(HashMap::new()),
             tickets_cache: ha_store::IncrementalJsonlFoldCache::new(),

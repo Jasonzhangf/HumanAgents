@@ -386,6 +386,10 @@ pub struct UsageLedgerRecord {
     pub total_tokens: u64,
     #[serde(default)]
     pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_slot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_turn_state_hit: Option<bool>,
 }
 
 pub const DEFAULT_STATS_TIMEZONE: &str = "Asia/Shanghai";

@@ -610,7 +610,106 @@ pub fn stage_pending_release(
         }
     }
 
+    let _pruned = prune_historical_releases(data_root, DEFAULT_KEEP_RECENT_RELEASES);
+
     Ok(entry)
+}
+
+/// Default number of historical `rel-*` directories retained in `<data_root>/releases/`
+/// in addition to protected `current`, `previous`, `lkg/`, and `pending/` entries.
+pub const DEFAULT_KEEP_RECENT_RELEASES: usize = 10;
+
+fn release_dir_name_from_path(path: &Path) -> Option<String> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| s.starts_with("rel-"))
+        .map(ToString::to_string)
+        .or_else(|| {
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .filter(|s| s.starts_with("rel-"))
+                .map(ToString::to_string)
+        })
+}
+
+/// Safely prunes historical `<data_root>/releases/rel-*` directories, always preserving
+/// `current` / `previous` symlink targets, manifest-recorded release IDs, and the newest
+/// `keep_recent` unprotected directories. Never touches `pending/`, `lkg/`, `artifacts/`,
+/// `linux/`, symlinks, or manifest files.
+pub fn prune_historical_releases(data_root: &Path, keep_recent: usize) -> usize {
+    let dir = releases_dir(data_root);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+
+    let mut protected = std::collections::BTreeSet::<String>::new();
+    for link_name in ["current", "previous"] {
+        let link = dir.join(link_name);
+        if let Ok(target) = std::fs::read_link(&link) {
+            if let Some(name) = release_dir_name_from_path(&target) {
+                protected.insert(name);
+            }
+        }
+        if let Ok(canon) = std::fs::canonicalize(&link) {
+            if let Some(name) = release_dir_name_from_path(&canon) {
+                protected.insert(name);
+            }
+        }
+    }
+    let manifest = read_release_manifest(data_root);
+    for id in [manifest.current_release_id, manifest.previous_release_id]
+        .into_iter()
+        .flatten()
+    {
+        if id.starts_with("rel-") {
+            protected.insert(id);
+        }
+    }
+    for lkg in manifest.lkg_backups {
+        if lkg.release_id.starts_with("rel-") {
+            protected.insert(lkg.release_id);
+        }
+    }
+
+    let mut candidates: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for ent in entries.flatten() {
+        let path = ent.path();
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let Some(name) = ent.file_name().to_str().map(ToString::to_string) else {
+            continue;
+        };
+        if !name.starts_with("rel-") || protected.contains(&name) {
+            continue;
+        }
+        let mtime = ent
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((mtime, name, path));
+    }
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut removed = 0usize;
+    for (_, name, path) in candidates.into_iter().skip(keep_recent) {
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                eprintln!(
+                    "[ha-server][daemon] prune_historical_releases remove {} ({name}) failed: {err}",
+                    path.display()
+                );
+            }
+        }
+    }
+    removed
 }
 
 /// Atomically rotates the active UI root from a validated local bundle directory.
@@ -758,6 +857,8 @@ pub fn apply_pending_release(
             }
         }
     }
+
+    let _pruned = prune_historical_releases(data_root, DEFAULT_KEEP_RECENT_RELEASES);
 
     Ok(json!({
         "ok": true,
@@ -1078,6 +1179,64 @@ pub fn set_headless_in_config_toml(data_root: &Path, headless: bool) -> Result<(
     out.push('\n');
     std::fs::write(&cfg_path, out)
         .map_err(|e| format!("failed to write {}: {e}", cfg_path.display()))
+}
+
+#[cfg(test)]
+mod gc_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_historical_releases_keeps_protected_and_recent() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ota-gc-test-{}", uuid::Uuid::new_v4().simple()));
+        let rel_dir = base.join("releases");
+        std::fs::create_dir_all(rel_dir.join("pending").join("rel-pending")).unwrap();
+        std::fs::create_dir_all(rel_dir.join("lkg").join("rel-lkg")).unwrap();
+        std::fs::create_dir_all(rel_dir.join("artifacts")).unwrap();
+        std::fs::create_dir_all(rel_dir.join("linux")).unwrap();
+
+        for i in 0..15 {
+            let d = rel_dir.join(format!("rel-0.1.0-fake-{i:02}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("humanagent-rs"), b"bin").unwrap();
+            // Ensure deterministic mtime order: i=0 oldest, i=14 newest
+            let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i as u64 * 10);
+            let f = std::fs::File::open(d.join("humanagent-rs")).unwrap();
+            f.set_modified(mtime).unwrap();
+            let dir_file = std::fs::File::open(&d).unwrap();
+            let _ = dir_file.set_modified(mtime);
+        }
+
+        // Protect oldest two (00 and 01) via current/previous symlinks.
+        std::os::unix::fs::symlink(
+            rel_dir.join("rel-0.1.0-fake-00/humanagent-rs"),
+            rel_dir.join("current"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            rel_dir.join("rel-0.1.0-fake-01/humanagent-rs"),
+            rel_dir.join("previous"),
+        )
+        .unwrap();
+
+        let removed = prune_historical_releases(&base, 10);
+        assert_eq!(removed, 3, "15 - 2 protected - 10 kept = 3 removed");
+        assert!(rel_dir.join("rel-0.1.0-fake-00").is_dir());
+        assert!(rel_dir.join("rel-0.1.0-fake-01").is_dir());
+        assert!(rel_dir.join("pending/rel-pending").is_dir());
+        assert!(rel_dir.join("lkg/rel-lkg").is_dir());
+        assert!(rel_dir.join("artifacts").is_dir());
+        assert!(rel_dir.join("linux").is_dir());
+        for i in 2..5 {
+            assert!(!rel_dir.join(format!("rel-0.1.0-fake-{i:02}")).exists());
+        }
+        for i in 5..15 {
+            assert!(rel_dir.join(format!("rel-0.1.0-fake-{i:02}")).is_dir());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 

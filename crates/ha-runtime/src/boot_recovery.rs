@@ -566,15 +566,22 @@ impl KernelRuntime {
                             ..
                         } = ha_types::CheckpointVersionCompat::evaluate(ckpt)
                         {
-                            eprintln!(
-                                "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
-                                item.tid,
-                                ckpt.checkpoint_id,
-                                checkpoint_policy.as_deref().unwrap_or("legacy"),
-                                current_policy,
-                                checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
-                                current_tool_schema,
-                            );
+                            let first_time = self
+                                .logged_checkpoint_mismatches
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert((item.tid.clone(), ckpt.checkpoint_id.clone()));
+                            if first_time {
+                                eprintln!(
+                                    "[ha-runtime][boot_recovery] checkpoint version mismatch on task={} ckpt={} policy={}->{} tool_schema={}->{}; will reset tool schema on resume",
+                                    item.tid,
+                                    ckpt.checkpoint_id,
+                                    checkpoint_policy.as_deref().unwrap_or("legacy"),
+                                    current_policy,
+                                    checkpoint_tool_schema.as_deref().unwrap_or("legacy"),
+                                    current_tool_schema,
+                                );
+                            }
                         }
                     }
                 }

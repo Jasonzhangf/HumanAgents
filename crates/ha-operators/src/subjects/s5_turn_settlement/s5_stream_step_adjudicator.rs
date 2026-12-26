@@ -386,6 +386,8 @@ fn normalize_model_output_telemetry(
         cached_input_tokens: u_cached,
         total_tokens: u_tot,
         latency_ms: req.call_latency_ms,
+        cache_slot: None,
+        sticky_turn_state_hit: None,
     };
 
     let debug_exchange_data = ctx.save_success_logs_enabled.then(|| {
@@ -839,6 +841,8 @@ fn synthesize_stream_error_settlement_plan(
         cached_input_tokens: 0,
         total_tokens: 0,
         latency_ms: req.call_latency_ms,
+        cache_slot: None,
+        sticky_turn_state_hit: None,
     };
 
     let tool_names: Vec<String> = ctx.tools.iter().map(|t| t.name.clone()).collect();

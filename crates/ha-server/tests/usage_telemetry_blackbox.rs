@@ -128,6 +128,8 @@ async fn blackbox_usage_telemetry_hydrates_after_restart_and_serves_multi_window
                 cached_input_tokens: 7_500,
                 total_tokens: 11_200,
                 latency_ms: lat,
+                cache_slot: None,
+                sticky_turn_state_hit: None,
             });
         }
         rt.record_model_usage(&UsageLedgerRecord {
@@ -148,6 +150,8 @@ async fn blackbox_usage_telemetry_hydrates_after_restart_and_serves_multi_window
             cached_input_tokens: 1_000,
             total_tokens: 5_500,
             latency_ms: 800,
+            cache_slot: None,
+            sticky_turn_state_hit: None,
         });
 
         handle.abort();
