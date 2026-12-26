@@ -1061,6 +1061,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "parentTaskId": ctx.task_id,
         "subagentCount": subagents.len(),
         "subagents": subagents,
+        "swarmSlots": ctx.rt.compute_project_swarm_slots_json(pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)),
         "scope": scope,
     });
     if let Some(obj) = out.as_object_mut() {

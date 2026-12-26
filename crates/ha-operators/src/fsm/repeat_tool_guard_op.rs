@@ -233,3 +233,121 @@ pub fn evaluate_repeat_tool_call(
         },
     )
 }
+
+pub const ROLE_STEP_REMINDER_THRESHOLD: usize = 10;
+
+// @table:decisions object=RoleStepReminderPolicy module=repeat_tool_guard_op
+pub const ROLE_STEP_REMINDER_POLICY_TABLE: &[(ha_types::ConsoleAgentRole, usize, &str)] = &[
+    (
+        ha_types::ConsoleAgentRole::Explicit,
+        ROLE_STEP_REMINDER_THRESHOLD,
+        "你是前台交互协调者（Explicit）：职责是快速分诊、答复用户与编排派发；多步排查、日志/源码深挖或工程修改请交给 worker（2 跳）或 implicit 后台编排，并立即 turn.end 释放前台，不要继续原地拉长执行。",
+    ),
+    (
+        ha_types::ConsoleAgentRole::Implicit,
+        ROLE_STEP_REMINDER_THRESHOLD,
+        "你是后台 DAG 编排者（Implicit）：职责是拆解切片、通过 swarm.spawn 并行扇出与汇总验收；重型多步排查或编码请派发给 worker 并行推进并 turn.end 让出槽位，不要原地单线程长跑。",
+    ),
+    (
+        ha_types::ConsoleAgentRole::Ceo,
+        ROLE_STEP_REMINDER_THRESHOLD,
+        "你是全局治理总管（CEO）：职责是跨项目协调、路由决策与资源治理；具体项目排查或改造请通过 swarm.spawn 委托给对应项目 explicit，不要原地深挖细节。",
+    ),
+];
+
+const ROLE_STEP_REMINDER_EXEMPT_TOOLS: &[&str] = &[
+    "turn.end",
+    "task.close",
+    "swarm.spawn",
+    "swarm.send",
+    "swarm.stop",
+    "user.reply",
+    "ask.user",
+    "checkpoint.save",
+];
+
+/// Emits a non-blocking soft responsibility reminder after an orchestrator role exceeds 10 steps
+/// in a single turn. Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn evaluate_role_step_responsibility_reminder(
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    operation: &str,
+    turn_steps_used: usize,
+) -> Option<String> {
+    let eligible = subagent_role.is_none()
+        && !is_design_agent
+        && !ROLE_STEP_REMINDER_EXEMPT_TOOLS.contains(&operation);
+    eligible
+        .then(|| {
+            appsdk_table_engine::find_rule(ROLE_STEP_REMINDER_POLICY_TABLE, |r| {
+                r.0 == role && turn_steps_used > r.1
+            })
+            .expect("ROLE_STEP_REMINDER_POLICY_TABLE must stay unique")
+            .map(|(_, _, guidance)| {
+                format!("[职责提醒 · 当前已执行 {turn_steps_used} 步] {guidance}")
+            })
+        })
+        .flatten()
+}
+
+/// Formats the canonical execution slot label (`<holder>` or `<holder>/<subagent_role>`).
+pub fn format_execution_slot_name(
+    holder: &str,
+    subagent_role: Option<ha_types::SubagentRole>,
+) -> String {
+    subagent_role
+        .map(|sub| format!("{holder}/{}", format!("{sub:?}").to_ascii_lowercase()))
+        .unwrap_or_else(|| holder.to_string())
+}
+
+/// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
+/// and inline-step countdown or >10-step role responsibility reminder).
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn format_tool_round_execution_footer(
+    slot_name: &str,
+    local_rfc3339: &str,
+    utc_rfc3339: &str,
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    turn_steps_used: usize,
+) -> String {
+    let eligible = subagent_role.is_none() && !is_design_agent;
+    let policy = eligible
+        .then(|| {
+            appsdk_table_engine::find_rule(ROLE_STEP_REMINDER_POLICY_TABLE, |r| r.0 == role)
+                .expect("ROLE_STEP_REMINDER_POLICY_TABLE must stay unique")
+        })
+        .flatten();
+    policy
+        .map(|&(_, limit, guidance)| {
+            let under = turn_steps_used < limit;
+            let exact = turn_steps_used == limit;
+            under
+                .then(|| {
+                    let remaining = limit.saturating_sub(turn_steps_used);
+                    format!(
+                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used}/{limit} 步，还可原地执行 {remaining} 次，之后应改派]"
+                    )
+                })
+                .or_else(|| {
+                    exact.then(|| {
+                        format!(
+                            "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used}/{limit} 步，原地步数已满，下一步起应改派]"
+                        )
+                    })
+                })
+                .unwrap_or_else(|| {
+                    let over = turn_steps_used.saturating_sub(limit);
+                    format!(
+                        "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used}/{limit} 步（已超 {over} 次）] {guidance}"
+                    )
+                })
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}) | 本轮已执行 {turn_steps_used} 步]"
+            )
+        })
+}

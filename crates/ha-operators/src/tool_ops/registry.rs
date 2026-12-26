@@ -1,9 +1,68 @@
 // @chip:circuit-pure
+use crate::tool_ops::vdag_op::{is_high_density_mux_operator, HIGH_DENSITY_OP_LOWERING_TABLE};
 use ha_config::{
-    compile_param_schema, compile_param_schema_l1_for_mask, lookup_op_contract, OpExecClass,
-    RoleSurfaceMask, OPERATION_CONTRACT_TABLE,
+    allowed_swarm_roles_for_mask, compile_param_schema, compile_param_schema_l1_for_mask,
+    lookup_op_contract, OpExecClass, RoleSurfaceMask, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::{ConsoleAgentRole, ToolDefinition, ToolResult};
+use serde_json::Value;
+
+fn allowed_mux_actions_for_mask(
+    mux_op: &str,
+    mask: RoleSurfaceMask,
+    is_active_ceo_node: bool,
+) -> Vec<Value> {
+    HIGH_DENSITY_OP_LOWERING_TABLE
+        .iter()
+        .filter(|entry| entry.mux_op == mux_op)
+        .filter(|entry| {
+            lookup_op_contract(entry.target_op).is_some_and(|target| {
+                target.roles.contains(mask) && (is_active_ceo_node || !target.requires_active_ceo_node)
+            })
+        })
+        .map(|entry| Value::String(entry.action.to_string()))
+        .collect()
+}
+
+fn override_enum_prop(parameters: &mut Value, prop_name: &str, values: Vec<Value>) {
+    let _ = parameters
+        .as_object_mut()
+        .and_then(|root| root.get_mut("properties"))
+        .and_then(Value::as_object_mut)
+        .and_then(|props| props.get_mut(prop_name))
+        .and_then(Value::as_object_mut)
+        .map(|field| field.insert("enum".to_string(), Value::Array(values)));
+}
+
+fn project_tool_definition_for_mask(
+    row: &ha_config::OpContractRow,
+    mask: RoleSurfaceMask,
+    is_active_ceo_node: bool,
+) -> Option<ToolDefinition> {
+    let mut parameters = compile_param_schema_l1_for_mask(row.params, mask);
+    let is_mux = is_high_density_mux_operator(row.name);
+    let mux_actions = is_mux.then(|| allowed_mux_actions_for_mask(row.name, mask, is_active_ceo_node));
+    let _ = mux_actions
+        .as_ref()
+        .filter(|list| !list.is_empty())
+        .map(|list| override_enum_prop(&mut parameters, "action", list.clone()));
+    let swarm_role_values = (row.name == "swarm.spawn").then(|| {
+        allowed_swarm_roles_for_mask(mask)
+            .iter()
+            .map(|r| Value::String((*r).to_string()))
+            .collect::<Vec<_>>()
+    });
+    let _ = swarm_role_values.map(|values| {
+        override_enum_prop(&mut parameters, "role", values.clone());
+        override_enum_prop(&mut parameters, "subagentRole", values);
+    });
+    let keep = mux_actions.is_none_or(|list| !list.is_empty());
+    keep.then(|| ToolDefinition {
+        name: row.name.to_string(),
+        description: row.description.to_string(),
+        parameters,
+    })
+}
 
 /// Canonical model-exposed tool schemas projected directly from `ha_config::OPERATION_CONTRACT_TABLE`.
 pub fn core_tool_definitions_slice() -> &'static [ToolDefinition] {
@@ -36,11 +95,7 @@ pub fn core_tool_definitions_for_mask_with_ceo(
                 && row.hot_roles.contains(mask)
                 && (is_active_ceo_node || !row.requires_active_ceo_node)
         })
-        .map(|row| ToolDefinition {
-            name: row.name.to_string(),
-            description: row.description.to_string(),
-            parameters: compile_param_schema_l1_for_mask(row.params, mask),
-        })
+        .filter_map(|row| project_tool_definition_for_mask(row, mask, is_active_ceo_node))
         .collect()
 }
 

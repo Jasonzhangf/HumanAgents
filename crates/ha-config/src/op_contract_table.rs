@@ -748,6 +748,25 @@ const DELIVERY_OUTCOMES: &[&str] = &[
     "handed_off",
 ];
 const SWARM_ROLES: &[&str] = &["", "lead", "worker", "reviewer", "auditor"];
+const SWARM_ROLES_ORCH_CHILD: &[&str] = &["worker", "reviewer", "auditor"];
+const SWARM_ROLES_MANAGER: &[&str] = &["", "lead", "worker", "reviewer"];
+
+// @table:permissions object=SwarmRoleSurface module=op_contract_table
+pub const SWARM_ROLE_SURFACE_TABLE: &[(RoleSurfaceMask, &[&str])] = &[
+    (RoleSurfaceMask::IMPLICIT, SWARM_ROLES_ORCH_CHILD),
+    (RoleSurfaceMask::TECH_MASTER, SWARM_ROLES_ORCH_CHILD),
+    (RoleSurfaceMask::EXPLICIT, SWARM_ROLES_MANAGER),
+    (RoleSurfaceMask::CEO, SWARM_ROLES_MANAGER),
+    (RoleSurfaceMask::PATROL, SWARM_ROLES_MANAGER),
+];
+
+/// Returns the role-scoped `swarm.spawn` `role`/`subagentRole` enum admitted by
+/// `SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE`.
+pub fn allowed_swarm_roles_for_mask(mask: RoleSurfaceMask) -> &'static [&'static str] {
+    select(SWARM_ROLE_SURFACE_TABLE, |row| row.0 == mask)
+        .map(|row| row.1)
+        .unwrap_or(SWARM_ROLES)
+}
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Shard task title."),
     req("directive", Str, "Shard-specific objective, files, and acceptance criteria."),
@@ -1175,7 +1194,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("checkpointId", Str, "Target Active checkpointId."), req("reason", Str, "Why current path is a dead end."), req("lessonLearned", Str, "Conclusion proved by abandoned branch."), opt("reclaimChildren", Bool, "Required true if branch has live child tasks.")])
         .with_group(G::Checkpoint).with_hot(R::NONE)
         .with_l2("Marks abandoned branch nodes with lessonLearned, stops/fences branch children when reclaimChildren=true, cancels own inflight jobs/timers, and injects workspace diff against saved fingerprint."),
-    kr_ro("checkpoint.search", R::MGR, perm("explicit", "readonly_query", SRC),
+    kr_ro("checkpoint.search", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "readonly_query", SRC),
         "Search and sort checkpoints by keyword or date.",
         &[opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
@@ -1287,7 +1306,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Mcp).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"mcp.list_tools\", arguments={\"server\":\"demo\"}). Results enter append-only conversation tail to preserve KV-cache prefix."),
     kr_mut("mcp.call", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_call_admission_guard", SRC),
-        "Invoke a tool on a configured MCP server.",
+        "Invoke an external MCP server tool ONLY (never for built-in swarm/ledger/exec/fs/task/checkpoint tools).",
         &[req("server", Str, "Configured MCP server name"), req("tool", Str, "Remote MCP tool name"), opt("arguments", AnyObj, "JSON argument object")])
         .with_group(G::Mcp).expose(R::MCP_EXECUTORS)
         .with_l2("Example: mcp.call(server=\"demo\", tool=\"echo\", arguments={\"text\":\"hi\"}). Readonly roles require readOnlyHint=true or readonlyTools allowlist."),
@@ -1414,11 +1433,11 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Code).expose(R::ALL),
     kr_mut("exec.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
-        "Shell & async job.",
+        "Shell (>5s->jobId): run(command,timeoutSecs?)|remote_run(device,command)|status(jobId?)|cancel|machines.",
         &[
             req("action", StrEnum(&["run", "remote_run", "status", "cancel", "set_timeout", "machines"]), ""),
             opt("command", Str, ""),
-            opt("device", Str, ""),
+            opt_for("device", Str, "Remote ZTerm node ID (not local path)", R::EDGE_EXEC.or(R::CEO)),
             opt("jobId", Str, ""),
             opt("timeoutSecs", Int, ""),
             opt("managed", Bool, ""),

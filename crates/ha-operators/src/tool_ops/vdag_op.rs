@@ -161,6 +161,55 @@ pub fn lookup_high_density_target(mux_op: &str, action: &str) -> Option<&'static
     .map(|r| r.target_op)
 }
 
+/// Returns true when `dev` looks like a local filesystem path rather than a ZTerm remote device ID.
+pub fn is_local_path_like_device(dev: &str) -> bool {
+    let trimmed = dev.trim();
+    trimmed.contains(['/', '\\'])
+}
+
+fn looks_like_shell_command_in_action(action: &str) -> bool {
+    action
+        .chars()
+        .any(|c| matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&' | '/'))
+}
+
+fn shell_single_quote(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('\'');
+    for ch in path.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn has_non_empty_command(args: &BTreeMap<String, Value>) -> bool {
+    if args
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    args.get("params")
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("command"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn valid_actions_for_mux(mux_op: &str) -> Vec<&'static str> {
+    HIGH_DENSITY_OP_LOWERING_TABLE
+        .iter()
+        .filter(|r| r.mux_op == mux_op)
+        .map(|r| r.action)
+        .collect()
+}
+
 /// Lowers any high-density action-muxed call (`fs.op`, `swarm.op`, `task.op`, etc.) into its
 /// canonical underlying `ToolCall` before role budget, permission, and sandbox gates run.
 /// Accepts arguments either flat at top level or nested inside `params: { ... }` (merging both,
@@ -183,11 +232,24 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
             )
         })?;
 
-    let Some(mut target_op) = lookup_high_density_target(mux_op, action) else {
-        return Err(denied_result(
-            call,
-            &format!("unknown action `{action}` for `{}`", call.name),
-        ));
+    let (mut target_op, command_from_action) = match lookup_high_density_target(mux_op, action) {
+        Some(target) => (target, false),
+        None if mux_op == "exec.op"
+            && !has_non_empty_command(&call.arguments)
+            && looks_like_shell_command_in_action(action) =>
+        {
+            ("exec_command", true)
+        }
+        None => {
+            let valid = valid_actions_for_mux(mux_op).join(", ");
+            return Err(denied_result(
+                call,
+                &format!(
+                    "unknown action `{action}` for `{}` (valid actions: {valid})",
+                    call.name
+                ),
+            ));
+        }
     };
 
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
@@ -196,6 +258,9 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
             continue;
         }
         merged.insert(k.clone(), v.clone());
+    }
+    if command_from_action {
+        merged.insert("command".to_string(), Value::String(action.to_string()));
     }
     if let Some(params_val) = call.arguments.get("params") {
         if !params_val.is_null() {
@@ -219,16 +284,33 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
         merged.entry("action".to_string()).or_insert(sub_action);
     }
 
-    // `exec.op(action="run", device="<peer>")` seamlessly routes to `remote.exec` when a remote device is specified.
+    // `exec.op(action="run", device="<peer>")` routes to `remote.exec` only for remote node IDs;
+    // when `device` looks like a local directory path, keep it local and prefix `cd '<dir>' &&`.
     if target_op == "exec_command" {
-        if let Some(dev) = merged
+        let device_opt = merged
             .get("device")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("local"))
-        {
-            let _ = dev;
-            target_op = "remote.exec";
+            .map(str::to_string);
+        if let Some(dev) = device_opt {
+            if is_local_path_like_device(&dev) {
+                merged.remove("device");
+                if let Some(cmd) = merged
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty() && !c.starts_with("cd "))
+                    .map(str::to_string)
+                {
+                    merged.insert(
+                        "command".to_string(),
+                        Value::String(format!("cd {} && {cmd}", shell_single_quote(&dev))),
+                    );
+                }
+            } else {
+                target_op = "remote.exec";
+            }
         }
     }
 
