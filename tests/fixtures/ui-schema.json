@@ -634,6 +634,14 @@
         "subjectId": "S8_KNOWLEDGE_DESIGN"
       },
       {
+        "idField": "pluginId",
+        "layer": "L3Peripheral",
+        "object": "DynamicPlugin",
+        "owner": "crates/ha-runtime/src/plugin_host/registry.rs",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
         "idField": "nodeId",
         "layer": "L3Peripheral",
         "object": "ConnectionRouteState",
@@ -4142,6 +4150,10 @@
               "taskId": {
                 "description": "Defaults to current task.",
                 "type": "string"
+              },
+              "traceLimit": {
+                "description": "Compact trace cap (default 12, max 20).",
+                "type": "integer"
               }
             },
             "type": "object"
@@ -9763,6 +9775,9 @@
               },
               "ticketId": {
                 "type": "string"
+              },
+              "transcriptLimit": {
+                "type": "integer"
               }
             },
             "type": "object"

@@ -1775,7 +1775,9 @@ mod gc_tests {
         assert_eq!(listed["lkgBackups"].as_array().unwrap().len(), 1);
         assert_eq!(listed["upgradeVerifyPending"], json!(false));
 
-        let _ = std::fs::remove_dir_all(&base);
+        if let Err(err) = std::fs::remove_dir_all(&base) {
+            eprintln!("[test] cleanup {} failed: {err}", base.display());
+        }
     }
 
     #[test]
@@ -1792,7 +1794,9 @@ mod gc_tests {
         assert_eq!(snaps.len(), STATE_SNAPSHOT_MAX_KEEP);
         assert_eq!(snaps[0]["releaseId"], "rel-1.0.7");
         assert_eq!(snaps[4]["releaseId"], "rel-1.0.3");
-        let _ = std::fs::remove_dir_all(&base);
+        if let Err(err) = std::fs::remove_dir_all(&base) {
+            eprintln!("[test] cleanup {} failed: {err}", base.display());
+        }
     }
 }
 

@@ -446,65 +446,92 @@ fn is_safe_plugin_version(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
 }
 
-/// Validates structural invariants of a `PluginManifest` before staging or spawning.
-pub fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), String> {
-    if !is_safe_plugin_id(&manifest.plugin_id) {
-        return Err(format!("invalid plugin_id: '{}'", manifest.plugin_id));
-    }
-    if !is_safe_plugin_version(&manifest.version) {
-        return Err(format!("invalid plugin version: '{}'", manifest.version));
-    }
-    if manifest.protocol_version != ha_types::PLUGIN_PROTOCOL_VERSION {
-        return Err(format!(
-            "unsupported plugin protocolVersion {} (expected {})",
-            manifest.protocol_version,
-            ha_types::PLUGIN_PROTOCOL_VERSION
-        ));
-    }
-    if manifest.entrypoint.trim().is_empty()
-        || manifest.entrypoint.contains("..")
-        || manifest.entrypoint.contains('\0')
-    {
-        return Err(format!("invalid plugin entrypoint: '{}'", manifest.entrypoint));
-    }
-    if !is_kind_transport_compatible(manifest.kind, manifest.transport) {
-        return Err(format!(
-            "incompatible plugin kind {:?} and transport {:?}",
-            manifest.kind, manifest.transport
-        ));
-    }
-    if !(100..=300_000).contains(&manifest.drain_timeout_ms) {
-        return Err(format!(
-            "plugin drain_timeout_ms {} out of range 100..=300000",
-            manifest.drain_timeout_ms
-        ));
-    }
-    if !(100..=60_000).contains(&manifest.health_timeout_ms) {
-        return Err(format!(
-            "plugin health_timeout_ms {} out of range 100..=60000",
-            manifest.health_timeout_ms
-        ));
-    }
-    let min_risk_tier = default_risk_tier_for_kind(manifest.kind);
-    if manifest.risk_tier < min_risk_tier {
-        return Err(format!(
-            "plugin {:?} riskTier {:?} is below required floor {:?}",
-            manifest.kind, manifest.risk_tier, min_risk_tier
-        ));
-    }
-    if manifest.kind == PluginKind::EdgeGateway {
-        let mode = manifest
+type ManifestCheckFn = fn(&PluginManifest) -> Option<String>;
+
+const PLUGIN_MANIFEST_VALIDATORS: &[ManifestCheckFn] = &[
+    |m| {
+        (!is_safe_plugin_id(&m.plugin_id))
+            .then(|| format!("invalid plugin_id: '{}'", m.plugin_id))
+    },
+    |m| {
+        (!is_safe_plugin_version(&m.version))
+            .then(|| format!("invalid plugin version: '{}'", m.version))
+    },
+    |m| {
+        (m.protocol_version != ha_types::PLUGIN_PROTOCOL_VERSION).then(|| {
+            format!(
+                "unsupported plugin protocolVersion {} (expected {})",
+                m.protocol_version,
+                ha_types::PLUGIN_PROTOCOL_VERSION
+            )
+        })
+    },
+    |m| {
+        (m.entrypoint.trim().is_empty()
+            || m.entrypoint.contains("..")
+            || m.entrypoint.contains('\0'))
+        .then(|| format!("invalid plugin entrypoint: '{}'", m.entrypoint))
+    },
+    |m| {
+        (!is_kind_transport_compatible(m.kind, m.transport)).then(|| {
+            format!(
+                "incompatible plugin kind {:?} and transport {:?}",
+                m.kind, m.transport
+            )
+        })
+    },
+    |m| {
+        (!(100..=300_000).contains(&m.drain_timeout_ms)).then(|| {
+            format!(
+                "plugin drain_timeout_ms {} out of range 100..=300000",
+                m.drain_timeout_ms
+            )
+        })
+    },
+    |m| {
+        (!(100..=60_000).contains(&m.health_timeout_ms)).then(|| {
+            format!(
+                "plugin health_timeout_ms {} out of range 100..=60000",
+                m.health_timeout_ms
+            )
+        })
+    },
+    |m| {
+        let min_risk_tier = default_risk_tier_for_kind(m.kind);
+        (m.risk_tier < min_risk_tier).then(|| {
+            format!(
+                "plugin {:?} riskTier {:?} is below required floor {:?}",
+                m.kind, m.risk_tier, min_risk_tier
+            )
+        })
+    },
+    |m| {
+        let mode = m
             .external_channel_rehearsal_mode
             .as_deref()
             .unwrap_or("")
             .trim();
-        if !matches!(mode, "loopback_mock" | "dry_run_sink") {
-            return Err(format!(
+        let invalid_edge_mode = m.kind == PluginKind::EdgeGateway
+            && !matches!(mode, "loopback_mock" | "dry_run_sink");
+        invalid_edge_mode.then(|| {
+            format!(
                 "EdgeGateway plugin must declare externalChannelRehearsalMode in [\"loopback_mock\", \"dry_run_sink\"], got '{mode}'"
-            ));
-        }
-    }
-    Ok(())
+            )
+        })
+    },
+];
+
+/// Validates structural invariants of a `PluginManifest` before staging or spawning.
+pub fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), String> {
+    appsdk_table_engine::decide(
+        PLUGIN_MANIFEST_VALIDATORS,
+        appsdk_table_engine::Mode::Ordered,
+        |check| check(manifest).is_some(),
+        |check| Ok(check(manifest).unwrap_or_default()),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

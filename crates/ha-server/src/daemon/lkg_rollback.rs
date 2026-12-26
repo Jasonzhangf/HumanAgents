@@ -1111,7 +1111,9 @@ mod rollback_watchdog_tests {
         assert!(bundled_targets.borrow()[1].to_string_lossy().contains(&r2_id));
         assert_eq!(*plist_calls.borrow(), 2);
 
-        let _ = std::fs::remove_dir_all(&base);
+        if let Err(err) = std::fs::remove_dir_all(&base) {
+            eprintln!("[test] cleanup {} failed: {err}", base.display());
+        }
     }
 
     #[test]
@@ -1152,7 +1154,9 @@ mod rollback_watchdog_tests {
         assert_eq!(std::fs::read_to_string(ui_root.join("index.html")).unwrap(), "<html>v1-prev</html>");
         assert_eq!(bundled_targets.borrow().len(), 1);
 
-        let _ = std::fs::remove_dir_all(&base);
+        if let Err(err) = std::fs::remove_dir_all(&base) {
+            eprintln!("[test] cleanup {} failed: {err}", base.display());
+        }
     }
 
     #[test]
@@ -1211,6 +1215,8 @@ mod rollback_watchdog_tests {
         assert!(!confirm_post_upgrade_boot_healthy(&base));
         assert!(read_post_upgrade_watchdog(&base).is_none());
 
-        let _ = std::fs::remove_dir_all(&base);
+        if let Err(err) = std::fs::remove_dir_all(&base) {
+            eprintln!("[test] cleanup {} failed: {err}", base.display());
+        }
     }
 }

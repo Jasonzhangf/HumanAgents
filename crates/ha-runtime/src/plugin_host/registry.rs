@@ -424,7 +424,7 @@ impl PluginRegistry {
         &self,
         manifest: &PluginManifest,
     ) -> Result<PluginEntryState, String> {
-        let _ = self.stage_plugin_bundle(manifest, None)?;
+        self.stage_plugin_bundle(manifest, None)?;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state()?;
         let entry = state
