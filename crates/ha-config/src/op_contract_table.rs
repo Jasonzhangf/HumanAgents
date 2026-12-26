@@ -895,7 +895,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
-        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("compact", Bool, "")])
+        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("transcriptLimit", Int, ""), opt("compact", Bool, "")])
         .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
@@ -1199,7 +1199,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: plan.update(focus=\"Running tests\", steps=[{\"title\":\"Verify\",\"status\":\"in_progress\"}])."),
     kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read saved checkpoints, abandoned branches, or live-turn traces.",
-        &[opt("taskId", Str, "Defaults to current task."), opt("checkpointId", Str, "Target checkpointId."), opt("indexId", Str, "Optional indexId."), opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."), opt("includeTrace", Bool, "Include paginated trace entries."), opt("offset", Int, "Default 0."), opt("limit", Int, "Default 40, max 100.")])
+        &[opt("taskId", Str, "Defaults to current task."), opt("checkpointId", Str, "Target checkpointId."), opt("indexId", Str, "Optional indexId."), opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."), opt("includeTrace", Bool, "Include paginated trace entries."), opt("offset", Int, "Default 0."), opt("limit", Int, "Default 40, max 100."), opt("traceLimit", Int, "Compact trace cap (default 12, max 20).")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_ro("checkpoint.tree", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Inspect checkpoint tree: spine, abandoned branches, and load budget.",
