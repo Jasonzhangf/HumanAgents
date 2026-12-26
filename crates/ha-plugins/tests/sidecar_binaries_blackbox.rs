@@ -4,9 +4,11 @@
 //!
 //! All temporary directories and UDS sockets live strictly under `/Volumes/extension/tmp/humanagent/`.
 
-use ha_runtime::plugin_host::{PluginHost, SidecarHost, SidecarPluginDiscovery};
+use ha_runtime::plugin_host::{
+    PluginHost, PromotePluginOutcome, ResolvedPluginSlot, SidecarHost, SidecarPluginDiscovery,
+};
 use ha_types::{
-    PluginKind, PluginManifest, PluginRiskTier, PluginTransport,
+    PluginKind, PluginLifecycleStatus, PluginManifest, PluginRiskTier, PluginTransport,
     DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS, PLUGIN_PROTOCOL_VERSION,
 };
 use serde_json::json;
@@ -439,4 +441,152 @@ async fn sidecar_plugin_discovery_loads_and_starts_active_manifest() {
         .drain_and_stop("ha-plugin-agy", "1.2.3", Duration::from_secs(3))
         .await
         .expect("drain discovered sidecar");
+}
+
+#[tokio::test]
+async fn real_agy_sidecar_full_rehearsal_promote_drain_and_rollback_e2e() {
+    let tmp = TempTestDir::new("re");
+    let host = PluginHost::new(tmp.path());
+
+    let v1 = manifest_for_bin(
+        "ha-plugin-agy",
+        "1.0.0",
+        PluginKind::ExecutionBackend,
+        PluginRiskTier::Medium,
+        env!("CARGO_BIN_EXE_ha-plugin-agy"),
+        Some("loopback_mock"),
+    );
+    let v2 = manifest_for_bin(
+        "ha-plugin-agy",
+        "2.0.0",
+        PluginKind::ExecutionBackend,
+        PluginRiskTier::Medium,
+        env!("CARGO_BIN_EXE_ha-plugin-agy"),
+        Some("loopback_mock"),
+    );
+
+    // 1. Bootstrap v1 as LKG and start it via SidecarPluginDiscovery.
+    host.registry
+        .bootstrap_lkg_version(&v1)
+        .expect("bootstrap v1 LKG");
+    let boot = SidecarPluginDiscovery::discover_and_start_active(&host)
+        .await
+        .expect("start active v1");
+    assert_eq!(
+        boot.spawned,
+        vec![("ha-plugin-agy".to_string(), "1.0.0".to_string())]
+    );
+
+    // 2. Stage v2 and start isolated rehearsal under rehearsal:ha-plugin-agy:2.0.0.
+    host.registry
+        .stage_plugin_bundle(&v2, None)
+        .expect("stage v2");
+    let session = host
+        .begin_rehearsal("ha-plugin-agy", "2.0.0", Some("smoke-probe"))
+        .await
+        .expect("begin rehearsal for real ha-plugin-agy v2");
+    assert_eq!(session.rehearsal_project_id, "rehearsal:ha-plugin-agy:2.0.0");
+    assert!(session.sidecar_spawned);
+    assert_eq!(host.sidecar.running_slots().len(), 2);
+
+    // 3. Project-scoped routing isolates prod vs rehearsal.
+    assert_eq!(
+        host.resolve_slot_for_project("prod-main", "ha-plugin-agy")
+            .expect("resolve prod"),
+        ResolvedPluginSlot::ActiveSlot {
+            version: "1.0.0".to_string(),
+        }
+    );
+    assert_eq!(
+        host.resolve_slot_for_project("rehearsal:ha-plugin-agy:2.0.0", "ha-plugin-agy")
+            .expect("resolve rehearsal"),
+        ResolvedPluginSlot::RehearsalCandidate {
+            version: "2.0.0".to_string(),
+        }
+    );
+
+    // 4. Invoke real domain RPC on the candidate binary in rehearsal mode.
+    let probe = host
+        .sidecar
+        .call_rpc(
+            "ha-plugin-agy",
+            "2.0.0",
+            "backend.invoke_probe",
+            json!({ "model": "gemini-2.5-pro" }),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("invoke_probe on real v2 sidecar");
+    assert_eq!(probe["ok"], true);
+    assert_eq!(probe["version"], "2.0.0");
+    assert_eq!(probe["rehearsal"], true);
+    assert_eq!(probe["reply"], "OK (rehearsal)");
+
+    // 5. Complete deterministic rehearsal gate -> ReadyToPromote + receipt persisted.
+    let outcome = host
+        .complete_rehearsal(
+            "ha-plugin-agy",
+            "2.0.0",
+            "task-rehearsal-real-agy",
+            true,
+            0,
+            15,
+            "real agy sidecar smoke probe passed",
+        )
+        .await
+        .expect("complete rehearsal");
+    assert!(outcome.passed);
+    assert!(outcome.route_unbound);
+    assert_eq!(outcome.entry.status, PluginLifecycleStatus::ReadyToPromote);
+
+    // 6. Medium-risk auto-promote drains v1 cleanly and moves prod traffic to v2 (Observing).
+    let promoted = host
+        .promote_plugin("ha-plugin-agy", "2.0.0", false)
+        .await
+        .expect("auto-promote medium risk v2");
+    assert!(matches!(
+        promoted,
+        PromotePluginOutcome::PromotedToDraining {
+            ref entry,
+            previous_active: Some(ref prev),
+        } if entry.status == PluginLifecycleStatus::Observing
+            && entry.active_version.as_deref() == Some("2.0.0")
+            && prev == "1.0.0"
+    ));
+    assert_eq!(
+        host.sidecar.running_slots(),
+        vec![("ha-plugin-agy".to_string(), "2.0.0".to_string())]
+    );
+    assert_eq!(
+        host.resolve_slot_for_project("prod-main", "ha-plugin-agy")
+            .expect("resolve prod after promote"),
+        ResolvedPluginSlot::ActiveSlot {
+            version: "2.0.0".to_string(),
+        }
+    );
+
+    // 7. Rollback respawns LKG v1, drains v2, and restores prod routing to v1.
+    let rolled_back = host
+        .rollback_plugin("ha-plugin-agy", "e2e-rollback-proof")
+        .await
+        .expect("rollback to v1 LKG");
+    assert_eq!(rolled_back.status, PluginLifecycleStatus::RolledBack);
+    assert_eq!(rolled_back.active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        host.sidecar.running_slots(),
+        vec![("ha-plugin-agy".to_string(), "1.0.0".to_string())]
+    );
+    assert_eq!(
+        host.resolve_slot_for_project("prod-main", "ha-plugin-agy")
+            .expect("resolve prod after rollback"),
+        ResolvedPluginSlot::ActiveSlot {
+            version: "1.0.0".to_string(),
+        }
+    );
+
+    host.sidecar
+        .drain_and_stop("ha-plugin-agy", "1.0.0", Duration::from_secs(3))
+        .await
+        .expect("final cleanup drain v1");
+    assert!(host.sidecar.running_slots().is_empty());
 }

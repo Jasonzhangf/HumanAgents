@@ -173,7 +173,9 @@ pub async fn begin_rehearsal(
             verified_at_ms: now_ms(),
             summary: format!("failed to create rehearsal workspace: {err}"),
         };
-        let _ = host.registry.record_rehearsal_receipt(&failed_receipt);
+        if let Err(rec_err) = host.registry.record_rehearsal_receipt(&failed_receipt) {
+            eprintln!("[plugin-host][rehearsal] failed to record setup failure receipt: {rec_err}");
+        }
         return Err(format!(
             "failed to create isolated rehearsal workspace for {plugin_id}@{version}: {err}"
         ));
@@ -218,7 +220,9 @@ pub async fn begin_rehearsal(
                         verified_at_ms: now_ms(),
                         summary: format!("candidate sidecar spawn/health failed: {err}"),
                     };
-                    let _ = host.registry.record_rehearsal_receipt(&failed_receipt);
+                    if let Err(rec_err) = host.registry.record_rehearsal_receipt(&failed_receipt) {
+                        eprintln!("[plugin-host][rehearsal] failed to record spawn failure receipt: {rec_err}");
+                    }
                     cleanup_dir_best_effort(&workspace_dir);
                     return Err(format!(
                         "rehearsal sidecar launch failed for {plugin_id}@{version}: {err}"
@@ -232,10 +236,13 @@ pub async fn begin_rehearsal(
     if let Err(err) = bind_rehearsal_project(&host.registry, &project_id, plugin_id, version) {
         if sidecar_spawned {
             let drain_timeout = Duration::from_millis(manifest.drain_timeout_ms.min(2_000));
-            let _ = host
+            if let Err(drain_err) = host
                 .sidecar
                 .drain_and_stop(plugin_id, version, drain_timeout)
-                .await;
+                .await
+            {
+                eprintln!("[plugin-host][rehearsal] cleanup drain_and_stop for {plugin_id}@{version} failed: {drain_err}");
+            }
         }
         cleanup_dir_best_effort(&workspace_dir);
         return Err(err);
@@ -327,10 +334,13 @@ pub async fn complete_rehearsal(
         let is_active = entry.active_version.as_deref() == Some(version);
         if is_sidecar && !is_active {
             let drain_timeout = Duration::from_millis(manifest.drain_timeout_ms.max(100));
-            let _ = host
+            if let Err(drain_err) = host
                 .sidecar
                 .drain_and_stop(plugin_id, version, drain_timeout)
-                .await;
+                .await
+            {
+                eprintln!("[plugin-host][rehearsal] cleanup drain_and_stop for {plugin_id}@{version} failed: {drain_err}");
+            }
         }
         let ws_dir = metrics
             .map(|m| m.workspace_dir)
@@ -405,8 +415,7 @@ pub async fn rollback_plugin_with_drain(
             if is_sidecar_transport(manifest.transport) && !host.sidecar.is_healthy(plugin_id, lkg_ver)
             {
                 let version_dir = host.registry.version_dir(plugin_id, lkg_ver);
-                let _ = host
-                    .sidecar
+                host.sidecar
                     .spawn_sidecar(&manifest, &version_dir, None)
                     .await?;
             }
@@ -419,14 +428,17 @@ pub async fn rollback_plugin_with_drain(
                 .registry
                 .load_manifest(plugin_id, failed_ver)
                 .map_or(DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, |m| m.drain_timeout_ms);
-            let _ = host
+            if let Err(drain_err) = host
                 .sidecar
                 .drain_and_stop(
                     plugin_id,
                     failed_ver,
                     Duration::from_millis(drain_timeout_ms.max(100)),
                 )
-                .await;
+                .await
+            {
+                eprintln!("[plugin-host][rehearsal] rollback drain_and_stop for {plugin_id}@{failed_ver} failed: {drain_err}");
+            }
         }
     }
 

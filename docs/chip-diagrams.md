@@ -2014,6 +2014,11 @@ flowchart LR
     ACT_human -->|"http_api"| PERM_human_http_api__patrol__
     PERM_human_http_api__patrol__ -->|"allow"| TGT_patrol__
     ACT_human(["human"])
+    PERM_human_http_api__plugin__{"human:http_api->plugin.*"}
+    TGT_plugin__[("plugin.*")]
+    ACT_human -->|"http_api"| PERM_human_http_api__plugin__
+    PERM_human_http_api__plugin__ -->|"allow"| TGT_plugin__
+    ACT_human(["human"])
     PERM_human_http_api__mcp__{"human:http_api->mcp.*"}
     TGT_mcp__[("mcp.*")]
     ACT_human -->|"http_api"| PERM_human_http_api__mcp__
@@ -2123,6 +2128,11 @@ flowchart LR
     TGT_patrol__[("patrol.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__patrol__
     PERM_human_http_query__patrol__ -->|"allow"| TGT_patrol__
+    ACT_human(["human"])
+    PERM_human_http_query__plugin__{"human:http_query->plugin.*"}
+    TGT_plugin__[("plugin.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__plugin__
+    PERM_human_http_query__plugin__ -->|"allow"| TGT_plugin__
     ACT_human(["human"])
     PERM_human_http_query__project__{"human:http_query->project.*"}
     TGT_project__[("project.*")]
@@ -2283,6 +2293,11 @@ flowchart LR
     TGT_plan__[("plan.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__plan__
     PERM_any_kernel_tool__plan__ -->|"allow"| TGT_plan__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__plugin__{"any:kernel_tool->plugin.*"}
+    TGT_plugin__[("plugin.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__plugin__
+    PERM_any_kernel_tool__plugin__ -->|"allow"| TGT_plugin__
     ACT_any(["any"])
     PERM_any_kernel_tool__policy__{"any:kernel_tool->policy.*"}
     TGT_policy__[("policy.*")]
@@ -3223,6 +3238,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3294,6 +3310,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3538,6 +3555,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3679,6 +3697,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3835,6 +3854,7 @@ flowchart LR
     PERM_human_http_api__memory_conflict__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__node__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__patrol__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_api__plugin__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__project__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__provider__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__qqbot__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3857,6 +3877,7 @@ flowchart LR
     PERM_human_http_query__hot_override__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__memory__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__patrol__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__plugin__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__project__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__provider__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3902,6 +3923,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5ToolExecGate
@@ -3950,6 +3972,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4106,6 +4129,7 @@ flowchart LR
     PERM_human_http_api__memory_conflict__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__node__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__patrol__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_api__plugin__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__project__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__provider__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__qqbot__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4128,6 +4152,7 @@ flowchart LR
     PERM_human_http_query__hot_override__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__memory__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__patrol__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__plugin__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__project__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__provider__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4174,6 +4199,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S9ClusterRoute
@@ -4330,6 +4356,7 @@ flowchart LR
     PERM_human_http_api__memory_conflict__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__node__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__patrol__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_api__plugin__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__project__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__provider__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__qqbot__ -->|allows| PCIRC_S9ClusterRoute
@@ -4352,6 +4379,7 @@ flowchart LR
     PERM_human_http_query__hot_override__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__memory__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__patrol__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__plugin__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__project__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__provider__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S9ClusterRoute
@@ -4395,6 +4423,7 @@ flowchart LR
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__plan__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__plugin__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__policy__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__remote__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
