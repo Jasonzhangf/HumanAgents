@@ -634,6 +634,14 @@
         "subjectId": "S8_KNOWLEDGE_DESIGN"
       },
       {
+        "idField": "pluginId",
+        "layer": "L3Peripheral",
+        "object": "DynamicPlugin",
+        "owner": "crates/ha-runtime/src/plugin_host/registry.rs",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
         "idField": "nodeId",
         "layer": "L3Peripheral",
         "object": "ConnectionRouteState",
@@ -959,11 +967,11 @@
     "counts": {
       "acpMethods": 10,
       "events": 81,
-      "httpUiOps": 122,
-      "modelTools": 123,
-      "operations": 241,
-      "permissions": 197,
-      "toolDisplay": 125
+      "httpUiOps": 129,
+      "modelTools": 129,
+      "operations": 250,
+      "permissions": 212,
+      "toolDisplay": 126
     },
     "events": [
       {
@@ -2191,6 +2199,22 @@
       },
       {
         "guard": "human_only_law",
+        "path": "/api/android/storage/usage"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/android/storage/list"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/android/storage/read"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/android/storage/cleanup"
+      },
+      {
+        "guard": "human_only_law",
         "path": "/api/android/device-security"
       },
       {
@@ -2204,6 +2228,34 @@
       {
         "guard": "sandbox_peer_auth_gate",
         "path": "/api/android/sandbox/exec"
+      },
+      {
+        "guard": "sandbox_peer_auth_gate",
+        "path": "/api/android/sandbox/mirror"
+      },
+      {
+        "guard": "sandbox_peer_auth_gate",
+        "path": "/api/android/sandbox/reset"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/android/a11y/status"
+      },
+      {
+        "guard": "vscreen_peer_auth_gate",
+        "path": "/api/android/a11y/action"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/android/browser/status"
+      },
+      {
+        "guard": "browser_arbitrator_gate",
+        "path": "/api/android/browser/op"
+      },
+      {
+        "guard": "browser_arbitrator_gate",
+        "path": "/api/android/browser/search"
       },
       {
         "guard": "vscreen_peer_auth_gate",
@@ -2336,6 +2388,10 @@
       {
         "guard": "auth_middleware_readonly",
         "path": "/api/chat/history"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/chat/sessions/search"
       },
       {
         "guard": "static_ui_public",
@@ -3128,6 +3184,10 @@
                 "description": "Target deviceId (default 'local')",
                 "type": "string"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "op": {
                 "enum": [
                   "open",
@@ -3164,11 +3224,23 @@
                 "type": "string"
               },
               "timeoutMs": {
-                "description": "Default 15000",
+                "description": "Default 30000",
+                "type": "integer"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
                 "type": "integer"
               },
               "url": {
                 "description": "URL",
+                "type": "string"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -3199,7 +3271,7 @@
         "id": "browser.takeover",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Hand over browser session to human via ZTerm takeover page.",
+          "description": "Hand over browser session to human via ZTerm takeover page (auto-detaches >12s when waiting).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -3207,6 +3279,10 @@
               "device": {
                 "description": "Target deviceId (default 'local')",
                 "type": "string"
+              },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
               },
               "reason": {
                 "description": "Reason takeover is needed",
@@ -3220,9 +3296,21 @@
                 "description": "Default 300, max 1800",
                 "type": "integer"
               },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
               "waitForResume": {
                 "description": "Default true",
                 "type": "boolean"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -3550,6 +3638,10 @@
           "exposeToModel": false,
           "params": {
             "properties": {
+              "compact": {
+                "description": "Default true: omits availableOperations, clips long description/evidence, and caps linkedTicketIds (pass compact=false for full payload).",
+                "type": "boolean"
+              },
               "includeClosed": {
                 "description": "Include closed issues.",
                 "type": "boolean"
@@ -3561,6 +3653,10 @@
                   "feature"
                 ],
                 "type": "string"
+              },
+              "limit": {
+                "description": "Max bugs returned (default 25 in compact mode, max 200).",
+                "type": "integer"
               },
               "projectId": {
                 "description": "Project ID.",
@@ -3634,7 +3730,7 @@
                 "type": "boolean"
               },
               "evidence": {
-                "description": "Evidence.",
+                "description": "Single string evidence summary (NOT array/object).",
                 "type": "string"
               },
               "linkedTicketId": {
@@ -3650,7 +3746,7 @@
                 "type": "string"
               },
               "status": {
-                "description": "Status.",
+                "description": "Target status; setting resolved/closed on code/debug bugs requires an independent Reviewer ReviewReceipt (verdict=\"ok\" + .md report path) first.",
                 "enum": [
                   "open",
                   "in_progress",
@@ -3882,12 +3978,13 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Milestone checkpoint check-in, spine inspect & branch rollback.",
+          "description": "Proactive compact & spine: save() when settled or >=45% (retains project goal & recent steps); rollback/load; read/tree/search.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
+                "description": "save=compact",
                 "enum": [
                   "save",
                   "rollback",
@@ -3901,30 +3998,47 @@
                 "type": "string"
               },
               "checkpointId": {
+                "description": "Target ID",
                 "type": "string"
               },
               "conclusion": {
+                "description": "Summary",
+                "type": "string"
+              },
+              "includeTrace": {
+                "description": "Raw trace",
+                "type": "boolean"
+              },
+              "keyword": {
+                "description": "Search",
                 "type": "string"
               },
               "lessonLearned": {
+                "description": "Lesson",
                 "type": "string"
               },
               "nextGoal": {
+                "description": "Next step",
                 "type": "string"
               },
               "params": {
+                "description": "Extra",
                 "type": "object"
               },
               "reason": {
+                "description": "Rollback why",
                 "type": "string"
               },
               "reclaimChildren": {
+                "description": "Stop children",
                 "type": "boolean"
               },
               "title": {
+                "description": "<=50 chars",
                 "type": "string"
               },
               "verifiedFacts": {
+                "description": "Evidence",
                 "items": {
                   "type": "string"
                 },
@@ -4013,6 +4127,10 @@
                 "description": "Target checkpointId.",
                 "type": "string"
               },
+              "compact": {
+                "description": "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload).",
+                "type": "boolean"
+              },
               "includeTrace": {
                 "description": "Include paginated trace entries.",
                 "type": "boolean"
@@ -4032,6 +4150,10 @@
               "taskId": {
                 "description": "Defaults to current task.",
                 "type": "string"
+              },
+              "traceLimit": {
+                "description": "Compact trace cap (default 12, max 20).",
+                "type": "integer"
               }
             },
             "type": "object"
@@ -4136,13 +4258,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "explicit",
+            "actor": "all_agents",
             "additionalActors": [],
             "guard": "readonly_query",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3,
+          "roleMask": 5103,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4645,6 +4767,10 @@
           "exposeToModel": false,
           "params": {
             "properties": {
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "ops": {
                 "description": "Ordered list of {op, params?} calls",
                 "items": {
@@ -4672,6 +4798,18 @@
               "stopOnError": {
                 "description": "Stop on first error (default true)",
                 "type": "boolean"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -4705,6 +4843,10 @@
           "exposeToModel": false,
           "params": {
             "properties": {
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "op": {
                 "description": "CUA op name (e.g. help, capabilities, list_apps, get_app, list_windows, ax_tree, invoke, click, type_text, press_key, paste, screenshot)",
                 "type": "string"
@@ -4712,6 +4854,18 @@
               "params": {
                 "description": "Op parameters object",
                 "type": "object"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -4789,6 +4943,30 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "daemon.lkg_promote",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "daemon.lkg_promote",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "id": {
                   "type": "string"
                 }
@@ -4840,6 +5018,60 @@
           }
         ],
         "id": "daemon.restart",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "restart": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "route": "daemon.reverse_rollback",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "daemon.reverse_rollback",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "restart": {
+                  "type": "boolean"
+                },
+                "targetReleaseId": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "daemon.rollback",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "daemon.rollback",
         "modelTool": null,
         "surfaces": [
           "httpUi"
@@ -5175,7 +5407,7 @@
         "id": "exec.cancel",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Cancel a running async shell/remote exec job.",
+          "description": "Cancel a running async ManagedExecJob (shell/remote/browser/mcp/cua/image/upgrade/file/vscreen).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -5215,7 +5447,7 @@
         "id": "exec.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Shell & async job.",
+          "description": "Shell (>12s->jobId): run(command,timeoutSecs?)|remote_run(device,command)|status(jobId?)|cancel|machines.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -5235,6 +5467,7 @@
                 "type": "string"
               },
               "device": {
+                "description": "Remote ZTerm node ID (not local path)",
                 "type": "string"
               },
               "jobId": {
@@ -5276,7 +5509,7 @@
         "id": "exec.set_timeout",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Adjust timeout (5..3600s) on a running managed exec job without restarting it.",
+          "description": "Adjust timeout (15..3600s) on a running ManagedExecJob without restarting it.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -5286,7 +5519,7 @@
                 "type": "string"
               },
               "timeoutSecs": {
-                "description": "New total timeout seconds from job start (5..3600).",
+                "description": "New total timeout seconds from job start (15..3600).",
                 "type": "integer"
               }
             },
@@ -5317,7 +5550,7 @@
         "id": "exec.status",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Snapshot detached async shell/remote exec jobs (same-project read visibility).",
+          "description": "Snapshot detached async ManagedExecJob operations (shell/remote/browser/mcp/cua/image/upgrade/file/vscreen).",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
@@ -5362,7 +5595,7 @@
         "id": "exec_command",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Run shell (>5s detaches; default timeout 600s, max 3600s).",
+          "description": "Run shell (>12s detaches; default timeout 600s, max 3600s).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -5371,6 +5604,7 @@
                 "type": "string"
               },
               "managed": {
+                "description": "Detach after 500ms fast-fail check.",
                 "type": "boolean"
               },
               "purpose": {
@@ -5381,7 +5615,7 @@
                 "type": "integer"
               },
               "timeoutSecs": {
-                "description": "Total timeout seconds (5..3600, default 600).",
+                "description": "Hard kill limit secs (15..3600, default 600; never lower to detach—use managed=true; use >=60 or omit for find/wide scans/compound checks).",
                 "type": "integer"
               },
               "wakePolicy": {
@@ -5434,6 +5668,10 @@
               "attachmentId": {
                 "type": "string"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "message": {
                 "type": "string"
               },
@@ -5442,6 +5680,18 @@
               },
               "target": {
                 "description": "'mobile'|'all'|device",
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -5495,12 +5745,28 @@
                 "description": "Item ID for pull/delete",
                 "type": "string"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "note": {
                 "description": "Optional note for action='put'",
                 "type": "string"
               },
               "path": {
                 "description": "Local file path for action='put'",
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -5551,6 +5817,10 @@
                 "description": "Comma-separated exclude globs for publish",
                 "type": "string"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "preserve": {
                 "description": "Comma-separated preserve globs for pull",
                 "type": "string"
@@ -5561,6 +5831,18 @@
               },
               "target": {
                 "description": "Target dir or URL (--dest for pull)",
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -6097,6 +6379,10 @@
               "deliverToMobile": {
                 "type": "boolean"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "model": {
                 "type": "string"
               },
@@ -6127,8 +6413,20 @@
               "size": {
                 "type": "string"
               },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
               "transparentBackground": {
                 "type": "boolean"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -6367,7 +6665,7 @@
         "id": "mcp.call",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Invoke a tool on a configured MCP server.",
+          "description": "Invoke an external MCP server tool ONLY (never for built-in swarm/ledger/exec/fs/task/checkpoint tools).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -6376,12 +6674,25 @@
                 "description": "JSON argument object",
                 "type": "object"
               },
+              "managed": {
+                "type": "boolean"
+              },
               "server": {
                 "description": "Configured MCP server name",
                 "type": "string"
               },
+              "timeoutSecs": {
+                "type": "integer"
+              },
               "tool": {
                 "description": "Remote MCP tool name",
+                "type": "string"
+              },
+              "wakePolicy": {
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -6639,7 +6950,7 @@
         "id": "memory.propose_approval",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Propose curated memory, conflict resolution, or Skill update for approval.",
+          "description": "Propose curated memory or conflict resolution for approval.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -6657,13 +6968,8 @@
                 "enum": [
                   "user_preference",
                   "global_memory",
-                  "project_memory",
-                  "erp_skill"
+                  "project_memory"
                 ],
-                "type": "string"
-              },
-              "targetSkill": {
-                "description": "Required when scope='erp_skill'.",
                 "type": "string"
               },
               "title": {
@@ -6854,6 +7160,10 @@
                 "description": "Default true",
                 "type": "boolean"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "nodeId": {
                 "description": "Peer nodeId or 'all'",
                 "type": "string"
@@ -6866,8 +7176,20 @@
                 "description": "Default true",
                 "type": "boolean"
               },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
               "version": {
                 "description": "Optional target version",
+                "type": "string"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -7591,6 +7913,359 @@
         },
         "surfaces": [
           "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "plugin.inspect",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Inspect unified dynamic plugin registry state, live Sidecar health, rehearsal routes, and recent rehearsal receipts.",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "limit": {
+                "description": "Max rehearsal receipts to return (default: 20)",
+                "type": "integer"
+              },
+              "pluginId": {
+                "description": "Optional plugin ID filter",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "humanConfirmed": {
+                  "type": "boolean"
+                },
+                "pluginId": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pluginId",
+                "version"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.promote",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.promote",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "pluginId": {
+                "description": "Registered plugin ID",
+                "type": "string"
+              },
+              "version": {
+                "description": "Candidate version with valid RehearsalReceipt",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId",
+              "version"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_promote",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "begin",
+                    "complete"
+                  ],
+                  "type": "string"
+                },
+                "e2eTaskId": {
+                  "type": "string"
+                },
+                "e2eTaskPassed": {
+                  "type": "boolean"
+                },
+                "errorCount": {
+                  "type": "integer"
+                },
+                "latencyP95Ms": {
+                  "type": "integer"
+                },
+                "pluginId": {
+                  "type": "string"
+                },
+                "smokeDirective": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "pluginId",
+                "version"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.rehearse",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.rehearse",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with deterministic receipt gating.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Rehearsal phase",
+                "enum": [
+                  "begin",
+                  "complete"
+                ],
+                "type": "string"
+              },
+              "e2eTaskId": {
+                "description": "Executed E2E rehearsal task ID for action='complete'",
+                "type": "string"
+              },
+              "e2eTaskPassed": {
+                "description": "Deterministic E2E task result for action='complete'",
+                "type": "boolean"
+              },
+              "errorCount": {
+                "description": "Observed error count during rehearsal for action='complete'",
+                "type": "integer"
+              },
+              "latencyP95Ms": {
+                "description": "Observed p95 latency in milliseconds for action='complete'",
+                "type": "integer"
+              },
+              "pluginId": {
+                "description": "Registered plugin ID",
+                "type": "string"
+              },
+              "smokeDirective": {
+                "description": "Optional smoke directive override for action='begin'",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Concise rehearsal summary for action='complete'",
+                "type": "string"
+              },
+              "version": {
+                "description": "Staged candidate version",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "pluginId",
+              "version"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_rehearse",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "pluginId": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pluginId"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.rollback",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.rollback",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Roll back a dynamic plugin to its recorded LKG version, respawning LKG if needed and draining the failed version.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "pluginId": {
+                "description": "Registered plugin ID",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Rollback reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pluginId"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_rollback",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "bundleFiles": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "manifest": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "manifest"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.stage",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.stage",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Validate and stage an immutable dynamic plugin version bundle under ~/.humanagent/plugins/<id>/versions/<ver>/.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "bundleFiles": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Optional map of relative path -> UTF-8 file content",
+                "type": "object"
+              },
+              "manifest": {
+                "description": "Canonical PluginManifest JSON object",
+                "type": "object"
+              }
+            },
+            "required": [
+              "manifest"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master_or_ceo",
+            "additionalActors": [],
+            "guard": "plugin_rsi_stage",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4161,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model",
+          "httpUi"
         ]
       },
       {
@@ -8375,7 +9050,7 @@
         "id": "remote.exec",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Run remote shell command via ZTerm (auto-detaches >5s; default timeout 600s, max 3600s).",
+          "description": "Run remote shell command via ZTerm (auto-detaches >12s; default timeout 600s, max 3600s).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -8405,7 +9080,7 @@
                 "type": "string"
               },
               "timeoutSec": {
-                "description": "Total timeout seconds (5..3600, default 600)",
+                "description": "Total timeout seconds (15..3600, default 600)",
                 "type": "integer"
               },
               "ttl": {
@@ -8785,7 +9460,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 15,
+          "roleMask": 5103,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9100,9 +9775,12 @@
           "backend": "kernel_runtime",
           "description": "List tasks.",
           "execClass": "read_query",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
+              "compact": {
+                "type": "boolean"
+              },
               "includeHistory": {
                 "type": "boolean"
               },
@@ -9373,7 +10051,7 @@
           "backend": "kernel_runtime",
           "description": "Post timestamped message to Swarm Board with mentions.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "kind": {
@@ -9430,11 +10108,14 @@
           "backend": "kernel_runtime",
           "description": "Read task.",
           "execClass": "read_query",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "checkpointId": {
                 "type": "string"
+              },
+              "compact": {
+                "type": "boolean"
               },
               "includeTranscript": {
                 "type": "boolean"
@@ -9447,6 +10128,9 @@
               },
               "ticketId": {
                 "type": "string"
+              },
+              "transcriptLimit": {
+                "type": "integer"
               }
             },
             "type": "object"
@@ -9474,7 +10158,7 @@
           "backend": "kernel_runtime",
           "description": "Mutate dependencies or directive of a queued/waiting/blocked task.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "addDependsOn": {
@@ -9765,6 +10449,13 @@
                 "type": "string"
               },
               "toAgentKey": {
+                "type": "string"
+              },
+              "wakePolicy": {
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               },
               "workspaceCwd": {
@@ -10190,6 +10881,32 @@
           "exposeToModel": true,
           "params": {
             "properties": {
+              "closeoutChecklist": {
+                "description": "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools.",
+                "properties": {
+                  "goalsDone": {
+                    "description": "All requested goals are complete.",
+                    "type": "boolean"
+                  },
+                  "resourcesCleaned": {
+                    "description": "Created temp files, processes, worktrees, or ad-hoc resources are cleaned up (or true if none).",
+                    "type": "boolean"
+                  },
+                  "verified": {
+                    "description": "Changes/outputs were verified (or true if N/A).",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "learned": {
+                "description": "Optional reusable lesson to save in checkpoint.",
+                "type": "string"
+              },
+              "note": {
+                "description": "Optional handoff or cleanup note to save in checkpoint.",
+                "type": "string"
+              },
               "outcome": {
                 "enum": [
                   "succeeded",
@@ -10318,6 +11035,7 @@
               "action": {
                 "enum": [
                   "set_title",
+                  "update_goal",
                   "plan",
                   "accept",
                   "reject",
@@ -10327,6 +11045,16 @@
                 "type": "string"
               },
               "content": {
+                "type": "string"
+              },
+              "goal": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "append",
+                  "replace"
+                ],
                 "type": "string"
               },
               "outcome": {
@@ -10707,6 +11435,60 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 15,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "task.update_goal",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Update or refine task goal.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "goal": {
+                "description": "Distilled detail (append) or full synthesized goal (replace), NOT raw user transcript.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "append=add distilled detail; replace=rewrite full understood goal combining original+new input.",
+                "enum": [
+                  "append",
+                  "replace"
+                ],
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "title": {
+                "description": "Optional updated task title (8-24 chars).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode",
+              "goal"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [
+              "implicit"
+            ],
+            "guard": "non_closed_only",
+            "source": "crates/ha-operators/src/fsm/task_fsm_op.rs:413"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 75,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -11523,7 +12305,7 @@
         "id": "timer.schedule",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Schedule one-shot or recurring project timer (or list/cancel).",
+          "description": "Schedule one-shot (all non-memory roles) or recurring project timer (orchestrators only), or list/cancel.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -11558,7 +12340,7 @@
                 "type": "string"
               },
               "recurring": {
-                "description": "True for recurring project timer.",
+                "description": "True for recurring project timer (orchestrators only).",
                 "type": "boolean"
               },
               "scheduleKind": {
@@ -11607,7 +12389,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 15,
+          "roleMask": 5103,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -11702,6 +12484,24 @@
           "exposeToModel": true,
           "params": {
             "properties": {
+              "closeoutChecklist": {
+                "description": "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools.",
+                "properties": {
+                  "goalsDone": {
+                    "description": "All requested goals are complete.",
+                    "type": "boolean"
+                  },
+                  "resourcesCleaned": {
+                    "description": "Created temp files, processes, worktrees, or ad-hoc resources are cleaned up (or true if none).",
+                    "type": "boolean"
+                  },
+                  "verified": {
+                    "description": "Changes/outputs were verified (or true if N/A).",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
               "deliveryOutcome": {
                 "enum": [
                   "investigated_only",
@@ -11714,6 +12514,14 @@
                 "type": "string"
               },
               "detail": {
+                "type": "string"
+              },
+              "learned": {
+                "description": "Optional reusable lesson to save in checkpoint.",
+                "type": "string"
+              },
+              "note": {
+                "description": "Optional handoff or cleanup note to save in checkpoint.",
                 "type": "string"
               },
               "outcome": {
@@ -12287,6 +13095,10 @@
                 "description": "True only after explicit human confirmation",
                 "type": "boolean"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "packageName": {
                 "description": "Optional target package name for PDP & conflict check",
                 "type": "string"
@@ -12295,9 +13107,21 @@
                 "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
                 "type": "string"
               },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
               "userTakeoverActive": {
                 "description": "Set true if user is actively taking over",
                 "type": "boolean"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -12344,12 +13168,28 @@
                 "description": "True only after explicit human confirmation",
                 "type": "boolean"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "name": {
                 "description": "Display label",
                 "type": "string"
               },
               "targetDevice": {
                 "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               },
               "width": {
@@ -12437,6 +13277,10 @@
                 "description": "True only after explicit human confirmation",
                 "type": "boolean"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "packageName": {
                 "description": "Android package name",
                 "type": "string"
@@ -12445,9 +13289,21 @@
                 "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
                 "type": "string"
               },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
               "userTakeoverActive": {
                 "description": "Set true if user is actively taking over",
                 "type": "boolean"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -12498,6 +13354,10 @@
                 "description": "Include accessibility/UI node tree",
                 "type": "boolean"
               },
+              "managed": {
+                "description": "Detach immediately returning jobId.",
+                "type": "boolean"
+              },
               "maxWidth": {
                 "description": "Optional max screenshot width px",
                 "type": "integer"
@@ -12512,6 +13372,18 @@
               },
               "targetDevice": {
                 "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "description": "Timeout seconds (15..3600).",
+                "type": "integer"
+              },
+              "wakePolicy": {
+                "description": "'each' or 'all'.",
+                "enum": [
+                  "each",
+                  "all"
+                ],
                 "type": "string"
               }
             },
@@ -13015,6 +13887,13 @@
         "channel": "http_api",
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
+        "target": "plugin.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
         "target": "mcp.*"
       },
       {
@@ -13163,6 +14042,13 @@
         "effect": "allow",
         "guard": "http_query_readonly_gate",
         "target": "patrol.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "plugin.*"
       },
       {
         "actor": "human",
@@ -13387,6 +14273,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "plan.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "plugin.*"
       },
       {
         "actor": "any",
@@ -13820,6 +14713,34 @@
         "channel": "http_gateway",
         "effect": "allow",
         "guard": "human_only_law",
+        "target": "/api/android/storage/usage"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/android/storage/list"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/android/storage/read"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/android/storage/cleanup"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
         "target": "/api/android/device-security"
       },
       {
@@ -13842,6 +14763,55 @@
         "effect": "allow",
         "guard": "sandbox_peer_auth_gate",
         "target": "/api/android/sandbox/exec"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "sandbox_peer_auth_gate",
+        "target": "/api/android/sandbox/mirror"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "sandbox_peer_auth_gate",
+        "target": "/api/android/sandbox/reset"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/android/a11y/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "vscreen_peer_auth_gate",
+        "target": "/api/android/a11y/action"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/android/browser/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "browser_arbitrator_gate",
+        "target": "/api/android/browser/op"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "browser_arbitrator_gate",
+        "target": "/api/android/browser/search"
       },
       {
         "actor": "http_client",
@@ -14073,6 +15043,13 @@
         "effect": "allow",
         "guard": "auth_middleware_readonly",
         "target": "/api/chat/history"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/chat/sessions/search"
       },
       {
         "actor": "http_client",
@@ -14406,6 +15383,12 @@
         "label": "设置任务标题",
         "name": "task.set_title",
         "summaryKind": "set_title"
+      },
+      {
+        "fileIoKind": "",
+        "label": "更新任务目标",
+        "name": "task.update_goal",
+        "summaryKind": "task_generic"
       },
       {
         "fileIoKind": "",
@@ -15116,6 +16099,18 @@
     },
     {
       "guard": "readonly_query",
+      "object": "DaemonReleaseManifest",
+      "params": [],
+      "route": "daemon.releases"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DaemonReleaseManifest",
+      "params": [],
+      "route": "daemon.snapshots"
+    },
+    {
+      "guard": "readonly_query",
       "object": "ClusterNodeState",
       "params": [],
       "route": "cluster.status"
@@ -15361,6 +16356,21 @@
         "limit"
       ],
       "route": "hot_override.telemetry"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DynamicPlugin",
+      "params": [],
+      "route": "plugin.list"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DynamicPlugin",
+      "params": [
+        "pluginId",
+        "limit"
+      ],
+      "route": "plugin.rehearsal_receipts"
     }
   ],
   "roleSegmentAliases": {

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use pipeline_runtime::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
 use pipeline_runtime::operators::parse_gate;
 
 /// Canonical update trigger modes supported by HumanAgent's multi-machine OTA architecture.
@@ -297,6 +298,9 @@ pub struct OtaPolicy {
     pub lkg_max_backups: usize,
     pub disaster_crash_window_secs: u64,
     pub disaster_crash_threshold: usize,
+    pub post_upgrade_watchdog_window_secs: u64,
+    pub post_upgrade_watchdog_crash_threshold: usize,
+    pub state_snapshot_max_keep: usize,
 }
 
 // @table:decisions object=OtaPolicy module=ota_op
@@ -306,6 +310,9 @@ pub const OTA_POLICY_TABLE: &[OtaPolicy] = &[OtaPolicy {
     lkg_max_backups: 2,
     disaster_crash_window_secs: 300,
     disaster_crash_threshold: 30,
+    post_upgrade_watchdog_window_secs: 90,
+    post_upgrade_watchdog_crash_threshold: 3,
+    state_snapshot_max_keep: 5,
 }];
 
 pub const LKG_MIN_UPTIME_SECS: u64 = OTA_POLICY_TABLE[0].lkg_min_uptime_secs;
@@ -313,6 +320,101 @@ pub const LKG_MIN_OK_REQUESTS: u64 = OTA_POLICY_TABLE[0].lkg_min_ok_requests;
 pub const LKG_MAX_BACKUPS: usize = OTA_POLICY_TABLE[0].lkg_max_backups;
 pub const DISASTER_CRASH_WINDOW_SECS: u64 = OTA_POLICY_TABLE[0].disaster_crash_window_secs;
 pub const DISASTER_CRASH_THRESHOLD: usize = OTA_POLICY_TABLE[0].disaster_crash_threshold;
+pub const POST_UPGRADE_WATCHDOG_WINDOW_SECS: u64 =
+    OTA_POLICY_TABLE[0].post_upgrade_watchdog_window_secs;
+pub const POST_UPGRADE_WATCHDOG_CRASH_THRESHOLD: usize =
+    OTA_POLICY_TABLE[0].post_upgrade_watchdog_crash_threshold;
+pub const STATE_SNAPSHOT_MAX_KEEP: usize = OTA_POLICY_TABLE[0].state_snapshot_max_keep;
+
+/// Relative control-plane file paths captured atomically into `releases/state-snapshots/<release_id>/`
+/// before release activation. Append-only task WALs (`tasks/`) are strictly excluded.
+pub const CONTROL_PLANE_SNAPSHOT_FILES: &[&str] = &[
+    "config.toml",
+    "workspaces.json",
+    "node.json",
+    "plugins/state.json",
+    "overrides/state.json",
+    "evolution/tech_master/state.json",
+    "bugs.jsonl",
+    "tickets.jsonl",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateSnapshotFileEntry {
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateSnapshotManifest {
+    pub release_id: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub files: Vec<StateSnapshotFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostUpgradeWatchdogState {
+    pub release_id: String,
+    pub armed_at_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_release_id: Option<String>,
+    #[serde(default)]
+    pub crash_timestamps: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostUpgradeWatchdogDecision {
+    Ignore,
+    KeepArmed,
+    TriggerRollback,
+}
+
+// @table:decisions object=PostUpgradeWatchdogDecision module=ota_op
+/// Flag order: `[armed, rollback_already_active, has_rollback_target, crash_threshold_reached]`
+pub const POST_UPGRADE_WATCHDOG_TABLE: &[FlagRow<PostUpgradeWatchdogDecision, 4>] = &[
+    FlagRow { when: [NOT, ANY, ANY, ANY], out: PostUpgradeWatchdogDecision::Ignore },
+    FlagRow { when: [IS, IS, ANY, ANY], out: PostUpgradeWatchdogDecision::Ignore },
+    FlagRow { when: [IS, NOT, NOT, ANY], out: PostUpgradeWatchdogDecision::KeepArmed },
+    FlagRow { when: [IS, NOT, IS, IS], out: PostUpgradeWatchdogDecision::TriggerRollback },
+    FlagRow { when: [IS, NOT, IS, NOT], out: PostUpgradeWatchdogDecision::KeepArmed },
+];
+
+/// Evaluates whether an armed post-upgrade boot watchdog should trigger real auto-rollback
+/// strictly via `POST_UPGRADE_WATCHDOG_TABLE`.
+pub fn evaluate_post_upgrade_watchdog(
+    state: Option<&PostUpgradeWatchdogState>,
+    now_secs: u64,
+    has_rollback_target: bool,
+    rollback_already_active: bool,
+) -> PostUpgradeWatchdogDecision {
+    let (armed, crash_threshold_reached) = match state {
+        Some(s) => (
+            true,
+            is_startup_crash_loop_disaster(
+                &s.crash_timestamps,
+                now_secs,
+                POST_UPGRADE_WATCHDOG_WINDOW_SECS,
+                POST_UPGRADE_WATCHDOG_CRASH_THRESHOLD,
+            ),
+        ),
+        None => (false, false),
+    };
+    FlagRowPolicy {
+        rules: POST_UPGRADE_WATCHDOG_TABLE,
+    }
+    .decide([
+        armed,
+        rollback_already_active,
+        has_rollback_target,
+        crash_threshold_reached,
+    ])
+    .expect("POST_UPGRADE_WATCHDOG_TABLE must be disjoint and exhaustive")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +427,12 @@ pub struct LkgBackupEntry {
     pub reason: String,
     pub uptime_secs: u64,
     pub ok_requests: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins_lock_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_snapshot_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -340,9 +448,13 @@ pub struct DisasterRollbackState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_binary_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_ui_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_lkg_release_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_lkg_binary_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_lkg_ui_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -694,6 +806,115 @@ pub fn select_latest_artifact_candidate<'a>(
     .is_some_and(|r| r.accept);
 
     accepted.then_some(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_upgrade_watchdog_table_decisions() {
+        assert_eq!(POST_UPGRADE_WATCHDOG_WINDOW_SECS, 90);
+        assert_eq!(POST_UPGRADE_WATCHDOG_CRASH_THRESHOLD, 3);
+        assert_eq!(STATE_SNAPSHOT_MAX_KEEP, 5);
+
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(None, 1_000, true, false),
+            PostUpgradeWatchdogDecision::Ignore
+        );
+
+        let two_crashes = PostUpgradeWatchdogState {
+            release_id: "rel-v2".into(),
+            armed_at_epoch: 950,
+            previous_release_id: Some("rel-v1".into()),
+            crash_timestamps: vec![980, 1_000],
+        };
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(Some(&two_crashes), 1_000, true, false),
+            PostUpgradeWatchdogDecision::KeepArmed
+        );
+
+        let three_crashes_in_window = PostUpgradeWatchdogState {
+            release_id: "rel-v2".into(),
+            armed_at_epoch: 900,
+            previous_release_id: Some("rel-v1".into()),
+            crash_timestamps: vec![920, 960, 1_000],
+        };
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(Some(&three_crashes_in_window), 1_000, true, false),
+            PostUpgradeWatchdogDecision::TriggerRollback
+        );
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(Some(&three_crashes_in_window), 1_000, false, false),
+            PostUpgradeWatchdogDecision::KeepArmed
+        );
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(Some(&three_crashes_in_window), 1_000, true, true),
+            PostUpgradeWatchdogDecision::Ignore
+        );
+
+        let at_window_boundary = PostUpgradeWatchdogState {
+            release_id: "rel-v2".into(),
+            armed_at_epoch: 800,
+            previous_release_id: Some("rel-v1".into()),
+            crash_timestamps: vec![910, 960, 1_000],
+        };
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(Some(&at_window_boundary), 1_000, true, false),
+            PostUpgradeWatchdogDecision::TriggerRollback
+        );
+        let outside_window = PostUpgradeWatchdogState {
+            release_id: "rel-v2".into(),
+            armed_at_epoch: 800,
+            previous_release_id: Some("rel-v1".into()),
+            crash_timestamps: vec![909, 960, 1_000],
+        };
+        assert_eq!(
+            evaluate_post_upgrade_watchdog(Some(&outside_window), 1_000, true, false),
+            PostUpgradeWatchdogDecision::KeepArmed
+        );
+    }
+
+    #[test]
+    fn lkg_backup_entry_serde_is_backward_compatible() {
+        let legacy = r#"{
+            "releaseId": "rel-0.1.0",
+            "version": "0.1.0",
+            "binaryPath": "/data/releases/lkg/rel-0.1.0/humanagent-rs",
+            "promotedAt": "1700000000",
+            "reason": "uptime_24h",
+            "uptimeSecs": 86400,
+            "okRequests": 1200
+        }"#;
+        let parsed: LkgBackupEntry = serde_json::from_str(legacy).expect("parse legacy LKG");
+        assert!(parsed.ui_dir.is_none());
+        assert!(parsed.plugins_lock_path.is_none());
+        assert!(parsed.state_snapshot_dir.is_none());
+        let reserialized = serde_json::to_value(&parsed).expect("serialize LKG");
+        assert!(reserialized.get("uiDir").is_none());
+        assert!(reserialized.get("pluginsLockPath").is_none());
+        assert!(reserialized.get("stateSnapshotDir").is_none());
+    }
+
+    #[test]
+    fn control_plane_snapshot_list_excludes_task_wals() {
+        assert_eq!(
+            CONTROL_PLANE_SNAPSHOT_FILES,
+            &[
+                "config.toml",
+                "workspaces.json",
+                "node.json",
+                "plugins/state.json",
+                "overrides/state.json",
+                "evolution/tech_master/state.json",
+                "bugs.jsonl",
+                "tickets.jsonl",
+            ]
+        );
+        assert!(CONTROL_PLANE_SNAPSHOT_FILES
+            .iter()
+            .all(|p| !p.starts_with("tasks/")));
+    }
 }
 
 

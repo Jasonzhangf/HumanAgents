@@ -8,15 +8,75 @@ set -euo pipefail
 # cluster peers, and notifies the running daemon over SSE so the user sees "重启更新 ->"
 # and chooses when to restart — NEVER violently killing active inference!
 
+# Also supports partial Sidecar Plugin OTA without touching or restarting humanagent-rs:
+#   scripts/stage-ota-release.sh --plugin <id> [--plugin-version <ver>] [--manifest <path>]
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 SEAL_BEDROCK=0
+PLUGIN_ID=""
+PLUGIN_VERSION=""
+PLUGIN_MANIFEST=""
 POSITIONAL=()
-for arg in "$@"; do
-  case "$arg" in
-    --seal-bedrock) SEAL_BEDROCK=1 ;;
-    *) POSITIONAL+=("$arg") ;;
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --seal-bedrock)
+      SEAL_BEDROCK=1
+      shift
+      ;;
+    --plugin)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "ERROR: --plugin requires a plugin ID" >&2
+        exit 2
+      fi
+      PLUGIN_ID="$2"
+      shift 2
+      ;;
+    --plugin=*)
+      PLUGIN_ID="${1#--plugin=}"
+      if [ -z "$PLUGIN_ID" ]; then
+        echo "ERROR: --plugin= requires a non-empty plugin ID" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --plugin-version)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "ERROR: --plugin-version requires a version string" >&2
+        exit 2
+      fi
+      PLUGIN_VERSION="$2"
+      shift 2
+      ;;
+    --plugin-version=*)
+      PLUGIN_VERSION="${1#--plugin-version=}"
+      if [ -z "$PLUGIN_VERSION" ]; then
+        echo "ERROR: --plugin-version= requires a non-empty version string" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --manifest)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "ERROR: --manifest requires a manifest path" >&2
+        exit 2
+      fi
+      PLUGIN_MANIFEST="$2"
+      shift 2
+      ;;
+    --manifest=*)
+      PLUGIN_MANIFEST="${1#--manifest=}"
+      if [ -z "$PLUGIN_MANIFEST" ]; then
+        echo "ERROR: --manifest= requires a non-empty manifest path" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
   esac
 done
 
@@ -24,6 +84,152 @@ PORT="${HA_PORT:-10086}"
 DATA_ROOT="${HA_DATA_ROOT:-$HOME/.humanagent}"
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')"
 PKG_VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/' || echo '0.1.0')"
+
+if [ -n "$PLUGIN_ID" ]; then
+  if ! printf '%s' "$PLUGIN_ID" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,63}$' || printf '%s' "$PLUGIN_ID" | grep -q '\.\.'; then
+    echo "ERROR: invalid plugin ID '$PLUGIN_ID'" >&2
+    exit 2
+  fi
+  if [ -n "$PLUGIN_MANIFEST" ] && [ ! -f "$PLUGIN_MANIFEST" ]; then
+    echo "ERROR: manifest file not found: $PLUGIN_MANIFEST" >&2
+    exit 2
+  fi
+  if [ -z "$PLUGIN_VERSION" ] && [ -n "$PLUGIN_MANIFEST" ]; then
+    PLUGIN_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$PLUGIN_MANIFEST" 2>/dev/null || true)"
+  fi
+  if [ -z "$PLUGIN_VERSION" ]; then
+    PLUGIN_VERSION="${PKG_VER}-${GIT_SHA}"
+  fi
+  if ! printf '%s' "$PLUGIN_VERSION" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$' || printf '%s' "$PLUGIN_VERSION" | grep -q '\.\.'; then
+    echo "ERROR: invalid plugin version '$PLUGIN_VERSION'" >&2
+    exit 2
+  fi
+
+  echo "==> Building Sidecar plugin binary ${PLUGIN_ID} (${PLUGIN_VERSION}) — kernel untouched"
+  cargo build --release --bin "$PLUGIN_ID"
+
+  TARGET_DIR="$(cargo metadata --format-version=1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || echo "${CARGO_TARGET_DIR:-$ROOT_DIR/target}")"
+  PLUGIN_BIN="$TARGET_DIR/release/$PLUGIN_ID"
+  if [ ! -x "$PLUGIN_BIN" ]; then
+    echo "ERROR: built plugin binary missing or not executable at $PLUGIN_BIN" >&2
+    exit 1
+  fi
+
+  STAGE_DIR="$DATA_ROOT/plugins/$PLUGIN_ID/versions/$PLUGIN_VERSION"
+  mkdir -p "$STAGE_DIR"
+  TMP_BIN="$STAGE_DIR/.${PLUGIN_ID}.tmp.$$"
+  cp "$PLUGIN_BIN" "$TMP_BIN"
+  chmod 755 "$TMP_BIN"
+  mv -f "$TMP_BIN" "$STAGE_DIR/$PLUGIN_ID"
+
+  MANIFEST_OUT="$STAGE_DIR/plugin.manifest.json"
+  python3 - "$PLUGIN_ID" "$PLUGIN_VERSION" "$PLUGIN_MANIFEST" "$MANIFEST_OUT" <<'PY'
+import json, os, sys
+
+plugin_id, version, src_manifest, out_path = sys.argv[1:5]
+
+defaults = {
+    "ha-plugin-agy": {
+        "kind": "execution_backend",
+        "riskTier": "medium",
+        "transport": "sidecar_uds",
+        "capabilities": [
+            "backend.describe",
+            "backend.resolve_binary",
+            "backend.list_models",
+            "backend.clear_session",
+            "backend.invoke_probe",
+        ],
+    },
+    "ha-plugin-pi": {
+        "kind": "execution_backend",
+        "riskTier": "medium",
+        "transport": "sidecar_uds",
+        "capabilities": [
+            "backend.describe",
+            "backend.resolve_binary",
+            "backend.list_models",
+            "backend.clear_session",
+            "backend.invoke_probe",
+        ],
+    },
+    "ha-plugin-qqbot": {
+        "kind": "edge_gateway",
+        "riskTier": "high",
+        "transport": "sidecar_uds",
+        "externalChannelRehearsalMode": "loopback_mock",
+        "capabilities": [
+            "gateway.status",
+            "gateway.send",
+        ],
+    },
+}
+
+if src_manifest:
+    with open(src_manifest, "r", encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    if manifest.get("pluginId") != plugin_id:
+        raise SystemExit(
+            f"ERROR: manifest pluginId '{manifest.get('pluginId')}' does not match --plugin '{plugin_id}'"
+        )
+    if manifest.get("protocolVersion", 1) != 1:
+        raise SystemExit(
+            f"ERROR: manifest protocolVersion '{manifest.get('protocolVersion')}' must equal 1"
+        )
+    manifest["version"] = version
+    manifest.setdefault("protocolVersion", 1)
+    manifest.setdefault("entrypoint", plugin_id)
+else:
+    if plugin_id not in defaults:
+        raise SystemExit(
+            f"ERROR: unknown plugin '{plugin_id}' without --manifest <path>"
+        )
+    spec = defaults[plugin_id]
+    manifest = {
+        "pluginId": plugin_id,
+        "version": version,
+        "kind": spec["kind"],
+        "riskTier": spec["riskTier"],
+        "transport": spec["transport"],
+        "entrypoint": plugin_id,
+        "args": [],
+        "capabilities": spec["capabilities"],
+        "drainTimeoutMs": 15000,
+        "healthTimeoutMs": 5000,
+        "protocolVersion": 1,
+    }
+    if "externalChannelRehearsalMode" in spec:
+        manifest["externalChannelRehearsalMode"] = spec["externalChannelRehearsalMode"]
+
+for req_key in ("pluginId", "version", "kind", "riskTier", "transport", "entrypoint"):
+    val = manifest.get(req_key)
+    if not isinstance(val, str) or not val.strip():
+        raise SystemExit(f"ERROR: manifest missing required string field '{req_key}'")
+if manifest.get("kind") == "edge_gateway":
+    if manifest.get("riskTier") not in ("high", "kernel"):
+        raise SystemExit("ERROR: edge_gateway plugin riskTier must be 'high' or 'kernel'")
+    if manifest.get("externalChannelRehearsalMode") not in ("loopback_mock", "dry_run_sink"):
+        raise SystemExit(
+            "ERROR: edge_gateway plugin externalChannelRehearsalMode must be 'loopback_mock' or 'dry_run_sink'"
+        )
+
+tmp_path = f"{out_path}.tmp.{os.getpid()}"
+with open(tmp_path, "w", encoding="utf-8") as fh:
+    json.dump(manifest, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp_path, out_path)
+PY
+
+  BIN_BYTES="$(stat -f '%z' "$STAGE_DIR/$PLUGIN_ID" 2>/dev/null || stat -c '%s' "$STAGE_DIR/$PLUGIN_ID")"
+  echo "==> Staged Sidecar plugin: $STAGE_DIR/$PLUGIN_ID ($BIN_BYTES bytes)"
+  echo "==> Manifest written:      $MANIFEST_OUT"
+  echo "==> Kernel daemon binary was NOT rebuilt or restarted."
+  echo "==> Next steps (rehearse & promote via HTTP governance API or TechMaster kernel tools):"
+  echo "    1. Rehearse: curl -sS -X POST http://127.0.0.1:${PORT}/api/op/plugin/${PLUGIN_ID} -H 'content-type: application/json' -d '{\"op\":\"rehearse\",\"version\":\"${PLUGIN_VERSION}\"}'"
+  echo "    2. Promote:  curl -sS -X POST http://127.0.0.1:${PORT}/api/op/plugin/${PLUGIN_ID} -H 'content-type: application/json' -d '{\"op\":\"promote\",\"version\":\"${PLUGIN_VERSION}\"}'"
+  exit 0
+fi
+
 VERSION_TAG="${POSITIONAL[0]:-${PKG_VER}-${GIT_SHA}}"
 NOTES="${POSITIONAL[1]:-Local OTA build ${VERSION_TAG}}"
 

@@ -1397,6 +1397,43 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"tech_master.override_telemetry\", arguments={\"action\":\"audit_watched\",\"sinceHours\":24})."),
 
+    // 9d. Dynamic Plugin RSI Host (Layer-2 Cold Only — Isolated to TECH_MASTER, SUB_TECH_MASTER & CEO) (5)
+    kr_ro("plugin.inspect", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_read", SRC),
+        "Inspect unified dynamic plugin registry state, live Sidecar health, rehearsal routes, and recent rehearsal receipts.",
+        &[opt("pluginId", Str, "Optional plugin ID filter"), opt("limit", Int, "Max rehearsal receipts to return (default: 20)")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Read-only view over ~/.humanagent/plugins/state.json, active rehearsal routes, and version-bound RehearsalReceipts."),
+    kr_mut("plugin.stage", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_stage", SRC),
+        "Validate and stage an immutable dynamic plugin version bundle under ~/.humanagent/plugins/<id>/versions/<ver>/.",
+        &[req("manifest", AnyObj, "Canonical PluginManifest JSON object"), opt("bundleFiles", StrMap, "Optional map of relative path -> UTF-8 file content")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Validates manifest against kind/transport/risk-tier floor before writing atomically. Does not change active version."),
+    kr_mut("plugin.rehearse", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rehearse", SRC),
+        "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with deterministic receipt gating.",
+        &[
+            req("action", StrEnum(&["begin", "complete"]), "Rehearsal phase"),
+            req("pluginId", Str, "Registered plugin ID"),
+            req("version", Str, "Staged candidate version"),
+            opt("smokeDirective", Str, "Optional smoke directive override for action='begin'"),
+            opt("e2eTaskId", Str, "Executed E2E rehearsal task ID for action='complete'"),
+            opt("e2eTaskPassed", Bool, "Deterministic E2E task result for action='complete'"),
+            opt("errorCount", Int, "Observed error count during rehearsal for action='complete'"),
+            opt("latencyP95Ms", Int, "Observed p95 latency in milliseconds for action='complete'"),
+            opt("summary", Str, "Concise rehearsal summary for action='complete'"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("action='begin' spawns candidate Sidecar with HA_PLUGIN_REHEARSAL_MODE and binds rehearsal:<id>:<ver>; action='complete' evaluates deterministic checks and persists a RehearsalReceipt."),
+    kr_mut("plugin.promote", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_promote", SRC),
+        "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
+        &[req("pluginId", Str, "Registered plugin ID"), req("version", Str, "Candidate version with valid RehearsalReceipt")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Agent kernel calls never pass humanConfirmed=true; High/Kernel plugins return RequiresHumanApproval until confirmed from human UI."),
+    kr_mut("plugin.rollback", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rollback", SRC),
+        "Roll back a dynamic plugin to its recorded LKG version, respawning LKG if needed and draining the failed version.",
+        &[req("pluginId", Str, "Registered plugin ID"), opt("reason", Str, "Rollback reason")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Restores lkg_version immediately without restarting humanagent-rs."),
+
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
         "Write standalone Reviewer Markdown report and return reportPath.",
@@ -2081,6 +2118,25 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     ),
     http_op("daemon.permissions_complete", "human_ui_only", &[]),
     http_op("daemon.restart", "human_ui_only", &[]),
+    http_op(
+        "daemon.rollback",
+        "human_ui_only",
+        &[
+            opt("targetReleaseId", Str, ""),
+            opt("reason", Str, ""),
+            opt("restart", Bool, ""),
+        ],
+    ),
+    http_op(
+        "daemon.reverse_rollback",
+        "human_ui_only",
+        &[opt("restart", Bool, "")],
+    ),
+    http_op(
+        "daemon.lkg_promote",
+        "human_ui_only",
+        &[opt("reason", Str, "")],
+    ),
     http_op("cluster.promote", "human_ui_only", &[]),
     http_op(
         "connection_route.update_policy",
@@ -2127,6 +2183,46 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("targetSuccessRatePct", Int, ""),
             opt("notes", Str, ""),
             opt("allowBuiltinFallback", Bool, ""),
+        ],
+    ),
+    http_op(
+        "plugin.stage",
+        "human_ui_only",
+        &[
+            req("manifest", AnyObj, ""),
+            opt("bundleFiles", StrMap, ""),
+        ],
+    ),
+    http_op(
+        "plugin.rehearse",
+        "human_ui_only",
+        &[
+            req("action", StrEnum(&["begin", "complete"]), ""),
+            req("pluginId", Str, ""),
+            req("version", Str, ""),
+            opt("smokeDirective", Str, ""),
+            opt("e2eTaskId", Str, ""),
+            opt("e2eTaskPassed", Bool, ""),
+            opt("errorCount", Int, ""),
+            opt("latencyP95Ms", Int, ""),
+            opt("summary", Str, ""),
+        ],
+    ),
+    http_op(
+        "plugin.promote",
+        "human_ui_only",
+        &[
+            req("pluginId", Str, ""),
+            req("version", Str, ""),
+            opt("humanConfirmed", Bool, ""),
+        ],
+    ),
+    http_op(
+        "plugin.rollback",
+        "human_ui_only",
+        &[
+            req("pluginId", Str, ""),
+            opt("reason", Str, ""),
         ],
     ),
     http_op("qqbot.qr_start", "human_ui_only", &[]),
