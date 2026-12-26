@@ -8,16 +8,23 @@ mod ota_upgrade;
 mod service_install;
 
 pub use lkg_rollback::{
+    check_and_trigger_post_upgrade_watchdog, check_and_trigger_post_upgrade_watchdog_with_options,
     check_and_trigger_startup_disaster_recovery,
     check_and_trigger_startup_disaster_recovery_with_mode, reverse_rollback_release,
-    rollback_daemon_release, rollback_to_lkg_release, run_daemon_subcommand,
+    reverse_rollback_release_with_options, rollback_daemon_release,
+    rollback_daemon_release_with_options, rollback_daemon_release_with_ui, rollback_to_lkg_release,
+    rollback_to_lkg_release_with_options, run_daemon_subcommand, RollbackHooks,
 };
 pub use ota_upgrade::{
-    apply_pending_release, detect_network_transport, ensure_node_identity, list_daemon_releases,
-    maybe_auto_promote_lkg, node_identity_path, permissions_setup_path, promote_current_to_lkg,
-    read_node_identity, releases_dir, set_headless_in_config_toml, stage_and_activate_release,
-    sync_ui_root_from_dir,
-    stage_pending_release, DaemonReleaseEntry, DaemonReleaseManifest, NodeIdentity,
+    apply_pending_release, arm_post_upgrade_watchdog, confirm_post_upgrade_boot_healthy,
+    create_control_plane_state_snapshot, detect_network_transport, ensure_node_identity,
+    list_daemon_releases, list_state_snapshots, list_state_snapshots_json, maybe_auto_promote_lkg,
+    node_identity_path, permissions_setup_path, post_upgrade_watchdog_path,
+    promote_current_to_lkg, promote_current_to_lkg_with_ui, prune_historical_releases,
+    prune_state_snapshots, read_node_identity, read_post_upgrade_watchdog, releases_dir,
+    set_headless_in_config_toml, stage_and_activate_release, stage_and_activate_release_with_ui,
+    stage_pending_release, state_snapshots_dir, sync_ui_root_from_dir, DaemonReleaseEntry,
+    DaemonReleaseManifest, NodeIdentity,
 };
 pub use service_install::{
     activate_daemon_permission, complete_daemon_permissions_setup,
@@ -25,8 +32,8 @@ pub use service_install::{
     macos_app_bundle_path, macos_plist_path, probe_daemon_permissions,
     probe_tcc_in_current_process, read_permissions_setup, reconcile_auto_permissions,
     render_linux_systemd_unit, render_macos_info_plist, render_macos_plist,
-    trigger_daemon_self_restart, write_permissions_setup, PermissionCheckItem,
-    PermissionsSetupState, LAUNCHD_LABEL, SYSTEMD_SERVICE,
+    sync_macos_plist_tuning_on_disk, trigger_daemon_self_restart, write_permissions_setup,
+    PermissionCheckItem, PermissionsSetupState, LAUNCHD_LABEL, SYSTEMD_SERVICE,
 };
 pub use ota_upgrade::linux_service_path;
 

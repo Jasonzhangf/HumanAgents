@@ -966,6 +966,117 @@ fn op_daemon_restart((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn op_daemon_rollback((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let target_release_id = opt_trimmed(&body, "targetReleaseId")
+        .or_else(|| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty() && trimmed != "local").then_some(trimmed)
+        })
+        .map(ToString::to_string);
+    let reason = opt_trimmed(&body, "reason")
+        .unwrap_or("manual_api_rollback")
+        .to_string();
+    let restart = opt_bool(&body, "restart", false);
+    async_op(async move {
+        let data_root = st.runtime.data_root().to_path_buf();
+        let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+        let res = tokio::task::spawn_blocking(move || {
+            crate::daemon::rollback_daemon_release_with_ui(
+                &data_root,
+                Some(&ui_root),
+                &reason,
+                target_release_id.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("rollback worker failed: {e}"))
+        .and_then(|inner| inner);
+        match res {
+            Ok(mut val) => {
+                if restart {
+                    let freeze = st
+                        .runtime
+                        .freeze_for_graceful_restart("daemon_rollback_restart", 1200)
+                        .await;
+                    let mut restarted = crate::daemon::trigger_daemon_self_restart();
+                    if let Some(obj) = restarted.as_object_mut() {
+                        obj.insert("freeze".into(), freeze);
+                    }
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("restart".into(), restarted);
+                    }
+                } else if let Some(obj) = val.as_object_mut() {
+                    obj.insert("restarted".into(), Value::Bool(false));
+                }
+                Json(val).into_response()
+            }
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        }
+    })
+}
+
+fn op_daemon_reverse_rollback((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let restart = opt_bool(&body, "restart", false);
+    async_op(async move {
+        let data_root = st.runtime.data_root().to_path_buf();
+        let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+        let res = tokio::task::spawn_blocking(move || {
+            crate::daemon::reverse_rollback_release_with_options(
+                &data_root,
+                Some(&ui_root),
+                &crate::daemon::RollbackHooks::platform_default(),
+            )
+        })
+        .await
+        .map_err(|e| format!("reverse rollback worker failed: {e}"))
+        .and_then(|inner| inner);
+        match res {
+            Ok(mut val) => {
+                if restart {
+                    let freeze = st
+                        .runtime
+                        .freeze_for_graceful_restart("daemon_reverse_rollback_restart", 1200)
+                        .await;
+                    let mut restarted = crate::daemon::trigger_daemon_self_restart();
+                    if let Some(obj) = restarted.as_object_mut() {
+                        obj.insert("freeze".into(), freeze);
+                    }
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("restart".into(), restarted);
+                    }
+                } else if let Some(obj) = val.as_object_mut() {
+                    obj.insert("restarted".into(), Value::Bool(false));
+                }
+                Json(val).into_response()
+            }
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        }
+    })
+}
+
+fn op_daemon_lkg_promote((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let reason = opt_trimmed(&body, "reason").unwrap_or("manual").to_string();
+    let uptime = st.runtime.uptime_secs();
+    let ok_reqs = st.runtime.successful_requests_count();
+    let data_root = st.runtime.data_root().to_path_buf();
+    let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+    async_op(async move {
+        let res = tokio::task::spawn_blocking(move || {
+            crate::daemon::promote_current_to_lkg_with_ui(
+                &data_root,
+                &ui_root,
+                &reason,
+                uptime,
+                ok_reqs,
+            )
+        })
+        .await
+        .map_err(|e| format!("lkg promote worker failed: {e}"))
+        .and_then(|inner| inner);
+        super::json_ok_or_bad_request(res)
+    })
+}
+
 fn op_cluster_promote((st, _, _): ResourceOpCall) -> ResourceOpOutcome {
     let env = st.runtime.promote_local_to_active_ceo();
     sync_resp(Json(json!({ "ok": true, "cluster": st.runtime.cluster_status(), "handover": env })).into_response())
@@ -1872,6 +1983,9 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("daemon.permission_activate", "RuntimeGovernanceState", None, "human_ui_only", op_daemon_permission_activate),
     op_row("daemon.permissions_complete", "RuntimeGovernanceState", None, "human_ui_only", op_daemon_permissions_complete),
     op_row("daemon.restart", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_restart),
+    op_row("daemon.rollback", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_rollback),
+    op_row("daemon.reverse_rollback", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_reverse_rollback),
+    op_row("daemon.lkg_promote", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_lkg_promote),
     op_row("cluster.promote", "ClusterNodeState", None, "human_ui_only", op_cluster_promote),
     op_row("connection_route.update_policy", "ConnectionRouteState", None, "human_ui_only", op_connection_route_update_policy),
     op_row("connection_route.probe", "ConnectionRouteState", None, "human_ui_only", op_connection_route_probe),
@@ -2033,6 +2147,23 @@ mod tests {
             } else {
                 panic!("invalid route format in HTTP_UI_OP_CONTRACT_TABLE: {}", row.route);
             }
+        }
+    }
+
+    #[test]
+    fn daemon_rollback_and_lkg_ops_match_contract_and_permission_matrix() {
+        let catalog = resource_op_catalog();
+        for route in [
+            "daemon.rollback",
+            "daemon.reverse_rollback",
+            "daemon.lkg_promote",
+        ] {
+            assert!(catalog.resolve(route).is_some(), "{route} must resolve in op catalog");
+            assert!(ha_config::HTTP_UI_OP_CONTRACT_TABLE
+                .iter()
+                .any(|r| r.route == route && r.guard == "human_ui_only"));
+            assert!(ha_config::authorize_route_permission("human", "http_api", route).is_ok());
+            assert!(ha_config::authorize_route_permission("cluster_peer", "http_api", route).is_err());
         }
     }
 }

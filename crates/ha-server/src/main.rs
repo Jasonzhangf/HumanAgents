@@ -389,7 +389,13 @@ async fn run_daemon_cli(args: &[String], cfg: &KernelRuntimeConfig, ui_root: &Pa
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false)
                     {
-                        let rb = ha_server::daemon::rollback_daemon_release(&cfg.data_root).ok();
+                        let rb = ha_server::daemon::rollback_daemon_release_with_ui(
+                            &cfg.data_root,
+                            Some(ui_root),
+                            "health_probe_failed_after_upgrade",
+                            None,
+                        )
+                        .ok();
                         if let Err(err) = ha_server::daemon::run_daemon_subcommand(
                             "restart",
                             &cfg.data_root,
@@ -427,13 +433,23 @@ async fn run_daemon_cli(args: &[String], cfg: &KernelRuntimeConfig, ui_root: &Pa
         }
         DaemonCliAction::Rollback if args.iter().any(|a| a == "--reverse") => {
             print_json_or_exit(
-                ha_server::daemon::reverse_rollback_release(&cfg.data_root),
+                ha_server::daemon::reverse_rollback_release_with_options(
+                    &cfg.data_root,
+                    Some(ui_root),
+                    &ha_server::daemon::RollbackHooks::platform_default(),
+                ),
                 "Daemon reverse rollback error",
             );
         }
         DaemonCliAction::LkgPromote => {
             print_json_or_exit(
-                ha_server::daemon::promote_current_to_lkg(&cfg.data_root, "manual", 0, 0),
+                ha_server::daemon::promote_current_to_lkg_with_ui(
+                    &cfg.data_root,
+                    ui_root,
+                    "manual",
+                    0,
+                    0,
+                ),
                 "Daemon LKG promote error",
             );
         }
@@ -463,6 +479,26 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         eprintln!("Fatal: {e}");
         std::process::exit(1);
     });
+
+    if let Some(recovered) =
+        ha_server::daemon::check_and_trigger_post_upgrade_watchdog(&cfg.data_root, &ui_root)
+    {
+        if recovered.get("rolledBack").and_then(|v| v.as_bool()).unwrap_or(false) {
+            eprintln!("Post-upgrade boot watchdog triggered auto-rollback: {recovered}");
+            drop(_runtime_lock);
+            if let Err(err) = ha_server::daemon::run_daemon_subcommand(
+                "restart",
+                &cfg.data_root,
+                &ui_root,
+                cfg.port,
+                None,
+                None,
+            ) {
+                eprintln!("[ha-server][main] post-upgrade rollback restart failed: {err}");
+            }
+            return;
+        }
+    }
 
     if let Some(recovered) =
         ha_server::daemon::check_and_trigger_startup_disaster_recovery(&cfg.data_root)
@@ -568,6 +604,9 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             std::process::exit(1);
         }
     };
+    if ha_server::daemon::confirm_post_upgrade_boot_healthy(&cfg.data_root) {
+        println!("Post-upgrade boot verification succeeded; watchdog disarmed.");
+    }
     // Decide before serving the gate resolution endpoint. Deferring boot_graph
     // checks briefly keeps TCP bind + UI first-paint reconnect contention-free.
     if !runtime.get_startup_inference_gate().paused {
