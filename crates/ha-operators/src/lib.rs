@@ -342,13 +342,19 @@ pub(crate) fn format_error_source_chain(err: &(dyn std::error::Error + 'static))
 
 /// HTTP framing is shared. Protocol-specific events stay provisional until EOF
 /// and terminal validation. Only TTFT can be observed on a rejected attempt.
+fn resolve_sse_chunk_idle_timeout(timeout_ms: Option<u64>) -> std::time::Duration {
+    let ms = timeout_ms.unwrap_or(150_000).clamp(1, 300_000);
+    std::time::Duration::from_millis(ms)
+}
+
 async fn read_sse(
     response: reqwest::Response,
-    _req: &ModelRequest,
+    req: &ModelRequest,
     first_response: &crate::first_response_timeout_op::FirstResponseSignal,
     mut fold: impl FnMut(&str) -> Result<Vec<ModelEvent>, RetryError>,
     mut on_event: impl FnMut(ModelEvent),
 ) -> Result<SseStreamReadOutcome, RetryError> {
+    let chunk_idle_timeout = resolve_sse_chunk_idle_timeout(req.endpoint.timeout_ms);
     let mut stream = response.bytes_stream();
     let mut line = Vec::new();
     let mut data = String::new();
@@ -371,7 +377,18 @@ async fn read_sse(
         data.clear();
         Ok(())
     };
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let chunk = match tokio::time::timeout(chunk_idle_timeout, stream.next()).await {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(_) => {
+                stream_read_error = Some(format!(
+                    "SSE stream chunk idle timeout after {}ms (frames={frame_count}, heartbeats={heartbeat_count}, bytes={bytes_read})",
+                    chunk_idle_timeout.as_millis()
+                ));
+                break;
+            }
+        };
         let bytes = match chunk {
             Ok(b) => {
                 bytes_read += b.len();
@@ -482,5 +499,79 @@ async fn read_sse(
         heartbeat_count,
         bytes_read,
     })
+}
+
+#[cfg(test)]
+mod read_sse_timeout_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn read_sse_aborts_with_retryable_idle_timeout_on_stalled_stream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept connection");
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n: keepalive\n\n",
+            )
+            .await
+            .expect("send SSE headers and heartbeat");
+            sock.flush().await.expect("flush headers");
+            // Keep socket open without sending further bytes to simulate half-open stall.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+
+        let client = Client::new();
+        let resp = client
+            .get(format!("http://{addr}/events"))
+            .send()
+            .await
+            .expect("connect to stalled SSE server");
+        let req = ModelRequest {
+            endpoint: ha_types::ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: format!("http://{addr}"),
+                api_key: None,
+                model: "test-model".into(),
+                timeout_ms: Some(150),
+                first_response_timeout_ms: 0,
+                max_tokens: 1024,
+                extra_headers: std::collections::BTreeMap::new(),
+                reasoning_effort: None,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
+            },
+            messages: Vec::new(),
+            tools: Vec::new(),
+            stream: true,
+            cache_key: None,
+            session_id: None,
+            conversation_id: None,
+        };
+        let (signal, _rx) = crate::first_response_timeout_op::first_response_signal();
+        let started = std::time::Instant::now();
+        let outcome = read_sse(resp, &req, &signal, |_| Ok(Vec::new()), |_| {})
+            .await
+            .expect("idle timeout should surface in outcome.stream_read_error");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "expected prompt idle timeout, took {elapsed:?}"
+        );
+        assert_eq!(outcome.heartbeat_count, 1);
+        let err = outcome
+            .stream_read_error
+            .expect("expected stream_read_error on stalled SSE stream");
+        assert!(
+            err.contains("SSE stream chunk idle timeout"),
+            "unexpected stream_read_error: {err}"
+        );
+        server.abort();
+    }
 }
 
