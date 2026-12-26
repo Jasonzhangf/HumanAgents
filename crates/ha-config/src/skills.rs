@@ -105,6 +105,20 @@ pub fn install_builtin_skills(data_root: &Path) {
     }
 }
 
+pub const CORE_IDENTITY_PROMPT: &str = include_str!("../prompts/items/core_identity.md");
+
+/// Splits a compiled role prompt into its shared `core_identity` prefix and the role-specific tail.
+/// When `role_prompt` does not start with `CORE_IDENTITY_PROMPT`, returns `("", role_prompt.trim())`.
+pub fn split_core_identity_and_role_body(role_prompt: &str) -> (&str, &str) {
+    let trimmed = role_prompt.trim();
+    let core = CORE_IDENTITY_PROMPT.trim();
+    if let Some(rest) = trimmed.strip_prefix(core) {
+        (core, rest.trim())
+    } else {
+        ("", trimmed)
+    }
+}
+
 pub struct PromptProfile {
     pub id: &'static str,
     pub prompt: &'static str,
@@ -129,8 +143,9 @@ const PROMPT_PROFILES: &[PromptProfile] = &[
     PromptProfile { id: "tech_master", prompt: COMPILED_PROMPT_TECH_MASTER, role: Some(ConsoleAgentRole::TechMaster), subagent: Some(SubagentRole::TechMaster), shared_subagent_cache: false, manager_diagnosis: false },
 ];
 
-// Compile-time invariant: parallel execution Workers must never share a `prompt_cache_key`
-// or sticky route across sibling slices.
+// Compile-time invariant: under the dynamic CacheSlotPool model, concurrent execution Workers
+// acquire distinct active slot leases (`ha-slot-<proj>-worker-s<k>`) and must never share an
+// active slot across sibling slices (`shared_subagent_cache` stays `false` for Worker).
 const _: () = {
     let mut i = 0;
     while i < PROMPT_PROFILES.len() {

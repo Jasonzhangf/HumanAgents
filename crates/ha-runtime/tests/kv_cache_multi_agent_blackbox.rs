@@ -636,6 +636,9 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         timeout_ms: None,
         first_response_timeout_ms: 45_000,
         max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
     })
     .unwrap();
     rt.update_provider_defaults(
@@ -727,13 +730,18 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
 
     let sys_a = req_a.body["system"].as_array().unwrap();
     let sys_b = req_b.body["system"].as_array().unwrap();
-    assert_eq!(sys_b.len(), 1, "Project B without AGENTS.md has 1 global system block");
+    assert_eq!(sys_b.len(), 2, "Project B without AGENTS.md splits global BP1 and role BP2 via ## Role Instructions");
     assert_eq!(sys_a.len(), 2, "Project A with AGENTS.md splits global BP1 and project BP2");
     assert_eq!(
         sys_a[0]["text"], sys_b[0]["text"],
         "cross-project Worker BP1 system[0] must be identical even when one project has AGENTS.md"
     );
     assert_eq!(sys_a[0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(sys_b[0]["cache_control"]["type"], "ephemeral");
+    assert!(sys_b[1]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("## Role Instructions"));
     assert!(sys_a[1]["text"]
         .as_str()
         .unwrap()
@@ -772,4 +780,816 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
     );
 
     srv.abort();
+}
+
+async fn spawn_mock_model_server_with_headers(
+    handler: impl Fn(usize, &CapturedHttpRequest) -> (u16, Vec<(String, String)>, String)
+        + Send
+        + Sync
+        + 'static,
+) -> (
+    String,
+    Arc<Mutex<Vec<CapturedHttpRequest>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured: Arc<Mutex<Vec<CapturedHttpRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let seq = Arc::new(AtomicUsize::new(0));
+    let handler = Arc::new(handler);
+
+    let captured_ref = Arc::clone(&captured);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_ref);
+            let seq = Arc::clone(&seq);
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let mut content_len = 0usize;
+                let mut header_end = None;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+                let Some(hend) = header_end else { return };
+                let head_str = String::from_utf8_lossy(&buf[..hend - 4]);
+                let mut lines = head_str.lines();
+                let first_line = lines.next().unwrap_or("");
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let mut headers = HashMap::new();
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                    }
+                }
+                let body_bytes = &buf[hend..(hend + content_len).min(buf.len())];
+                let body: Value =
+                    serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}));
+                let req = CapturedHttpRequest {
+                    path,
+                    headers,
+                    body,
+                };
+                let idx = seq.fetch_add(1, Ordering::SeqCst);
+                captured.lock().unwrap().push(req.clone());
+                let (status, extra_headers, body_str) = (handler)(idx, &req);
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    500 => "Internal Server Error",
+                    503 => "Service Unavailable",
+                    _ => "Status",
+                };
+                let content_type = if status == 200 {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                let mut extra = String::new();
+                for (k, v) in extra_headers {
+                    extra.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nCache-Control: no-cache\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_str.len(),
+                    body_str
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), captured, handle)
+}
+
+#[tokio::test]
+async fn blackbox_slot_pool_reuse_on_close_and_tree_conversation_id_layering() {
+    let tmp = TempDirGuard::new("ha-kv-slot-pool-bb");
+    let ws_dir = tmp.0.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // Hold Worker A and Worker B concurrently in flight so both hold distinct s0/s1 slots.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let captured: Arc<Mutex<Vec<CapturedHttpRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let workers_arrived = Arc::new(AtomicUsize::new(0));
+    let workers_gate = Arc::new(tokio::sync::Notify::new());
+    let captured_ref = Arc::clone(&captured);
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_ref);
+            let workers_arrived = Arc::clone(&workers_arrived);
+            let workers_gate = Arc::clone(&workers_gate);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let mut content_len = 0usize;
+                let mut header_end = None;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else { return };
+                    if n == 0 { break; }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len { break; }
+                    }
+                }
+                let Some(hend) = header_end else { return };
+                let head_str = String::from_utf8_lossy(&buf[..hend - 4]);
+                let mut lines = head_str.lines();
+                let path = lines.next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/").to_string();
+                let mut headers = HashMap::new();
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                    }
+                }
+                let body: Value = serde_json::from_slice(&buf[hend..(hend + content_len).min(buf.len())])
+                    .unwrap_or_else(|_| json!({}));
+                let s = body.to_string();
+                captured.lock().unwrap().push(CapturedHttpRequest { path, headers, body });
+
+                if s.contains("SLOT-WORKER-A") || s.contains("SLOT-WORKER-B") {
+                    let n = workers_arrived.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            workers_gate.notified(),
+                        )
+                        .await;
+                    } else {
+                        workers_gate.notify_waiters();
+                    }
+                }
+
+                let sse = if s.contains("SLOT-EXP-1") {
+                    responses_tool_sse(
+                        "exp1-ask",
+                        "ask.user",
+                        json!({
+                            "mode": "spec_confirm",
+                            "question": "Spawn implicit child?",
+                            "specSummary": "Slot pool test",
+                            "executionPlan": "1. Spawn implicit child",
+                            "acceptanceCriteria": "Shared conversation id",
+                            "options": ["Proceed", "Cancel"]
+                        }),
+                        "resp-exp1-ask",
+                    )
+                } else if s.contains("SLOT-EXP-2") {
+                    responses_tool_sse(
+                        "exp-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "summary": "exp done", "userSummary": "Explicit task done." }),
+                        "resp-exp-end",
+                    )
+                } else if s.contains("SLOT-IMP-ROOT") {
+                    responses_tool_sse(
+                        "imp-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "deliveryOutcome": "verified_delivered", "summary": "imp done" }),
+                        "resp-imp-end",
+                    )
+                } else {
+                    responses_tool_sse(
+                        "w-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "deliveryOutcome": "executed_pending_review", "summary": "worker done" }),
+                        "resp-w-end",
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.0.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    // Explicit root task 1
+    let exp1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Root 1".into(),
+                directive: "SLOT-EXP-1".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp1_id = exp1.snapshot.task_id;
+    wait_for_settled(&rt, &exp1_id).await;
+
+    // Spawned Implicit child under Explicit root 1 (keep Created until Workers are spawned)
+    let imp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Child".into(),
+                directive: "SLOT-IMP-ROOT".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                parent_task_id: Some(exp1_id.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let imp_id = imp.snapshot.task_id;
+
+    // Two concurrent Workers under Implicit child (neither closed yet -> hold distinct s0 & s1)
+    let wa = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker A".into(),
+                directive: "SLOT-WORKER-A".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                creator_id: Some(implicit_key.clone()),
+                parent_task_id: Some(imp_id.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let wb = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker B".into(),
+                directive: "SLOT-WORKER-B".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                creator_id: Some(implicit_key.clone()),
+                parent_task_id: Some(imp_id.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let wa_id = wa.snapshot.task_id;
+    let wb_id = wb.snapshot.task_id;
+    wait_for_settled(&rt, &wa_id).await;
+    wait_for_settled(&rt, &wb_id).await;
+
+    // Stop/close Worker A if not already closed by turn.end -> frees its slot for Worker C
+    let wa_snap = rt.get_task(&wa_id).expect("wa exists").snapshot;
+    if !wa_snap.status.is_terminal() && wa_snap.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&wa_id, "worker a done").await.unwrap();
+    }
+    let wb_snap = rt.get_task(&wb_id).expect("wb exists").snapshot;
+    if !wb_snap.status.is_terminal() && wb_snap.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&wb_id, "worker b done").await.unwrap();
+    }
+    let wc = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker C".into(),
+                directive: "SLOT-WORKER-C".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                creator_id: Some(implicit_key.clone()),
+                parent_task_id: Some(imp_id.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let wc_id = wc.snapshot.task_id;
+    wait_for_settled(&rt, &wc_id).await;
+
+    // Run Implicit child now so we capture its HTTP headers under the same root conversation_id
+    rt.enqueue(&imp_id).unwrap();
+    wait_for_settled(&rt, &imp_id).await;
+
+    // Close Explicit root 1 and start sequential Explicit root 2 -> reuses s0
+    rt.stop_task(&exp1_id, "explicit 1 done").await.unwrap();
+    let exp2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Root 2".into(),
+                directive: "SLOT-EXP-2".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp2_id = exp2.snapshot.task_id;
+    wait_for_settled(&rt, &exp2_id).await;
+
+    let all = captured.lock().unwrap().clone();
+    let find_req = |needle: &str| {
+        all.iter()
+            .find(|r| r.body.to_string().contains(needle))
+            .unwrap_or_else(|| panic!("missing captured request containing {needle}"))
+    };
+    let r_exp1 = find_req("SLOT-EXP-1");
+    let r_imp = find_req("SLOT-IMP-ROOT");
+    let r_wa = find_req("SLOT-WORKER-A");
+    let r_wb = find_req("SLOT-WORKER-B");
+    let r_wc = find_req("SLOT-WORKER-C");
+    let r_exp2 = find_req("SLOT-EXP-2");
+
+    // 1. Tree-wide conversation_id & distinct per-task session_id
+    let expected_conv = ha_operators::cache_slot_op::build_conversation_id(&exp1_id);
+    for (r, tid) in [
+        (r_exp1, exp1_id.as_str()),
+        (r_imp, imp_id.as_str()),
+        (r_wa, wa_id.as_str()),
+        (r_wb, wb_id.as_str()),
+        (r_wc, wc_id.as_str()),
+    ] {
+        assert_eq!(
+            r.headers.get("x-conversation-id").map(String::as_str),
+            Some(expected_conv.as_str()),
+            "task {tid} must share root conversation_id"
+        );
+        assert_eq!(
+            r.headers.get("session-id").map(String::as_str),
+            Some(ha_operators::cache_slot_op::build_task_session_id(tid).as_str()),
+            "task {tid} must carry distinct ha-task session_id"
+        );
+    }
+
+    // 2. Concurrent Worker A & B hold distinct s0/s1 slots
+    let key_a = r_wa.body["prompt_cache_key"].as_str().unwrap();
+    let key_b = r_wb.body["prompt_cache_key"].as_str().unwrap();
+    let key_c = r_wc.body["prompt_cache_key"].as_str().unwrap();
+    let s0 = ha_operators::cache_slot_op::build_slot_prompt_cache_key(&proj_id, "worker", 0);
+    let s1 = ha_operators::cache_slot_op::build_slot_prompt_cache_key(&proj_id, "worker", 1);
+    assert_ne!(key_a, key_b);
+    assert!((key_a == s0 && key_b == s1) || (key_a == s1 && key_b == s0));
+
+    // 3. Closing Worker A & B frees s0 (and s1) so Worker C immediately reuses s0
+    assert_eq!(
+        key_c, s0,
+        "Worker C must reuse lowest freed slot s0 ({s0}), got {key_c}"
+    );
+
+    // 4. Single-concurrency Explicit reuses s0 across sequential tasks in the same project
+    let exp_s0 = ha_operators::cache_slot_op::build_slot_prompt_cache_key(&proj_id, "explicit", 0);
+    assert_eq!(r_exp1.body["prompt_cache_key"].as_str(), Some(exp_s0.as_str()));
+    assert_eq!(r_exp2.body["prompt_cache_key"].as_str(), Some(exp_s0.as_str()));
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_and_failover() {
+    let tmp = TempDirGuard::new("ha-kv-sticky-bb");
+    let ws_dir = tmp.0.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let mode = Arc::new(AtomicUsize::new(0));
+    let mode_primary = Arc::clone(&mode);
+    let (primary_url, primary_captured, primary_srv) =
+        spawn_mock_model_server_with_headers(move |_idx, req| {
+            let s = req.body.to_string();
+            let cur = mode_primary.load(Ordering::SeqCst);
+            if s.contains("STICKY-W1") && cur == 0 {
+                // First request on slot s0: set sticky-alpha and enter Waiting for wakeup test
+                return (
+                    200,
+                    vec![("x-codex-turn-state".into(), "sticky-alpha".into())],
+                    responses_tool_sse(
+                        "w1-ask-1",
+                        "ask.user",
+                        json!({
+                            "mode": "spec_confirm",
+                            "question": "Continue sticky check?",
+                            "specSummary": "Sticky wakeup",
+                            "executionPlan": "1. Wake up",
+                            "acceptanceCriteria": "Header preserved",
+                            "options": ["Continue", "Stop"]
+                        }),
+                        "resp-w1-1",
+                    ),
+                );
+            }
+            if cur == 1 {
+                // Wakeup turn on same task: 2xx WITHOUT header must keep sticky-alpha
+                return (
+                    200,
+                    vec![],
+                    responses_tool_sse(
+                        "w1-end-2",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "summary": "w1-2", "userSummary": "w1-2 done" }),
+                        "resp-w1-2",
+                    ),
+                );
+            }
+            if cur == 2 {
+                // Handoff to Task 2 on recycled slot s0: returns 200 OK
+                return (
+                    200,
+                    vec![],
+                    responses_tool_sse(
+                        "w2-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "summary": "w2", "userSummary": "w2 done" }),
+                        "resp-w2",
+                    ),
+                );
+            }
+            if cur == 3 {
+                // Return HTTP 500 to invalidate sticky-alpha
+                mode_primary.store(4, Ordering::SeqCst);
+                return (500, vec![], json!({ "error": "boom" }).to_string());
+            }
+            if cur == 4 {
+                // Retry succeeds -> must NOT have sticky-alpha; seed sticky-beta
+                return (
+                    200,
+                    vec![("x-codex-turn-state".into(), "sticky-beta".into())],
+                    responses_tool_sse(
+                        "w3-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "summary": "w3", "userSummary": "w3 done" }),
+                        "resp-w3",
+                    ),
+                );
+            }
+            if cur == 5 {
+                // Return HTTP 400 (non-retryable) to invalidate sticky-beta
+                return (400, vec![], json!({ "error": "bad request" }).to_string());
+            }
+            if cur == 6 {
+                // Verify sticky-beta was cleared, then seed sticky-gamma
+                return (
+                    200,
+                    vec![("x-codex-turn-state".into(), "sticky-gamma".into())],
+                    responses_tool_sse(
+                        "w5-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "summary": "w5", "userSummary": "w5 done" }),
+                        "resp-w5",
+                    ),
+                );
+            }
+            if cur == 7 {
+                // Failover test: non-retryable 401 fails over immediately to backup-http
+                return (401, vec![], json!({ "error": "unauthorized" }).to_string());
+            }
+            // cur == 8: post-failover request on primary must NOT send sticky-gamma
+            (
+                200,
+                vec![],
+                responses_tool_sse(
+                    "w7-end",
+                    "turn.end",
+                    json!({ "outcome": "succeeded", "summary": "w7", "userSummary": "w7 done" }),
+                    "resp-w7",
+                ),
+            )
+        })
+        .await;
+
+    let (backup_url, backup_captured, backup_srv) =
+        spawn_mock_model_server_with_headers(move |_idx, _req| {
+            (
+                200,
+                vec![],
+                responses_tool_sse(
+                    "fb-end",
+                    "turn.end",
+                    json!({ "outcome": "succeeded", "summary": "fb", "userSummary": "fb done" }),
+                    "resp-fb",
+                ),
+            )
+        })
+        .await;
+
+    let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.0.clone()),
+        provider: Some("primary-http".into()),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    cfg.default_provider_id = Some("primary-http".into());
+    cfg.default_fallback_provider_id = Some("backup-http".into());
+    cfg.default_fallback_model_id = Some("gpt-5.4".into());
+    let rt = KernelRuntime::new(cfg, true);
+    for (id, url) in [("primary-http", &primary_url), ("backup-http", &backup_url)] {
+        rt.upsert_provider_pool_entry(ProviderPoolEntry {
+            id: id.into(),
+            kind: "http".into(),
+            label: Some(id.into()),
+            enabled: true,
+            protocol: Some("responses".into()),
+            base_url: Some(url.clone()),
+            api_key: Some("test-key".into()),
+            profile: None,
+            model: Some("gpt-5.4".into()),
+            models: vec!["gpt-5.4".into()],
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            custom_system_prompt: None,
+            timeout_ms: None,
+            first_response_timeout_ms: 45_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
+        })
+        .unwrap();
+    }
+    rt.update_provider_defaults(
+        Some("primary-http".into()),
+        Some("gpt-5.4".into()),
+        Some("backup-http".into()),
+        Some("gpt-5.4".into()),
+        BTreeMap::new(),
+    )
+    .unwrap();
+
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    // 1. Worker 1 turn 1 sets sticky-alpha
+    let w1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W1".into(),
+                directive: "STICKY-W1".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w1_id = w1.snapshot.task_id;
+    wait_for_settled(&rt, &w1_id).await;
+
+    // 2. Wakeup turn after Waiting retains sticky-alpha even when response omits header
+    mode.store(1, Ordering::SeqCst);
+    rt.steer_task(&w1_id, "STICKY-W1-WAKEUP", vec![])
+        .await
+        .unwrap();
+    let w1_after = wait_for_settled(&rt, &w1_id).await;
+
+    // 3. Close Worker 1 (if not already closed by turn.end) and start Worker 2 on recycled s0 -> handoff keeps sticky-alpha
+    if !w1_after.status.is_terminal() && w1_after.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&w1_id, "w1 done").await.unwrap();
+    }
+    mode.store(2, Ordering::SeqCst);
+    let w2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W2".into(),
+                directive: "STICKY-W2-HANDOFF".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w2_id = w2.snapshot.task_id;
+    let w2_after = wait_for_settled(&rt, &w2_id).await;
+    if !w2_after.status.is_terminal() && w2_after.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&w2_id, "w2 done").await.unwrap();
+    }
+
+    // 4. HTTP 500 clears sticky-alpha before retry (which seeds sticky-beta)
+    mode.store(3, Ordering::SeqCst);
+    let w3 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W3".into(),
+                directive: "STICKY-W3-500".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w3_id = w3.snapshot.task_id;
+    let w3_after = wait_for_settled(&rt, &w3_id).await;
+    if !w3_after.status.is_terminal() && w3_after.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&w3_id, "w3 done").await.unwrap();
+    }
+
+    // 5. HTTP 400 clears sticky-beta
+    mode.store(5, Ordering::SeqCst);
+    let w4 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W4".into(),
+                directive: "STICKY-W4-400".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w4_id = w4.snapshot.task_id;
+    let w4_settled = wait_for_settled(&rt, &w4_id).await;
+    if !w4_settled.status.is_terminal() && w4_settled.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&w4_id, "w4 done").await.unwrap();
+    }
+
+    // 6. Seed sticky-gamma
+    mode.store(6, Ordering::SeqCst);
+    let w5 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W5".into(),
+                directive: "STICKY-W5-SEED".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w5_id = w5.snapshot.task_id;
+    let w5_after = wait_for_settled(&rt, &w5_id).await;
+    if !w5_after.status.is_terminal() && w5_after.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&w5_id, "w5 done").await.unwrap();
+    }
+
+    // 7. Failover from primary-http (401) to backup-http clears sticky-gamma and never leaks to backup
+    mode.store(7, Ordering::SeqCst);
+    let w6 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W6".into(),
+                directive: "STICKY-W6-FAILOVER".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w6_id = w6.snapshot.task_id;
+    let w6_after = wait_for_settled(&rt, &w6_id).await;
+    if !w6_after.status.is_terminal() && w6_after.stage != Some(TaskStage::Closed) {
+        rt.stop_task(&w6_id, "w6 done").await.unwrap();
+    }
+
+    // 8. Subsequent primary-http request on slot s0 confirms sticky-gamma was invalidated
+    mode.store(8, Ordering::SeqCst);
+    let w7 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sticky W7".into(),
+                directive: "STICKY-W7-AFTER-FAILOVER".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let w7_id = w7.snapshot.task_id;
+    wait_for_settled(&rt, &w7_id).await;
+
+    let prim = primary_captured.lock().unwrap().clone();
+    let back = backup_captured.lock().unwrap().clone();
+
+    let expected_slot = ha_operators::cache_slot_op::build_slot_prompt_cache_key(&proj_id, "explicit", 0);
+    assert_eq!(prim.len(), 9, "expected exact 9 primary HTTP requests across sticky lifecycle");
+    for (i, r) in prim.iter().enumerate() {
+        assert_eq!(
+            r.body["prompt_cache_key"].as_str(),
+            Some(expected_slot.as_str()),
+            "primary request #{i} must stay on slot s0"
+        );
+    }
+    let ts = |i: usize| prim[i].headers.get("x-codex-turn-state").map(String::as_str);
+    assert_eq!(ts(0), None, "initial request starts without sticky header");
+    assert_eq!(ts(1), Some("sticky-alpha"), "wakeup retains sticky-alpha");
+    assert_eq!(ts(2), Some("sticky-alpha"), "2xx without header + turn.end handoff retains sticky-alpha");
+    assert_eq!(ts(3), Some("sticky-alpha"), "request hitting HTTP 500 carried sticky-alpha");
+    assert_eq!(ts(4), None, "HTTP 500 must clear sticky-alpha before retry");
+    assert_eq!(ts(5), Some("sticky-beta"), "request hitting HTTP 400 carried sticky-beta");
+    assert_eq!(ts(6), None, "HTTP 400 must clear sticky-beta");
+    assert_eq!(ts(7), Some("sticky-gamma"), "request hitting HTTP 401 failover carried sticky-gamma");
+    assert_eq!(ts(8), None, "failover must invalidate primary sticky-gamma");
+
+    assert_eq!(back.len(), 2, "expected failover requests on backup for HTTP 400 and HTTP 401");
+    for (i, r) in back.iter().enumerate() {
+        assert_eq!(
+            r.headers.get("x-codex-turn-state"),
+            None,
+            "backup failover request #{i} must never receive primary's sticky header"
+        );
+    }
+
+    primary_srv.abort();
+    backup_srv.abort();
 }

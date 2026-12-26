@@ -231,6 +231,9 @@ fn setup_runtime(tmp: &TempRunDir, mock_url: String, window_tokens: usize, max_t
         timeout_ms: None,
         first_response_timeout_ms: 45_000,
         max_tokens,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
     })
     .expect("upsert provider");
     rt.update_provider_defaults(

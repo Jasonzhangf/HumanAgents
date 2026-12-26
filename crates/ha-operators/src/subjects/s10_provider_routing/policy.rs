@@ -191,6 +191,9 @@ pub(crate) fn to_pool_entry(spec: &ProviderCandidateSpec) -> ProviderPoolEntry {
         timeout_ms: None,
         first_response_timeout_ms: DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
         max_tokens: ha_config::DEFAULT_MAX_OUTPUT_TOKENS,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
     }
 }
 

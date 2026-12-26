@@ -465,6 +465,15 @@ pub struct ModelEndpointConfig {
     pub extra_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// Default `true` for `OpenAiChat` when `None`; set `Some(false)` to opt out on strict gateways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_prompt_cache_key: Option<bool>,
+    /// Opt-in prompt cache retention hint (e.g. `Some("24h")`); `None` omits the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_retention: Option<String>,
+    /// Opt-in Anthropic cache TTL (e.g. `Some("1h")`); `None` uses default 5m ephemeral JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_cache_ttl: Option<String>,
 }
 
 fn default_first_response_timeout_ms() -> u64 {
@@ -488,6 +497,8 @@ pub struct ModelRequest {
     pub cache_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 fn default_true() -> bool {

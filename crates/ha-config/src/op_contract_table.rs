@@ -751,20 +751,26 @@ const SWARM_ROLES: &[&str] = &["", "lead", "worker", "reviewer", "auditor"];
 const SWARM_ROLES_ORCH_CHILD: &[&str] = &["worker", "reviewer", "auditor"];
 const SWARM_ROLES_MANAGER: &[&str] = &["", "lead", "worker", "reviewer"];
 
+#[derive(Debug, Clone, Copy)]
+pub struct SwarmRoleSurfaceRow {
+    pub mask: RoleSurfaceMask,
+    pub allowed_roles: &'static [&'static str],
+}
+
 // @table:permissions object=SwarmRoleSurface module=op_contract_table
-pub const SWARM_ROLE_SURFACE_TABLE: &[(RoleSurfaceMask, &[&str])] = &[
-    (RoleSurfaceMask::IMPLICIT, SWARM_ROLES_ORCH_CHILD),
-    (RoleSurfaceMask::TECH_MASTER, SWARM_ROLES_ORCH_CHILD),
-    (RoleSurfaceMask::EXPLICIT, SWARM_ROLES_MANAGER),
-    (RoleSurfaceMask::CEO, SWARM_ROLES_MANAGER),
-    (RoleSurfaceMask::PATROL, SWARM_ROLES_MANAGER),
+pub const SWARM_ROLE_SURFACE_TABLE: &[SwarmRoleSurfaceRow] = &[
+    SwarmRoleSurfaceRow { mask: RoleSurfaceMask::IMPLICIT, allowed_roles: SWARM_ROLES_ORCH_CHILD },
+    SwarmRoleSurfaceRow { mask: RoleSurfaceMask::TECH_MASTER, allowed_roles: SWARM_ROLES_ORCH_CHILD },
+    SwarmRoleSurfaceRow { mask: RoleSurfaceMask::EXPLICIT, allowed_roles: SWARM_ROLES_MANAGER },
+    SwarmRoleSurfaceRow { mask: RoleSurfaceMask::CEO, allowed_roles: SWARM_ROLES_MANAGER },
+    SwarmRoleSurfaceRow { mask: RoleSurfaceMask::PATROL, allowed_roles: SWARM_ROLES_MANAGER },
 ];
 
 /// Returns the role-scoped `swarm.spawn` `role`/`subagentRole` enum admitted by
 /// `SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE`.
 pub fn allowed_swarm_roles_for_mask(mask: RoleSurfaceMask) -> &'static [&'static str] {
-    select(SWARM_ROLE_SURFACE_TABLE, |row| row.0 == mask)
-        .map(|row| row.1)
+    select(SWARM_ROLE_SURFACE_TABLE, |row| row.mask == mask)
+        .map(|row| row.allowed_roles)
         .unwrap_or(SWARM_ROLES)
 }
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[

@@ -1,0 +1,33 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/feat-kv-cache-id-slot-pool-20261225",
+  "phase": "bug_bound",
+  "bug_id": "BUG-proj-787818a8-0141",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/src/skills.rs",
+    "crates/ha-operators/src/mobile_device_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/static_prompt.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-kv-cache-slot-pool cargo test -p ha-operators --test global_agents_md_injection_whitebox global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker ... FAILED\n\nfailures:\n\n---- global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker stdout ----\n\nthread 'global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker' (150169600) panicked at crates/ha-operators/tests/global_agents_md_injection_whitebox.rs:172:10:\nproject without Project AGENTS.md must split at Role Instructions marker\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/feat-kv-cache-id-slot-pool-20261225/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s\n     Running tests/global_agents_md_injection_whitebox.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-slot-pool/debug/deps/global_agents_md_injection_whitebox-a51dbd7fbfa54170)\nerror: test failed, to rerun pass `-p ha-operators --test global_agents_md_injection_whitebox`\n",
+    "ran_at": "2026-12-26T03:27:49Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-kv-cache-slot-pool cargo test -p ha-operators --test global_agents_md_injection_whitebox explicit_implicit_worker_and_reviewer_share_byte_0_prefix_and_anthropic_bp1",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest explicit_implicit_worker_and_reviewer_share_byte_0_prefix_and_anthropic_bp1 ... FAILED\n\nfailures:\n\n---- explicit_implicit_worker_and_reviewer_share_byte_0_prefix_and_anthropic_bp1 stdout ----\n\nthread 'explicit_implicit_worker_and_reviewer_share_byte_0_prefix_and_anthropic_bp1' (150169668) panicked at crates/ha-operators/tests/global_agents_md_injection_whitebox.rs:253:10:\nexplicit prompt must contain Role Instructions boundary\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    explicit_implicit_worker_and_reviewer_share_byte_0_prefix_and_anthropic_bp1\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running tests/global_agents_md_injection_whitebox.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-slot-pool/debug/deps/global_agents_md_injection_whitebox-a51dbd7fbfa54170)\nerror: test failed, to rerun pass `-p ha-operators --test global_agents_md_injection_whitebox`\n",
+    "ran_at": "2026-12-26T03:27:49Z"
+  },
+  "whitebox_green": null,
+  "blackbox_green": null,
+  "netlist_summary": null,
+  "updated_at": "2026-12-26T03:27:49Z",
+  "bug_bound_at": "2026-12-26T03:27:49Z"
+}

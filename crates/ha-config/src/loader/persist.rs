@@ -24,6 +24,8 @@ const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, ProviderFieldAccessor)] = &[
     ("model", |e| e.model.as_deref()),
     ("effort", |e| e.effort.as_deref()),
     ("promptMode", |e| e.prompt_mode.as_deref()),
+    ("promptCacheRetention", |e| e.prompt_cache_retention.as_deref()),
+    ("anthropicCacheTtl", |e| e.anthropic_cache_ttl.as_deref()),
 ];
 
 const SUBAGENT_OPT_STR_FIELD_TABLE: &[(&str, SubagentFieldAccessor)] = &[
@@ -162,6 +164,9 @@ pub fn upsert_provider_in_config_toml(
     );
     if entry.max_tokens > 0 {
         sec.insert("maxTokens".into(), Value::Number(entry.max_tokens.into()));
+    }
+    if let Some(send_key) = entry.send_prompt_cache_key {
+        sec.insert("sendPromptCacheKey".into(), Value::Bool(send_key));
     }
 
     root.insert(sec_key, Value::Object(sec));

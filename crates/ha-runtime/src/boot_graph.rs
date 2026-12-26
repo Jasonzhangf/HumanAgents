@@ -57,6 +57,7 @@ impl KernelRuntime {
             stream: true,
             cache_key: None,
             session_id: Some(format!("ha-boot-graph-{agent}")),
+            conversation_id: None,
         };
         let mut issues = Vec::new();
         let mut pending = vec![facts];

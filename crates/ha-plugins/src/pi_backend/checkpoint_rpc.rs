@@ -786,6 +786,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             stream: true,
             cache_key: None,
             session_id: Some(task_id.clone()),
+            conversation_id: None,
         };
         let keep = self.config.compact_keep_recent_steps;
         let mut layout_clone = st.layout.clone();
@@ -846,6 +847,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                     stream: true,
                     cache_key: None,
                     session_id: None,
+                    conversation_id: None,
                 };
                 let changes_snapshot: Vec<FileChangeRecord> = Vec::new();
                 let role_snapshot = st.role;

@@ -483,6 +483,9 @@ model = "claude-sonnet-4-6"
                 timeout_ms: None,
                 first_response_timeout_ms: 120_000,
                 max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
             },
         )
         .unwrap();
@@ -508,6 +511,9 @@ model = "claude-sonnet-4-6"
                 timeout_ms: None,
                 first_response_timeout_ms: 0,
                 max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
             },
         )
         .unwrap();
@@ -532,6 +538,9 @@ model = "claude-sonnet-4-6"
                 timeout_ms: None,
                 first_response_timeout_ms: 0,
                 max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
             },
         )
         .unwrap();
@@ -555,6 +564,9 @@ model = "claude-sonnet-4-6"
                 timeout_ms: None,
                 first_response_timeout_ms: 0,
                 max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
             },
         )
         .unwrap();

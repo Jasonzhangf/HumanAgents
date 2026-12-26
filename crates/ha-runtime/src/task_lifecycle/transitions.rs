@@ -623,6 +623,9 @@ impl KernelRuntime {
                 st.pending_requeue.remove(id);
             }
         }
+        for id in &unique_ids {
+            self.release_cache_slot(id);
+        }
         let mut stopped = Vec::new();
         for tid in &unique_ids {
             let snap_before = self
@@ -1515,7 +1518,24 @@ impl KernelRuntime {
         Ok(())
     }
 
+    pub(crate) fn release_cache_slot(&self, task_id: &str) -> Option<String> {
+        self.cache_slot_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release_task(task_id)
+    }
+
+    pub(crate) fn release_cache_slot_if_terminal(&self, task_id: &str, snapshot: &TaskSnapshot) {
+        if ha_operators::cache_slot_op::should_release_slot_on_state(
+            snapshot.stage,
+            snapshot.status,
+        ) {
+            self.release_cache_slot(task_id);
+        }
+    }
+
     pub fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
+        self.release_cache_slot_if_terminal(task_id, &snapshot);
         self.write_scheduler()
             .tasks
             .insert(task_id.to_string(), Arc::new(snapshot));
@@ -1675,6 +1695,7 @@ impl KernelRuntime {
         snapshot: TaskSnapshot,
         abort_active: bool,
     ) {
+        self.release_cache_slot(task_id);
         let agent_key_opt = snapshot.agent_key.clone();
         let (abort_tx, timer_removed, exec_txs, exec_changed) = {
             let mut st = self.write_scheduler();
@@ -1725,6 +1746,7 @@ impl KernelRuntime {
         let mut st = self.write_scheduler();
         self.store.with_task_journal(task_id, |journal| {
             let snapshot = transition(journal)?;
+            self.release_cache_slot_if_terminal(task_id, &snapshot);
             st.tasks.insert(task_id.into(), Arc::new(snapshot));
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);

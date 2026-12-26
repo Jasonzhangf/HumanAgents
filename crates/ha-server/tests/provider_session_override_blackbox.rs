@@ -50,6 +50,9 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::tas
             timeout_ms: None,
             first_response_timeout_ms: 60_000,
             max_tokens: 32_768,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
         })
         .unwrap();
     }

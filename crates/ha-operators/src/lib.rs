@@ -11,6 +11,7 @@ pub mod acp_op;
 pub mod android_storage_policy_op;
 pub mod browser_bridge_op;
 pub mod bug_op;
+pub mod cache_slot_op;
 pub mod checkpoint_op;
 pub mod chrome_cdp_op;
 pub mod cli_backend_op;
@@ -108,9 +109,48 @@ use retry_op::RetryError;
 #[derive(Default)]
 pub struct ModelCodecSession {
     sticky: Option<codec_responses::TurnState>,
+    seeded_turn_state: Option<String>,
+    last_turn_state_action: Option<cache_slot_op::StickyTurnAction>,
+    last_turn_state_value: Option<String>,
 }
 
 impl ModelCodecSession {
+    /// Seeds a codec session with an externally persisted sticky `x-codex-turn-state`.
+    pub fn with_turn_state(turn_state: Option<String>) -> Self {
+        let seeded_turn_state = turn_state
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Self {
+            sticky: None,
+            seeded_turn_state,
+            last_turn_state_action: None,
+            last_turn_state_value: None,
+        }
+    }
+
+    /// Returns the currently active sticky `x-codex-turn-state`, if any.
+    pub fn turn_state(&self) -> Option<&str> {
+        self.sticky
+            .as_ref()
+            .map(|s| s.value.as_str())
+            .or(self.seeded_turn_state.as_deref())
+    }
+
+    /// Returns the sticky action recorded on the most recent invocation.
+    pub fn last_turn_state_action(&self) -> Option<cache_slot_op::StickyTurnAction> {
+        self.last_turn_state_action
+    }
+
+    /// Returns the new sticky header value when the most recent invocation returned `Upsert`.
+    pub fn turn_state_update(&self) -> Option<&str> {
+        self.last_turn_state_value.as_deref()
+    }
+
+    /// Returns `true` when the most recent invocation invalidated sticky affinity.
+    pub fn was_invalidated(&self) -> bool {
+        self.last_turn_state_action == Some(cache_slot_op::StickyTurnAction::Invalidate)
+    }
+
     pub async fn invoke(
         &mut self,
         client: &Client,

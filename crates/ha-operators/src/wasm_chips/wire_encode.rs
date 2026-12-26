@@ -50,6 +50,24 @@ pub struct ModelPatternRule {
     pub supports_xhigh: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderIdSource {
+    SessionId,
+    ConversationId,
+    CacheKey,
+    FreshRequestUuid,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct HeaderBindingRule {
+    pub name: String,
+    pub source: HeaderIdSource,
+    #[serde(default)]
+    pub fallback: Option<HeaderIdSource>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct WireEncodePolicyTable {
@@ -65,7 +83,7 @@ pub struct WireEncodePolicyTable {
     #[serde(default)]
     pub static_headers: Vec<(String, String)>,
     #[serde(default)]
-    pub session_header_names: Vec<String>,
+    pub header_bindings: Vec<HeaderBindingRule>,
     #[serde(default)]
     pub sticky_turn_state_header: Option<String>,
     #[serde(default)]
@@ -193,6 +211,7 @@ const fn const_slice_contains(haystack: &[&str], needle: &str) -> bool {
 const SYSTEM_SPLIT_MARKER_LIST: &[&str] = &[
     "\n## Workspace Instructions Precedence",
     "\n## Project AGENTS.md",
+    "\n## Role Instructions",
     "\n## Workspace Skills",
     "\n## Available MCP Servers",
     "\n## Workspace MCP Servers",
@@ -234,6 +253,10 @@ const _: () = {
     ));
     assert!(const_slice_contains(
         SYSTEM_SPLIT_MARKER_LIST,
+        "\n## Role Instructions"
+    ));
+    assert!(const_slice_contains(
+        SYSTEM_SPLIT_MARKER_LIST,
         "\n## Available MCP Servers"
     ));
     assert!(const_slice_contains(
@@ -266,6 +289,18 @@ fn ha_ephemeral_tail_markers() -> Vec<String> {
     EPHEMERAL_TAIL_MARKER_LIST.iter().map(|s| (*s).to_string()).collect()
 }
 
+fn binding(
+    name: &str,
+    source: HeaderIdSource,
+    fallback: Option<HeaderIdSource>,
+) -> HeaderBindingRule {
+    HeaderBindingRule {
+        name: name.to_string(),
+        source,
+        fallback,
+    }
+}
+
 fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
     match protocol {
         ProviderProtocol::Anthropic => WireEncodePolicyTable {
@@ -275,7 +310,15 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: Vec::new(),
-            session_header_names: Vec::new(),
+            header_bindings: vec![
+                binding("x-session-id", HeaderIdSource::SessionId, None),
+                binding("x-conversation-id", HeaderIdSource::ConversationId, None),
+                binding(
+                    "x-routecodex-session-id",
+                    HeaderIdSource::CacheKey,
+                    Some(HeaderIdSource::SessionId),
+                ),
+            ],
             sticky_turn_state_header: None,
             system_split_markers: ha_system_split_markers(),
             volatile_prefix_markers: ha_volatile_prefix_markers(),
@@ -297,7 +340,16 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: Vec::new(),
-            session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
+            header_bindings: vec![
+                binding("session-id", HeaderIdSource::SessionId, None),
+                binding("x-session-id", HeaderIdSource::SessionId, None),
+                binding("x-conversation-id", HeaderIdSource::ConversationId, None),
+                binding(
+                    "x-routecodex-session-id",
+                    HeaderIdSource::CacheKey,
+                    Some(HeaderIdSource::SessionId),
+                ),
+            ],
             sticky_turn_state_header: Some("x-codex-turn-state".to_string()),
             system_split_markers: ha_system_split_markers(),
             volatile_prefix_markers: ha_volatile_prefix_markers(),
@@ -318,10 +370,22 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
                 ("OpenAI-Beta".to_string(), "responses=experimental".to_string()),
                 ("originator".to_string(), "pi".to_string()),
             ],
-            session_header_names: vec![
-                "session-id".to_string(),
-                "thread-id".to_string(),
-                "x-client-request-id".to_string(),
+            header_bindings: vec![
+                binding(
+                    "session-id",
+                    HeaderIdSource::CacheKey,
+                    Some(HeaderIdSource::SessionId),
+                ),
+                binding(
+                    "thread-id",
+                    HeaderIdSource::ConversationId,
+                    Some(HeaderIdSource::SessionId),
+                ),
+                binding(
+                    "x-client-request-id",
+                    HeaderIdSource::FreshRequestUuid,
+                    None,
+                ),
             ],
             sticky_turn_state_header: Some("x-codex-turn-state".to_string()),
             system_split_markers: ha_system_split_markers(),
@@ -340,7 +404,16 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: Vec::new(),
-            session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
+            header_bindings: vec![
+                binding("session-id", HeaderIdSource::SessionId, None),
+                binding("x-session-id", HeaderIdSource::SessionId, None),
+                binding("x-conversation-id", HeaderIdSource::ConversationId, None),
+                binding(
+                    "x-routecodex-session-id",
+                    HeaderIdSource::CacheKey,
+                    Some(HeaderIdSource::SessionId),
+                ),
+            ],
             sticky_turn_state_header: None,
             system_split_markers: ha_system_split_markers(),
             volatile_prefix_markers: ha_volatile_prefix_markers(),
@@ -364,20 +437,6 @@ pub fn encode_wire_request_wasm(
 ) -> Result<EncodedWireEnvelope, WasmChipError> {
     let msgs_cow = sanitize_pairing_cow(&req.messages)?;
 
-    let injected_session_id = if matches!(
-        req.endpoint.protocol,
-        ProviderProtocol::Responses | ProviderProtocol::OpenAiChat
-    ) && !req
-        .endpoint
-        .extra_headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("x-routecodex-session-id"))
-    {
-        req.cache_key.as_deref().or(req.session_id.as_deref())
-    } else {
-        None
-    };
-
     let policy = ha_wire_encode_policy(req.endpoint.protocol);
     let mut env = native_wire_encode::encode_wire_request_native(
         &policy,
@@ -385,7 +444,6 @@ pub fn encode_wire_request_wasm(
         msgs_cow.as_ref(),
         turn_state,
         codex_instructions,
-        injected_session_id,
     )
     .map_err(map_error_code)?;
 

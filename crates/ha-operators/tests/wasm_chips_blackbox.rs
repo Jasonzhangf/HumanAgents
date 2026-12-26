@@ -241,6 +241,9 @@ fn zero_dom_wire_encode_covers_anthropic_cache_breakpoints_and_codex_routing() {
             max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             extra_headers: BTreeMap::new(),
             reasoning_effort: Some("medium".into()),
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
         },
         messages: vec![
             ModelMessage {
@@ -262,6 +265,7 @@ fn zero_dom_wire_encode_covers_anthropic_cache_breakpoints_and_codex_routing() {
         stream: true,
         cache_key: Some("cache-1".into()),
         session_id: Some("sess-1".into()),
+        conversation_id: None,
     };
 
     let ant_env = encode_wire_request_wasm(&ant_req, None, None).expect("anthropic encode");
@@ -286,6 +290,9 @@ fn zero_dom_wire_encode_covers_anthropic_cache_breakpoints_and_codex_routing() {
             max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             extra_headers: BTreeMap::new(),
             reasoning_effort: Some("high".into()),
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
         },
         messages: vec![ModelMessage {
             role: MessageRole::User,
@@ -298,6 +305,7 @@ fn zero_dom_wire_encode_covers_anthropic_cache_breakpoints_and_codex_routing() {
         stream: true,
         cache_key: Some("ck".into()),
         session_id: Some("sid".into()),
+        conversation_id: None,
     };
     let codex_env =
         encode_wire_request_wasm(&codex_req, Some("turn-state-1"), None).expect("codex encode");
@@ -429,4 +437,148 @@ fn sse_decode_and_hygiene_chips_operate_end_to_end() {
     )
     .expect_err("output_text mismatch must fail closed inside chip");
     assert_eq!(err.code, "provider.parse");
+}
+
+#[test]
+fn wire_encode_covers_four_protocol_headers_body_retention_and_anthropic_ttl() {
+    let header_val = |headers: &[(String, String)], key: &str| -> Option<String> {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.clone())
+    };
+    let make_req = |protocol: ProviderProtocol, base_url: &str| ModelRequest {
+        endpoint: ModelEndpointConfig {
+            protocol,
+            base_url: base_url.into(),
+            api_key: None,
+            model: "test-model".into(),
+            timeout_ms: Some(10_000),
+            first_response_timeout_ms: 10_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+            extra_headers: BTreeMap::new(),
+            reasoning_effort: None,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
+        },
+        messages: vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "Global\n## Workspace Instructions Precedence\nProject".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "hi".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        ],
+        tools: Vec::new(),
+        stream: true,
+        cache_key: Some("ha-slot-proj-worker-s0".into()),
+        session_id: Some("ha-task-123".into()),
+        conversation_id: Some("ha-conv-root".into()),
+    };
+
+    // Responses: retention opt-in, previous_response_id omitted, extra_headers precedence
+    let mut resp_req = make_req(ProviderProtocol::Responses, "https://api.openai.com");
+    let resp_default = encode_wire_request_wasm(&resp_req, Some("ts-1"), None).expect("resp");
+    let resp_default_body: Value = serde_json::from_str(resp_default.body.get()).unwrap();
+    assert_eq!(header_val(&resp_default.headers, "session-id").as_deref(), Some("ha-task-123"));
+    assert_eq!(header_val(&resp_default.headers, "x-session-id").as_deref(), Some("ha-task-123"));
+    assert_eq!(header_val(&resp_default.headers, "x-conversation-id").as_deref(), Some("ha-conv-root"));
+    assert_eq!(header_val(&resp_default.headers, "x-routecodex-session-id").as_deref(), Some("ha-slot-proj-worker-s0"));
+    assert_eq!(header_val(&resp_default.headers, "x-codex-turn-state").as_deref(), Some("ts-1"));
+    assert!(resp_default_body.get("prompt_cache_retention").is_none());
+    assert!(resp_default_body.get("previous_response_id").is_none());
+    assert_eq!(resp_default_body["prompt_cache_key"], "ha-slot-proj-worker-s0");
+
+    resp_req.endpoint.prompt_cache_retention = Some("24h".into());
+    resp_req
+        .endpoint
+        .extra_headers
+        .insert("x-routecodex-session-id".into(), "caller-override".into());
+    let resp_opt = encode_wire_request_wasm(&resp_req, None, None).expect("resp opt");
+    let resp_opt_body: Value = serde_json::from_str(resp_opt.body.get()).unwrap();
+    assert_eq!(resp_opt_body["prompt_cache_retention"], "24h");
+    assert_eq!(header_val(&resp_opt.headers, "x-routecodex-session-id").as_deref(), Some("caller-override"));
+
+    // CodexResponses: session-id=cache_key, thread-id=conversation_id, fresh UUID x-client-request-id,
+    // store=false, previous_response_id omitted, prompt_cache_retention NOT emitted.
+    let mut codex_req = make_req(ProviderProtocol::CodexResponses, "https://chatgpt.com/backend-api/codex");
+    codex_req.endpoint.prompt_cache_retention = Some("24h".into());
+    let c1 = encode_wire_request_wasm(&codex_req, Some("ts-codex"), None).expect("codex1");
+    let c2 = encode_wire_request_wasm(&codex_req, Some("ts-codex"), None).expect("codex2");
+    let c1_body: Value = serde_json::from_str(c1.body.get()).unwrap();
+    assert_eq!(header_val(&c1.headers, "session-id").as_deref(), Some("ha-slot-proj-worker-s0"));
+    assert_eq!(header_val(&c1.headers, "thread-id").as_deref(), Some("ha-conv-root"));
+    let rid1 = header_val(&c1.headers, "x-client-request-id").expect("rid1");
+    let rid2 = header_val(&c2.headers, "x-client-request-id").expect("rid2");
+    assert_ne!(rid1, rid2);
+    assert!(uuid::Uuid::parse_str(&rid1).is_ok());
+    assert!(uuid::Uuid::parse_str(&rid2).is_ok());
+    assert_eq!(c1_body["store"], false);
+    assert!(c1_body.get("previous_response_id").is_none());
+    assert!(c1_body.get("prompt_cache_retention").is_none());
+
+    // Codex fallbacks when cache_key and conversation_id are None
+    codex_req.cache_key = None;
+    codex_req.conversation_id = None;
+    let c_fb = encode_wire_request_wasm(&codex_req, None, None).expect("codex fallback");
+    assert_eq!(header_val(&c_fb.headers, "session-id").as_deref(), Some("ha-task-123"));
+    assert_eq!(header_val(&c_fb.headers, "thread-id").as_deref(), Some("ha-task-123"));
+
+    // OpenAiChat: prompt_cache_key default-on (clamped <= 64 chars), opt-out, retention opt-in
+    let long_key = format!("ha-slot-{}-worker-s0", "x".repeat(80));
+    let mut chat_req = make_req(ProviderProtocol::OpenAiChat, "https://api.openai.com");
+    chat_req.cache_key = Some(long_key.clone());
+    let chat_on = encode_wire_request_wasm(&chat_req, None, None).expect("chat on");
+    let chat_on_body: Value = serde_json::from_str(chat_on.body.get()).unwrap();
+    let sent_key = chat_on_body["prompt_cache_key"].as_str().expect("default-on prompt_cache_key");
+    assert!(sent_key.len() <= 64);
+    assert_eq!(sent_key, ha_operators::context_op::clamp_prompt_cache_key(&long_key));
+    assert!(chat_on_body.get("prompt_cache_retention").is_none());
+
+    chat_req.endpoint.send_prompt_cache_key = Some(false);
+    chat_req.endpoint.prompt_cache_retention = Some("24h".into());
+    let chat_off = encode_wire_request_wasm(&chat_req, None, None).expect("chat off");
+    let chat_off_body: Value = serde_json::from_str(chat_off.body.get()).unwrap();
+    assert!(chat_off_body.get("prompt_cache_key").is_none());
+    assert_eq!(chat_off_body["prompt_cache_retention"], "24h");
+
+    // Anthropic: affinity headers + default 5m ephemeral vs opt-in 1h TTL
+    let mut ant_req = make_req(ProviderProtocol::Anthropic, "https://api.anthropic.com");
+    let ant_5m = encode_wire_request_wasm(&ant_req, None, None).expect("ant 5m");
+    let ant_5m_body: Value = serde_json::from_str(ant_5m.body.get()).unwrap();
+    assert_eq!(header_val(&ant_5m.headers, "x-session-id").as_deref(), Some("ha-task-123"));
+    assert_eq!(header_val(&ant_5m.headers, "x-conversation-id").as_deref(), Some("ha-conv-root"));
+    assert_eq!(header_val(&ant_5m.headers, "x-routecodex-session-id").as_deref(), Some("ha-slot-proj-worker-s0"));
+    assert_eq!(ant_5m_body["system"][0]["cache_control"], json!({"type": "ephemeral"}));
+
+    ant_req.endpoint.anthropic_cache_ttl = Some("1h".into());
+    let ant_1h = encode_wire_request_wasm(&ant_req, None, None).expect("ant 1h");
+    let ant_1h_body: Value = serde_json::from_str(ant_1h.body.get()).unwrap();
+    assert_eq!(
+        ant_1h_body["system"][0]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+    assert_eq!(
+        ant_1h_body["system"][1]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+
+    // Anthropic BP1/BP2 split at "\n## Role Instructions" when Project AGENTS.md is absent
+    let mut ant_no_proj = make_req(ProviderProtocol::Anthropic, "https://api.anthropic.com");
+    ant_no_proj.messages[0].content = "Core\n\nGlobal AGENTS\n\n## Role Instructions\nWorker body".into();
+    let ant_no_proj_env = encode_wire_request_wasm(&ant_no_proj, None, None).expect("ant no proj");
+    let ant_no_proj_body: Value = serde_json::from_str(ant_no_proj_env.body.get()).unwrap();
+    let sys_arr = ant_no_proj_body["system"].as_array().expect("system blocks");
+    assert_eq!(sys_arr.len(), 2, "{sys_arr:?}");
+    assert_eq!(sys_arr[0]["text"], "Core\n\nGlobal AGENTS");
+    assert_eq!(sys_arr[1]["text"], "## Role Instructions\nWorker body");
 }

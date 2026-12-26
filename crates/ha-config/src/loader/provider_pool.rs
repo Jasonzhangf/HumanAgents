@@ -174,6 +174,14 @@ pub(super) fn load_provider_sections(
                 .and_then(|v| v.as_u64())
                 .filter(|&n| n > 0)
                 .unwrap_or(crate::schema::DEFAULT_MAX_OUTPUT_TOKENS);
+            let send_prompt_cache_key = get_bool(sec, "sendPromptCacheKey")
+                .or_else(|| get_bool(sec, "send_prompt_cache_key"));
+            let prompt_cache_retention = get_str(sec, "promptCacheRetention")
+                .or_else(|| get_str(sec, "prompt_cache_retention"))
+                .map(ToString::to_string);
+            let anthropic_cache_ttl = get_str(sec, "anthropicCacheTtl")
+                .or_else(|| get_str(sec, "anthropic_cache_ttl"))
+                .map(ToString::to_string);
             provider_pool.insert(
                 pid.to_string(),
                 ProviderPoolEntry {
@@ -196,6 +204,9 @@ pub(super) fn load_provider_sections(
                     timeout_ms: sec_timeout,
                     first_response_timeout_ms,
                     max_tokens,
+                    send_prompt_cache_key,
+                    prompt_cache_retention: prompt_cache_retention.clone(),
+                    anthropic_cache_ttl: anthropic_cache_ttl.clone(),
                 },
             );
 
@@ -215,6 +226,9 @@ pub(super) fn load_provider_sections(
                         max_tokens,
                         extra_headers: parsed_headers,
                         reasoning_effort: get_str(sec, "effort").map(ToString::to_string),
+                        send_prompt_cache_key,
+                        prompt_cache_retention,
+                        anthropic_cache_ttl,
                     },
                 );
             }
@@ -352,6 +366,15 @@ pub(super) fn hydrate_providers(
         if !entry.headers.is_empty() {
             default_endpoint.extra_headers = entry.headers.clone();
         }
+        if entry.send_prompt_cache_key.is_some() {
+            default_endpoint.send_prompt_cache_key = entry.send_prompt_cache_key;
+        }
+        if entry.prompt_cache_retention.is_some() {
+            default_endpoint.prompt_cache_retention = entry.prompt_cache_retention.clone();
+        }
+        if entry.anthropic_cache_ttl.is_some() {
+            default_endpoint.anthropic_cache_ttl = entry.anthropic_cache_ttl.clone();
+        }
     }
 
     let rcc_anthropic_ep = ModelEndpointConfig {
@@ -401,6 +424,9 @@ pub(super) fn hydrate_providers(
                     timeout_ms: default_endpoint.timeout_ms,
                     first_response_timeout_ms: default_endpoint.first_response_timeout_ms,
                     max_tokens: default_endpoint.max_tokens,
+                    send_prompt_cache_key: default_endpoint.send_prompt_cache_key,
+                    prompt_cache_retention: default_endpoint.prompt_cache_retention.clone(),
+                    anthropic_cache_ttl: default_endpoint.anthropic_cache_ttl.clone(),
                 });
         }
     }
@@ -435,6 +461,9 @@ pub(super) fn hydrate_providers(
                     timeout_ms: None,
                     first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
+                    send_prompt_cache_key: None,
+                    prompt_cache_retention: None,
+                    anthropic_cache_ttl: None,
                 });
         }
     }
@@ -470,6 +499,9 @@ pub(super) fn hydrate_providers(
                     timeout_ms: None,
                     first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
+                    send_prompt_cache_key: None,
+                    prompt_cache_retention: None,
+                    anthropic_cache_ttl: None,
                 });
         }
     }

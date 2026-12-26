@@ -2,7 +2,9 @@
 //! Zero host imports, zero I/O, pure native Rust. Table-driven via `appsdk_table_engine`.
 
 use super::runtime::{ChipWireProtocol as WireProtocol, ChipWireRole as WireRole};
-use super::wire_encode::{EncodedWireEnvelope, ModelPatternRule, WireEncodePolicyTable};
+use super::wire_encode::{
+    EncodedWireEnvelope, HeaderIdSource, ModelPatternRule, WireEncodePolicyTable,
+};
 use appsdk_table_engine::find_rule;
 use ha_types::{ImageAttachment, MessageRole, ModelMessage, ModelRequest, ToolCall, ToolDefinition};
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -98,6 +100,14 @@ struct WireEncodeRequestOwned {
     cache_key: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    send_prompt_cache_key: Option<bool>,
+    #[serde(default)]
+    prompt_cache_retention: Option<String>,
+    #[serde(default)]
+    anthropic_cache_ttl: Option<String>,
     #[serde(default)]
     previous_response_id: Option<String>,
     #[serde(default)]
@@ -656,13 +666,31 @@ fn map_responses_reasoning_effort<'a>(
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 struct EphemeralCacheControl {
     #[serde(rename = "type")]
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<&'static str>,
 }
 
-const EPHEMERAL_CACHE_CONTROL: EphemeralCacheControl = EphemeralCacheControl { kind: "ephemeral" };
+const EPHEMERAL_CACHE_CONTROL_5M: EphemeralCacheControl = EphemeralCacheControl {
+    kind: "ephemeral",
+    ttl: None,
+};
+
+const EPHEMERAL_CACHE_CONTROL_1H: EphemeralCacheControl = EphemeralCacheControl {
+    kind: "ephemeral",
+    ttl: Some("1h"),
+};
+
+fn resolve_anthropic_cache_control(raw_ttl: Option<&str>) -> &'static EphemeralCacheControl {
+    if raw_ttl.map(str::trim) == Some("1h") {
+        &EPHEMERAL_CACHE_CONTROL_1H
+    } else {
+        &EPHEMERAL_CACHE_CONTROL_5M
+    }
+}
 
 struct ExtraObjectFields<'a> {
     extra: Option<&'a Value>,
@@ -704,6 +732,7 @@ struct AnthropicSystemBlock<'a> {
 struct AnthropicSystemBlocks<'a> {
     first: Option<&'a str>,
     second: Option<&'a str>,
+    cache_control: &'static EphemeralCacheControl,
 }
 
 impl Serialize for AnthropicSystemBlocks<'_> {
@@ -714,7 +743,7 @@ impl Serialize for AnthropicSystemBlocks<'_> {
             seq.serialize_element(&AnthropicSystemBlock {
                 kind: "text",
                 text,
-                cache_control: &EPHEMERAL_CACHE_CONTROL,
+                cache_control: self.cache_control,
             })?;
         }
         seq.end()
@@ -734,6 +763,7 @@ struct AnthropicToolsSeq<'a, T: ToolDefView> {
     tools: &'a [T],
     cache_tail: bool,
     encode_names: bool,
+    cache_control: &'static EphemeralCacheControl,
 }
 
 impl<T: ToolDefView> Serialize for AnthropicToolsSeq<'_, T> {
@@ -745,8 +775,7 @@ impl<T: ToolDefView> Serialize for AnthropicToolsSeq<'_, T> {
                 name: wire_tool_name(t.name(), self.encode_names),
                 description: t.description(),
                 input_schema: t.parameters(),
-                cache_control: (self.cache_tail && idx == last_idx)
-                    .then_some(&EPHEMERAL_CACHE_CONTROL),
+                cache_control: (self.cache_tail && idx == last_idx).then_some(self.cache_control),
             })?;
         }
         seq.end()
@@ -803,6 +832,7 @@ struct AnthropicToolResultBlock<'a> {
 struct AnthropicToolResultsSeq<'a, M: MessageView> {
     tools: &'a [M],
     cache_last: bool,
+    cache_control: &'static EphemeralCacheControl,
 }
 
 impl<M: MessageView> Serialize for AnthropicToolResultsSeq<'_, M> {
@@ -814,8 +844,7 @@ impl<M: MessageView> Serialize for AnthropicToolResultsSeq<'_, M> {
                 kind: "tool_result",
                 tool_use_id: m.tool_call_id().unwrap_or("tool"),
                 content: m.content(),
-                cache_control: (self.cache_last && idx == last_idx)
-                    .then_some(&EPHEMERAL_CACHE_CONTROL),
+                cache_control: (self.cache_last && idx == last_idx).then_some(self.cache_control),
             })?;
         }
         seq.end()
@@ -834,6 +863,7 @@ struct AnthropicAssistantContent<'a, C: ToolCallView> {
     tool_calls: &'a [C],
     cache_last: bool,
     encode_names: bool,
+    cache_control: &'static EphemeralCacheControl,
 }
 
 impl<C: ToolCallView> Serialize for AnthropicAssistantContent<'_, C> {
@@ -847,7 +877,7 @@ impl<C: ToolCallView> Serialize for AnthropicAssistantContent<'_, C> {
                 kind: "text",
                 text: self.text,
                 cache_control: (self.cache_last && self.tool_calls.is_empty())
-                    .then_some(&EPHEMERAL_CACHE_CONTROL),
+                    .then_some(self.cache_control),
             })?;
         }
         for (idx, tc) in self.tool_calls.iter().enumerate() {
@@ -856,8 +886,7 @@ impl<C: ToolCallView> Serialize for AnthropicAssistantContent<'_, C> {
                 id: tc.call_id(),
                 name: wire_tool_name(tc.name(), self.encode_names),
                 input: tc.arguments(),
-                cache_control: (self.cache_last && idx == last_tc)
-                    .then_some(&EPHEMERAL_CACHE_CONTROL),
+                cache_control: (self.cache_last && idx == last_tc).then_some(self.cache_control),
             })?;
         }
         seq.end()
@@ -868,6 +897,7 @@ struct AnthropicVisionContent<'a, I: ImageView> {
     images: &'a [I],
     text: &'a str,
     cache_last: bool,
+    cache_control: &'static EphemeralCacheControl,
 }
 
 impl<I: ImageView> Serialize for AnthropicVisionContent<'_, I> {
@@ -899,14 +929,14 @@ impl<I: ImageView> Serialize for AnthropicVisionContent<'_, I> {
                     data,
                 },
                 cache_control: (self.cache_last && !has_text && emitted == imgs)
-                    .then_some(&EPHEMERAL_CACHE_CONTROL),
+                    .then_some(self.cache_control),
             })?;
         }
         if has_text {
             seq.serialize_element(&AnthropicTextBlock {
                 kind: "text",
                 text: self.text,
-                cache_control: self.cache_last.then_some(&EPHEMERAL_CACHE_CONTROL),
+                cache_control: self.cache_last.then_some(self.cache_control),
             })?;
         }
         seq.end()
@@ -945,6 +975,7 @@ struct AnthropicMessagesSeq<'a, M: MessageView> {
     bp3_idx: Option<usize>,
     bp4_last_idx: Option<usize>,
     encode_names: bool,
+    cache_control: &'static EphemeralCacheControl,
 }
 
 impl<M: MessageView> Serialize for AnthropicMessagesSeq<'_, M> {
@@ -969,6 +1000,7 @@ impl<M: MessageView> Serialize for AnthropicMessagesSeq<'_, M> {
                         content: AnthropicToolResultsSeq {
                             tools: &self.messages[start..i],
                             cache_last,
+                            cache_control: self.cache_control,
                         },
                     })?;
                 }
@@ -981,6 +1013,7 @@ impl<M: MessageView> Serialize for AnthropicMessagesSeq<'_, M> {
                             tool_calls: msg.tool_calls(),
                             cache_last,
                             encode_names: self.encode_names,
+                            cache_control: self.cache_control,
                         },
                     })?;
                     i += 1;
@@ -993,6 +1026,7 @@ impl<M: MessageView> Serialize for AnthropicMessagesSeq<'_, M> {
                             images: msg.images(),
                             text: msg.content(),
                             cache_last,
+                            cache_control: self.cache_control,
                         },
                     })?;
                     i += 1;
@@ -1009,7 +1043,7 @@ impl<M: MessageView> Serialize for AnthropicMessagesSeq<'_, M> {
                             content: [AnthropicTextBlock {
                                 kind: "text",
                                 text: msg.content(),
-                                cache_control: Some(&EPHEMERAL_CACHE_CONTROL),
+                                cache_control: Some(self.cache_control),
                             }],
                         })?;
                     } else {
@@ -1347,6 +1381,8 @@ struct ResponsesPayload<'a, T: ToolDefView, M: MessageView> {
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_key: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_retention: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     previous_response_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ResponsesReasoning<'a>>,
@@ -1365,6 +1401,7 @@ const RESPONSES_RESERVED_KEYS: &[&str] = &[
     "tool_choice",
     "parallel_tool_calls",
     "prompt_cache_key",
+    "prompt_cache_retention",
     "previous_response_id",
     "reasoning",
     "tools",
@@ -1616,6 +1653,10 @@ struct OpenAiChatPayload<'a, T: ToolDefView, M: MessageView> {
     max_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_retention: Option<&'a str>,
     messages: OpenAiChatMessagesSeq<'a, M>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<OpenAiChatToolsSeq<'a, T>>,
@@ -1629,6 +1670,8 @@ const OPENAI_CHAT_RESERVED_KEYS: &[&str] = &[
     "stream_options",
     "max_tokens",
     "reasoning_effort",
+    "prompt_cache_key",
+    "prompt_cache_retention",
     "messages",
     "tools",
 ];
@@ -1658,13 +1701,36 @@ fn push_header(headers: &mut Vec<(String, String)>, key: String, val: String) {
     }
 }
 
+fn resolve_id_source(
+    source: HeaderIdSource,
+    session_id: Option<&str>,
+    conversation_id: Option<&str>,
+    cache_key: Option<&str>,
+) -> Option<String> {
+    match source {
+        HeaderIdSource::SessionId => session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        HeaderIdSource::ConversationId => conversation_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        HeaderIdSource::CacheKey => cache_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        HeaderIdSource::FreshRequestUuid => Some(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
 fn build_headers(
     policy: &WireEncodePolicyTable,
     session_id: Option<&str>,
+    conversation_id: Option<&str>,
     cache_key: Option<&str>,
     turn_state: Option<&str>,
     extra_headers: &BTreeMap<String, String>,
-    injected_session_id: Option<&str>,
     effective_stream: bool,
 ) -> Vec<(String, String)> {
     let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
@@ -1685,16 +1751,29 @@ fn build_headers(
     for (k, v) in &policy.static_headers {
         push_header(&mut headers, k.clone(), v.clone());
     }
-    if let Some(sid) = session_id
+    for rule in &policy.header_bindings {
+        let name = rule.name.trim();
+        if name.is_empty()
+            || extra_headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let resolved = resolve_id_source(rule.source, session_id, conversation_id, cache_key)
+            .or_else(|| {
+                rule.fallback
+                    .and_then(|fb| resolve_id_source(fb, session_id, conversation_id, cache_key))
+            });
+        if let Some(val) = resolved {
+            push_header(&mut headers, name.to_string(), val);
+        }
+    }
+    if session_id
         .or(cache_key)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .is_some_and(|s| !s.is_empty())
     {
-        for h in &policy.session_header_names {
-            if !h.trim().is_empty() {
-                push_header(&mut headers, h.clone(), sid.to_string());
-            }
-        }
         if let Some(ts_header) = policy
             .sticky_turn_state_header
             .as_deref()
@@ -1714,13 +1793,6 @@ fn build_headers(
     for (k, v) in extra_headers {
         push_header(&mut headers, k.clone(), v.clone());
     }
-    if let Some(sid) = injected_session_id {
-        push_header(
-            &mut headers,
-            "x-routecodex-session-id".to_string(),
-            sid.to_string(),
-        );
-    }
     headers
 }
 
@@ -1734,7 +1806,6 @@ pub(crate) fn encode_wire_request_native(
     messages: &[ModelMessage],
     turn_state: Option<&str>,
     codex_instructions: Option<&str>,
-    injected_session_id: Option<&str>,
 ) -> Result<EncodedWireEnvelope, i64> {
     if req.endpoint.model.trim().is_empty() {
         return Err(ERR_INVALID_INPUT);
@@ -1751,13 +1822,15 @@ pub(crate) fn encode_wire_request_native(
     match policy.protocol {
         WireProtocol::Anthropic => {
             let cache = plan_anthropic_cache(policy, None, messages, &req.tools);
+            let cache_control =
+                resolve_anthropic_cache_control(req.endpoint.anthropic_cache_ttl.as_deref());
             let headers = build_headers(
                 policy,
                 req.session_id.as_deref(),
+                req.conversation_id.as_deref(),
                 req.cache_key.as_deref(),
                 turn_state,
                 &req.endpoint.extra_headers,
-                injected_session_id,
                 req.stream,
             );
             let base_max = if max_tokens_in > 0 {
@@ -1782,11 +1855,13 @@ pub(crate) fn encode_wire_request_native(
             let system = (sys0.is_some() || sys1.is_some()).then_some(AnthropicSystemBlocks {
                 first: sys0,
                 second: sys1,
+                cache_control,
             });
             let tools = (!req.tools.is_empty()).then_some(AnthropicToolsSeq {
                 tools: &req.tools,
                 cache_tail: cache.cache_tools_tail,
                 encode_names: policy.encode_wire_tool_names,
+                cache_control,
             });
             let payload = AnthropicPayload {
                 model: &req.endpoint.model,
@@ -1799,6 +1874,7 @@ pub(crate) fn encode_wire_request_native(
                     bp3_idx: cache.bp3_idx,
                     bp4_last_idx: cache.bp4_last_idx,
                     encode_names: policy.encode_wire_tool_names,
+                    cache_control,
                 },
                 tools,
                 thinking,
@@ -1825,10 +1901,10 @@ pub(crate) fn encode_wire_request_native(
             let headers = build_headers(
                 policy,
                 req.session_id.as_deref(),
+                req.conversation_id.as_deref(),
                 req.cache_key.as_deref(),
                 turn_state,
                 &req.endpoint.extra_headers,
-                injected_session_id,
                 effective_stream,
             );
             let instructions = if is_codex {
@@ -1852,6 +1928,11 @@ pub(crate) fn encode_wire_request_native(
                 tools: &req.tools,
                 encode_names: policy.encode_wire_tool_names,
             });
+            let prompt_cache_retention = (!is_codex)
+                .then_some(req.endpoint.prompt_cache_retention.as_deref())
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let payload = ResponsesPayload {
                 model: &req.endpoint.model,
                 store: is_codex.then_some(false),
@@ -1865,7 +1946,12 @@ pub(crate) fn encode_wire_request_native(
                 },
                 tool_choice: is_codex.then_some("auto"),
                 parallel_tool_calls: is_codex.then_some(true),
-                prompt_cache_key: req.cache_key.as_deref(),
+                prompt_cache_key: req
+                    .cache_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                prompt_cache_retention,
                 previous_response_id: None,
                 reasoning,
                 tools,
@@ -1890,10 +1976,10 @@ pub(crate) fn encode_wire_request_native(
             let headers = build_headers(
                 policy,
                 req.session_id.as_deref(),
+                req.conversation_id.as_deref(),
                 req.cache_key.as_deref(),
                 turn_state,
                 &req.endpoint.extra_headers,
-                injected_session_id,
                 req.stream,
             );
             let reasoning_effort = req
@@ -1901,6 +1987,21 @@ pub(crate) fn encode_wire_request_native(
                 .reasoning_effort
                 .as_deref()
                 .and_then(|eff| map_responses_reasoning_effort(policy, &req.endpoint.model, eff));
+            let prompt_cache_key = req
+                .endpoint
+                .send_prompt_cache_key
+                .unwrap_or(true)
+                .then_some(req.cache_key.as_deref())
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(crate::context_op::clamp_prompt_cache_key);
+            let prompt_cache_retention = req
+                .endpoint
+                .prompt_cache_retention
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let tools = (!req.tools.is_empty()).then_some(OpenAiChatToolsSeq {
                 tools: &req.tools,
                 encode_names: policy.encode_wire_tool_names,
@@ -1913,6 +2014,8 @@ pub(crate) fn encode_wire_request_native(
                     .then_some(OpenAiChatStreamOptions { include_usage: true }),
                 max_tokens: (max_tokens_in > 0).then_some(max_tokens_in),
                 reasoning_effort,
+                prompt_cache_key: prompt_cache_key.as_deref(),
+                prompt_cache_retention,
                 messages: OpenAiChatMessagesSeq {
                     static_prefix: None,
                     messages,
@@ -1970,13 +2073,15 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
     match policy.protocol {
         WireProtocol::Anthropic => {
             let cache = plan_anthropic_cache(&policy, sp_pair, &req.messages, &req.tools);
+            let cache_control =
+                resolve_anthropic_cache_control(req.anthropic_cache_ttl.as_deref());
             let headers = build_headers(
                 &policy,
                 req.session_id.as_deref(),
+                req.conversation_id.as_deref(),
                 req.cache_key.as_deref(),
                 req.turn_state.as_deref(),
                 &req.extra_headers,
-                None,
                 req.stream,
             );
             let base_max = if req.max_tokens > 0 {
@@ -2000,11 +2105,13 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
             let system = (sys0.is_some() || sys1.is_some()).then_some(AnthropicSystemBlocks {
                 first: sys0,
                 second: sys1,
+                cache_control,
             });
             let tools = (!req.tools.is_empty()).then_some(AnthropicToolsSeq {
                 tools: &req.tools,
                 cache_tail: cache.cache_tools_tail,
                 encode_names: policy.encode_wire_tool_names,
+                cache_control,
             });
             let env = EncodedWireEnvelopeSer {
                 protocol: WireProtocol::Anthropic,
@@ -2021,6 +2128,7 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
                         bp3_idx: cache.bp3_idx,
                         bp4_last_idx: cache.bp4_last_idx,
                         encode_names: policy.encode_wire_tool_names,
+                        cache_control,
                     },
                     tools,
                     thinking,
@@ -2043,10 +2151,10 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
             let headers = build_headers(
                 &policy,
                 req.session_id.as_deref(),
+                req.conversation_id.as_deref(),
                 req.cache_key.as_deref(),
                 req.turn_state.as_deref(),
                 &req.extra_headers,
-                None,
                 effective_stream,
             );
             let instructions = if is_codex {
@@ -2085,6 +2193,11 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
                 tools: &req.tools,
                 encode_names: policy.encode_wire_tool_names,
             });
+            let prompt_cache_retention = (!is_codex)
+                .then_some(req.prompt_cache_retention.as_deref())
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let env = EncodedWireEnvelopeSer {
                 protocol: policy.protocol,
                 url,
@@ -2102,12 +2215,13 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
                     },
                     tool_choice: is_codex.then_some("auto"),
                     parallel_tool_calls: is_codex.then_some(true),
-                    prompt_cache_key: req.cache_key.as_deref(),
-                    previous_response_id: if is_codex {
-                        None
-                    } else {
-                        req.previous_response_id.as_deref()
-                    },
+                    prompt_cache_key: req
+                        .cache_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    prompt_cache_retention,
+                    previous_response_id: None,
                     reasoning,
                     tools,
                     extra: ExtraObjectFields {
@@ -2127,16 +2241,29 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
             let headers = build_headers(
                 &policy,
                 req.session_id.as_deref(),
+                req.conversation_id.as_deref(),
                 req.cache_key.as_deref(),
                 req.turn_state.as_deref(),
                 &req.extra_headers,
-                None,
                 req.stream,
             );
             let reasoning_effort = req
                 .reasoning_effort
                 .as_deref()
                 .and_then(|eff| map_responses_reasoning_effort(&policy, &req.model, eff));
+            let prompt_cache_key = req
+                .send_prompt_cache_key
+                .unwrap_or(true)
+                .then_some(req.cache_key.as_deref())
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(crate::context_op::clamp_prompt_cache_key);
+            let prompt_cache_retention = req
+                .prompt_cache_retention
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let static_prefix_joined = req.static_prefix.as_ref().and_then(|sp| {
                 match (
                     sp.global_text.trim().is_empty(),
@@ -2167,6 +2294,8 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
                         .then_some(OpenAiChatStreamOptions { include_usage: true }),
                     max_tokens: (req.max_tokens > 0).then_some(req.max_tokens),
                     reasoning_effort,
+                    prompt_cache_key: prompt_cache_key.as_deref(),
+                    prompt_cache_retention,
                     messages: OpenAiChatMessagesSeq {
                         static_prefix: static_prefix_joined.as_deref(),
                         messages: &req.messages,

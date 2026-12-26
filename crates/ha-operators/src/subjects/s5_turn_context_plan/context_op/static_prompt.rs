@@ -2,11 +2,12 @@
 use pipeline_runtime::operators::mux;
 use super::*;
 
-/// Pure frozen static system prompt composer following strict KV-cache prefix layering:
-///   1. Compile-time frozen `role_prompt` AT BYTE 0 (shared invariant prefix across roles & projects;
-///      zero host-disk churn can ever invalidate byte 0!)
-///   2. Global cwd-independent instructions (`Global AGENTS.md` + role-routed `Available Skills`)
-///   3. Project/workspace-specific trailing block (`Project AGENTS.md` + `Workspace Skills`)
+/// Pure frozen static system prompt composer following strict cross-role KV-cache prefix layering:
+///   1. Compile-time frozen `core_identity` AT BYTE 0 (shared invariant prefix across all roles & projects)
+///   2. `Global AGENTS.md` (shared across all roles & projects; Anthropic BP1 covers blocks 1 + 2)
+///   3. `## Workspace Instructions Precedence` + `Project AGENTS.md` (when present; shared across all roles in a project)
+///   4. `## Role Instructions` + `role_body` (or raw `role_body` when `core_identity` is absent for legacy callers)
+///   5. Role-routed `## Available Skills`, `local_browser_env`, and `## Workspace Skills`
 /// Role-routed static system prompt request: filters built-in `"humanagent"` skills
 /// strictly to `routed_skills` declared in `PROMPT_ROLE_COMPOSITION_TABLE`, eliminating ~600-1000
 /// tokens of irrelevant skill descriptions per leaf Worker/Planner/Reviewer/Auditor call while
@@ -98,16 +99,16 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     let has_project_agents = agents_md
         .iter()
         .any(|a| a.scope.as_str() == "Project AGENTS.md");
-    let global_blocks = agents_md
+    let global_agents_parts: Vec<String> = agents_md
         .iter()
         .filter(|a| a.scope.as_str() != "Project AGENTS.md")
-        .map(|a| format!("## {}\n{}", a.scope, a.content));
+        .map(|a| format!("## {}\n{}", a.scope, a.content))
+        .collect();
     let project_blocks = agents_md
         .iter()
         .filter(|a| a.scope.as_str() == "Project AGENTS.md")
         .map(|a| format!("## {}\n{}", a.scope, a.content));
-    let mut global_parts: Vec<String> = global_blocks.collect();
-    let mut project_parts: Vec<String> = mux::gate_opt(
+    let project_agents_parts: Vec<String> = mux::gate_opt(
         has_project_agents,
         precedence_block.to_string(),
     )
@@ -120,21 +121,23 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
         .filter(|s| !matches!(s.scope.as_str(), "workspace" | "project_override"))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
-    global_parts.extend(mux::gate_opt(
-        !global_skills.is_empty(),
-        format!(
-            "## Available Skills (load via read_file only when the current step needs them)\n{}",
-            global_skills.join("\n")
-        ),
-    ));
-    global_parts.extend(local_browser_env.filter(|s| !s.trim().is_empty()));
-
     let workspace_skills: Vec<String> = skills
         .iter()
         .filter(|s| matches!(s.scope.as_str(), "workspace" | "project_override"))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
-    project_parts.extend(mux::gate_opt(
+
+    let mut trailing_skills_parts: Vec<String> = mux::gate_opt(
+        !global_skills.is_empty(),
+        format!(
+            "## Available Skills (load via read_file only when the current step needs them)\n{}",
+            global_skills.join("\n")
+        ),
+    )
+    .into_iter()
+    .collect();
+    trailing_skills_parts.extend(local_browser_env.filter(|s| !s.trim().is_empty()));
+    trailing_skills_parts.extend(mux::gate_opt(
         !workspace_skills.is_empty(),
         format!("## Workspace Skills\n{}", workspace_skills.join("\n")),
     ));
@@ -143,17 +146,35 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     // system_prompt. Users explicitly opt in per command via `<enabled-mcp-servers>` in the
     // append-only turn input so toggling MCP plugins mid-session never invalidates BP1/BP2.
 
-    let role_trimmed = role_prompt.trim();
-    let mut parts: Vec<String> = mux::gate_opt(!role_trimmed.is_empty(), role_trimmed.to_string())
-        .into_iter()
-        .collect();
+    let (core_identity, role_body) = ha_config::split_core_identity_and_role_body(role_prompt);
+    let role_block: Option<String> = mux::gate_opt(
+        !role_body.is_empty(),
+        mux::mux2_lazy(
+            !core_identity.is_empty(),
+            role_body,
+            |body| format!("## Role Instructions\n{body}"),
+            |body| body.to_string(),
+        ),
+    );
+
+    let mut parts: Vec<String> = mux::gate_opt(
+        !core_identity.is_empty(),
+        core_identity.to_string(),
+    )
+    .into_iter()
+    .collect();
     parts.extend(mux::gate_opt(
-        !global_parts.is_empty(),
-        global_parts.join("\n\n"),
+        !global_agents_parts.is_empty(),
+        global_agents_parts.join("\n\n"),
     ));
     parts.extend(mux::gate_opt(
-        !project_parts.is_empty(),
-        project_parts.join("\n\n"),
+        !project_agents_parts.is_empty(),
+        project_agents_parts.join("\n\n"),
+    ));
+    parts.extend(role_block);
+    parts.extend(mux::gate_opt(
+        !trailing_skills_parts.is_empty(),
+        trailing_skills_parts.join("\n\n"),
     ));
     Ok(parts.join("\n\n"))
 }

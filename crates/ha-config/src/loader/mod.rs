@@ -548,6 +548,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
     };
     let providers = hydrate_providers(
         &mut default_endpoint,

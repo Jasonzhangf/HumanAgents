@@ -11,7 +11,7 @@ pub(crate) struct TurnState {
     model: String,
     sid: String,
     explicit_session: bool,
-    value: String,
+    pub(crate) value: String,
 }
 
 const RESPONSE_FINISH_REASON: &[(bool, &str)] =
@@ -27,22 +27,34 @@ pub(crate) async fn invoke(
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
     let sticky_id = req.session_id.clone().or_else(|| req.cache_key.clone());
-    let candidate_sticky = sticky_id.as_deref().and_then(|sid| {
-        session.sticky.as_ref().filter(|state| {
-            state.sid == sid
-                && state.protocol == req.endpoint.protocol
-                && state.explicit_session == req.session_id.is_some()
-                && state.model == req.endpoint.model
-                && !req
-                    .endpoint
-                    .extra_headers
-                    .keys()
-                    .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
+    let has_caller_turn_state = req
+        .endpoint
+        .extra_headers
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"));
+    let candidate_sticky = if has_caller_turn_state {
+        None
+    } else {
+        sticky_id.as_deref().and_then(|sid| {
+            session.sticky.as_ref().filter(|state| {
+                state.sid == sid
+                    && state.protocol == req.endpoint.protocol
+                    && state.explicit_session == req.session_id.is_some()
+                    && state.model == req.endpoint.model
+            })
         })
-    });
+    };
+    let seeded_turn_state = if has_caller_turn_state || candidate_sticky.is_some() {
+        None
+    } else {
+        session.seeded_turn_state.as_deref()
+    };
+    let initial_turn_state = candidate_sticky
+        .map(|s| s.value.as_str())
+        .or(seeded_turn_state);
     let encoded_initial = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
         req,
-        candidate_sticky.map(|s| s.value.as_str()),
+        initial_turn_state,
         Some("You are HumanAgent."),
     );
     let encoded = match (encoded_initial, candidate_sticky) {
@@ -77,6 +89,8 @@ pub(crate) async fn invoke(
     } else {
         "responses"
     };
+    session.last_turn_state_action = None;
+    session.last_turn_state_value = None;
 
     execute_encoded_http_sse_observed(
         client,
@@ -95,25 +109,55 @@ pub(crate) async fn invoke(
                 Option<&str>,
             ) = match observation {
                 EncodedHttpObservation::TransportError { error } => {
+                    let action = crate::cache_slot_op::evaluate_sticky_turn_action(
+                        crate::cache_slot_op::StickyTurnOutcomeInput {
+                            is_2xx: false,
+                            has_non_empty_header: false,
+                            is_failover: false,
+                            has_transport_or_sse_error: true,
+                        },
+                    );
+                    if action == crate::cache_slot_op::StickyTurnAction::Invalidate {
+                        session.sticky = None;
+                        session.seeded_turn_state = None;
+                    }
+                    session.last_turn_state_action = Some(action);
+                    session.last_turn_state_value = None;
                     (0, None, Some(error.message.clone()), None, None)
                 }
                 EncodedHttpObservation::StatusError {
                     status,
                     response_turn_state,
                     error,
-                } => (
-                    status,
-                    response_turn_state.map(ToString::to_string),
-                    Some(error.message.clone()),
-                    None,
-                    None,
-                ),
+                } => {
+                    let action = crate::cache_slot_op::evaluate_sticky_turn_action(
+                        crate::cache_slot_op::StickyTurnOutcomeInput {
+                            is_2xx: (200..300).contains(&status),
+                            has_non_empty_header: false,
+                            is_failover: false,
+                            has_transport_or_sse_error: false,
+                        },
+                    );
+                    if action == crate::cache_slot_op::StickyTurnAction::Invalidate {
+                        session.sticky = None;
+                        session.seeded_turn_state = None;
+                    }
+                    session.last_turn_state_action = Some(action);
+                    session.last_turn_state_value = None;
+                    (
+                        status,
+                        response_turn_state.map(ToString::to_string),
+                        Some(error.message.clone()),
+                        None,
+                        None,
+                    )
+                }
                 EncodedHttpObservation::Completed {
                     status,
                     response_turn_state,
                     result,
                 } => {
-                    let (usage, error, finish_reason) = match result {
+                    let (usage, error, finish_reason, outcome_input) = match result {
                         Ok(events) => match events.last() {
                             Some(ModelEvent::Completed {
                                 tool_calls, usage, ..
@@ -129,25 +173,74 @@ pub(crate) async fn invoke(
                                     .expect("empty and non-empty tool call sets have finish reasons")
                                     .1,
                                 ),
+                                crate::cache_slot_op::StickyTurnOutcomeInput {
+                                    is_2xx: (200..300).contains(&status),
+                                    has_non_empty_header: response_turn_state
+                                        .is_some_and(|s| !s.trim().is_empty()),
+                                    is_failover: false,
+                                    has_transport_or_sse_error: false,
+                                },
                             ),
                             _ => unreachable!("validated response ends with Completed"),
                         },
-                        Err(err) => (None, Some(err.message.clone()), Some("error")),
+                        Err(err) => {
+                            let is_incomplete_decode = err.code == "provider.incomplete";
+                            (
+                                None,
+                                Some(err.message.clone()),
+                                Some("error"),
+                                crate::cache_slot_op::StickyTurnOutcomeInput {
+                                    is_2xx: (200..300).contains(&status),
+                                    has_non_empty_header: false,
+                                    is_failover: false,
+                                    has_transport_or_sse_error: !is_incomplete_decode,
+                                },
+                            )
+                        }
                     };
-                    if result.is_ok() {
-                        if let (Some(sid), Some(value)) =
-                            (sticky_id.as_deref(), response_turn_state)
-                        {
-                            session.sticky = Some(TurnState {
-                                url: url.clone(),
-                                protocol: req.endpoint.protocol,
-                                model: req.endpoint.model.clone(),
-                                sid: sid.into(),
-                                explicit_session: req.session_id.is_some(),
-                                value: value.to_string(),
-                            });
+                    let action = crate::cache_slot_op::evaluate_sticky_turn_action(outcome_input);
+                    match action {
+                        crate::cache_slot_op::StickyTurnAction::Upsert => {
+                            if let (Some(sid), Some(value)) =
+                                (sticky_id.as_deref(), response_turn_state)
+                            {
+                                let trimmed = value.trim();
+                                session.sticky = Some(TurnState {
+                                    url: url.clone(),
+                                    protocol: req.endpoint.protocol,
+                                    model: req.endpoint.model.clone(),
+                                    sid: sid.into(),
+                                    explicit_session: req.session_id.is_some(),
+                                    value: trimmed.to_string(),
+                                });
+                                session.seeded_turn_state = None;
+                                session.last_turn_state_value = Some(trimmed.to_string());
+                            }
+                        }
+                        crate::cache_slot_op::StickyTurnAction::Keep => {
+                            if result.is_ok() && session.sticky.is_none() {
+                                if let (Some(sid), Some(value)) =
+                                    (sticky_id.as_deref(), session.seeded_turn_state.take())
+                                {
+                                    session.sticky = Some(TurnState {
+                                        url: url.clone(),
+                                        protocol: req.endpoint.protocol,
+                                        model: req.endpoint.model.clone(),
+                                        sid: sid.into(),
+                                        explicit_session: req.session_id.is_some(),
+                                        value,
+                                    });
+                                }
+                            }
+                            session.last_turn_state_value = None;
+                        }
+                        crate::cache_slot_op::StickyTurnAction::Invalidate => {
+                            session.sticky = None;
+                            session.seeded_turn_state = None;
+                            session.last_turn_state_value = None;
                         }
                     }
+                    session.last_turn_state_action = Some(action);
                     (
                         status,
                         response_turn_state.map(ToString::to_string),
