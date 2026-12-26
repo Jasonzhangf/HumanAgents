@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="ad85b1a8afb2855e" />
+  <meta name="ha-ui-build-id" content="4326c3f50ffcf3eb" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -88,6 +88,17 @@
     let streamResizeObserver = null;
     let streamResizeFeed = null;
     let lastUserScrollInputAt = 0;
+    let lastUserUpwardScrollAt = 0;
+    let streamTouchLastY = null;
+    let lastObservedStreamScrollTop = 0;
+    const STREAM_REATTACH_BOTTOM_PX = 12;
+    const STREAM_UPWARD_GRACE_MS = 500;
+    function disengageStreamAutoScroll() {
+      streamStickyBottom = false;
+      forcePinBottomNext = false;
+      lastUserUpwardScrollAt = Date.now();
+      lastUserScrollInputAt = lastUserUpwardScrollAt;
+    }
     let currentActiveAgentKey = '';
     const techMasterModeByAgent = new Map();
     const SCROLL_SETTLE_MS = 700;
@@ -155,6 +166,7 @@
       if (!el) return;
       if (slot) scrollState.programmaticScrollUntil[slot] = Date.now() + 140;
       el.scrollTop = top;
+      if (slot === 'stream') lastObservedStreamScrollTop = el.scrollTop;
     }
 
     function restoreScrollTopAfterSwap(el, targetTop, slot, scrollTsBeforeSwap) {
@@ -176,23 +188,41 @@
       rootEl.dataset.scrollGuardsBound = '1';
       rootEl.addEventListener('touchstart', (ev) => {
         const slot = slotForEventTarget(ev.target);
-        if (slot) scrollState.touching[slot] = true;
+        if (slot) {
+          scrollState.touching[slot] = true;
+          if (slot === 'stream') {
+            lastUserScrollInputAt = Date.now();
+            streamTouchLastY = (ev.touches && ev.touches.length === 1) ? ev.touches[0].clientY : null;
+          }
+        }
       }, { passive: true, capture: true });
       rootEl.addEventListener('touchmove', (ev) => {
         const slot = slotForEventTarget(ev.target);
         if (slot) {
           scrollState.touching[slot] = true;
           scrollState.lastScrollAt[slot] = Date.now();
-          if (slot === 'stream') lastUserScrollInputAt = Date.now();
+          if (slot === 'stream') {
+            lastUserScrollInputAt = Date.now();
+            if (ev.touches && ev.touches.length === 1) {
+              const y = ev.touches[0].clientY;
+              if (streamTouchLastY !== null && y > streamTouchLastY + 2) {
+                disengageStreamAutoScroll();
+              }
+              streamTouchLastY = y;
+            }
+          }
         }
       }, { passive: true, capture: true });
       rootEl.addEventListener('pointerdown', (ev) => {
-        const streamEl = document.getElementById('ha-stream-scroll');
-        if (streamEl && ev.target === streamEl) lastUserScrollInputAt = Date.now();
+        if (slotForEventTarget(ev.target) === 'stream') {
+          lastUserScrollInputAt = Date.now();
+        }
       }, { passive: true, capture: true });
       rootEl.addEventListener('keydown', (ev) => {
         if (slotForEventTarget(ev.target) !== 'stream') return;
-        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(ev.key)) {
+        if (['ArrowUp', 'PageUp', 'Home'].includes(ev.key)) {
+          disengageStreamAutoScroll();
+        } else if (['ArrowDown', 'PageDown', 'End', ' '].includes(ev.key)) {
           lastUserScrollInputAt = Date.now();
         }
       }, { passive: true, capture: true });
@@ -200,6 +230,7 @@
         scrollState.touching.drawer = false;
         scrollState.touching.stream = false;
         scrollState.touching.left = false;
+        streamTouchLastY = null;
         if (scrollState.deferredShellHtml) scheduleDeferredShellFlush();
       };
       rootEl.addEventListener('touchend', endTouch, { passive: true, capture: true });
@@ -208,7 +239,13 @@
         const slot = slotForEventTarget(ev.target);
         if (slot) {
           scrollState.lastScrollAt[slot] = Date.now();
-          if (slot === 'stream') lastUserScrollInputAt = Date.now();
+          if (slot === 'stream') {
+            if (ev.deltaY < 0) {
+              disengageStreamAutoScroll();
+            } else {
+              lastUserScrollInputAt = Date.now();
+            }
+          }
         }
       }, { passive: true, capture: true });
       rootEl.addEventListener('scroll', (ev) => {
@@ -900,7 +937,34 @@
     }
 
     function syncLiveAutoscroll() {
+      if (
+        !streamStickyBottom
+        || scrollState.touching.stream
+        || (Date.now() - lastUserUpwardScrollAt < STREAM_UPWARD_GRACE_MS)
+      ) {
+        return;
+      }
       rootEl.querySelectorAll('[data-live-autoscroll="1"]').forEach((el) => {
+        if (el.dataset.innerScrollBound !== '1') {
+          el.dataset.innerScrollBound = '1';
+          let prevTop = el.scrollTop;
+          el.addEventListener('wheel', (ev) => {
+            if (ev.deltaY < 0) {
+              el.dataset.userScrollLocked = '1';
+            }
+          }, { passive: true });
+          el.addEventListener('scroll', () => {
+            const curTop = el.scrollTop;
+            const dist = el.scrollHeight - curTop - el.clientHeight;
+            if (curTop < prevTop - 1) {
+              el.dataset.userScrollLocked = '1';
+            } else if (dist <= 8) {
+              el.dataset.userScrollLocked = '0';
+            }
+            prevTop = curTop;
+          }, { passive: true });
+        }
+        if (el.dataset.userScrollLocked === '1') return;
         if (el.scrollHeight > el.clientHeight) {
           el.scrollTop = el.scrollHeight;
         }
@@ -944,8 +1008,17 @@
       const prevDrawerBody = document.querySelector('#ha-active-drawer .drawer-scroll-body');
       const prevLeft = document.getElementById('ha-left-space-slot');
       const streamTop = prevStream ? prevStream.scrollTop : 0;
+      const prevDistBottom = prevStream
+        ? Math.max(0, prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight)
+        : 0;
       const inDrillView = Boolean(prevStream && prevStream.querySelector('[data-drill-view]'));
-      const wasAtBottom = forcePinBottomNext || (!inDrillView && streamStickyBottom);
+      const wasAtBottom = forcePinBottomNext || (
+        !inDrillView
+        && streamStickyBottom
+        && !scrollState.touching.stream
+        && (Date.now() - lastUserUpwardScrollAt > STREAM_UPWARD_GRACE_MS)
+        && prevDistBottom <= 16
+      );
       forcePinBottomNext = false;
       const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
       const leftTop = prevLeft ? prevLeft.scrollTop : 0;
@@ -1205,8 +1278,17 @@
       const prevDrawerBody = document.querySelector('#ha-active-drawer .drawer-scroll-body');
       const prevLeft = document.getElementById('ha-left-space-slot');
       const streamTop = prevStream ? prevStream.scrollTop : 0;
+      const prevDistBottom = prevStream
+        ? Math.max(0, prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight)
+        : 0;
       const inDrillView = Boolean(prevStream && prevStream.querySelector('[data-drill-view]'));
-      const wasAtBottom = forcePinBottomNext || (!inDrillView && streamStickyBottom);
+      const wasAtBottom = forcePinBottomNext || (
+        !inDrillView
+        && streamStickyBottom
+        && !scrollState.touching.stream
+        && (Date.now() - lastUserUpwardScrollAt > STREAM_UPWARD_GRACE_MS)
+        && prevDistBottom <= 16
+      );
       forcePinBottomNext = false;
       const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
       const leftTop = prevLeft ? prevLeft.scrollTop : 0;
@@ -2044,6 +2126,8 @@
       streamResizeObserver = new ResizeObserver(() => {
         const streamEl = document.getElementById('ha-stream-scroll');
         if (!streamEl || !streamStickyBottom) return;
+        if (scrollState.touching.stream) return;
+        if (Date.now() - lastUserUpwardScrollAt < STREAM_UPWARD_GRACE_MS) return;
         if (streamEl.querySelector('[data-drill-view]')) return;
         setProgrammaticScrollTop(streamEl, streamEl.scrollHeight, 'stream');
       });
@@ -2054,6 +2138,7 @@
       const streamEl = document.getElementById('ha-stream-scroll');
       if (!streamEl || streamEl.dataset.scrollBound === '1') return;
       streamEl.dataset.scrollBound = '1';
+      lastObservedStreamScrollTop = streamEl.scrollTop;
       streamEl.addEventListener('scroll', () => {
         if (streamScrollRaf) return;
         const raf = typeof window.requestAnimationFrame === 'function'
@@ -2066,15 +2151,30 @@
           const sh = el.scrollHeight;
           const st = el.scrollTop;
           const ch = el.clientHeight;
-          const dist = sh - st - ch;
+          const dist = Math.max(0, sh - st - ch);
+          const deltaTop = st - lastObservedStreamScrollTop;
+          lastObservedStreamScrollTop = st;
           const now = Date.now();
           const programmatic = now < (scrollState.programmaticScrollUntil.stream || 0);
-          const userDriven = now - lastUserScrollInputAt < 180;
-          if (!programmatic || userDriven || dist <= 48) {
-            streamStickyBottom = dist <= 48;
+          const userDriven = scrollState.touching.stream || (now - lastUserScrollInputAt < 450);
+          if (sh <= ch + 2) {
+            streamStickyBottom = true;
+          } else if (deltaTop < -1 && (!programmatic || userDriven)) {
+            disengageStreamAutoScroll();
+          } else if (streamStickyBottom) {
+            if (!programmatic && dist > 16) {
+              streamStickyBottom = false;
+            }
+          } else if (
+            (!programmatic || userDriven)
+            && deltaTop >= 0
+            && dist <= STREAM_REATTACH_BOTTOM_PX
+            && (now - lastUserUpwardScrollAt > 200)
+          ) {
+            streamStickyBottom = true;
           }
-          if (programmatic && !userDriven) return;
-          const wantJumpPill = !streamStickyBottom && dist > 160;
+          if (programmatic && !userDriven && streamStickyBottom) return;
+          const wantJumpPill = !streamStickyBottom && dist > 120;
           const pill = document.getElementById('ha-scroll-jump-pill');
           if (pill) pill.classList.toggle('is-visible', wantJumpPill);
           if (wantJumpPill !== lastJumpPillVisible) {
@@ -2088,6 +2188,7 @@
                 scroll_height: Math.round(sh),
               },
               include_shell_html: false,
+              include_shell_diff: false,
             });
             processWasmResponse(res, false, true);
           }
@@ -3214,7 +3315,11 @@
           dispatchAction(map[ds.uiAct]);
           if (ds.uiAct === 'jump-bottom') {
             const streamEl = document.getElementById('ha-stream-scroll');
-            if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+            if (streamEl) {
+              streamStickyBottom = true;
+              lastUserUpwardScrollAt = 0;
+              setProgrammaticScrollTop(streamEl, streamEl.scrollHeight, 'stream');
+            }
           }
         }
       }

@@ -2,10 +2,10 @@
   "uiVersion": "2.0.0-wasm",
   "apiVersion": "1.1.0",
   "compatibleApiRange": ">=1.0.0 <2.0.0",
-  "buildId": "ad85b1a8afb2855e",
+  "buildId": "4326c3f50ffcf3eb",
   "bundleAssets": {
     "index.html": {
-      "bytes": 166643
+      "bytes": 170489
     },
     "styles.css": {
       "bytes": 273982
