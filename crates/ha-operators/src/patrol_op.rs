@@ -704,3 +704,69 @@ pub fn evaluate_patrol_scope_admission(
     .decision
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimerCallerAdmissionDecision {
+    AllowOrchestrator,
+    AllowOwnTaskOneShot,
+    DenyRecurringForNonOrchestrator,
+    DenyCrossTaskForNonOrchestrator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerCallerAdmissionFacts {
+    pub is_orchestrator: bool,
+    pub is_recurring: bool,
+    pub requests_other_task: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerCallerAdmissionRule {
+    pub is_orchestrator: Option<bool>,
+    pub is_recurring: Option<bool>,
+    pub requests_other_task: Option<bool>,
+    pub decision: TimerCallerAdmissionDecision,
+}
+
+// @table:decisions module=patrol_op object=TimerCallerAdmission
+pub const TIMER_CALLER_ADMISSION_TABLE: &[TimerCallerAdmissionRule] = &[
+    TimerCallerAdmissionRule {
+        is_orchestrator: Some(true),
+        is_recurring: None,
+        requests_other_task: None,
+        decision: TimerCallerAdmissionDecision::AllowOrchestrator,
+    },
+    TimerCallerAdmissionRule {
+        is_orchestrator: Some(false),
+        is_recurring: Some(true),
+        requests_other_task: None,
+        decision: TimerCallerAdmissionDecision::DenyRecurringForNonOrchestrator,
+    },
+    TimerCallerAdmissionRule {
+        is_orchestrator: Some(false),
+        is_recurring: Some(false),
+        requests_other_task: Some(true),
+        decision: TimerCallerAdmissionDecision::DenyCrossTaskForNonOrchestrator,
+    },
+    TimerCallerAdmissionRule {
+        is_orchestrator: Some(false),
+        is_recurring: Some(false),
+        requests_other_task: Some(false),
+        decision: TimerCallerAdmissionDecision::AllowOwnTaskOneShot,
+    },
+];
+
+pub fn evaluate_timer_caller_admission(
+    facts: TimerCallerAdmissionFacts,
+) -> TimerCallerAdmissionDecision {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(TIMER_CALLER_ADMISSION_TABLE, |r| {
+        m(r.is_orchestrator, facts.is_orchestrator)
+            && m(r.is_recurring, facts.is_recurring)
+            && m(r.requests_other_task, facts.requests_other_task)
+    })
+    .expect("TIMER_CALLER_ADMISSION_TABLE rules must be conflict-free")
+    .expect("TIMER_CALLER_ADMISSION_TABLE covers every TimerCallerAdmissionFacts combination")
+    .decision
+}
+

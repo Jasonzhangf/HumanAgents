@@ -678,6 +678,18 @@ impl ha_runtime::plugins::ExecutionBackend for AgyCliBackendPlugin {
                     provider_id: rec.provider_id,
                     readonly: rec.readonly,
                 });
+                let payload = if resume.is_none() && !payload.contains("[HumanAgent 定时回调能力提示]") {
+                    format!(
+                        "{}\n\n{payload}",
+                        crate::ext_cli_common::format_ext_cli_timer_hint(
+                            rt.config.port,
+                            task_id,
+                            false,
+                        )
+                    )
+                } else {
+                    payload
+                };
                 Ok(Box::new(AgyRequest {
                     cwd,
                     readonly,

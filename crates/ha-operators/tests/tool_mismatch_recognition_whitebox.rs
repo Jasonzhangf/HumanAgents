@@ -157,6 +157,22 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
     assert!(!memory_ledger.contains(&"bug_create".to_string()));
     assert!(!memory_ledger.contains(&"ticket_create".to_string()));
 
+    // Non-orchestrator, non-memory roles must expose schedule.op with ONLY action="timer".
+    for (label, mask) in [
+        ("SUB_WORKER", RoleSurfaceMask::SUB_WORKER),
+        ("SUB_REVIEWER", RoleSurfaceMask::SUB_REVIEWER),
+        ("AUDITOR", RoleSurfaceMask::AUDITOR),
+        ("TECH_MASTER", RoleSurfaceMask::TECH_MASTER),
+    ] {
+        let defs = core_tool_definitions_for_mask(mask);
+        let sched = enum_strings(&defs, "schedule.op", "action");
+        assert_eq!(
+            sched,
+            vec!["timer".to_string()],
+            "{label} schedule.op must expose ONLY timer, got: {sched:?}"
+        );
+    }
+
     // Verify L1 token counts stay reported; assert tight ceiling per tool-schema-v2 baseline.
     let mut report = Vec::new();
     for row in ROLE_TOOL_SURFACE_BUDGET_TABLE {
@@ -171,6 +187,63 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         );
     }
     eprintln!("L1 tool surface tokens: {}", report.join(", "));
+}
+
+#[test]
+fn timer_caller_admission_and_managed_exec_kind_labels_cover_all_cases() {
+    use ha_operators::patrol_op::{
+        evaluate_timer_caller_admission, TimerCallerAdmissionDecision, TimerCallerAdmissionFacts,
+    };
+    use ha_operators::runtime_policy_tables::managed_exec_kind_label;
+    use ha_types::ManagedExecKind;
+
+    assert_eq!(
+        evaluate_timer_caller_admission(TimerCallerAdmissionFacts {
+            is_orchestrator: true,
+            is_recurring: true,
+            requests_other_task: true,
+        }),
+        TimerCallerAdmissionDecision::AllowOrchestrator
+    );
+    assert_eq!(
+        evaluate_timer_caller_admission(TimerCallerAdmissionFacts {
+            is_orchestrator: false,
+            is_recurring: true,
+            requests_other_task: false,
+        }),
+        TimerCallerAdmissionDecision::DenyRecurringForNonOrchestrator
+    );
+    assert_eq!(
+        evaluate_timer_caller_admission(TimerCallerAdmissionFacts {
+            is_orchestrator: false,
+            is_recurring: false,
+            requests_other_task: true,
+        }),
+        TimerCallerAdmissionDecision::DenyCrossTaskForNonOrchestrator
+    );
+    assert_eq!(
+        evaluate_timer_caller_admission(TimerCallerAdmissionFacts {
+            is_orchestrator: false,
+            is_recurring: false,
+            requests_other_task: false,
+        }),
+        TimerCallerAdmissionDecision::AllowOwnTaskOneShot
+    );
+
+    for (kind, dev, expected) in [
+        (ManagedExecKind::LocalShell, None, "local_shell"),
+        (ManagedExecKind::RemoteExec, Some("coder2"), "remote_exec(coder2)"),
+        (ManagedExecKind::BrowserTakeover, None, "browser_takeover"),
+        (ManagedExecKind::McpCall, None, "mcp_call"),
+        (ManagedExecKind::CuaOp, None, "cua_op"),
+        (ManagedExecKind::ImageGenerate, None, "image_generate"),
+        (ManagedExecKind::NodeUpgrade, None, "node_upgrade"),
+        (ManagedExecKind::FileTransfer, None, "file_transfer"),
+        (ManagedExecKind::BrowserOp, None, "browser_op"),
+        (ManagedExecKind::VscreenOp, None, "vscreen_op"),
+    ] {
+        assert_eq!(managed_exec_kind_label(kind, dev), expected);
+    }
 }
 
 #[test]

@@ -14,6 +14,23 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
+/// Shared concise capability hint informing AGY and Pi backends that they can schedule a
+/// durable one-shot HumanAgent timer callback instead of sleeping or busy-polling >120s.
+pub(crate) fn format_ext_cli_timer_hint(
+    port: u16,
+    task_id: &str,
+    has_pi_rpc_kernel_tools: bool,
+) -> String {
+    let rpc_clause = if has_pi_rpc_kernel_tools {
+        "或直接调用 `ha_timer_schedule` / `ha_schedule_op(action=\"timer\", scheduleKind=\"once\", delaySecs=180, reason=\"...\")`"
+    } else {
+        ""
+    };
+    format!(
+        "[HumanAgent 定时回调能力提示]\n如需等待 >120s 的外部构建、CI 或异步任务，请勿在 shell 中 `sleep` 或原地轮询；可向内核注册一次性持久化 Timer 回调{rpc_clause}（HTTP：`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"timer.schedule\",\"arguments\":{{\"action\":\"schedule\",\"scheduleKind\":\"once\",\"delaySecs\":180,\"reason\":\"...\"}}}}'`），随后直接结束本轮交回控制权，到期后内核会自动唤醒当前任务。"
+    )
+}
+
 /// Shared persistence scope (`Agent` vs `Task`) for external CLI session bindings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtCliSessionScope<'a> {
@@ -397,5 +414,23 @@ impl ExtCliHostExt for KernelRuntime {
             cache_slot: None,
             sticky_turn_state_hit: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_ext_cli_timer_hint;
+
+    #[test]
+    fn timer_hint_formats_http_and_pi_rpc_variants() {
+        let agy = format_ext_cli_timer_hint(10086, "task-abc", false);
+        assert!(agy.contains("http://127.0.0.1:10086/api/tasks/task-abc/kernel-tool"));
+        assert!(agy.contains("timer.schedule"));
+        assert!(!agy.contains("ha_timer_schedule"));
+
+        let pi = format_ext_cli_timer_hint(10086, "task-xyz", true);
+        assert!(pi.contains("http://127.0.0.1:10086/api/tasks/task-xyz/kernel-tool"));
+        assert!(pi.contains("ha_timer_schedule"));
+        assert!(pi.contains("ha_schedule_op"));
     }
 }

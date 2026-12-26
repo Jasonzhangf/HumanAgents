@@ -1,6 +1,9 @@
 use super::{err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use crate::managed_exec::async_tool_exec::{parse_managed_tool_opts, ManagedAsyncToolRequest};
 use ha_operators::fsm::AgentErrorCode;
+use ha_types::ManagedExecKind;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 pub(super) fn op_remote_machines(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
@@ -48,13 +51,38 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .map(|p| p as u16),
             requester_device_id: None,
         };
-        let resp = ctx.rt.browser_exec(device, req).await?;
-        let out = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
-        if resp.ok {
-            Ok(out)
-        } else {
-            Err(out)
-        }
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let device_owned = device.map(String::from);
+        let cmd_label = format!("browser.op({op:?}, session={session_id})");
+        let rt = Arc::clone(ctx.rt);
+        let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "browser".to_string());
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::BrowserOp,
+                    command_label: cmd_label,
+                    device: device_owned.clone(),
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 120,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    let resp = rt.browser_exec(device_owned.as_deref(), req).await?;
+                    let out = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
+                    if resp.ok {
+                        Ok(out)
+                    } else {
+                        Err(out)
+                    }
+                },
+            )
+            .await
     })
 }
 
@@ -84,26 +112,49 @@ pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         if !ctx.args.bool_or("waitForResume", true) {
             return ok_payload(&takeover_resp);
         }
-        let timeout_sec = ctx.args.u64_or("timeoutSec", 300);
-        match ctx
-            .rt
-            .browser_wait_takeover_resume(session_id, timeout_sec)
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let device_owned = device.map(String::from);
+        let session_id_owned = session_id.to_string();
+        let reason_owned = reason.to_string();
+        let rt = Arc::clone(ctx.rt);
+        let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "browser".to_string());
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::BrowserTakeover,
+                    command_label: format!("browser.takeover(session={session_id_owned})"),
+                    device: device_owned,
+                    cwd,
+                    purpose: Some(reason_owned),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 300,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    // Allow exec.set_timeout to extend the live takeover wait up to 1800s;
+                    // the managed watcher enforces the active deadline.
+                    match rt.browser_wait_takeover_resume(&session_id_owned, 1800).await {
+                        Ok(resumed) => ok_payload(json!({
+                            "ok": true,
+                            "status": "resumed_from_human_takeover",
+                            "takeover": takeover_resp,
+                            "resumed": resumed,
+                        })),
+                        Err(msg) => Err(json!({
+                            "ok": false,
+                            "status": "takeover_wait_timeout",
+                            "takeover": takeover_resp,
+                            "error": msg,
+                        })
+                        .to_string()),
+                    }
+                },
+            )
             .await
-        {
-            Ok(resumed) => ok_payload(json!({
-                "ok": true,
-                "status": "resumed_from_human_takeover",
-                "takeover": takeover_resp,
-                "resumed": resumed,
-            })),
-            Err(msg) => Err(json!({
-                "ok": false,
-                "status": "takeover_wait_timeout",
-                "takeover": takeover_resp,
-                "error": msg,
-            })
-            .to_string()),
-        }
     })
 }
 
@@ -249,27 +300,57 @@ pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 }),
             )
         };
-        let resp = ctx
-            .rt
-            .client
-            .post(&url)
-            .timeout(std::time::Duration::from_secs(150))
-            .json(&payload)
-            .send()
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let effective_http_timeout = explicit_timeout_secs
+            .unwrap_or(180)
+            .clamp(
+                ha_operators::fsm::MIN_MANAGED_EXEC_TIMEOUT_SECS,
+                ha_operators::fsm::MAX_MANAGED_EXEC_TIMEOUT_SECS,
+            )
+            .max(180);
+        let rt = Arc::clone(ctx.rt);
+        let node_id_owned = node_id.to_string();
+        let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "cluster".to_string());
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::NodeUpgrade,
+                    command_label: format!("node.upgrade({node_id_owned})"),
+                    device: Some(node_id_owned),
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 180,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    let resp = rt
+                        .client
+                        .post(&url)
+                        .timeout(std::time::Duration::from_secs(effective_http_timeout))
+                        .json(&payload)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            err_text(
+                                AgentErrorCode::OperationFailed,
+                                &format!("node.upgrade request failed: {e}"),
+                            )
+                        })?;
+                    let status_ok = resp.status().is_success();
+                    let text = resp.text().await.unwrap_or_default();
+                    if status_ok {
+                        ok_text(text)
+                    } else {
+                        Err(text)
+                    }
+                },
+            )
             .await
-            .map_err(|e| {
-                err_text(
-                    AgentErrorCode::OperationFailed,
-                    &format!("node.upgrade request failed: {e}"),
-                )
-            })?;
-        let status_ok = resp.status().is_success();
-        let text = resp.text().await.unwrap_or_default();
-        if status_ok {
-            ok_text(text)
-        } else {
-            Err(text)
-        }
     })
 }
 
@@ -379,19 +460,44 @@ pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             &format!("找不到待投递文件：{raw_path}"),
                         )
                     })?;
-                let target = ctx.args.trimmed("target");
-                let message = ctx.args.trimmed("message");
-                let receipt = ctx
-                    .rt
-                    .zterm_deliver_local_file(
-                        &resolved,
-                        target,
-                        message,
-                        Some("HumanAgent"),
-                        Some(ctx.task_id),
+                let target = ctx.args.trimmed("target").map(String::from);
+                let message = ctx.args.trimmed("message").map(String::from);
+                let (explicit_managed, wake_policy, explicit_timeout_secs) =
+                    parse_managed_tool_opts(&ctx)?;
+                let rt = Arc::clone(ctx.rt);
+                let task_id_owned = ctx.task_id.to_string();
+                let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "file".to_string());
+                let cmd_label = format!("file.deliver(send, {})", resolved.display());
+                let device_label = target.clone();
+                ctx.rt
+                    .execute_managed_async_tool(
+                        ManagedAsyncToolRequest {
+                            task_id: ctx.task_id,
+                            holder: ctx.holder,
+                            kind: ManagedExecKind::FileTransfer,
+                            command_label: cmd_label,
+                            device: device_label,
+                            cwd,
+                            purpose: ctx.args.trimmed("purpose").map(String::from),
+                            explicit_managed,
+                            wake_policy,
+                            default_timeout_secs: 300,
+                            explicit_timeout_secs,
+                        },
+                        async move {
+                            let receipt = rt
+                                .zterm_deliver_local_file(
+                                    &resolved,
+                                    target.as_deref(),
+                                    message.as_deref(),
+                                    Some("HumanAgent"),
+                                    Some(&task_id_owned),
+                                )
+                                .await?;
+                            ok_payload(receipt)
+                        },
                     )
-                    .await?;
-                ok_payload(receipt)
+                    .await
             }
         }
     })
@@ -410,6 +516,49 @@ pub(super) fn op_file_hub(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .args
             .trimmed("path")
             .and_then(|p| ctx.rt.resolve_doc_path_in_workspaces(p, hint_cwd));
+        let is_transfer = matches!(action, "put" | "pull");
+        if is_transfer {
+            let (explicit_managed, wake_policy, explicit_timeout_secs) =
+                parse_managed_tool_opts(&ctx)?;
+            let rt = Arc::clone(ctx.rt);
+            let action_owned = action.to_string();
+            let file_name = ctx.args.trimmed("fileName").map(String::from);
+            let item_id = ctx.args.alias_trimmed(&["itemId", "item_id", "id"]).map(String::from);
+            let dest_dir = ctx.args.alias_trimmed(&["destDir", "dest_dir"]).map(String::from);
+            let note = ctx.args.trimmed("note").map(String::from);
+            let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "file".to_string());
+            return ctx
+                .rt
+                .execute_managed_async_tool(
+                    ManagedAsyncToolRequest {
+                        task_id: ctx.task_id,
+                        holder: ctx.holder,
+                        kind: ManagedExecKind::FileTransfer,
+                        command_label: format!("file.hub({action_owned})"),
+                        device: None,
+                        cwd,
+                        purpose: ctx.args.trimmed("purpose").map(String::from),
+                        explicit_managed,
+                        wake_policy,
+                        default_timeout_secs: 300,
+                        explicit_timeout_secs,
+                    },
+                    async move {
+                        let val = rt
+                            .zterm_file_hub_op(
+                                &action_owned,
+                                resolved_path.as_deref(),
+                                file_name.as_deref(),
+                                item_id.as_deref(),
+                                dest_dir.as_deref(),
+                                note.as_deref(),
+                            )
+                            .await?;
+                        ok_payload(val)
+                    },
+                )
+                .await;
+        }
         let val = ctx
             .rt
             .zterm_file_hub_op(
@@ -433,6 +582,50 @@ pub(super) fn op_file_sync(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "file.sync requires `action` (publish|pull|status)",
             )
         })?;
+        let is_transfer = matches!(action, "publish" | "pull");
+        if is_transfer {
+            let (explicit_managed, wake_policy, explicit_timeout_secs) =
+                parse_managed_tool_opts(&ctx)?;
+            let rt = Arc::clone(ctx.rt);
+            let action_owned = action.to_string();
+            let source = ctx.args.trimmed("source").map(String::from);
+            let target = ctx.args.trimmed("target").map(String::from);
+            let channel = ctx.args.trimmed("channel").map(String::from);
+            let exclude = ctx.args.trimmed("exclude").map(String::from);
+            let preserve = ctx.args.trimmed("preserve").map(String::from);
+            let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "file".to_string());
+            return ctx
+                .rt
+                .execute_managed_async_tool(
+                    ManagedAsyncToolRequest {
+                        task_id: ctx.task_id,
+                        holder: ctx.holder,
+                        kind: ManagedExecKind::FileTransfer,
+                        command_label: format!("file.sync({action_owned})"),
+                        device: target.clone(),
+                        cwd,
+                        purpose: ctx.args.trimmed("purpose").map(String::from),
+                        explicit_managed,
+                        wake_policy,
+                        default_timeout_secs: 300,
+                        explicit_timeout_secs,
+                    },
+                    async move {
+                        let val = rt
+                            .zterm_sync_op(
+                                &action_owned,
+                                source.as_deref(),
+                                target.as_deref(),
+                                channel.as_deref(),
+                                exclude.as_deref(),
+                                preserve.as_deref(),
+                            )
+                            .await?;
+                        ok_payload(val)
+                    },
+                )
+                .await;
+        }
         let val = ctx
             .rt
             .zterm_sync_op(
@@ -495,12 +688,39 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .or_else(|| ctx.args.raw("deliver_to_mobile"))
                 .and_then(Value::as_bool),
         };
-        let hint_cwd = ctx.snap.workspace_cwd.as_deref();
-        let res = ctx
-            .rt
-            .generate_and_deliver_image(ctx.task_id, hint_cwd, req)
-            .await?;
-        ok_payload(res)
+        let hint_cwd = ctx.snap.workspace_cwd.clone();
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let rt = Arc::clone(ctx.rt);
+        let task_id_owned = ctx.task_id.to_string();
+        let cwd = hint_cwd.clone().unwrap_or_else(|| "image".to_string());
+        let cmd_label = format!(
+            "image.generate({})",
+            pipeline_runtime::operators::parse_gate::truncate_chars(&req.prompt, 80, "").0
+        );
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::ImageGenerate,
+                    command_label: cmd_label,
+                    device: None,
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 300,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    let res = rt
+                        .generate_and_deliver_image(&task_id_owned, hint_cwd.as_deref(), req)
+                        .await?;
+                    ok_payload(res)
+                },
+            )
+            .await
     })
 }
 
@@ -539,11 +759,35 @@ pub(super) fn op_cua_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             ));
         }
         let args = json!({ "op": op, "params": params });
-        match ctx.rt.cua_bridge.call("cua_op", &args).await {
-            Ok((true, text)) => ok_text(text),
-            Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
-            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
-        }
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let rt = Arc::clone(ctx.rt);
+        let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "desktop".to_string());
+        let cmd_label = format!("cua.op({op})");
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::CuaOp,
+                    command_label: cmd_label,
+                    device: None,
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 300,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    match rt.cua_bridge.call("cua_op", &args).await {
+                        Ok((true, text)) => ok_text(text),
+                        Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
+                        Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+                    }
+                },
+            )
+            .await
     })
 }
 
@@ -558,6 +802,7 @@ pub(super) fn op_cua_batch(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .ok_or_else(|| {
                 err_text(AgentErrorCode::InvalidInput, "cua.batch requires array `ops`")
             })?;
+        let ops_len = ops.as_array().map(|a| a.len()).unwrap_or(0);
         let stop_on_error = ctx.args.bool_or("stopOnError", true);
         let release_held_on_error = ctx.args.bool_or("releaseHeldOnError", true);
         let args = json!({
@@ -565,11 +810,34 @@ pub(super) fn op_cua_batch(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             "stopOnError": stop_on_error,
             "releaseHeldOnError": release_held_on_error,
         });
-        match ctx.rt.cua_bridge.call("cua_batch", &args).await {
-            Ok((true, text)) => ok_text(text),
-            Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
-            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
-        }
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let rt = Arc::clone(ctx.rt);
+        let cwd = ctx.snap.workspace_cwd.clone().unwrap_or_else(|| "desktop".to_string());
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::CuaOp,
+                    command_label: format!("cua.batch({ops_len} ops)"),
+                    device: None,
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 300,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    match rt.cua_bridge.call("cua_batch", &args).await {
+                        Ok((true, text)) => ok_text(text),
+                        Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
+                        Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+                    }
+                },
+            )
+            .await
     })
 }
 
@@ -599,10 +867,53 @@ fn call_args_value(ctx: &KernelToolCtx<'_>) -> Value {
     serde_json::to_value(&ctx.call.arguments).unwrap_or_else(|_| json!({}))
 }
 
-pub(super) fn op_vscreen_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+fn run_managed_vscreen_op<'a, F, Fut>(
+    ctx: KernelToolCtx<'a>,
+    label: &'static str,
+    invoke: F,
+) -> BoxToolFuture<'a>
+where
+    F: FnOnce(Arc<crate::KernelRuntime>, Value) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = (u16, Value)> + Send + 'static,
+{
     Box::pin(async move {
-        let (status, val) = ctx.rt.vscreen_create(call_args_value(&ctx), false).await;
-        finish_vscreen_tool_result(status, val)
+        let (explicit_managed, wake_policy, explicit_timeout_secs) =
+            parse_managed_tool_opts(&ctx)?;
+        let args_val = call_args_value(&ctx);
+        let device = ctx.args.trimmed("targetDevice").map(String::from);
+        let rt = Arc::clone(ctx.rt);
+        let cwd = ctx
+            .snap
+            .workspace_cwd
+            .clone()
+            .unwrap_or_else(|| "vscreen".to_string());
+        ctx.rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: ctx.task_id,
+                    holder: ctx.holder,
+                    kind: ManagedExecKind::VscreenOp,
+                    command_label: label.to_string(),
+                    device,
+                    cwd,
+                    purpose: ctx.args.trimmed("purpose").map(String::from),
+                    explicit_managed,
+                    wake_policy,
+                    default_timeout_secs: 120,
+                    explicit_timeout_secs,
+                },
+                async move {
+                    let (status, val) = invoke(rt, args_val).await;
+                    finish_vscreen_tool_result(status, val)
+                },
+            )
+            .await
+    })
+}
+
+pub(super) fn op_vscreen_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    run_managed_vscreen_op(ctx, "vscreen.create", |rt, args| async move {
+        rt.vscreen_create(args, false).await
     })
 }
 
@@ -614,25 +925,19 @@ pub(super) fn op_vscreen_destroy(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_vscreen_launch_app(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
-    Box::pin(async move {
-        let (status, val) = ctx
-            .rt
-            .vscreen_launch_app(call_args_value(&ctx), false)
-            .await;
-        finish_vscreen_tool_result(status, val)
+    run_managed_vscreen_op(ctx, "vscreen.launch_app", |rt, args| async move {
+        rt.vscreen_launch_app(args, false).await
     })
 }
 
 pub(super) fn op_vscreen_observe(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
-    Box::pin(async move {
-        let (status, val) = ctx.rt.vscreen_observe(call_args_value(&ctx), false).await;
-        finish_vscreen_tool_result(status, val)
+    run_managed_vscreen_op(ctx, "vscreen.observe", |rt, args| async move {
+        rt.vscreen_observe(args, false).await
     })
 }
 
 pub(super) fn op_vscreen_act(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
-    Box::pin(async move {
-        let (status, val) = ctx.rt.vscreen_act(call_args_value(&ctx), false).await;
-        finish_vscreen_tool_result(status, val)
+    run_managed_vscreen_op(ctx, "vscreen.act", |rt, args| async move {
+        rt.vscreen_act(args, false).await
     })
 }
