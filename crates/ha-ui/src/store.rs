@@ -392,12 +392,36 @@ pub struct RoleRoutingSlot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UsageTimeBucket {
+    pub label: String,
+    pub total_tokens: u64,
+    pub tokens_label: String,
+    pub calls: u64,
+    pub errors: u64,
+    pub height_pct: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UsageStatsSummary {
+    pub range_key: String,
+    pub timezone: String,
     pub total_tokens_label: String,
+    pub total_tokens_short: String,
+    pub in_out_sub: String,
     pub calls_label: String,
+    pub calls_short: String,
+    pub avg_latency_sub: String,
     pub cache_hit_label: String,
+    pub cache_hit_sub: String,
     pub errors_label: String,
+    pub errors_short: String,
+    pub time_series: Vec<UsageTimeBucket>,
     pub by_model_rows: Vec<Vec<String>>,
+    pub by_project_rows: Vec<Vec<String>>,
+    pub by_role_rows: Vec<Vec<String>>,
+    pub by_task_rows: Vec<Vec<String>>,
+    pub cache_anomaly_status: String,
+    pub cache_anomaly_rows: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -879,6 +903,16 @@ pub enum UiV2Action {
     OpenPanel {
         panel_tab: String,
     },
+    SetStatsRange {
+        range: String,
+    },
+    SetStatsScope {
+        scope: String,
+    },
+    SetStatsBreakdownTab {
+        tab: String,
+    },
+    RefreshStats,
     SetSessionSubview {
         subview: String,
     },
@@ -1141,6 +1175,16 @@ impl UiV2Action {
             "set_session_subview" => Ok(Self::SetSessionSubview {
                 subview: str_field("subview"),
             }),
+            "set_stats_range" => Ok(Self::SetStatsRange {
+                range: str_field("range"),
+            }),
+            "set_stats_scope" => Ok(Self::SetStatsScope {
+                scope: str_field("scope"),
+            }),
+            "set_stats_breakdown_tab" => Ok(Self::SetStatsBreakdownTab {
+                tab: str_field("tab"),
+            }),
+            "refresh_stats" => Ok(Self::RefreshStats),
             "focus_worker" => Ok(Self::FocusWorker {
                 task_id: str_field("task_id"),
             }),
@@ -1516,6 +1560,10 @@ pub struct UiV2AppStore {
     pub memory_candidates: Vec<MemoryReviewItem>,
     pub stored_memories: Vec<(String, String, String)>,
     pub usage_kpis: Option<UsageStatsSummary>,
+    pub stats_range: String,
+    pub stats_scope: String,
+    pub stats_breakdown_tab: String,
+    pub stats_loading: bool,
     pub vault_entries: Vec<VaultEntryRow>,
     pub daemon_permissions: Vec<DaemonPermissionRow>,
     pub daemon_permissions_any_needs_restart: bool,
@@ -1673,6 +1721,10 @@ impl UiV2AppStore {
             memory_candidates: Vec::new(),
             stored_memories: Vec::new(),
             usage_kpis: None,
+            stats_range: "today".to_string(),
+            stats_scope: "all".to_string(),
+            stats_breakdown_tab: "model".to_string(),
+            stats_loading: false,
             vault_entries: Vec::new(),
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
@@ -2128,6 +2180,10 @@ impl UiV2AppStore {
             memory_candidates,
             stored_memories: Vec::new(),
             usage_kpis: None,
+            stats_range: "today".to_string(),
+            stats_scope: "all".to_string(),
+            stats_breakdown_tab: "model".to_string(),
+            stats_loading: false,
             vault_entries: Vec::new(),
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
@@ -3458,8 +3514,53 @@ impl UiV2AppStore {
                     self.drawer.drawer_kind = DrawerKind::ProjectOrGlobalPanel;
                     self.active_center_tab = norm.clone();
                     self.drawer.close_overlays();
+                    if norm == "stats" {
+                        self.stats_loading = true;
+                        if self.active_project_id.is_empty()
+                            || self.scene == PrimaryScene::CeoOriginHome
+                        {
+                            self.stats_scope = "all".to_string();
+                        }
+                    }
                     live_sync::on_panel_opened(self, &norm);
                 }
+            }
+            UiV2Action::SetStatsRange { range } => {
+                let norm = match range.trim().to_ascii_lowercase().as_str() {
+                    "last_week" | "7d" => "last_week",
+                    "cycle" | "30d" => "cycle",
+                    "history" | "all" => "history",
+                    _ => "today",
+                };
+                self.stats_range = norm.to_string();
+                self.stats_loading = true;
+                live_sync::queue_usage_stats_refresh(self);
+            }
+            UiV2Action::SetStatsScope { scope } => {
+                let can_project = !self.active_project_id.is_empty()
+                    && self.scene != PrimaryScene::CeoOriginHome;
+                let norm = if scope.trim().eq_ignore_ascii_case("project") && can_project {
+                    "project"
+                } else {
+                    "all"
+                };
+                self.stats_scope = norm.to_string();
+                self.stats_loading = true;
+                live_sync::queue_usage_stats_refresh(self);
+            }
+            UiV2Action::SetStatsBreakdownTab { tab } => {
+                let norm = match tab.trim().to_ascii_lowercase().as_str() {
+                    "project" => "project",
+                    "role" => "role",
+                    "task" => "task",
+                    "anomaly" => "anomaly",
+                    _ => "model",
+                };
+                self.stats_breakdown_tab = norm.to_string();
+            }
+            UiV2Action::RefreshStats => {
+                self.stats_loading = true;
+                live_sync::queue_usage_stats_refresh(self);
             }
             UiV2Action::SetSessionSubview { subview } => {
                 self.close_transient_popovers();

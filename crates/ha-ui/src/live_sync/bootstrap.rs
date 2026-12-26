@@ -705,6 +705,22 @@ pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {
     queue_session_hydration(store, agent_key);
 }
 
+pub(crate) fn queue_usage_stats_refresh(store: &mut UiV2AppStore) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    let range = match store.stats_range.as_str() {
+        "last_week" | "cycle" | "history" => store.stats_range.as_str(),
+        _ => "today",
+    };
+    let mut url = format!("api/stats/usage?range={range}");
+    if store.stats_scope == "project" && !store.active_project_id.is_empty() {
+        url.push_str("&projectId=");
+        url.push_str(&urlencode_component(&store.active_project_id));
+    }
+    push_get_effect(store, "usage_stats", &url);
+}
+
 pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     let is_runtime = matches!(panel_tab, "board" | "graph" | "overview");
@@ -764,7 +780,7 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
     });
     when(is_stats, || {
         push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
-        push_get_effect(store, "usage_stats", "api/stats/usage?range=today");
+        queue_usage_stats_refresh(store);
     });
     when(is_workspaces, || {
         let cur = store.ws_dir_browser.current_path.trim();

@@ -2014,60 +2014,285 @@ fn render_memory_panel(store: &UiV2AppStore) -> String {
     out
 }
 
+fn resolve_stats_source_label(store: &UiV2AppStore) -> String {
+    let active_host_name = store
+        .hosts
+        .iter()
+        .find(|h| h.host_id == store.conn.connected_host_id)
+        .map(|h| h.display_name.trim())
+        .filter(|s| !s.is_empty());
+    let base_name = mux::mux_opt_lazy(
+        active_host_name,
+        |n| n.to_string(),
+        || {
+            mux::mux2_lazy(
+                !store.conn.account_handle.trim().is_empty(),
+                (),
+                |_| store.conn.account_handle.trim().to_string(),
+                |_| "当前节点".to_string(),
+            )
+        },
+    );
+    let kind_lbl = mux::mux2(
+        store.conn.profile == crate::ops::ConnProfileKind::Localhost,
+        "本地",
+        "远端",
+    );
+    format!("{base_name} · {kind_lbl}")
+}
+
+fn format_trend_axis_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    mux::mux_opt_lazy(
+        trimmed.rsplit_once(' ').map(|(_, t)| t),
+        |t| t.chars().take(5).collect(),
+        || {
+            mux::mux2_lazy(
+                trimmed.len() >= 10
+                    && trimmed.as_bytes().get(4) == Some(&b'-')
+                    && trimmed.as_bytes().get(7) == Some(&b'-'),
+                trimmed,
+                |s| s.chars().skip(5).take(5).collect(),
+                |s| s.chars().take(5).collect(),
+            )
+        },
+    )
+}
+
 fn render_stats_panel(store: &UiV2AppStore) -> String {
-    let mut out = mux::mux_opt_lazy(
+    let source_esc = escape_html(&resolve_stats_source_label(store));
+    let can_scope_project =
+        !store.active_project_id.is_empty() && store.scene != PrimaryScene::CeoOriginHome;
+    let active_range = store.stats_range.as_str();
+    let active_scope = mux::mux2(
+        can_scope_project && store.stats_scope == "project",
+        "project",
+        "all",
+    );
+    let active_tab = store.stats_breakdown_tab.as_str();
+    let refresh_lbl = mux::mux2(store.stats_loading, "刷新中…", "刷新");
+
+    let mut out = String::with_capacity(4096);
+    out.push_str(&format!(
+        r#"<div class="stats-page"><div class="stats-head"><div class="stats-head-left"><button type="button" class="stats-back-btn" data-goto-panel="session">← 返回</button><h2 class="stats-title">用量统计</h2></div><div class="stats-head-right"><span class="stats-source-pill"><span class="dot live" aria-hidden="true"></span>{source_esc}</span><button type="button" class="stats-refresh-btn" data-stats-refresh="1">{refresh_lbl}</button></div></div>"#
+    ));
+
+    let range_pills: String = [
+        ("today", "今日"),
+        ("last_week", "7天"),
+        ("cycle", "30天"),
+        ("history", "全部"),
+    ]
+    .iter()
+    .map(|(k, lbl)| {
+        let act_cls = mux::mux2(*k == active_range, " is-active", "");
+        let pressed = mux::mux2(*k == active_range, "true", "false");
+        format!(
+            r#"<button type="button" class="stats-pill{act_cls}" data-stats-range="{k}" aria-pressed="{pressed}">{lbl}</button>"#
+        )
+    })
+    .collect();
+
+    let scope_pills = mux::mux2_lazy(
+        can_scope_project,
+        (),
+        |_| {
+            let all_cls = mux::mux2(active_scope == "all", " is-active", "");
+            let proj_cls = mux::mux2(active_scope == "project", " is-active", "");
+            let all_p = mux::mux2(active_scope == "all", "true", "false");
+            let proj_p = mux::mux2(active_scope == "project", "true", "false");
+            format!(
+                r#"<div class="stats-pill-group" role="group" aria-label="统计范围"><button type="button" class="stats-pill{all_cls}" data-stats-scope="all" aria-pressed="{all_p}">全部项目</button><button type="button" class="stats-pill{proj_cls}" data-stats-scope="project" aria-pressed="{proj_p}">当前项目</button></div>"#
+            )
+        },
+        |_| {
+            r#"<div class="stats-pill-group" role="group" aria-label="统计范围"><button type="button" class="stats-pill is-active" data-stats-scope="all" aria-pressed="true">全部项目</button></div>"#.to_string()
+        },
+    );
+    out.push_str(&format!(
+        r#"<div class="stats-filter-bar"><div class="stats-pill-group" role="group" aria-label="时间窗">{range_pills}</div>{scope_pills}</div>"#
+    ));
+
+    let body_html = mux::mux_opt_lazy(
         store.usage_kpis.as_ref(),
         |kpi| {
-            let kpi_rows = vec![
-                PlanarGroupRow::static_kv(
-                    "今日总消耗 Token",
-                    kpi.total_tokens_label.clone(),
-                    DotSemantic::Normal,
-                ),
-                PlanarGroupRow::static_kv(
-                    "总调用次数与平均延迟",
-                    kpi.calls_label.clone(),
-                    DotSemantic::Normal,
-                ),
-                PlanarGroupRow::static_kv(
-                    "Prompt 缓存命中率",
-                    kpi.cache_hit_label.clone(),
-                    DotSemantic::Normal,
-                ),
-                PlanarGroupRow::static_kv(
-                    "错误调用次数",
-                    kpi.errors_label.clone(),
-                    mux::mux2(
-                        kpi.errors_label.starts_with("0 "),
-                        DotSemantic::Normal,
-                        DotSemantic::Abnormal,
-                    ),
-                ),
-            ];
-            let mut kpi_out = render_sec_label("今日 Token 用量与缓存统计 (/api/stats/usage)", "Today");
-            kpi_out.push_str(&render_planar_group_box(&kpi_rows));
-            kpi_out.push_str(&mux::mux2_lazy(
-                kpi.by_model_rows.is_empty(),
+            let err_dot = mux::mux2(
+                kpi.errors_short.starts_with("0 "),
+                "dot live",
+                "dot err",
+            );
+            let mut s = format!(
+                r#"<div class="stats-kpi-grid"><div class="stats-kpi-card"><div class="stats-kpi-label">总 Token</div><div class="stats-kpi-value tabular">{}</div><div class="stats-kpi-sub tabular">{}</div></div><div class="stats-kpi-card"><div class="stats-kpi-label">调用次数</div><div class="stats-kpi-value tabular">{}</div><div class="stats-kpi-sub tabular">{}</div></div><div class="stats-kpi-card"><div class="stats-kpi-label">缓存命中</div><div class="stats-kpi-value tabular">{}</div><div class="stats-kpi-sub tabular">{}</div></div><div class="stats-kpi-card"><div class="stats-kpi-label"><span class="{err_dot}" aria-hidden="true"></span> 错误调用</div><div class="stats-kpi-value tabular">{}</div><div class="stats-kpi-sub">{}</div></div></div>"#,
+                escape_html(&kpi.total_tokens_short),
+                escape_html(&kpi.in_out_sub),
+                escape_html(&kpi.calls_short),
+                escape_html(&kpi.avg_latency_sub),
+                escape_html(&kpi.cache_hit_label),
+                escape_html(&kpi.cache_hit_sub),
+                escape_html(&kpi.errors_short),
+                escape_html(mux::mux2(kpi.errors_short.starts_with("0 "), "运行平稳", "存在失败请求")),
+            );
+
+            let trend_html = mux::mux2_lazy(
+                kpi.time_series.is_empty(),
                 (),
-                |_| String::new(),
+                |_| r#"<div class="stats-trend-card"><div class="stats-section-head"><span>用量趋势</span><span class="muted">暂无数据</span></div></div>"#.to_string(),
                 |_| {
-                    render_hairline_table(
-                        Some("按模型用量与缓存命中明细"),
-                        &[
-                            "模型".into(),
-                            "调用".into(),
-                            "总 Token".into(),
-                            "缓存".into(),
-                        ],
-                        &kpi.by_model_rows,
-                        None,
+                    let total_bars = kpi.time_series.len();
+                    let bars: String = kpi
+                        .time_series
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, b)| {
+                            let h = b.height_pct.clamp(4, 100);
+                            let tip = escape_html(&format!(
+                                "{} · {} Token · {} 次",
+                                b.label, b.tokens_label, b.calls
+                            ));
+                            let lbl_short = mux::mux2_lazy(
+                                total_bars > 8 && idx % 2 == 1 && idx + 1 != total_bars,
+                                (),
+                                |_| String::new(),
+                                |_| format_trend_axis_label(&b.label),
+                            );
+                            let err_cls = mux::mux2(b.errors > 0, " has-err", "");
+                            format!(
+                                r#"<div class="stats-bar-col" title="{tip}"><div class="stats-bar-track"><div class="stats-bar-fill{err_cls}" style="height:{h}%"></div></div><div class="stats-bar-lbl tabular">{}</div></div>"#,
+                                escape_html(&lbl_short)
+                            )
+                        })
+                        .collect();
+                    let tz_badge = mux::mux2_lazy(
+                        !kpi.timezone.is_empty(),
+                        (),
+                        |_| escape_html(&kpi.timezone),
+                        |_| "Token".to_string(),
+                    );
+                    format!(
+                        r#"<div class="stats-trend-card"><div class="stats-section-head"><span>用量趋势</span><span class="muted">{tz_badge}</span></div><div class="stats-bars">{bars}</div></div>"#
                     )
                 },
+            );
+            s.push_str(&trend_html);
+
+            let alert_cnt = kpi.cache_anomaly_rows.len();
+            let anomaly_lbl = mux::mux2_lazy(
+                alert_cnt > 0,
+                alert_cnt,
+                |n| format!("缓存异常 ({n})"),
+                |_| "缓存异常".to_string(),
+            );
+            let tabs_html: String = [
+                ("model", "按模型".to_string()),
+                ("project", "按项目".to_string()),
+                ("role", "按角色".to_string()),
+                ("task", "按任务".to_string()),
+                ("anomaly", anomaly_lbl),
+            ]
+            .iter()
+            .map(|(k, lbl)| {
+                let act_cls = mux::mux2(*k == active_tab, " is-active", "");
+                let sel = mux::mux2(*k == active_tab, "true", "false");
+                format!(
+                    r#"<button type="button" class="stats-tab-btn{act_cls}" role="tab" aria-selected="{sel}" data-stats-tab="{k}">{}</button>"#,
+                    escape_html(lbl)
+                )
+            })
+            .collect();
+            s.push_str(&format!(
+                r#"<div class="stats-tab-strip" role="tablist" aria-label="统计维度">{tabs_html}</div>"#
             ));
-            kpi_out
+
+            let tab_body = mux::priority_mux_lazy(
+                kpi,
+                [
+                    (active_tab == "project", |k| {
+                        mux::mux2_lazy(
+                            k.by_project_rows.is_empty(),
+                            (),
+                            |_| r#"<div class="stats-empty-card">当前时间窗内无项目用量明细</div>"#.to_string(),
+                            |_| {
+                                render_hairline_table(
+                                    Some("按项目用量明细"),
+                                    &["项目".into(), "调用".into(), "总 Token".into(), "缓存".into()],
+                                    &k.by_project_rows,
+                                    None,
+                                )
+                            },
+                        )
+                    }),
+                    (active_tab == "role", |k| {
+                        mux::mux2_lazy(
+                            k.by_role_rows.is_empty(),
+                            (),
+                            |_| r#"<div class="stats-empty-card">当前时间窗内无角色用量明细</div>"#.to_string(),
+                            |_| {
+                                render_hairline_table(
+                                    Some("按角色用量明细"),
+                                    &["角色".into(), "调用".into(), "总 Token".into(), "缓存".into()],
+                                    &k.by_role_rows,
+                                    None,
+                                )
+                            },
+                        )
+                    }),
+                    (active_tab == "task", |k| {
+                        mux::mux2_lazy(
+                            k.by_task_rows.is_empty(),
+                            (),
+                            |_| r#"<div class="stats-empty-card">当前时间窗内无任务用量明细</div>"#.to_string(),
+                            |_| {
+                                render_hairline_table(
+                                    Some("按任务用量明细"),
+                                    &["任务".into(), "角色".into(), "总 Token".into(), "缓存".into()],
+                                    &k.by_task_rows,
+                                    None,
+                                )
+                            },
+                        )
+                    }),
+                    (active_tab == "anomaly", |k| {
+                        mux::mux2_lazy(
+                            k.cache_anomaly_rows.is_empty(),
+                            (),
+                            |_| r#"<div class="stats-empty-card">当前时间窗内无缓存异常</div>"#.to_string(),
+                            |_| {
+                                render_hairline_table(
+                                    Some("缓存命中异常告警"),
+                                    &["目标".into(), "命中率".into(), "级别".into(), "摘要".into()],
+                                    &k.cache_anomaly_rows,
+                                    None,
+                                )
+                            },
+                        )
+                    }),
+                ],
+                |k| {
+                    mux::mux2_lazy(
+                        k.by_model_rows.is_empty(),
+                        (),
+                        |_| r#"<div class="stats-empty-card">当前时间窗内无模型用量明细</div>"#.to_string(),
+                        |_| {
+                            render_hairline_table(
+                                Some("按模型用量与缓存命中明细"),
+                                &["模型".into(), "调用".into(), "总 Token".into(), "缓存".into()],
+                                &k.by_model_rows,
+                                None,
+                            )
+                        },
+                    )
+                },
+            );
+            s.push_str(&format!(r#"<div class="stats-table-scroll">{tab_body}</div>"#));
+            s
         },
-        String::new,
+        || {
+            let msg = mux::mux2(store.stats_loading, "正在同步用量统计…", "暂无用量统计数据，点击右上角「刷新」重试");
+            format!(r#"<div class="stats-empty-card">{msg}</div>"#)
+        },
     );
+    out.push_str(&body_html);
+
     let provider_rows = vec![PlanarGroupRow::interactive(
         Some((IconId::SysProvider, DotSemantic::Normal)),
         "立即执行全部 Provider 实时探活",
@@ -2077,6 +2302,7 @@ fn render_stats_panel(store: &UiV2AppStore) -> String {
         "provider:all:health_probe",
     )];
     out.push_str(&render_planar_group_box(&provider_rows));
+    out.push_str("</div>");
     out
 }
 
@@ -2386,5 +2612,84 @@ mod tests {
             assert!(!html.is_empty(), "empty panel for {tab}");
             assert!(!html.contains("3b82f6"), "forbidden blue in panel {tab}");
         }
+    }
+
+    #[test]
+    fn stats_panel_and_dual_entries_render_complete_usage_view_without_blue() {
+        let mut store = UiV2AppStore::new(392);
+        store.active_project_id = "proj-1".into();
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.conn.account_handle = "mac-studio".into();
+        store.conn.profile = crate::ops::ConnProfileKind::Tailscale;
+        store.usage_kpis = Some(crate::store::UsageStatsSummary {
+            range_key: "today".into(),
+            timezone: "Asia/Shanghai".into(),
+            total_tokens_label: "125.4K (入 90.0K / 出 35.4K)".into(),
+            total_tokens_short: "125.4K".into(),
+            in_out_sub: "入 90.0K / 出 35.4K".into(),
+            calls_label: "18 次 · 均延 420ms".into(),
+            calls_short: "18 次".into(),
+            avg_latency_sub: "均延 420ms".into(),
+            cache_hit_label: "74%".into(),
+            cache_hit_sub: "命中 66.6K".into(),
+            errors_label: "0 次".into(),
+            errors_short: "0 次".into(),
+            time_series: vec![crate::store::UsageTimeBucket {
+                label: "10:00".into(),
+                total_tokens: 125400,
+                tokens_label: "125.4K".into(),
+                calls: 18,
+                errors: 0,
+                height_pct: 100,
+            }],
+            by_model_rows: vec![vec!["gpt-5".into(), "18 次".into(), "125.4K".into(), "缓存 74%".into()]],
+            by_project_rows: vec![vec!["HumanAgent".into(), "18 次".into(), "125.4K".into(), "缓存 74%".into()]],
+            by_role_rows: vec![vec!["Worker".into(), "14 次".into(), "100.0K".into(), "缓存 76%".into()]],
+            by_task_rows: vec![vec!["实现统计页".into(), "Worker".into(), "62.0K".into(), "缓存 78%".into()]],
+            cache_anomaly_status: "warning".into(),
+            cache_anomaly_rows: vec![vec!["gpt-5".into(), "40% (基线 78%)".into(), "告警".into(), "命中下降".into()]],
+        });
+        store
+            .apply_action(UiV2Action::OpenPanel {
+                panel_tab: "stats".into(),
+            })
+            .unwrap();
+
+        let panel = render_project_global_panels_chip(&store).unwrap();
+        for expected in [
+            "← 返回",
+            "Mac Studio M3 Ultra · 远端",
+            "data-stats-refresh=\"1\"",
+            "data-stats-range=\"today\"",
+            "data-stats-range=\"last_week\"",
+            "data-stats-range=\"cycle\"",
+            "data-stats-range=\"history\"",
+            "data-stats-scope=\"all\"",
+            "data-stats-scope=\"project\"",
+            "stats-kpi-grid",
+            "125.4K",
+            "stats-bars",
+            "按模型",
+            "按项目",
+            "按角色",
+            "按任务",
+            "缓存异常 (1)",
+            "provider:all:health_probe",
+        ] {
+            assert!(panel.contains(expected), "missing `{expected}` in stats panel: {panel}");
+        }
+        assert!(!panel.contains("3b82f6"));
+
+        store.folds.toggle("scope_menu");
+        let shell = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(shell.contains(r#"data-goto-panel="stats""#));
+        assert!(shell.contains("用量统计"));
+        let sidebar = crate::chips::render_space_index_chip(&store).unwrap();
+        assert!(sidebar.contains(r#"data-goto-panel="stats""#));
+        assert!(sidebar.contains(">用量<"));
+
+        assert_eq!(format_trend_axis_label("2026-12-25"), "12-25");
+        assert_eq!(format_trend_axis_label("2026-12-25 14:00"), "14:00");
+        assert_eq!(format_trend_axis_label("10:00"), "10:00");
     }
 }

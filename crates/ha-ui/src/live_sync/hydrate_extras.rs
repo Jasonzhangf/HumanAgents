@@ -255,6 +255,7 @@ pub(crate) fn hydrate_stored_memories(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
+    store.stats_loading = false;
     let Some(s) = val.get("summary") else {
         return;
     };
@@ -268,6 +269,10 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
         .unwrap_or(0);
     let out_tok = s
         .get("outputTokens")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let cached_in = s
+        .get("cachedInputTokens")
         .and_then(value_as_u64_rounded)
         .unwrap_or(0);
     let calls = s.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
@@ -284,8 +289,68 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
         .and_then(value_as_u64_rounded)
         .unwrap_or(0);
 
+    let range_key = val
+        .get("rangeKey")
+        .and_then(Value::as_str)
+        .unwrap_or(store.stats_range.as_str())
+        .to_string();
+    let timezone = val
+        .get("timezone")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let clip_label = |raw: &str, max_chars: usize| -> String {
+        let trimmed = raw.trim();
+        let mut chars = trimmed.chars();
+        let head: String = chars.by_ref().take(max_chars).collect();
+        if chars.next().is_some() {
+            format!("{head}…")
+        } else {
+            head
+        }
+    };
+
+    let mut time_series = Vec::new();
+    on_some(val.get("timeSeries").and_then(Value::as_array), |tarr| {
+        let start = tarr.len().saturating_sub(16);
+        let slice = &tarr[start..];
+        let max_tok = slice
+            .iter()
+            .filter_map(|p| p.get("totalTokens").and_then(value_as_u64_rounded))
+            .max()
+            .unwrap_or(0);
+        for p in slice {
+            let label = p
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let b_tok = p
+                .get("totalTokens")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            let b_calls = p.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
+            let b_errs = p.get("errors").and_then(value_as_u64_rounded).unwrap_or(0);
+            let height_pct = if max_tok == 0 || b_tok == 0 {
+                if b_calls > 0 { 8 } else { 4 }
+            } else {
+                ((b_tok.saturating_mul(100) / max_tok).clamp(4, 100)) as u8
+            };
+            time_series.push(crate::store::UsageTimeBucket {
+                label,
+                total_tokens: b_tok,
+                tokens_label: fmt_compact_num(b_tok),
+                calls: b_calls,
+                errors: b_errs,
+                height_pct,
+            });
+        }
+    });
+
     let mut by_model_rows = Vec::new();
-    on_some(val.get("byModel").and_then(Value::as_array), |marr| { for r in marr.iter().take(8) {
+    on_some(val.get("byModel").and_then(Value::as_array), |marr| {
+        for r in marr.iter().take(12) {
             let model = str_or(r, "model", "providerId").unwrap_or("model");
             let m_tok = r
                 .get("totalTokens")
@@ -302,19 +367,135 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                 fmt_compact_num(m_tok),
                 format!("缓存 {m_hit}%"),
             ]);
-        } });
+        }
+    });
+
+    let mut by_project_rows = Vec::new();
+    on_some(val.get("byProject").and_then(Value::as_array), |parr| {
+        for r in parr.iter().take(12) {
+            let name = str_or(r, "projectName", "projectId").unwrap_or("项目");
+            let p_tok = r
+                .get("totalTokens")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            let p_calls = r.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
+            let p_hit = r
+                .get("cacheHitRate")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            by_project_rows.push(vec![
+                clip_label(name, 22),
+                format!("{p_calls} 次"),
+                fmt_compact_num(p_tok),
+                format!("缓存 {p_hit}%"),
+            ]);
+        }
+    });
+
+    let mut by_role_rows = Vec::new();
+    on_some(val.get("byWorkRole").and_then(Value::as_array), |rarr| {
+        for r in rarr.iter().take(12) {
+            let label = str_or(r, "label", "key").unwrap_or("角色");
+            let r_tok = r
+                .get("totalTokens")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            let r_calls = r.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
+            let r_hit = r
+                .get("cacheHitRate")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            by_role_rows.push(vec![
+                clip_label(label, 18),
+                format!("{r_calls} 次"),
+                fmt_compact_num(r_tok),
+                format!("缓存 {r_hit}%"),
+            ]);
+        }
+    });
+
+    let mut by_task_rows = Vec::new();
+    on_some(val.get("byTask").and_then(Value::as_array), |tarr| {
+        for r in tarr.iter().take(15) {
+            let title = str_or(r, "taskTitle", "taskId").unwrap_or("任务");
+            let role_lbl = str_or(r, "workRoleLabel", "workRole").unwrap_or("—");
+            let t_tok = r
+                .get("totalTokens")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            let t_hit = r
+                .get("cacheHitRate")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            by_task_rows.push(vec![
+                clip_label(title, 20),
+                clip_label(role_lbl, 10),
+                fmt_compact_num(t_tok),
+                format!("缓存 {t_hit}%"),
+            ]);
+        }
+    });
+
+    let mut cache_anomaly_status = "healthy".to_string();
+    let mut cache_anomaly_rows = Vec::new();
+    on_some(val.get("cacheAnomalies").and_then(Value::as_object), |ca| {
+        if let Some(st) = ca.get("status").and_then(Value::as_str) {
+            cache_anomaly_status = st.to_string();
+        }
+        if let Some(alerts) = ca.get("activeAlerts").and_then(Value::as_array) {
+            for a in alerts.iter().take(12) {
+                let target = str_or(a, "targetLabel", "targetKey").unwrap_or("目标");
+                let cur_hit = a
+                    .get("currentHitRate")
+                    .and_then(value_as_u64_rounded)
+                    .unwrap_or(0);
+                let base_opt = a.get("baselineHitRate").and_then(value_as_u64_rounded);
+                let hit_desc = match base_opt {
+                    Some(base) => format!("{cur_hit}% (基线 {base}%)"),
+                    None => format!("{cur_hit}%"),
+                };
+                let sev = a.get("severity").and_then(Value::as_str).unwrap_or("warning");
+                let sev_lbl = if sev == "critical" { "严重" } else { "告警" };
+                let summary = a.get("summary").and_then(Value::as_str).unwrap_or("");
+                cache_anomaly_rows.push(vec![
+                    clip_label(target, 18),
+                    hit_desc,
+                    sev_lbl.to_string(),
+                    clip_label(summary, 28),
+                ]);
+            }
+        }
+    });
 
     store.usage_kpis = Some(UsageStatsSummary {
+        range_key,
+        timezone,
         total_tokens_label: format!(
             "{} (入 {} / 出 {})",
             fmt_compact_num(total_tok),
             fmt_compact_num(in_tok),
             fmt_compact_num(out_tok)
         ),
+        total_tokens_short: fmt_compact_num(total_tok),
+        in_out_sub: format!(
+            "入 {} / 出 {}",
+            fmt_compact_num(in_tok),
+            fmt_compact_num(out_tok)
+        ),
         calls_label: format!("{calls} 次 · 均延 {avg_lat}ms"),
+        calls_short: format!("{calls} 次"),
+        avg_latency_sub: format!("均延 {avg_lat}ms"),
         cache_hit_label: format!("{hit_pct}%"),
+        cache_hit_sub: format!("命中 {}", fmt_compact_num(cached_in)),
         errors_label: format!("{errs} 次"),
+        errors_short: format!("{errs} 次"),
+        time_series,
         by_model_rows,
+        by_project_rows,
+        by_role_rows,
+        by_task_rows,
+        cache_anomaly_status,
+        cache_anomaly_rows,
     });
 }
 

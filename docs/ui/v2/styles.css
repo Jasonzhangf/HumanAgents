@@ -2618,7 +2618,7 @@ details[open]>.ctx-layer-head::before,details[open]>.ctx-request-head::before{tr
   border-top:1px solid var(--edge);background:var(--surface);
   display:flex;flex-direction:column;gap:6px;
 }
-.ha-sessions-sidebar .sb-quick-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.ha-sessions-sidebar .sb-quick-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
 .ha-sessions-sidebar .sb-quick-chip{
   height:28px;border-radius:7px;padding:0 4px;background:var(--bg);border:1px solid var(--edge);
   display:inline-flex;align-items:center;justify-content:center;gap:4px;
@@ -2806,3 +2806,37 @@ mark{
 .ws-picker-foot-row{display:flex;align-items:center;gap:8px;min-width:0}
 .ws-picker-foot-row .mono-input{margin-top:0;flex:1 1 auto;min-width:0}
 .ws-jump-btn,.ws-submit-btn{flex:0 0 auto;white-space:nowrap}
+
+/* Usage Statistics Page (Mobile-first, theme-aware, zero forbidden blue) */
+.stats-page{display:flex;flex-direction:column;gap:12px;width:100%;max-width:960px;margin:0 auto;padding:0 0 24px;min-width:0}
+.stats-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.stats-head-left{display:flex;align-items:center;gap:8px;min-width:0}
+.stats-head-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.stats-back-btn,.stats-refresh-btn{height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--edge);background:var(--surface);color:var(--text);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
+.stats-back-btn:hover,.stats-refresh-btn:hover{border-color:var(--edge-strong)}
+.stats-title{margin:0;font-size:16px;font-weight:650;color:var(--text);letter-spacing:-0.01em}
+.stats-source-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--edge);background:var(--surface);color:var(--text-muted);font-size:11.5px;white-space:nowrap}
+.stats-filter-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.stats-pill-group{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;border:1px solid var(--edge);background:var(--surface);max-width:100%;overflow-x:auto}
+.stats-pill{height:28px;padding:0 11px;border-radius:7px;border:none;background:transparent;color:var(--text-muted);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
+.stats-pill.is-active{background:var(--text);color:var(--bg);font-weight:600}
+.stats-kpi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media (min-width:720px){.stats-kpi-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.stats-kpi-card{padding:11px 12px;border-radius:12px;border:1px solid var(--edge);background:var(--surface);display:flex;flex-direction:column;gap:4px;min-width:0}
+.stats-kpi-label{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stats-kpi-value{font-size:19px;font-weight:680;color:var(--text);line-height:1.2;letter-spacing:-0.02em}
+.stats-kpi-sub{font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stats-trend-card{padding:12px;border-radius:12px;border:1px solid var(--edge);background:var(--surface);display:flex;flex-direction:column;gap:10px;min-width:0}
+.stats-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--text)}
+.stats-bars{display:flex;align-items:flex-end;gap:5px;height:112px;padding-top:4px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-width:0}
+.stats-bar-col{flex:1 1 0;min-width:18px;height:100%;display:flex;flex-direction:column;align-items:center;gap:4px}
+.stats-bar-track{flex:1 1 auto;width:100%;display:flex;align-items:flex-end;justify-content:center}
+.stats-bar-fill{width:100%;max-width:24px;min-height:4px;border-radius:4px 4px 2px 2px;background:color-mix(in srgb,var(--text) 78%,transparent)}
+.stats-bar-fill.has-err{background:var(--status-danger)}
+.stats-bar-lbl{font-size:9.5px;color:var(--text-muted);white-space:nowrap;line-height:1;min-height:10px}
+.stats-tab-strip{display:flex;align-items:center;gap:5px;overflow-x:auto;padding-bottom:2px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.stats-tab-btn{height:28px;padding:0 9px;border-radius:999px;border:1px solid var(--edge);background:var(--surface);color:var(--text-muted);font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+.stats-tab-btn.is-active{border-color:var(--text);background:var(--text);color:var(--bg);font-weight:600}
+.stats-empty-card{padding:18px 14px;border-radius:12px;border:1px dashed var(--edge);background:var(--surface);color:var(--text-muted);font-size:12.5px;text-align:center}
+.stats-page .hairline-table-wrap,.stats-table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+.stats-table-scroll .hairline-table th,.stats-table-scroll .hairline-table td:nth-child(n+2){white-space:nowrap}
