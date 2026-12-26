@@ -32,6 +32,7 @@ mod policy_overrides;
 pub mod provider_health;
 pub mod stats;
 pub mod storage;
+pub(crate) mod sticky_turn_store;
 pub mod system_metrics;
 pub mod task_archive;
 pub mod tech_master_evolution;
@@ -370,7 +371,7 @@ pub struct KernelRuntime {
     pub(crate) cache_slot_pool:
         std::sync::Mutex<ha_operators::cache_slot_op::CacheSlotPoolState>,
     pub(crate) sticky_turn_states:
-        std::sync::Mutex<ha_operators::cache_slot_op::StickyTurnStateTable>,
+        std::sync::Mutex<sticky_turn_store::StickyTurnStateStore>,
     pub(crate) cluster_relay_backoff:
         std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32)>>,
     pub(crate) error_storm_tracker:
@@ -502,6 +503,12 @@ impl KernelRuntime {
         let connection_routes = Arc::new(cluster::transport::ConnectionRouteRuntime::load(
             &config.data_root,
         ));
+        let sticky_turn_states = std::sync::Mutex::new(
+            sticky_turn_store::StickyTurnStateStore::load(
+                &config.data_root,
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+            ),
+        );
         let runtime = Arc::new(Self {
             config,
             store,
@@ -606,9 +613,7 @@ impl KernelRuntime {
             cache_slot_pool: std::sync::Mutex::new(
                 ha_operators::cache_slot_op::CacheSlotPoolState::default(),
             ),
-            sticky_turn_states: std::sync::Mutex::new(
-                ha_operators::cache_slot_op::StickyTurnStateTable::default(),
-            ),
+            sticky_turn_states,
             cluster_relay_backoff: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             error_storm_tracker: std::sync::Mutex::new(
                 ha_operators::fsm::ErrorStormTracker::default(),

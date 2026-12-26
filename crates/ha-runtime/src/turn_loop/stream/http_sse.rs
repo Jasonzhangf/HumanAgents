@@ -55,6 +55,7 @@ impl KernelRuntime {
         initial_prompt: Option<TransientPrompt>,
     ) -> Vec<ModelMessage> {
         let tools = &tool_policy.tools;
+        let cached_tool_tokens = ha_operators::context_op::budget::tool_tokens(tools);
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_calls_used: usize = 0;
         let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -248,13 +249,17 @@ impl KernelRuntime {
                                 }
                             }
                             if pending_rotation.is_none() {
-                                let fit_budget = ha_operators::context_op::budget::Budget::new_with_threshold(
-                                    self.config.context_window_tokens,
-                                    self.config.compact_threshold_percent,
-                                    &req.endpoint,
-                                    &req.tools,
-                                );
-                                let est_input = fit_budget.tokens(&req.messages);
+                                let req_tool_tokens = if req.tools.len() == tools.len() {
+                                    cached_tool_tokens
+                                } else {
+                                    ha_operators::context_op::budget::tool_tokens(&req.tools)
+                                };
+                                let est_input = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                                    req_tool_tokens,
+                                    &req.messages,
+                                    None,
+                                )
+                                .unwrap_or(req_tool_tokens);
                                 let fit = ha_operators::fsm::evaluate_fitted_output_cap(
                                     self.config.context_window_tokens,
                                     est_input,
@@ -406,7 +411,8 @@ impl KernelRuntime {
                                                             &mut readonly_exploration_state,
                                                             &mut compaction_pressure_state, &mut pending_rotation,
                                                             &mut rotated_this_step, &stat_project_id, stat_agent_cat,
-                                                            stat_work_role, call_latency_ms, sent_sticky_turn_state, ok_out,
+                                                            stat_work_role, call_latency_ms, sent_sticky_turn_state,
+                                                            cached_tool_tokens, ok_out,
                                                         ).await?;
                                                         if resolved_provider_id != prev_provider {
                                                             compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
@@ -623,6 +629,7 @@ impl KernelRuntime {
         stat_work_role: &str,
         call_latency_ms: u64,
         sent_sticky_turn_state: bool,
+        cached_tool_tokens: usize,
         ok_out: ModelAttemptSuccess,
     ) -> Result<ControlFlow<()>, String> {
         let (text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms, _finish_reason) = ok_out;
@@ -896,6 +903,7 @@ impl KernelRuntime {
                             seen_goal_patch_seq: layout.seen_goal_patch_seq,
                             folded_goal_patch_seq: layout.folded_goal_patch_seq,
                             frozen_len: layout.frozen_len,
+                            cached_tool_tokens,
                             inbox: std::mem::take(&mut layout.inbox),
                         },
                     )
@@ -934,6 +942,18 @@ impl KernelRuntime {
                                 self.fail_context_preparation(task_id, &reason, turn_file_changes);
                                 return Ok(ControlFlow::Break(()));
                             }
+                        }
+                    } else {
+                        let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
+                        let fold_report = super::super::tool_fold::fold_old_tool_outputs_amortized(
+                            task_id,
+                            &spill_dir,
+                            layout.frozen_len,
+                            messages,
+                        );
+                        if fold_report.folded_count > 0 {
+                            layout.token_cursor =
+                                ha_operators::context_op::budget::TokenCursor::default();
                         }
                     }
                     ControlFlow::Continue(())
