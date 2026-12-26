@@ -1,6 +1,6 @@
 ---
 name: memory-curation
-description: "CoALA offline episodic-to-semantic memory consolidator: high-value rule admission, Ontology Drift, and approval-gated Skill updates."
+description: "CoALA offline episodic-to-semantic memory consolidator: high-value rule admission and Ontology Drift."
 disable-model-invocation: false
 user-invocable: false
 ---
@@ -22,9 +22,5 @@ user-invocable: false
 ## 3. 用户拒绝复盘（`[记忆偏好复盘]`）
 当收到 `[记忆偏好复盘]` 任务时，对比被拒绝提案、近期批准提案与用户会话记录，提炼筛选偏好规则并调用 `memory.propose_approval(scope="user_preference", ...)`。
 
-## 4. 通过审批增量进化 Skill 规则（`Docs-as-Code`）
-1. 从执行日志、门禁拒绝信号（`[派发门禁拒绝]` / `[验收门禁拒绝]`）与 Review 打回原因中，识别各角色常踩的猜测点或流程摩擦。
-2. 抽象为可执行规则（适用角色与阶段 / 明确动作与可选路径 / 消除的问题），调用：
-   `memory.propose_approval(scope="erp_skill", targetSkill="<目标 Skill 名>", title="...", content="...")`
-   常见 `targetSkill`：`internal-collaboration-ticket`、`internal-tools`、`patrol-sentinel-scripts`、`web-search`（或具体项目 Skill）。
-3. 严禁直接修改 Skill 文件；审批通过后内核会自动将规则追加到目标 `SKILL.md` 的 `<!-- ha:approved-erp-updates -->` 保护区（OTA 升级不覆盖）。
+## 4. Skill / Prompt 演进边界
+- Skill 与 Prompt 属于 Procedural 层，演进统一走 `hot-override-evolution` 或源码 PR；严禁通过 `memory.propose_approval` 修改或追加任何 `SKILL.md` 文件。

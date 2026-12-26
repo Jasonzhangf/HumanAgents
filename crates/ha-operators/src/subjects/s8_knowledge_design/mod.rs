@@ -27,7 +27,7 @@ use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedDesignTransition, AdmittedMemorySettlement, DesignSessionRef, DesignSessionStatus,
     MemoryApprovalStatus, MemoryEntry, MemorySettlementRef, MemorySettlementTarget,
-    MemoryTargetScope, ProjectScopeId,
+    ProjectScopeId,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -58,7 +58,6 @@ pub struct ValidatedMemorySettlement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemorySettlementTargetRule {
     pub has_entry: bool,
-    pub is_erp_skill: Option<bool>,
     pub target: MemorySettlementTarget,
 }
 
@@ -66,17 +65,10 @@ pub struct MemorySettlementTargetRule {
 pub const MEMORY_SETTLEMENT_TARGET_TABLE: &[MemorySettlementTargetRule] = &[
     MemorySettlementTargetRule {
         has_entry: false,
-        is_erp_skill: None,
         target: MemorySettlementTarget::SkipMissing,
     },
     MemorySettlementTargetRule {
         has_entry: true,
-        is_erp_skill: Some(true),
-        target: MemorySettlementTarget::ErpSkillLedger,
-    },
-    MemorySettlementTargetRule {
-        has_entry: true,
-        is_erp_skill: Some(false),
         target: MemorySettlementTarget::StandardMemoryDoc,
     },
 ];
@@ -185,21 +177,16 @@ fn validate_memory_approval_transition(
 }
 
 /// Step 2 (`s8_memory_settlement`): resolves target document routing (`SkipMissing`,
-/// `ErpSkillLedger`, `StandardMemoryDoc`) and meta-reflection tracking via
-/// `appsdk_table_engine::find_rule`.
+/// `StandardMemoryDoc`) and meta-reflection tracking via `appsdk_table_engine::find_rule`.
 fn resolve_memory_settlement_plan(
     policy: &S8MemorySettlementPolicyTable,
     validated: ValidatedMemorySettlement,
 ) -> Result<AdmittedMemorySettlement, String> {
     let has_entry = validated.entry.is_some();
-    let is_erp_skill = validated
-        .entry
-        .as_ref()
-        .is_some_and(|e| e.scope == MemoryTargetScope::ErpSkill);
     let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
 
     let target_rule = appsdk_table_engine::find_rule(policy.target_rules, |r| {
-        r.has_entry == has_entry && m_opt(r.is_erp_skill, is_erp_skill)
+        r.has_entry == has_entry
     })
     .map_err(str::to_string)?
     .ok_or_else(|| "MEMORY_SETTLEMENT_TARGET_TABLE missing rule".to_string())?;

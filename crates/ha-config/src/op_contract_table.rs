@@ -1073,10 +1073,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("projectId", Str, ""), req("title", Str, ""), req("content", Str, "")])
         .with_group(G::Memory).with_hot(R::NONE),
     kr_mut("memory.propose_approval", R::MEMORY, perm("memory", "human_approve_required", "crates/ha-operators/src/fsm/memory_approval_fsm_op.rs:27"),
-        "Propose curated memory, conflict resolution, or Skill update for approval.",
-        &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory", "erp_skill"]), ""), opt("projectId", Str, ""), opt("targetSkill", Str, "Required when scope='erp_skill'."), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")])
+        "Propose curated memory or conflict resolution for approval.",
+        &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory"]), ""), opt("projectId", Str, ""), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")])
         .with_group(G::Memory).with_hot(R::NONE)
-        .with_l2("Scopes: user_preference, global_memory, project_memory, erp_skill (requires targetSkill)."),
+        .with_l2("Scopes: user_preference, global_memory, project_memory."),
     kr_ro("user.habits_read", R::MGR, perm("explicit", "readonly_query", SRC),
         "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
         &[])

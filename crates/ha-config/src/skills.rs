@@ -37,70 +37,11 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
-/// Delimiter separating built-in base Skill text (refreshed on OTA upgrades) from user-approved
-/// workflow improvements appended by Memory Agent approvals (preserved across restarts & OTA).
-pub const APPROVED_SKILL_UPDATES_MARKER: &str = "<!-- ha:approved-erp-updates -->";
 pub const LOCAL_BROWSER_ENV_START_MARKER: &str = "<!-- ha:local-browser-env:start -->";
 pub const LOCAL_BROWSER_ENV_END_MARKER: &str = "<!-- ha:local-browser-env:end -->";
 
-fn standalone_marker_line_ranges(content: &str, marker: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut offset = 0usize;
-    for line in content.split_inclusive('\n') {
-        let end = offset + line.len();
-        if line.trim() == marker {
-            ranges.push((offset, end));
-        }
-        offset = end;
-    }
-    ranges
-}
-
-pub fn has_standalone_marker_line(content: &str, marker: &str) -> bool {
-    !standalone_marker_line_ranges(content, marker).is_empty()
-}
-
-fn approved_update_chunks(content: &str, marker: &str) -> Vec<String> {
-    let markers = standalone_marker_line_ranges(content, marker);
-    let mut chunks = Vec::new();
-    for (i, (_, marker_end)) in markers.iter().enumerate() {
-        let chunk_end = markers.get(i + 1).map(|(start, _)| *start).unwrap_or(content.len());
-        let chunk = content[*marker_end..chunk_end].trim();
-        if !chunk.is_empty() {
-            chunks.push(chunk.to_string());
-        }
-    }
-    chunks
-}
-
-/// Merges a fresh built-in Skill document with any user-approved updates already persisted
-/// below a standalone `APPROVED_SKILL_UPDATES_MARKER` line, ensuring OTA upgrades never wipe
-/// approved skill rules and repeated installs never accumulate duplicated tails.
-pub fn merge_builtin_skill_preserving_approved_updates(
-    builtin_content: &str,
-    existing_content: Option<&str>,
-) -> String {
-    let base = builtin_content.trim_end();
-    let mut merged = base.to_string();
-    let Some(existing) = existing_content else {
-        return format!("{merged}\n");
-    };
-    let mut added = false;
-    for chunk in approved_update_chunks(existing, APPROVED_SKILL_UPDATES_MARKER) {
-        if base.contains(&chunk) || merged.contains(&chunk) {
-            continue;
-        }
-        if !added && !has_standalone_marker_line(&merged, APPROVED_SKILL_UPDATES_MARKER) {
-            merged.push_str(&format!("\n\n{APPROVED_SKILL_UPDATES_MARKER}"));
-        }
-        merged.push_str(&format!("\n\n{chunk}"));
-        added = true;
-    }
-    format!("{merged}\n")
-}
-
 /// Updates the `<!-- ha:local-browser-env:start -->...<!-- ha:local-browser-env:end -->` block
-/// inside `web-search/SKILL.md` while preserving any trailing `<!-- ha:approved-erp-updates -->` tail.
+/// inside `web-search/SKILL.md`.
 pub fn upsert_local_browser_env_section(skill_content: &str, rendered_env_section: &str) -> String {
     let env_trimmed = rendered_env_section.trim();
     let replacement =
@@ -117,28 +58,22 @@ pub fn upsert_local_browser_env_section(skill_content: &str, rendered_env_sectio
             };
         }
     }
-    if let Some((approved_idx, _)) = standalone_marker_line_ranges(skill_content, APPROVED_SKILL_UPDATES_MARKER).first().copied() {
-        let head = skill_content[..approved_idx].trim_end();
-        let tail = skill_content[approved_idx..].trim_end();
-        return format!("{head}\n\n{replacement}\n\n{tail}\n");
-    }
     format!("{}\n\n{replacement}\n", skill_content.trim_end())
 }
 
 pub fn install_builtin_skills(data_root: &Path) {
     let builtin_skills = builtin_skill_entries();
-    let write_merged = |path: PathBuf, content: &str| {
+    let write_if_changed = |path: PathBuf, content: &str| {
         let existing = fs::read_to_string(&path).ok();
-        let merged = merge_builtin_skill_preserving_approved_updates(content, existing.as_deref());
-        let needs_write = existing.as_deref().map(|cur| cur != merged).unwrap_or(true);
-        if needs_write {
-            let _ = fs::write(path, merged);
+        let desired = format!("{}\n", content.trim_end());
+        if existing.as_deref() != Some(desired.as_str()) {
+            let _ = fs::write(path, desired);
         }
     };
     for (name, content) in builtin_skills {
         let dir = data_root.join("skills").join(name);
         if fs::create_dir_all(&dir).is_ok() {
-            write_merged(dir.join("SKILL.md"), content);
+            write_if_changed(dir.join("SKILL.md"), content);
         }
     }
 }

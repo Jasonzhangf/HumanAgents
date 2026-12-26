@@ -52,7 +52,6 @@ user-invocable: true
 4. 单出口与真实黑盒验收：是否漏走唯一 `finalize`，或缺少真实公开入口黑盒回归？
 5. 建议实现硬要求：每条缺陷必须附 `file:line` 锚点、目标唯一表/算子替换方案与需物理删除的旧代码。
 
-<!-- ha:approved-erp-updates -->
 ## 用户指定的 AppSDK Table Engine 标准
 
 本节取代旧版“每项目内置引擎”和本地实现示例。所有项目、生产、测试与 CI 使用[全局唯一化](../table-driven-architecture/SKILL.md#全局唯一化)指定的 AppSDK Table Engine。Rust 使用 `appsdk_table_engine`，其他语言调用 `appsdk-table-engine`。完整规则与事实交给引擎，禁止预选、二次裁决及本地副本。投影与执行使用同一 `TableFsmSpec` 的 `enabled_operations` 与 `evaluate`。状态和关系可以有环，只有单次执行依赖必须无环。先从公开入口改表验证，再移除旧实现并复验。

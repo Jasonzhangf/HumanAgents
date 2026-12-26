@@ -34,7 +34,6 @@ impl MemorySettlementRef {
 #[serde(rename_all = "snake_case")]
 pub enum MemorySettlementTarget {
     SkipMissing,
-    ErpSkillLedger,
     StandardMemoryDoc,
 }
 

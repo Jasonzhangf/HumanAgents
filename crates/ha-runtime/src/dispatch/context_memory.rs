@@ -1613,17 +1613,13 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
     let scope = match ctx.args.str_or("scope", "project_memory") {
         "user_preference" => ha_types::MemoryTargetScope::UserPreference,
         "global_memory" => ha_types::MemoryTargetScope::GlobalMemory,
-        "erp_skill" => ha_types::MemoryTargetScope::ErpSkill,
+        "erp_skill" => {
+            return Err(
+                "scope=\"erp_skill\" 已退役，请改用 hot_override 或源码 PR 演进 Skill；memory.propose_approval 仅支持 user_preference / global_memory / project_memory。"
+                    .to_string(),
+            );
+        }
         _ => ha_types::MemoryTargetScope::ProjectMemory,
-    };
-    let target_skill = if scope == ha_types::MemoryTargetScope::ErpSkill {
-        let raw_skill = ctx
-            .args
-            .alias_str(&["targetSkill", "target_skill"])
-            .unwrap_or("");
-        Some(crate::KernelRuntime::sanitize_erp_skill_slug(raw_skill)?)
-    } else {
-        None
     };
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
     let title = ctx.args.str_or("title", "语义与记忆待审提案");
@@ -1632,13 +1628,12 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         Some(c) => format!("{content}\n[冲突说明] {c}"),
         None => content.to_string(),
     };
-    let entry = ctx.rt.propose_memory_for_approval_with_skill(
+    let entry = ctx.rt.propose_memory_for_approval(
         scope,
         pid,
         Some(ctx.task_id),
         title,
         &full_content,
-        target_skill.as_deref(),
     );
     ok_payload(json!({ "proposed": true, "entry": entry }))
 }
