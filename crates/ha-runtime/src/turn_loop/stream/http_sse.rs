@@ -64,6 +64,7 @@ impl KernelRuntime {
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
         let mut repeat_tool_chain = ha_operators::fsm::RepeatToolChain::default();
+        let mut readonly_exploration_state = ha_operators::fsm::ReadonlyExplorationState::default();
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
         let mut force_rotate_next_step = false;
         let mut truncation_retries_used: u8 = 0;
@@ -402,6 +403,7 @@ impl KernelRuntime {
                                                             role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
                                                             &mut tool_progress, &mut last_failed_tool,
                                                             &mut consecutive_tool_failures, &mut repeat_tool_chain,
+                                                            &mut readonly_exploration_state,
                                                             &mut compaction_pressure_state, &mut pending_rotation,
                                                             &mut rotated_this_step, &stat_project_id, stat_agent_cat,
                                                             stat_work_role, call_latency_ms, sent_sticky_turn_state, ok_out,
@@ -414,6 +416,7 @@ impl KernelRuntime {
                                                         }
                                                         if rotated_this_step && pending_rotation.is_none() {
                                                             repeat_tool_chain.clear();
+                                                            readonly_exploration_state.clear();
                                                             truncation_retries_used = 0;
                                                         }
                                                         flow
@@ -611,6 +614,7 @@ impl KernelRuntime {
         last_failed_tool: &mut Option<String>,
         consecutive_tool_failures: &mut u8,
         repeat_tool_chain: &mut ha_operators::fsm::RepeatToolChain,
+        readonly_exploration_state: &mut ha_operators::fsm::ReadonlyExplorationState,
         compaction_pressure_state: &mut ha_operators::fsm::CompactionPressureState,
         pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
         rotated_this_step: &mut bool,
@@ -886,6 +890,7 @@ impl KernelRuntime {
                             last_failed_tool: last_failed_tool.take(),
                             consecutive_tool_failures: *consecutive_tool_failures,
                             repeat_tool_chain: std::mem::take(repeat_tool_chain),
+                            readonly_exploration_state: std::mem::take(readonly_exploration_state),
                             consumed_journal_len: layout.journal_len,
                             checkpoint_count: layout.checkpoint_count,
                             seen_goal_patch_seq: layout.seen_goal_patch_seq,
@@ -904,6 +909,7 @@ impl KernelRuntime {
                 *last_failed_tool = batch_outcome.state.last_failed_tool;
                 *consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
                 *repeat_tool_chain = batch_outcome.state.repeat_tool_chain;
+                *readonly_exploration_state = batch_outcome.state.readonly_exploration_state;
                 if batch_outcome.turn_ended {
                     ControlFlow::Break(())
                 } else {
@@ -919,6 +925,7 @@ impl KernelRuntime {
                                 *messages = new_messages;
                                 *layout = new_layout;
                                 repeat_tool_chain.clear();
+                                readonly_exploration_state.clear();
                                 *prompt = None;
                             }
                             Err(reason) => {

@@ -312,6 +312,128 @@ pub fn format_swarm_slot_occupancy_tag(
         .unwrap_or_else(|| format!("swarm槽位={active_workers}/{max_parallel_fanout}(余{remaining_slots})"))
 }
 
+pub const LIVE_CHILDREN_DIGEST_MAX_ITEMS: usize = 8;
+
+/// Formats a compact deterministic summary of live child tasks for the Implicit Orchestrator
+/// wakeup tail (`(task_id, status_label, short_title)` slices). Returns `None` when empty.
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn format_live_children_digest(children: &[(String, String, String)]) -> Option<String> {
+    (!children.is_empty()).then(|| {
+        let total = children.len();
+        let shown: Vec<String> = children
+            .iter()
+            .take(LIVE_CHILDREN_DIGEST_MAX_ITEMS)
+            .map(|(tid, status, title)| {
+                let clipped: String = title.trim().chars().take(48).collect();
+                format!("- {tid} [{status}] {clipped}")
+            })
+            .collect();
+        let overflow = total
+            .checked_sub(LIVE_CHILDREN_DIGEST_MAX_ITEMS)
+            .filter(|&n| n > 0)
+            .map(|n| format!("\n- ... 另有 {n} 个在途子任务（可调用 swarm.list 查看完整清单）"))
+            .unwrap_or_default();
+        format!(
+            "<live-children count=\"{total}\">\n{}\n{}{overflow}\n</live-children>",
+            "当前在途子任务快照（唤醒时自动注入，避免重复盘点或盲派重复任务）：",
+            shown.join("\n"),
+        )
+    })
+}
+
+/// Tracks consecutive pure read-only tool steps by a `SubagentRole::Worker` before its first
+/// write/progress action. Prevents 20-30m zero-write exploration loops from starving worker slots.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadonlyExplorationState {
+    pub consecutive_readonly_steps: u32,
+    pub has_any_write: bool,
+}
+
+impl ReadonlyExplorationState {
+    pub fn clear(&mut self) {
+        self.consecutive_readonly_steps = 0;
+        self.has_any_write = false;
+    }
+}
+
+// @table:decisions object=WorkerReadonlyExplorationTier module=repeat_tool_guard_op
+pub const WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE: &[(u32, RepeatReminderTier)] = &[
+    (10, RepeatReminderTier::Gentle),
+    (16, RepeatReminderTier::Detailed),
+    (22, RepeatReminderTier::Detailed),
+];
+
+const WORKER_PROGRESS_WRITE_OPS: &[&str] = &[
+    "write_file",
+    "edit_file",
+    "file.write",
+    "file.edit",
+    "fs.multi_edit",
+    "fs.regex_replace",
+    "apply_patch",
+    "review.write_report",
+    "turn.end",
+    "task.close",
+];
+
+/// Advisory non-blocking convergence reminder for `SubagentRole::Worker` when running consecutive
+/// pure read-only steps with zero writes. Pure circuit (zero I/O, zero hand-written branches).
+pub fn evaluate_worker_readonly_exploration_streak(
+    state: &mut ReadonlyExplorationState,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    operation: &str,
+    tool_ok: bool,
+) -> Option<String> {
+    let eligible = logic::and(
+        subagent_role == Some(ha_types::SubagentRole::Worker),
+        logic::not(is_design_agent),
+    );
+    let is_write_progress = logic::and(tool_ok, WORKER_PROGRESS_WRITE_OPS.contains(&operation));
+    eligible
+        .then(|| {
+            mux::mux2_lazy(
+                is_write_progress,
+                state,
+                |s| {
+                    s.has_any_write = true;
+                    s.consecutive_readonly_steps = 0;
+                    None
+                },
+                |s| {
+                    logic::not(s.has_any_write)
+                        .then(|| {
+                            let next = s.consecutive_readonly_steps.saturating_add(1);
+                            s.consecutive_readonly_steps = next;
+                            appsdk_table_engine::find_rule(
+                                WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE,
+                                |&(threshold, _)| threshold == next,
+                            )
+                            .expect("WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE must stay unique")
+                            .map(|&(_, tier)| {
+                                mux::mux2_lazy(
+                                    tier == RepeatReminderTier::Gentle,
+                                    next,
+                                    |n| {
+                                        format!(
+                                            "[探索收敛提醒 · 已连续 {n} 步纯只读且零写入] 若已定位目标文件，请立即收敛并落盘首个最小修改或产物；若确实缺少关键输入，请立即通过 turn.end(outcome=\"failed\"|\"succeeded\", deliveryOutcome=\"investigated_only\") 返回首差，避免长期占用并发槽。"
+                                        )
+                                    },
+                                    |n| {
+                                        format!(
+                                            "[探索收敛警告 · 已连续 {n} 步纯只读且零写入] 当前切片已长时间未产生任何文件写入或结案回执，请在本轮结束前二选一：（1）立即写入首个真实改动/报告产物；（2）停止继续扫盘并明确返回阻塞首差释放槽位。"
+                                        )
+                                    },
+                                )
+                            })
+                        })
+                        .flatten()
+                },
+            )
+        })
+        .flatten()
+}
+
 /// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
 /// optional Swarm slot occupancy tag, and inline-step countdown or >10-step role reminder).
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).

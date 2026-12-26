@@ -151,7 +151,7 @@ pub use managed_exec_fsm_op::{
     evaluate_exec_timeout_update, evaluate_exec_wait_mode, evaluate_managed_exec_delivery,
     evaluate_managed_exec_is_pending, evaluate_managed_exec_status_policy,
     evaluate_managed_exec_transition, evaluate_turn_end_managed_exec_gate,
-    format_managed_exec_batch_notice, managed_exec_status_zh,
+    format_managed_exec_batch_notice, has_unread_managed_exec_input, managed_exec_status_zh,
     parse_managed_exec_wake_policy, resolve_exec_total_timeout_ms,
     resolve_managed_exec_timeout_secs, validate_managed_exec_timeout_update, ExecJobAccessAction,
     ExecJobAccessFacts, ExecStatusPollAction, ExecStatusPollFacts, ExecTimeoutSource,
@@ -358,13 +358,13 @@ pub use output_cap_policy_op::{
 };
 pub use repeat_tool_guard_op::{
     canonicalize_tool_arguments, classify_repeat_tool, evaluate_repeat_tool_call,
-    evaluate_role_step_responsibility_reminder, format_execution_slot_name,
-    format_swarm_slot_occupancy_tag, format_tool_round_execution_footer,
-    format_tool_round_execution_footer_with_slots, RepeatChainAction, RepeatReminderTier,
-    RepeatToolChain,
+    evaluate_role_step_responsibility_reminder, evaluate_worker_readonly_exploration_streak,
+    format_execution_slot_name, format_live_children_digest, format_swarm_slot_occupancy_tag,
+    format_tool_round_execution_footer, format_tool_round_execution_footer_with_slots,
+    ReadonlyExplorationState, RepeatChainAction, RepeatReminderTier, RepeatToolChain,
     RepeatToolClass, REPEAT_ARG_PREVIEW_MAX_CHARS, REPEAT_TOOL_CLASS_TABLE,
     REPEAT_TOOL_THRESHOLD_TABLE, REPEAT_TOOL_TRANSITION_TABLE, ROLE_STEP_REMINDER_POLICY_TABLE,
-    ROLE_STEP_REMINDER_THRESHOLD,
+    ROLE_STEP_REMINDER_THRESHOLD, WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE,
 };
 
 pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;

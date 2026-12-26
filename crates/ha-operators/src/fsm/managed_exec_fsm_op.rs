@@ -673,18 +673,21 @@ pub fn evaluate_exec_job_access(facts: ExecJobAccessFacts) -> Result<ExecJobAcce
 pub struct TurnEndManagedExecGateFacts {
     pub outcome_is_succeeded: bool,
     pub has_pending_managed_exec: bool,
+    pub has_unread_managed_exec_input: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEndManagedExecGateAction {
     AllowNormal,
     ForceWaitForRunningJob,
+    RejectUnreadExecCompletion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TurnEndManagedExecGateRule {
     outcome_is_succeeded: Option<bool>,
     has_pending_managed_exec: Option<bool>,
+    has_unread_managed_exec_input: Option<bool>,
     action: TurnEndManagedExecGateAction,
 }
 
@@ -693,16 +696,25 @@ const TURN_END_MANAGED_EXEC_GATE_TABLE: &[TurnEndManagedExecGateRule] = &[
     TurnEndManagedExecGateRule {
         outcome_is_succeeded: Some(false),
         has_pending_managed_exec: None,
+        has_unread_managed_exec_input: None,
         action: TurnEndManagedExecGateAction::AllowNormal,
     },
     TurnEndManagedExecGateRule {
         outcome_is_succeeded: Some(true),
         has_pending_managed_exec: Some(true),
+        has_unread_managed_exec_input: None,
         action: TurnEndManagedExecGateAction::ForceWaitForRunningJob,
     },
     TurnEndManagedExecGateRule {
         outcome_is_succeeded: Some(true),
         has_pending_managed_exec: Some(false),
+        has_unread_managed_exec_input: Some(true),
+        action: TurnEndManagedExecGateAction::RejectUnreadExecCompletion,
+    },
+    TurnEndManagedExecGateRule {
+        outcome_is_succeeded: Some(true),
+        has_pending_managed_exec: Some(false),
+        has_unread_managed_exec_input: Some(false),
         action: TurnEndManagedExecGateAction::AllowNormal,
     },
 ];
@@ -714,10 +726,25 @@ pub fn evaluate_turn_end_managed_exec_gate(
     appsdk_table_engine::find_rule(TURN_END_MANAGED_EXEC_GATE_TABLE, |r| {
         m(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && m(r.has_pending_managed_exec, facts.has_pending_managed_exec)
+            && m(
+                r.has_unread_managed_exec_input,
+                facts.has_unread_managed_exec_input,
+            )
     })
     .map_err(|e| e.to_string())?
     .map(|r| r.action)
     .ok_or_else(|| format!("TURN_END_MANAGED_EXEC_GATE_TABLE missing rule for {facts:?}"))
+}
+
+/// Returns true when the task journal contains a `managed_exec` completion `task.input`
+/// whose sequence number is newer than the latest committed `task.inbox_presented` cursor.
+pub fn has_unread_managed_exec_input(entries: &[ha_types::JournalEntry]) -> bool {
+    let presented_seq = ha_types::committed_input_seq(entries);
+    entries.iter().rev().any(|e| {
+        e.seq > presented_seq
+            && e.kind == "task.input"
+            && e.data.get("source").and_then(serde_json::Value::as_str) == Some("managed_exec")
+    })
 }
 
 pub fn parse_managed_exec_wake_policy(
