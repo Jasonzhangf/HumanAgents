@@ -156,16 +156,68 @@ pub struct WindowInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AxNode {
     pub element_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     pub depth: usize,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subrole: Option<String>,
     pub title: Option<String>,
     pub value: Option<String>,
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
     pub identifier: Option<String>,
-    pub enabled: bool,
-    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
     pub bounds: Option<WindowBounds>,
     pub actions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationQualityStatus {
+    #[default]
+    Complete,
+    PartialBounds,
+    AxTruncated,
+    AxBlindSpot,
+    WindowUnfocused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservationQuality {
+    pub status: ObservationQualityStatus,
+    pub interactive_count: usize,
+    pub missing_bounds_ratio: f64,
+    pub truncated: bool,
+    pub has_unreadable: bool,
+    pub frontmost_matches: bool,
+    pub needs_auxiliary_perception: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+impl Default for ObservationQuality {
+    fn default() -> Self {
+        Self {
+            status: ObservationQualityStatus::Complete,
+            interactive_count: 0,
+            missing_bounds_ratio: 0.0,
+            truncated: false,
+            has_unreadable: false,
+            frontmost_matches: true,
+            needs_auxiliary_perception: false,
+            reasons: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,6 +228,24 @@ pub struct AxTreeResult {
     pub nodes: Vec<AxNode>,
     pub truncated: bool,
     pub has_unreadable_elements: bool,
+    #[serde(default)]
+    pub quality: ObservationQuality,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrTextBox {
+    pub text: String,
+    pub bounds: WindowBounds,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrResult {
+    pub boxes: Vec<OcrTextBox>,
+    pub image_width: u32,
+    pub image_height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

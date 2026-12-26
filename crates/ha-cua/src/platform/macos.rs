@@ -3,7 +3,8 @@
 use super::{AxQueryOptions, CaptureOptions, ClickOptions, DragOptions, PlatformBackend};
 use crate::types::{
     AppInfo, AxNode, AxTreeResult, CuaConfig, CuaError, CuaErrorCode, InstalledAppInfo,
-    MouseButton, PermissionFlags, ProcessIdentity, ScreenshotPayload, WindowBounds, WindowInfo,
+    MouseButton, ObservationQuality, ObservationQualityStatus, OcrResult, PermissionFlags,
+    ProcessIdentity, ScreenshotPayload, WindowBounds, WindowInfo,
 };
 use base64::Engine;
 use serde::Deserialize;
@@ -132,6 +133,7 @@ extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, timeout_secs: f32) -> i32;
     fn AXUIElementCopyAttributeValue(el: AXUIElementRef, attr: CFStringRef, out: *mut CFTypeRef) -> i32;
+    fn AXUIElementIsAttributeSettable(el: AXUIElementRef, attr: CFStringRef, out_settable: *mut u8) -> i32;
     fn AXUIElementSetAttributeValue(el: AXUIElementRef, attr: CFStringRef, val: CFTypeRef) -> i32;
     fn AXUIElementCopyActionNames(el: AXUIElementRef, out: *mut CFArrayRef) -> i32;
     fn AXUIElementPerformAction(el: AXUIElementRef, action: CFStringRef) -> i32;
@@ -227,6 +229,18 @@ extern "C" {
         err_cap: usize,
     ) -> i32;
     fn ha_cua_pasteboard_clear();
+    fn ha_cua_ocr_png(
+        png_bytes: *const u8,
+        png_len: usize,
+        win_x: f64,
+        win_y: f64,
+        win_w: f64,
+        win_h: f64,
+        out_json: *mut *mut c_char,
+        out_len: *mut usize,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> i32;
 }
 
 struct CfOwned(CFTypeRef);
@@ -364,9 +378,19 @@ fn ax_copy_attr(el: AXUIElementRef, attr: &str) -> Result<Option<CfOwned>, CuaEr
     }
 }
 
-fn ax_element_bounds_raw(el: AXUIElementRef) -> Option<WindowBounds> {
-    let pos_val = ax_copy_attr(el, "AXPosition").ok().flatten()?;
-    let size_val = ax_copy_attr(el, "AXSize").ok().flatten()?;
+enum AxBoundsProbe {
+    Valid(WindowBounds),
+    ZeroArea,
+    Missing,
+}
+
+fn ax_element_bounds_probe(el: AXUIElementRef) -> AxBoundsProbe {
+    let Some(pos_val) = ax_copy_attr(el, "AXPosition").ok().flatten() else {
+        return AxBoundsProbe::Missing;
+    };
+    let Some(size_val) = ax_copy_attr(el, "AXSize").ok().flatten() else {
+        return AxBoundsProbe::Missing;
+    };
     let mut pt = CGPoint { x: 0.0, y: 0.0 };
     let mut sz = CGSize {
         width: 0.0,
@@ -375,7 +399,10 @@ fn ax_element_bounds_raw(el: AXUIElementRef) -> Option<WindowBounds> {
     let ok_p = unsafe { AXValueGetValue(pos_val.as_ptr(), K_AX_VALUE_CGPOINT, (&mut pt as *mut CGPoint).cast()) };
     let ok_s = unsafe { AXValueGetValue(size_val.as_ptr(), K_AX_VALUE_CGSIZE, (&mut sz as *mut CGSize).cast()) };
     if !ok_p || !ok_s {
-        return None;
+        return AxBoundsProbe::Missing;
+    }
+    if sz.width.is_finite() && sz.height.is_finite() && (sz.width <= 0.0 || sz.height <= 0.0) {
+        return AxBoundsProbe::ZeroArea;
     }
     let bounds = WindowBounds {
         x: pt.x,
@@ -384,9 +411,146 @@ fn ax_element_bounds_raw(el: AXUIElementRef) -> Option<WindowBounds> {
         height: sz.height,
     };
     if bounds.is_valid() {
-        Some(bounds)
+        AxBoundsProbe::Valid(bounds)
+    } else {
+        AxBoundsProbe::Missing
+    }
+}
+
+fn ax_element_bounds_raw(el: AXUIElementRef) -> Option<WindowBounds> {
+    match ax_element_bounds_probe(el) {
+        AxBoundsProbe::Valid(bounds) => Some(bounds),
+        AxBoundsProbe::ZeroArea | AxBoundsProbe::Missing => None,
+    }
+}
+
+fn ax_is_attr_settable(el: AXUIElementRef, attr: &str) -> Option<bool> {
+    let k = cf_string(attr).ok()?;
+    let mut settable: u8 = 0;
+    let code = unsafe { AXUIElementIsAttributeSettable(el, k.as_ptr(), &mut settable) };
+    if code == 0 {
+        Some(settable != 0)
     } else {
         None
+    }
+}
+
+fn bounds_intersect(a: &WindowBounds, b: &WindowBounds) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+fn copy_ax_children(el: AXUIElementRef) -> Result<Option<CfOwned>, CuaError> {
+    if let Ok(Some(visible)) = ax_copy_attr(el, "AXVisibleChildren") {
+        let non_empty = unsafe {
+            CFGetTypeID(visible.as_ptr()) == CFArrayGetTypeID()
+                && CFArrayGetCount(visible.as_ptr()) > 0
+        };
+        if non_empty {
+            return Ok(Some(visible));
+        }
+    }
+    ax_copy_attr(el, "AXChildren")
+}
+
+fn is_interactive_ax_node(node: &AxNode) -> bool {
+    let interactive_role = matches!(
+        node.role.as_str(),
+        "AXButton"
+            | "AXTextField"
+            | "AXTextArea"
+            | "AXSecureTextField"
+            | "AXSearchField"
+            | "AXComboBox"
+            | "AXPopUpButton"
+            | "AXCheckBox"
+            | "AXRadioButton"
+            | "AXSwitch"
+            | "AXSlider"
+            | "AXLink"
+            | "AXMenuItem"
+            | "AXMenuButton"
+            | "AXTab"
+            | "AXRow"
+            | "AXCell"
+            | "AXOutlineRow"
+            | "AXDisclosureTriangle"
+            | "AXIncrementor"
+            | "AXColorWell"
+            | "AXDateField"
+            | "AXStepper"
+            | "AXSegmentedControl"
+    );
+    if interactive_role || node.editable == Some(true) {
+        return true;
+    }
+    node.actions.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "AXPress" | "AXConfirm" | "AXOpen" | "AXPick" | "AXIncrement" | "AXDecrement"
+        )
+    })
+}
+
+fn compute_observation_quality(
+    nodes: &[AxNode],
+    window_bounds: Option<WindowBounds>,
+    details: bool,
+    truncated: bool,
+    has_unreadable: bool,
+    frontmost_matches: bool,
+) -> ObservationQuality {
+    let interactive_nodes: Vec<&AxNode> = nodes.iter().filter(|n| is_interactive_ax_node(n)).collect();
+    let interactive_count = interactive_nodes.len();
+    let missing_bounds_count = interactive_nodes.iter().filter(|n| n.bounds.is_none()).count();
+    let missing_bounds_ratio = if details && interactive_count > 0 {
+        (missing_bounds_count as f64) / (interactive_count as f64)
+    } else {
+        0.0
+    };
+    let window_area = window_bounds
+        .filter(WindowBounds::is_valid)
+        .map(|b| b.width * b.height);
+    let is_blind_spot = window_area.is_some_and(|area| area >= 40_000.0) && interactive_count <= 2;
+    let is_partial_bounds = details && interactive_count > 0 && missing_bounds_ratio > 0.35;
+
+    let mut reasons = Vec::new();
+    if is_blind_spot {
+        reasons.push("window_area>=40000 and interactive_count<=2".to_string());
+    }
+    if is_partial_bounds {
+        reasons.push(format!("missing_bounds_ratio={missing_bounds_ratio:.3}>0.35"));
+    }
+    if truncated {
+        reasons.push("ax_tree_truncated".to_string());
+    }
+    if !frontmost_matches {
+        reasons.push("window_unfocused".to_string());
+    }
+    if has_unreadable {
+        reasons.push("has_unreadable_elements".to_string());
+    }
+
+    let status = if is_blind_spot {
+        ObservationQualityStatus::AxBlindSpot
+    } else if is_partial_bounds {
+        ObservationQualityStatus::PartialBounds
+    } else if truncated {
+        ObservationQualityStatus::AxTruncated
+    } else if !frontmost_matches {
+        ObservationQualityStatus::WindowUnfocused
+    } else {
+        ObservationQualityStatus::Complete
+    };
+
+    ObservationQuality {
+        status,
+        interactive_count,
+        missing_bounds_ratio,
+        truncated,
+        has_unreadable,
+        frontmost_matches,
+        needs_auxiliary_perception: is_blind_spot || is_partial_bounds,
+        reasons,
     }
 }
 
@@ -635,6 +799,7 @@ struct WalkCtx<'a> {
     max_depth: usize,
     include_menus: bool,
     details: bool,
+    prune_bounds: Option<WindowBounds>,
     nodes: Vec<AxNode>,
     elements: HashMap<String, CfOwned>,
     truncated: bool,
@@ -642,7 +807,7 @@ struct WalkCtx<'a> {
     counter: usize,
 }
 
-fn walk_ax_node(el: AXUIElementRef, depth: usize, ctx: &mut WalkCtx<'_>) {
+fn walk_ax_node(el: AXUIElementRef, depth: usize, parent_id: Option<&str>, ctx: &mut WalkCtx<'_>) {
     if ctx.nodes.len() >= ctx.max_elements {
         ctx.truncated = true;
         return;
@@ -657,11 +822,68 @@ fn walk_ax_node(el: AXUIElementRef, depth: usize, ctx: &mut WalkCtx<'_>) {
         return;
     }
 
+    let bounds_probe = if ctx.details {
+        ax_element_bounds_probe(el)
+    } else {
+        AxBoundsProbe::Missing
+    };
+    let bounds = match bounds_probe {
+        AxBoundsProbe::Valid(b) => Some(b),
+        AxBoundsProbe::ZeroArea | AxBoundsProbe::Missing => None,
+    };
+
+    let children_result = if depth < ctx.max_depth {
+        Some(copy_ax_children(el))
+    } else {
+        None
+    };
+
+    let (children_opt, children_unreadable) = match children_result {
+        Some(Ok(Some(children))) => {
+            let count = unsafe {
+                if CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() {
+                    CFArrayGetCount(children.as_ptr())
+                } else {
+                    0
+                }
+            };
+            (if count > 0 { Some((children, count)) } else { None }, false)
+        }
+        Some(Ok(None)) | None => (None, false),
+        Some(Err(_)) => (None, true),
+    };
+
+    if children_unreadable {
+        ctx.has_unreadable = true;
+    }
+
+    // Prune zero-area or off-window leaf nodes when window bounds are known and details are requested.
+    if depth > 0 && ctx.details && children_opt.is_none() && !children_unreadable {
+        if let Some(win_b) = ctx.prune_bounds {
+            let should_prune = match bounds_probe {
+                AxBoundsProbe::ZeroArea => true,
+                AxBoundsProbe::Valid(b) => !bounds_intersect(&b, &win_b),
+                AxBoundsProbe::Missing => false,
+            };
+            if should_prune {
+                return;
+            }
+        }
+    }
+
+    let subrole = ax_copy_attr(el, "AXSubrole")
+        .ok()
+        .flatten()
+        .and_then(|v| cf_to_string(v.as_ptr()));
     let title = ax_copy_attr(el, "AXTitle")
         .ok()
         .flatten()
         .and_then(|v| cf_to_string(v.as_ptr()));
     let description = ax_copy_attr(el, "AXDescription")
+        .ok()
+        .flatten()
+        .and_then(|v| cf_to_string(v.as_ptr()));
+    let placeholder = ax_copy_attr(el, "AXPlaceholderValue")
         .ok()
         .flatten()
         .and_then(|v| cf_to_string(v.as_ptr()));
@@ -680,18 +902,16 @@ fn walk_ax_node(el: AXUIElementRef, depth: usize, ctx: &mut WalkCtx<'_>) {
     let enabled = ax_copy_attr(el, "AXEnabled")
         .ok()
         .flatten()
-        .and_then(|v| cf_to_bool(v.as_ptr()))
-        .unwrap_or(true);
+        .and_then(|v| cf_to_bool(v.as_ptr()));
     let focused = ax_copy_attr(el, "AXFocused")
         .ok()
         .flatten()
-        .and_then(|v| cf_to_bool(v.as_ptr()))
-        .unwrap_or(false);
-    let bounds = if ctx.details {
-        ax_element_bounds_raw(el)
-    } else {
-        None
-    };
+        .and_then(|v| cf_to_bool(v.as_ptr()));
+    let selected = ax_copy_attr(el, "AXSelected")
+        .ok()
+        .flatten()
+        .and_then(|v| cf_to_bool(v.as_ptr()));
+    let editable = ax_is_attr_settable(el, "AXValue");
     let actions = if ctx.details {
         ax_actions_raw(el)
     } else {
@@ -704,43 +924,34 @@ fn walk_ax_node(el: AXUIElementRef, depth: usize, ctx: &mut WalkCtx<'_>) {
         ctx.elements.insert(element_id.clone(), retained);
     }
     ctx.nodes.push(AxNode {
-        element_id,
+        element_id: element_id.clone(),
+        parent_id: parent_id.map(str::to_string),
         depth,
         role,
+        subrole,
         title,
         value,
         description,
+        placeholder,
         identifier,
         enabled,
         focused,
+        selected,
+        editable,
         bounds,
         actions,
     });
 
-    if depth >= ctx.max_depth {
-        return;
-    }
-
-    match ax_copy_attr(el, "AXChildren") {
-        Ok(Some(children)) => unsafe {
-            if CFGetTypeID(children.as_ptr()) != CFArrayGetTypeID() {
-                return;
+    if let Some((children, count)) = children_opt {
+        for i in 0..count {
+            if ctx.nodes.len() >= ctx.max_elements {
+                ctx.truncated = true;
+                break;
             }
-            let count = CFArrayGetCount(children.as_ptr());
-            for i in 0..count {
-                if ctx.nodes.len() >= ctx.max_elements {
-                    ctx.truncated = true;
-                    break;
-                }
-                let child = CFArrayGetValueAtIndex(children.as_ptr(), i);
-                if !child.is_null() {
-                    walk_ax_node(child, depth + 1, ctx);
-                }
+            let child = unsafe { CFArrayGetValueAtIndex(children.as_ptr(), i) };
+            if !child.is_null() {
+                walk_ax_node(child, depth + 1, Some(&element_id), ctx);
             }
-        },
-        Ok(None) => {}
-        Err(_) => {
-            ctx.has_unreadable = true;
         }
     }
 }
@@ -1073,6 +1284,26 @@ impl PlatformBackend for MacosBackend {
             app
         };
 
+        // Only prune against a single scoped window's bounds so multi-window app walks never drop valid leaves.
+        let prune_bounds = if let Some(target_wid) = opts.window_id {
+            ax_element_bounds_raw(root_el.as_ptr())
+                .or_else(|| self.owned_window(pid, target_wid).ok().map(|w| w.bounds))
+        } else {
+            None
+        };
+        let quality_bounds = prune_bounds.or_else(|| {
+            ax_copy_attr(root_el.as_ptr(), "AXFocusedWindow")
+                .ok()
+                .flatten()
+                .and_then(|w| ax_element_bounds_raw(w.as_ptr()))
+                .or_else(|| {
+                    ax_copy_attr(root_el.as_ptr(), "AXMainWindow")
+                        .ok()
+                        .flatten()
+                        .and_then(|w| ax_element_bounds_raw(w.as_ptr()))
+                })
+        });
+
         let seq = self.next_snap_id.fetch_add(1, Ordering::Relaxed);
         let snapshot_id = format!("s{seq}");
         let mut ctx = WalkCtx {
@@ -1081,17 +1312,27 @@ impl PlatformBackend for MacosBackend {
             max_depth: opts.max_depth,
             include_menus: opts.include_menus,
             details: opts.details,
+            prune_bounds,
             nodes: Vec::new(),
             elements: HashMap::new(),
             truncated: false,
             has_unreadable: false,
             counter: 0,
         };
-        walk_ax_node(root_el.as_ptr(), 0, &mut ctx);
+        walk_ax_node(root_el.as_ptr(), 0, None, &mut ctx);
         let nodes = ctx.nodes;
         let elements = ctx.elements;
         let truncated = ctx.truncated;
         let has_unreadable_elements = ctx.has_unreadable;
+        let frontmost_matches = self.frontmost_pid() == Some(pid);
+        let quality = compute_observation_quality(
+            &nodes,
+            quality_bounds,
+            opts.details,
+            truncated,
+            has_unreadable_elements,
+            frontmost_matches,
+        );
 
         let result = AxTreeResult {
             snapshot_id,
@@ -1099,6 +1340,7 @@ impl PlatformBackend for MacosBackend {
             nodes,
             truncated,
             has_unreadable_elements,
+            quality,
         };
 
         let mut guard = self.snapshots.lock().map_err(|_| {
@@ -1527,9 +1769,11 @@ impl PlatformBackend for MacosBackend {
         }
 
         // Send Cmd+V (keycode 9 = 'v', command mask = 0x0010_0000).
+        // Use HID system input when target app is frontmost so Qt/WeChat consumes the paste reliably.
+        let use_sys = self.frontmost_pid() == Some(pid);
         let paste_res = self
-            .key_event(pid, 9, 0x0010_0000, true, false)
-            .and_then(|()| self.key_event(pid, 9, 0x0010_0000, false, false));
+            .key_event(pid, 9, 0x0010_0000, true, use_sys)
+            .and_then(|()| self.key_event(pid, 9, 0x0010_0000, false, use_sys));
 
         if paste_res.is_ok() {
             thread::sleep(Duration::from_millis(cfg.paste_wait_ms));
@@ -1619,5 +1863,197 @@ impl PlatformBackend for MacosBackend {
             bounds: opts.expected_bounds,
             coordinate_space: "window-points".to_string(),
         })
+    }
+
+    fn ocr_png(&self, png_bytes: &[u8], window_bounds: WindowBounds) -> Result<OcrResult, CuaError> {
+        if png_bytes.is_empty() {
+            return Err(CuaError::invalid("ocr_png input `png_bytes` must be non-empty"));
+        }
+        if !window_bounds.is_valid() {
+            return Err(CuaError::invalid("ocr_png `window_bounds` must have finite positive dimensions"));
+        }
+        let mut json_ptr: *mut c_char = ptr::null_mut();
+        let mut json_len: usize = 0;
+        let mut err_buf = vec![0u8; 512];
+        let rc = unsafe {
+            ha_cua_ocr_png(
+                png_bytes.as_ptr(),
+                png_bytes.len(),
+                window_bounds.x,
+                window_bounds.y,
+                window_bounds.width,
+                window_bounds.height,
+                &mut json_ptr,
+                &mut json_len,
+                err_buf.as_mut_ptr() as *mut c_char,
+                err_buf.len(),
+            )
+        };
+        if rc != 0 || json_ptr.is_null() {
+            let msg = read_c_err(&err_buf);
+            let code = if rc == -1 {
+                CuaErrorCode::InvalidArgument
+            } else {
+                CuaErrorCode::InternalError
+            };
+            return Err(CuaError::new(
+                code,
+                if msg.is_empty() {
+                    format!("Vision OCR failed (rc={rc})")
+                } else {
+                    msg
+                },
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(json_ptr as *const u8, json_len) };
+        let parsed: Result<OcrResult, _> = serde_json::from_slice(bytes);
+        unsafe {
+            ha_cua_free_buf(json_ptr.cast());
+        }
+        parsed.map_err(|err| {
+            CuaError::new(
+                CuaErrorCode::InternalError,
+                format!("Failed to parse Vision OCR JSON: {err}"),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_node(id: &str, role: &str, bounds: Option<WindowBounds>) -> AxNode {
+        AxNode {
+            element_id: id.to_string(),
+            parent_id: None,
+            depth: 1,
+            role: role.to_string(),
+            subrole: None,
+            title: None,
+            value: None,
+            description: None,
+            placeholder: None,
+            identifier: None,
+            enabled: None,
+            focused: None,
+            selected: None,
+            editable: None,
+            bounds,
+            actions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn observation_quality_detects_blind_spot_and_partial_bounds() {
+        let win = WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let blind = compute_observation_quality(&[], Some(win), true, false, false, true);
+        assert_eq!(blind.status, ObservationQualityStatus::AxBlindSpot);
+        assert!(blind.needs_auxiliary_perception);
+        assert_eq!(blind.interactive_count, 0);
+
+        let b = Some(WindowBounds {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 20.0,
+        });
+        let nodes = vec![
+            mk_node("e1", "AXButton", b),
+            mk_node("e2", "AXButton", None),
+            mk_node("e3", "AXButton", None),
+        ];
+        let partial = compute_observation_quality(&nodes, Some(win), true, false, false, true);
+        assert_eq!(partial.status, ObservationQualityStatus::PartialBounds);
+        assert!(partial.needs_auxiliary_perception);
+        assert!(partial.missing_bounds_ratio > 0.35);
+
+        let unfocused = compute_observation_quality(
+            &[
+                mk_node("e1", "AXButton", b),
+                mk_node("e2", "AXButton", b),
+                mk_node("e3", "AXButton", b),
+            ],
+            Some(win),
+            true,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(unfocused.status, ObservationQualityStatus::WindowUnfocused);
+        assert!(!unfocused.needs_auxiliary_perception);
+    }
+
+    #[test]
+    fn observation_quality_skips_partial_bounds_without_details() {
+        let win = WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let nodes = vec![
+            mk_node("e1", "AXButton", None),
+            mk_node("e2", "AXButton", None),
+            mk_node("e3", "AXButton", None),
+        ];
+        let q = compute_observation_quality(&nodes, Some(win), false, false, false, true);
+        assert_eq!(q.status, ObservationQualityStatus::Complete);
+        assert_eq!(q.missing_bounds_ratio, 0.0);
+        assert!(!q.needs_auxiliary_perception);
+    }
+
+    #[test]
+    fn observation_quality_detects_truncated() {
+        let win = WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let b = Some(WindowBounds {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 20.0,
+        });
+        let nodes = vec![
+            mk_node("e1", "AXButton", b),
+            mk_node("e2", "AXButton", b),
+            mk_node("e3", "AXButton", b),
+        ];
+        let q = compute_observation_quality(&nodes, Some(win), true, true, true, true);
+        assert_eq!(q.status, ObservationQualityStatus::AxTruncated);
+        assert!(q.truncated);
+        assert!(q.has_unreadable);
+    }
+
+    #[test]
+    fn bounds_intersect_checks_overlap_strictly() {
+        let win = WindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        let inside = WindowBounds {
+            x: 150.0,
+            y: 150.0,
+            width: 50.0,
+            height: 50.0,
+        };
+        let touching_outside = WindowBounds {
+            x: 500.0,
+            y: 100.0,
+            width: 50.0,
+            height: 50.0,
+        };
+        assert!(bounds_intersect(&inside, &win));
+        assert!(!bounds_intersect(&touching_outside, &win));
     }
 }

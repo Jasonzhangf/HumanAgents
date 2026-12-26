@@ -1,7 +1,7 @@
 //! Platform abstraction for native desktop observation and input.
 
 use crate::types::{
-    AppInfo, AxTreeResult, CuaConfig, CuaError, InstalledAppInfo, MouseButton,
+    AppInfo, AxTreeResult, CuaConfig, CuaError, InstalledAppInfo, MouseButton, OcrResult,
     PermissionFlags, ProcessIdentity, ScreenshotPayload, WindowBounds, WindowInfo,
 };
 #[cfg(not(target_os = "macos"))]
@@ -133,6 +133,7 @@ pub trait PlatformBackend: Send + Sync {
     fn paste_text(&self, pid: i32, text: &str, cfg: &CuaConfig) -> Result<(), CuaError>;
 
     fn capture_window_png(&self, pid: i32, opts: &CaptureOptions) -> Result<ScreenshotPayload, CuaError>;
+    fn ocr_png(&self, png_bytes: &[u8], window_bounds: WindowBounds) -> Result<OcrResult, CuaError>;
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -243,6 +244,9 @@ impl PlatformBackend for UnsupportedBackend {
         Err(unsupported())
     }
     fn capture_window_png(&self, _p: i32, _o: &CaptureOptions) -> Result<ScreenshotPayload, CuaError> {
+        Err(unsupported())
+    }
+    fn ocr_png(&self, _png_bytes: &[u8], _window_bounds: WindowBounds) -> Result<OcrResult, CuaError> {
         Err(unsupported())
     }
 }

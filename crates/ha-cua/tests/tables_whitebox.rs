@@ -9,8 +9,8 @@ use ha_cua::tables::{
 };
 use ha_cua::types::{
     AppGrantState, AppIdentity, AppInfo, AxTreeResult, ConsentMode, CuaConfig, CuaError,
-    CuaErrorCode, InstalledAppInfo, MouseButton, OpRequest, PermissionFlags, ProcessIdentity,
-    ScreenshotPayload, WindowBounds, WindowInfo,
+    CuaErrorCode, InstalledAppInfo, MouseButton, ObservationQuality, OcrResult, OpRequest,
+    PermissionFlags, ProcessIdentity, ScreenshotPayload, WindowBounds, WindowInfo,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -177,6 +177,7 @@ impl PlatformBackend for MockBackend {
             nodes: Vec::new(),
             truncated: false,
             has_unreadable_elements: false,
+            quality: ObservationQuality::default(),
         })
     }
     fn clear_ax_snapshot(&self, h: &str) {
@@ -262,6 +263,13 @@ impl PlatformBackend for MockBackend {
             window_id: opts.window_id,
             bounds: opts.expected_bounds,
             coordinate_space: "window-points".to_string(),
+        })
+    }
+    fn ocr_png(&self, _png_bytes: &[u8], _window_bounds: WindowBounds) -> Result<OcrResult, CuaError> {
+        Ok(OcrResult {
+            boxes: Vec::new(),
+            image_width: 0,
+            image_height: 0,
         })
     }
 }
