@@ -259,6 +259,16 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
     assert!(status_param.desc.contains("ReviewReceipt"));
     assert!(bug_update_spec.l2_guide.contains("plain string"));
     assert!(bug_update_spec.l2_guide.contains("ReviewReceipt"));
+    let ckpt_read_spec = ha_config::OPERATION_CONTRACT_TABLE
+        .iter()
+        .find(|row| row.name == "checkpoint.read")
+        .expect("checkpoint.read row must exist in OPERATION_CONTRACT_TABLE");
+    let compact_param = ckpt_read_spec
+        .params
+        .iter()
+        .find(|p| p.name == "compact")
+        .expect("compact param must exist on checkpoint.read");
+    assert!(compact_param.desc.contains("workspaceFingerprint"));
 
     for (label, role) in [
         ("explicit", ConsoleAgentRole::Explicit),

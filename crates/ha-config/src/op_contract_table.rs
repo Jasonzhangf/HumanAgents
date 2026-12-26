@@ -1199,7 +1199,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: plan.update(focus=\"Running tests\", steps=[{\"title\":\"Verify\",\"status\":\"in_progress\"}])."),
     kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read saved checkpoints, abandoned branches, or live-turn traces.",
-        &[opt("taskId", Str, "Defaults to current task."), opt("checkpointId", Str, "Target checkpointId."), opt("indexId", Str, "Optional indexId."), opt("includeTrace", Bool, "Include paginated trace entries."), opt("offset", Int, "Default 0."), opt("limit", Int, "Default 40, max 100.")])
+        &[opt("taskId", Str, "Defaults to current task."), opt("checkpointId", Str, "Target checkpointId."), opt("indexId", Str, "Optional indexId."), opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."), opt("includeTrace", Bool, "Include paginated trace entries."), opt("offset", Int, "Default 0."), opt("limit", Int, "Default 40, max 100.")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_ro("checkpoint.tree", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Inspect checkpoint tree: spine, abandoned branches, and load budget.",

@@ -685,3 +685,139 @@ async fn swarm_list_and_read_default_to_compact_mode() {
     assert_eq!(rfull["children"].as_array().unwrap().len(), 17);
     assert_eq!(rfull["liveObservation"]["children"].as_array().unwrap().len(), 17);
 }
+
+#[tokio::test]
+async fn checkpoint_read_defaults_to_compact_and_strips_workspace_fingerprint() {
+    let tmp = TempRunDir::new("ckpt_read_compact");
+    std::fs::write(tmp.ws_dir.join("a.txt"), "hello").expect("write a.txt");
+    std::fs::write(tmp.ws_dir.join("b.txt"), "world").expect("write b.txt");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let proj_id = "proj-ckpt-compact".to_string();
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Checkpoint compact test".into(),
+                directive: "save checkpoints and inspect compact read".into(),
+                project_id: Some(proj_id),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    let mut saved_ids = Vec::new();
+    for idx in 0..6 {
+        let save_res = rt
+            .handle_kernel_tool(
+                &task.snapshot.task_id,
+                &task.snapshot,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: format!("cs-{idx}"),
+                    name: "checkpoint.save".into(),
+                    arguments: mk_args(json!({
+                        "title": format!("Milestone {idx}"),
+                        "conclusion": format!("Verified milestone {idx}"),
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("checkpoint.save");
+        assert!(save_res.ok, "checkpoint.save {idx} failed: {}", save_res.output);
+        let sv: Value = serde_json::from_str(&save_res.output).unwrap();
+        saved_ids.push(sv["checkpointId"].as_str().unwrap().to_string());
+    }
+
+    // Default compact read: checkpointCount=6, capped to latest 5, workspaceFingerprint stripped
+    let compact_res = rt
+        .handle_kernel_tool(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "cr-compact".into(),
+                name: "checkpoint.read".into(),
+                arguments: mk_args(json!({ "taskId": task.snapshot.task_id })),
+            },
+            &[],
+        )
+        .await
+        .expect("checkpoint.read compact");
+    assert!(compact_res.ok, "{}", compact_res.output);
+    let rc: Value = serde_json::from_str(&compact_res.output).unwrap();
+    assert_eq!(rc["checkpointCount"], 6);
+    let c_arr = rc["checkpoints"].as_array().unwrap();
+    assert_eq!(c_arr.len(), 5);
+    assert!(c_arr.iter().all(|c| c.get("workspaceFingerprint").is_none()));
+    assert!(c_arr.iter().any(|c| c.get("hasWorkspaceFingerprint") == Some(&Value::Bool(true))));
+
+    // Targeted checkpointId read in compact mode returns that single checkpoint, still compact
+    let first_cid = &saved_ids[0];
+    let target_res = rt
+        .handle_kernel_tool(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "cr-target".into(),
+                name: "checkpoint.read".into(),
+                arguments: mk_args(json!({
+                    "taskId": task.snapshot.task_id,
+                    "checkpointId": first_cid,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("checkpoint.read target");
+    assert!(target_res.ok, "{}", target_res.output);
+    let rtgt: Value = serde_json::from_str(&target_res.output).unwrap();
+    assert_eq!(rtgt["checkpointCount"], 6);
+    let t_arr = rtgt["checkpoints"].as_array().unwrap();
+    assert_eq!(t_arr.len(), 1);
+    assert_eq!(t_arr[0]["checkpointId"], first_cid.as_str());
+    assert!(t_arr[0].get("workspaceFingerprint").is_none());
+
+    // compact=false restores all 6 checkpoints including workspaceFingerprint
+    let full_res = rt
+        .handle_kernel_tool(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "cr-full".into(),
+                name: "checkpoint.read".into(),
+                arguments: mk_args(json!({
+                    "taskId": task.snapshot.task_id,
+                    "compact": false,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("checkpoint.read full");
+    assert!(full_res.ok, "{}", full_res.output);
+    let rf: Value = serde_json::from_str(&full_res.output).unwrap();
+    assert_eq!(rf["checkpointCount"], 6);
+    let f_arr = rf["checkpoints"].as_array().unwrap();
+    assert_eq!(f_arr.len(), 6);
+    assert!(f_arr.iter().any(|c| c.get("workspaceFingerprint").is_some_and(|v| !v.is_null())));
+}
