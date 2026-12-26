@@ -612,8 +612,10 @@ fn blackbox_v2_local_project_hides_workspace_category() {
     assert_eq!(workspaces["ok"], true);
     let ws_html = workspaces["payload"]["shellHtml"].as_str().unwrap_or("");
     assert!(
-        ws_html.contains("注册新工作空间") && ws_html.contains("已注册工作空间管理"),
-        "explicit + Workspace admin entry must render global workspace management: {ws_html}"
+        ws_html.contains("ws-dir-list")
+            && ws_html.contains(r#"id="input-ws-cwd""#)
+            && !ws_html.contains("已注册工作空间管理"),
+        "explicit + Workspace admin entry must render directory picker without redundant workspace list: {ws_html}"
     );
 
     // Remote node monitor is a first-class Nodes panel, not mixed into Usage Stats.

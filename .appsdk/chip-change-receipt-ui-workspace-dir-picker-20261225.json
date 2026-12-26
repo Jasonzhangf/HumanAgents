@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-workspace-dir-picker-20261225",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0182",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test ui_workspace_dir_picker_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest workspaces_panel_uses_interactive_dir_picker_without_redundant_crud_list ... FAILED\n\nfailures:\n\n---- workspaces_panel_uses_interactive_dir_picker_without_redundant_crud_list stdout ----\n\nthread 'workspaces_panel_uses_interactive_dir_picker_without_redundant_crud_list' (155942047) panicked at crates/ha-ui/tests/ui_workspace_dir_picker_whitebox.rs:50:5:\nopen_panel(workspaces) must emit fs_dirs GET effect for parent of existing workspace cwd; got []\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    workspaces_panel_uses_interactive_dir_picker_without_redundant_crud_list\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": ": function `render_two_tier_switcher` is never used\n  --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:94:8\n   |\n94 | pub fn render_two_tier_switcher(\n   |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_two_tier_switcher` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:114:4\n    |\n114 | fn emit_two_tier_switcher(\n    |    ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:137:8\n    |\n137 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:152:4\n    |\n152 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 13 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.09s\n     Running tests/ui_workspace_dir_picker_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/ui_workspace_dir_picker_whitebox-8ac1658e30c7aaf5)\nerror: test failed, to rerun pass `-p ha-ui --test ui_workspace_dir_picker_whitebox`\n",
+    "ran_at": "2026-12-26T07:52:13Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-workspace-dir-picker-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 WASM replaces redundant workspace CRUD list with interactive directory picker\nnot ok 1 - shipped V2 WASM replaces redundant workspace CRUD list with interactive directory picker\n  ---\n  duration_ms: 15.170042\n  type: 'test'\n  location: '/Volumes/extension/playground/humanagent/ui-workspace-dir-picker-20261225/tests/ui/v2-workspace-dir-picker-blackbox.test.mjs:24:1'\n  failureType: 'testCodeFailure'\n  error: 'must emit fs_dirs query for parent directory of existing workspace'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/ui-workspace-dir-picker-20261225/tests/ui/v2-workspace-dir-picker-blackbox.test.mjs:61:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 99.267042\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T07:52:14Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test ui_workspace_dir_picker_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest workspaces_panel_uses_interactive_dir_picker_without_redundant_crud_list ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": " pub fn ui_v2_pill_tab_strip_chip<'a>(\n   |        ^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_two_tier_switcher` is never used\n  --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:94:8\n   |\n94 | pub fn render_two_tier_switcher(\n   |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_two_tier_switcher` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:114:4\n    |\n114 | fn emit_two_tier_switcher(\n    |    ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:137:8\n    |\n137 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:152:4\n    |\n152 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 13 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.25s\n     Running tests/ui_workspace_dir_picker_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/ui_workspace_dir_picker_whitebox-8ac1658e30c7aaf5)\n",
+    "ran_at": "2026-12-26T07:56:42Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-workspace-dir-picker-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 WASM replaces redundant workspace CRUD list with interactive directory picker\nok 1 - shipped V2 WASM replaces redundant workspace CRUD list with interactive directory picker\n  ---\n  duration_ms: 15.991084\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 107.288458\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-26T07:56:42Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 567,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 160,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 440,
+    "permissions": 259,
+    "sealed_refs": 8,
+    "indexed_files": 268,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-26T07:56:45Z",
+  "bug_bound_at": "2026-12-26T07:52:14Z",
+  "verified_at": "2026-12-26T07:56:45Z"
+}

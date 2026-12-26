@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="c452433ceab084a4" />
+  <meta name="ha-ui-build-id" content="19179084016416ed" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -662,7 +662,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-browse-dir', 'data-quick-add-ws'];
     function morphKeyOf(node) {
       if (!node || node.nodeType !== 1) return null;
       if (node.id) return `#${node.id}`;
@@ -783,6 +783,10 @@
       for (let i = 0; i < nxtAttrs.length; i += 1) {
         const a = nxtAttrs[i];
         if (curEl.getAttribute(a.name) !== a.value) curEl.setAttribute(a.name, a.value);
+      }
+      if (tag === 'INPUT' && curEl.getAttribute('data-sync-value') === '1' && document.activeElement !== curEl && nxtEl.hasAttribute('value')) {
+        const nextVal = nxtEl.getAttribute('value') || '';
+        if (curEl.value !== nextVal) curEl.value = nextVal;
       }
       morphChildren(curEl, nxtEl);
     }
@@ -2525,6 +2529,14 @@
         if (inputEl) inputEl.focus();
         return;
       }
+      if (ds.browseDir !== undefined) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'browse_workspace_dir', path: ds.browseDir });
+      }
+      if (ds.quickAddWs) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'create_workspace', name: ds.wsName || '', cwd: ds.quickAddWs });
+      }
       if (ds.taskAct && ds.tid) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
@@ -2826,12 +2838,16 @@
             ...techMasterModeSubmitFields(),
           });
         }
+        if (ds.uiAct === 'browse-workspace-cwd') {
+          const cwd = valOf('input-ws-cwd');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'browse_workspace_dir', path: cwd });
+        }
         if (ds.uiAct === 'create-workspace') {
           const name = valOf('input-ws-name');
           const cwd = valOf('input-ws-cwd');
           if (!cwd) return;
           clearEl('input-ws-name');
-          clearEl('input-ws-cwd');
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'create_workspace', name, cwd });
         }
@@ -2972,6 +2988,25 @@
           include_shell_diff: needUi,
         });
         processWasmResponse(res, false, true);
+        return;
+      }
+      const wsFilterInp = ev.target && ev.target.closest ? ev.target.closest('[data-ws-dir-filter]') : null;
+      if (wsFilterInp) {
+        const selStart = typeof wsFilterInp.selectionStart === 'number' ? wsFilterInp.selectionStart : null;
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action: { act: 'filter_workspace_dirs', query: wsFilterInp.value },
+          include_shell_html: false,
+          include_shell_diff: true,
+        });
+        processWasmResponse(res, false, true);
+        const restored = rootEl.querySelector('[data-ws-dir-filter]');
+        if (restored) {
+          restored.focus();
+          if (selStart !== null && typeof restored.setSelectionRange === 'function') {
+            restored.setSelectionRange(selStart, selStart);
+          }
+        }
         return;
       }
       const filterInp = ev.target && ev.target.closest ? ev.target.closest('[data-session-filter-input]') : null;

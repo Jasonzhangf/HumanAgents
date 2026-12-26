@@ -474,19 +474,20 @@ try {
     .map((el) => el.outerHTML));
   assert.deepEqual(staleWaitingLabels, [], 'no non-clickable 待确认/待审批 label may remain after approvals drain');
 
-  // Workspace proof through the V2 browser UI: create a workspace with a real on-disk cwd and rename it.
+  // Workspace proof through the V2 browser UI: open the interactive directory picker, browse into TMP_ROOT, and add a real folder with one click.
   const wsDir = join(TMP_ROOT, `v2e2e-ws-${stamp}`);
   mkdirSync(wsDir, { recursive: true });
-  const wsName = `verify-ws-${stamp}`;
-  const wsRenamed = `${wsName}-renamed`;
+  const wsName = `v2e2e-ws-${stamp}`;
   const newWsBtn = page.locator('[data-goto-panel="workspaces"]').first();
   await newWsBtn.waitFor({ state: 'visible', timeout: 10000 });
   assert.match(await newWsBtn.innerText(), /New Workspace/, 'sidebar New Workspace button must display clear label');
   await newWsBtn.click();
-  await page.waitForSelector('#input-ws-cwd', { timeout: 10000 });
-  await page.fill('#input-ws-name', wsName);
-  await page.fill('#input-ws-cwd', wsDir);
-  await page.locator('[data-ui-act="create-workspace"]').first().click();
+  await page.waitForSelector('.ws-dir-list', { timeout: 10000 });
+  await page.fill('#input-ws-cwd', TMP_ROOT);
+  await page.locator('[data-ui-act="browse-workspace-cwd"]').first().click();
+  await page.waitForSelector(`[data-quick-add-ws="${wsDir}"]`, { timeout: 10000 });
+  await page.fill('#input-ws-dir-filter', wsName);
+  await page.locator(`[data-quick-add-ws="${wsDir}"]`).first().click();
 
   const wsDeadline = Date.now() + 12000;
   let createdWs = null;
@@ -494,29 +495,12 @@ try {
     const wsRes = await (await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(5000) })).json();
     createdWs = (wsRes.workspaces || []).find((w) => w.name === wsName && w.cwd === wsDir) || null;
     if (createdWs) break;
-    assert.ok(Date.now() < wsDeadline, `create-workspace via V2 UI did not register workspace "${wsName}"; got ${JSON.stringify((wsRes.workspaces || []).map((w) => [w.id, w.name]))}`);
+    assert.ok(Date.now() < wsDeadline, `quick-add workspace via V2 directory picker did not register "${wsName}"; got ${JSON.stringify((wsRes.workspaces || []).map((w) => [w.id, w.name]))}`);
     await new Promise((r) => setTimeout(r, 120));
   }
   assert.ok(createdWs.id, 'created workspace must get an id');
-
-  const renameInput = page.locator(`#input-ws-update-name-${createdWs.id}`);
-  await renameInput.waitFor({ state: 'visible', timeout: 10000 });
-  await renameInput.fill(wsRenamed);
-  await page.locator(`[data-bop-form="workspace-update:${createdWs.id}"]`).first().click();
-
-  const renameDeadline = Date.now() + 12000;
-  for (;;) {
-    const wsRes = await (await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(5000) })).json();
-    const renamed = (wsRes.workspaces || []).find((w) => w.id === createdWs.id);
-    if (renamed && renamed.name === wsRenamed) break;
-    assert.ok(Date.now() < renameDeadline, `workspace rename via V2 UI did not persist; got ${JSON.stringify(renamed && [renamed.id, renamed.name])}`);
-    await new Promise((r) => setTimeout(r, 120));
-  }
-  await page.waitForFunction(
-    (name) => document.body.innerText.includes(name),
-    wsRenamed,
-    { timeout: 10000 },
-  );
+  assert.equal(await page.locator('.ws-dir-list').innerText().then((t) => t.includes('已添加')), true, 'added folder must show 已添加 pill');
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('已注册工作空间管理')), false, 'workspaces panel must not render redundant existing workspace CRUD list');
   rmSync(wsDir, { recursive: true, force: true });
 
   // Sidebar panel navigation must render each projected panel inside the V2 stage without page errors.
@@ -526,7 +510,7 @@ try {
     overview: /当前活跃会话/,
     stats: /立即执行全部 Provider 实时探活/,
     nodes: /远程节点监控/,
-    workspaces: /注册新工作空间/,
+    workspaces: /选择目录添加工作区/,
   };
   for (const [panel, marker] of Object.entries(panelMarkers)) {
     await page.locator(`[data-goto-panel="${panel}"]`).first().click();
