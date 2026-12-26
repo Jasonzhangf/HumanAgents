@@ -596,33 +596,72 @@ impl KernelRuntime {
             .clear();
     }
 
-    /// Resolves the canonical repository root used strictly for loading `AGENTS.md` and
-    /// project-level skills. Prefers the project's registered main repo `cwd` (never an
-    /// isolated worktree's stale copy), delegating linked Git worktree resolution to the
-    /// single owner `ha_operators::tool_ops::resolve_git_main_repo_root`.
+    /// Resolves the directory used for loading `AGENTS.md` and project-level skills.
+    /// Priority order:
+    /// 1. `task_workspace_cwd` (so an isolated worktree's own `AGENTS.md`/skills win,
+    ///    even when the project's registered container directory lacks them)
+    /// 2. Git main repo root of `task_workspace_cwd`
+    /// 3. Registered project `cwd`
+    /// 4. Git main repo root of registered project `cwd`
+    /// Picks the first candidate containing `AGENTS.md`, `CLAUDE.md`, or a known
+    /// project skills directory; otherwise falls back to the first existing directory.
     pub(crate) fn canonical_instructions_cwd(
         &self,
         project_id: Option<&str>,
         task_workspace_cwd: Option<&str>,
     ) -> Option<String> {
-        let registered_cwd = project_id
+        fn dir_has_workspace_instructions(dir: &std::path::Path) -> bool {
+            dir.join("AGENTS.md").is_file()
+                || dir.join("CLAUDE.md").is_file()
+                || dir.join(".agents/skills").is_dir()
+                || dir.join(".claude/skills").is_dir()
+                || dir.join(".humanagent/skills").is_dir()
+        }
+        fn push_unique(out: &mut Vec<String>, candidate: String) {
+            let trimmed = candidate.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        let mut candidates: Vec<String> = Vec::with_capacity(4);
+        if let Some(task_cwd) = task_workspace_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            push_unique(&mut candidates, task_cwd.to_string());
+            if let Some(main_root) =
+                ha_operators::tool_ops::resolve_git_main_repo_root(std::path::Path::new(task_cwd))
+            {
+                push_unique(&mut candidates, main_root.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(reg_cwd) = project_id
             .map(str::trim)
             .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
             .and_then(|pid| self.find_project_cwd(pid))
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let base_cwd = registered_cwd.or_else(|| {
-            task_workspace_cwd
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })?;
-        let base_path = std::path::Path::new(&base_cwd);
-        Some(
-            ha_operators::tool_ops::resolve_git_main_repo_root(base_path)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or(base_cwd),
-        )
+            .filter(|s| !s.is_empty())
+        {
+            push_unique(&mut candidates, reg_cwd.clone());
+            if let Some(main_root) =
+                ha_operators::tool_ops::resolve_git_main_repo_root(std::path::Path::new(&reg_cwd))
+            {
+                push_unique(&mut candidates, main_root.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(hit) = candidates
+            .iter()
+            .find(|c| dir_has_workspace_instructions(std::path::Path::new(c.as_str())))
+        {
+            return Some(hit.clone());
+        }
+        if let Some(existing) = candidates
+            .iter()
+            .find(|c| std::path::Path::new(c.as_str()).is_dir())
+        {
+            return Some(existing.clone());
+        }
+        candidates.into_iter().next()
     }
 
     pub fn load_cached_workspace_instructions_scan(
