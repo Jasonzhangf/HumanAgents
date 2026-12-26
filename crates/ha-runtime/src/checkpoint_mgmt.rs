@@ -102,8 +102,14 @@ impl KernelRuntime {
                 }
                 if let Some(ref k) = kw {
                     let hay = format!(
-                        "{} {} {} {} {}",
-                        t.snapshot.title, c.title, c.summary, c.detail, c.checkpoint_id
+                        "{} {} {} {} {} {} {}",
+                        t.snapshot.title,
+                        c.title,
+                        c.summary,
+                        c.detail,
+                        c.checkpoint_id,
+                        c.learned.as_deref().unwrap_or(""),
+                        c.note.as_deref().unwrap_or(""),
                     )
                     .to_ascii_lowercase();
                     if !hay.contains(k.as_str()) {
@@ -118,6 +124,8 @@ impl KernelRuntime {
                         "checkpointId": c.checkpoint_id,
                         "title": c.title,
                         "summary": c.summary,
+                        "learned": c.learned,
+                        "note": c.note,
                         "createdAt": ts,
                         "outcome": c.outcome,
                         "branch": if c.outcome == "failed" { "error" } else { "main" },

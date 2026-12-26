@@ -102,6 +102,9 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
     if val.is_null() {
         return Ok(());
     }
+    if matches!(spec.name, "closeoutChecklist" | "learned" | "note") {
+        return Ok(());
+    }
     let ok = match spec.ty {
         ParamType::Str | ParamType::StrEnum(_) => val.is_string(),
         ParamType::Int => val.is_i64() || val.is_u64(),

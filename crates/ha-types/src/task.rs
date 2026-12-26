@@ -393,6 +393,21 @@ impl CheckpointVersionCompat {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseoutChecklist {
+    pub goals_done: bool,
+    pub verified: bool,
+    pub resources_cleaned: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloseoutMetadata {
+    pub learned: Option<String>,
+    pub note: Option<String>,
+    pub closeout_checklist: Option<CloseoutChecklist>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointData {
@@ -437,6 +452,15 @@ pub struct CheckpointData {
     /// Runtime tool schema version that produced this checkpoint (`None` for pre-versioned legacy checkpoints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_schema_version: Option<String>,
+    /// Optional reusable lesson, pitfall, or finding captured on closeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned: Option<String>,
+    /// Optional handoff, cleanup, or retention note captured on closeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Fault-tolerant pre-closeout boolean confirmation checklist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closeout_checklist: Option<CloseoutChecklist>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

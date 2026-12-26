@@ -1,7 +1,12 @@
 use std::sync::Arc;
 use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use ha_operators::{
-    checkpoint_op::commit_checkpoint_with_task_status,
+    checkpoint_op::commit_checkpoint_with_task_status_and_closeout,
+    closeout_checklist_op::{
+        already_prompted_for_epoch, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
+        has_side_effect_tool_since_last_checkpoint, is_delivery_outcome_exempt, is_role_exempt,
+        PreCloseChecklistDecision, PreCloseChecklistGateInput, PRE_CLOSE_PROMPTED_EVENT_KIND,
+    },
     fsm::AgentErrorCode,
     subjects::s5_close_turn_execution_plan::{
         build_board_lost_wakeup_catchup_spec_pure, build_idempotent_review_return_ack_json_pure,
@@ -24,18 +29,100 @@ use ha_types::{CloseTurnEffectKind, KernelError, TaskStage};
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
 
+fn snapshot_is_pre_close_exempt(snap: &ha_types::TaskSnapshot) -> bool {
+    let subagent_exempt = match snap.subagent_role {
+        Some(ha_types::SubagentRole::Reviewer) | Some(ha_types::SubagentRole::Auditor) => true,
+        _ => false,
+    };
+    if subagent_exempt {
+        return true;
+    }
+    snap.agent_key
+        .as_deref()
+        .and_then(|k| k.rsplit(':').next())
+        .is_some_and(is_role_exempt)
+}
+
+fn maybe_nudge_pre_close_checklist(
+    ctx: &KernelToolCtx<'_>,
+    tool_name: &str,
+    is_terminal_closeout: bool,
+    outcome: &str,
+    delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    checklist_provided: bool,
+) -> Result<(), String> {
+    let is_synthetic = ctx.call.call_id.is_empty();
+    let outcome_is_succeeded = outcome.eq_ignore_ascii_case("succeeded");
+    let role_exempt = snapshot_is_pre_close_exempt(ctx.snap);
+    let delivery_outcome_exempt =
+        is_delivery_outcome_exempt(delivery_outcome.map(|d| d.as_str()));
+    if is_synthetic
+        || !is_terminal_closeout
+        || !outcome_is_succeeded
+        || role_exempt
+        || delivery_outcome_exempt
+        || checklist_provided
+    {
+        return Ok(());
+    }
+    let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
+    let had_side_effect_tools =
+        has_side_effect_tool_since_last_checkpoint(&entries, !ctx.turn_file_changes.is_empty());
+    let already_prompted_this_epoch = already_prompted_for_epoch(&entries, ctx.snap.owner_epoch);
+    let decision = evaluate_pre_close_checklist_gate(&PreCloseChecklistGateInput {
+        is_synthetic_delegated_close: is_synthetic,
+        is_terminal_closeout,
+        outcome_is_succeeded,
+        role_exempt,
+        delivery_outcome_exempt,
+        had_side_effect_tools,
+        checklist_provided,
+        already_prompted_this_epoch,
+    });
+    match decision {
+        PreCloseChecklistDecision::Allow => Ok(()),
+        PreCloseChecklistDecision::NudgeOnce { message } => {
+            let ev_data = std::collections::BTreeMap::from([
+                ("ownerEpoch".into(), serde_json::json!(ctx.snap.owner_epoch)),
+                ("tool".into(), serde_json::json!(tool_name)),
+            ]);
+            if let Err(err) = ctx.rt.store.append(
+                &ctx.rt.store.journal_path(ctx.task_id),
+                PRE_CLOSE_PROMPTED_EVENT_KIND,
+                ev_data,
+            ) {
+                eprintln!(
+                    "warn: failed to persist {PRE_CLOSE_PROMPTED_EVENT_KIND} for {}: {err}",
+                    ctx.task_id
+                );
+                return Ok(());
+            }
+            Err(message)
+        }
+    }
+}
+
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let outcome = ctx.args.trimmed_or("outcome", "succeeded");
     let user_reply = ctx.args.opt_str_any(&["userReply", "user_reply", "report"]);
     let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
+    let closeout = extract_closeout_metadata(&ctx.call.arguments);
     let (target_snap, admitted) = crate::task_lifecycle::admit_task_close_tool_via_chip(
         ctx.rt, tid, ctx.task_id, ctx.holder, outcome, ctx.args.trimmed("summary"),
         user_reply, ctx.args.trimmed("stopReason"), ctx.args.trimmed("nextStep"),
         ctx.args.trimmed("deliveryOutcome"), pending_edits,
     )
     .map_err(format_close_turn_kernel_error_pure)?;
-    close_task(ctx, &target_snap, &admitted)
+    maybe_nudge_pre_close_checklist(
+        ctx,
+        "task.close",
+        tid == ctx.task_id,
+        &admitted.outcome,
+        admitted.effective_delivery_outcome,
+        closeout.closeout_checklist.is_some(),
+    )?;
+    close_task(ctx, &target_snap, &admitted, closeout)
 }
 
 impl crate::KernelRuntime {
@@ -129,6 +216,7 @@ fn close_task(
     ctx: &KernelToolCtx<'_>,
     target_snap: &ha_types::TaskSnapshot,
     admitted: &ha_types::AdmittedCloseTurn,
+    closeout: ha_types::CloseoutMetadata,
 ) -> Result<String, String> {
     let tid = admitted.task.task_id();
     let outcome = admitted.outcome.as_str();
@@ -162,9 +250,9 @@ fn close_task(
         .with_task_journal(tid, |journal| {
             let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
             let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
-            let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
+            let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_closeout(
                 journal, &locked, outcome, raw_summary,
-                effective_user_delivery, &process_label, fc,
+                effective_user_delivery, &process_label, fc, closeout,
             )?;
             task_close_at_snapshot_op(
                 journal, &locked, ctx.holder, &admitted.close_roles, outcome,
@@ -222,6 +310,7 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let explicit_verdict = ctx.args.trimmed("verdict").map(str::to_ascii_lowercase);
+    let closeout = extract_closeout_metadata(&ctx.call.arguments);
     let effective_snap = match ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap) {
         Ok(cur) => cur,
         Err(_) => ctx.snap.clone(),
@@ -237,6 +326,18 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.args.opt_str_any(&["wakeOn", "wake_on"]),
     )
     .map_err(format_close_turn_kernel_error_pure)?;
+    let is_terminal_closeout = matches!(
+        admitted.effect,
+        CloseTurnEffectKind::Close | CloseTurnEffectKind::Idle | CloseTurnEffectKind::Return
+    );
+    maybe_nudge_pre_close_checklist(
+        ctx,
+        "turn.end",
+        is_terminal_closeout,
+        &admitted.outcome,
+        admitted.parsed_delivery_outcome,
+        closeout.closeout_checklist.is_some(),
+    )?;
 
     if admitted.effect == CloseTurnEffectKind::Return && admitted.closing_self {
         if let Some(target) = ctx.rt.resume_review_return(
@@ -283,7 +384,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         err_text(AgentErrorCode::OperationFailed, &format!("{label} 落盘失败：{e}"))
                     })?;
                 }
-                commit_checkpoint_with_task_status(journal, ctx.task_id, checkpoint_input, turn_end_task_status).map_err(|e| {
+                commit_checkpoint_with_task_status_and_closeout(journal, ctx.task_id, checkpoint_input, turn_end_task_status, closeout).map_err(|e| {
                     err_text(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))
                 })?;
                 let committed = journal.rebuild_task_snapshot(ctx.task_id).ok_or_else(|| {

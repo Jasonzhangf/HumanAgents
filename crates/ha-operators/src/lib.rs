@@ -13,6 +13,7 @@ pub mod browser_bridge_op;
 pub mod bug_op;
 pub mod cache_slot_op;
 pub mod checkpoint_op;
+pub mod closeout_checklist_op;
 pub mod chrome_cdp_op;
 pub mod cli_backend_op;
 pub mod cluster_op;
@@ -66,6 +67,7 @@ pub mod pure {
     pub use crate::acp_op;
     pub use crate::bug_op;
     pub use crate::checkpoint_tree_op;
+    pub use crate::closeout_checklist_op;
     pub use crate::context_op;
     pub use crate::design_op;
     pub use crate::escalation_op;
