@@ -4383,7 +4383,7 @@
                 "type": "string"
               },
               "params": {
-                "description": "Extra (offset, limit, charOffset, charLimit, compact, taskId)",
+                "description": "Extra (offset, limit, charOffset, charLimit, compact)",
                 "type": "object"
               },
               "reason": {
@@ -4397,6 +4397,10 @@
               "seq": {
                 "description": "Exact journal seq to inspect in full",
                 "type": "integer"
+              },
+              "taskId": {
+                "description": "Target taskId (defaults to current task; pass sibling/prior taskId to trace another task)",
+                "type": "string"
               },
               "title": {
                 "description": "<=50 chars",

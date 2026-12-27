@@ -1016,13 +1016,13 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         ));
     }
 
-    let parent_ckpt = snap
-        .active_checkpoint_id
-        .as_deref()
-        .and_then(|aid| snap.checkpoints.iter().find(|c| c.checkpoint_id == aid));
+    let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        &snap.checkpoints,
+        snap.active_checkpoint_id.as_deref(),
+    );
     let (merged_facts, merged_artifacts) =
-        ha_operators::checkpoint_op::merge_checkpoint_facts_and_artifacts(
-            parent_ckpt,
+        ha_operators::checkpoint_op::merge_checkpoint_facts_and_artifacts_from_spine(
+            &lineage.active_spine,
             &verified_facts,
             &artifacts,
         );
@@ -1032,7 +1032,10 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         journal_to_seq,
     );
     let merged_lookups =
-        ha_operators::checkpoint_op::merge_checkpoint_lookup_history(parent_ckpt, &span_lookups);
+        ha_operators::checkpoint_op::merge_checkpoint_lookup_history_from_spine(
+            &lineage.active_spine,
+            &span_lookups,
+        );
 
     let fp = resolve_task_cwd_path(ctx.rt, &snap)
         .map(|cwd| ctx.rt.capture_workspace_fingerprint(&cwd));
@@ -1166,6 +1169,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             "detail": format!("checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)"),
             "trace": format!("checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")"),
             "bySeq": "checkpoint.op(action=\"trace\", seq=<seq>, full=true)",
+            "crossTask": "checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"...\")",
         },
         "liveContextResetScheduled": true,
         "retainedSteps": retained.retained_steps,

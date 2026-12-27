@@ -1710,6 +1710,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Structured handoff & trace query: save() writes verified facts, outcomes, auto-captured lookup history & query-back guide; trace/read inspect detail & journal stream; rollback/load/tree/search.",
         &[
             req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff compact; trace=journal stream"),
+            opt("taskId", Str, "Target taskId (defaults to current task; pass sibling/prior taskId to trace another task)"),
             opt("checkpointId", Str, "Target ID"),
             opt("title", Str, "<=50 chars"),
             opt("conclusion", Str, "Distilled summary & outcomes"),
@@ -1726,10 +1727,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("toSeq", Int, "Trace upper seq bound"),
             opt("kinds", StrArray, "Journal kinds filter (e.g. tool.call, tool.result)"),
             opt("full", Bool, "Return untruncated checkpoint detail or trace entry"),
-            opt("params", AnyObj, "Extra (offset, limit, charOffset, charLimit, compact, taskId)"),
+            opt("params", AnyObj, "Extra (offset, limit, charOffset, charLimit, compact)"),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
+        .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Bug, ticket & memory ledger.",
         &[
