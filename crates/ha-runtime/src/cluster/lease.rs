@@ -529,7 +529,9 @@ impl KernelRuntime {
     pub async fn probe_all_manual_nodes(self: &Arc<Self>) {
         let ids: Vec<String> = self.read_cluster().manual_nodes.keys().cloned().collect();
         for id in ids {
-            let _ = self.probe_tier0_node(&id).await;
+            if let Err(err) = self.probe_tier0_node(&id).await {
+                eprintln!("[cluster] manual probe failed for node={id}: {err}");
+            }
         }
     }
 

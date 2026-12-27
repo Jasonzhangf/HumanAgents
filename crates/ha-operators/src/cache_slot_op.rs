@@ -793,11 +793,15 @@ pub fn resolve_effective_provider_max_inflight(
     .expect("PROVIDER_EFFECTIVE_MAX_INFLIGHT_TABLE must be disjoint")
     .expect("PROVIDER_EFFECTIVE_MAX_INFLIGHT_TABLE must be exhaustive")
     .kind;
-    let baseline = match kind {
-        BaselineCapKind::ExplicitUnlimited | BaselineCapKind::RemoteUnlimited => 0,
-        BaselineCapKind::ExplicitFixed => configured_cap.unwrap_or(0),
-        BaselineCapKind::LocalDefault => DEFAULT_LOCAL_PROVIDER_MAX_INFLIGHT,
-    };
+    let baseline = mux::mux2(
+        kind == BaselineCapKind::ExplicitFixed,
+        configured_cap.unwrap_or(0),
+        mux::mux2(
+            kind == BaselineCapKind::LocalDefault,
+            DEFAULT_LOCAL_PROVIDER_MAX_INFLIGHT,
+            0,
+        ),
+    );
     let both_bounded = baseline > 0 && congestion_cap > 0;
     mux::mux2(
         both_bounded,

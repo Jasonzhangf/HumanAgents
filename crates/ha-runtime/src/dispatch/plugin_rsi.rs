@@ -128,15 +128,15 @@ impl KernelRuntime {
         };
 
         self.plugin_host
-            .complete_rehearsal(
+            .complete_rehearsal(crate::plugin_host::CompleteRehearsalInput {
                 plugin_id,
                 version,
-                &effective_task_id,
+                e2e_task_id: &effective_task_id,
                 e2e_task_passed,
-                authoritative_errors,
+                error_count: authoritative_errors,
                 latency_p95_ms,
-                &effective_summary,
-            )
+                summary: &effective_summary,
+            })
             .await
     }
 }

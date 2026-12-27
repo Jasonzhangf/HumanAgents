@@ -173,9 +173,8 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         );
     }
 
-    // Verify L1 token counts stay reported; assert tight ceiling per tool-schema-v2 baseline
-    // (raised from 2_500 to 2_650 for typed closeoutChecklist + learned/note, 2_710 for swarm.board exposure,
-    // and 2_730 for splitting swarm.send(targetTaskId, message) from role-addressed comm.send(toAgentKey, message)).
+    // Verify L1 token counts stay reported; the model surface is fixed at 20 primitives, so
+    // Layer-2 internals such as comm.send must not appear in the model tool definitions.
     let explicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::EXPLICIT);
     let prop_keys = |name: &str| -> Vec<String> {
         let mut keys: Vec<String> = explicit_defs
@@ -196,10 +195,9 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         vec!["deliveryMode", "message", "targetTaskId"],
         "swarm.send L1 schema must be task-targeted only without toAgentKey/body/directive noise"
     );
-    assert_eq!(
-        prop_keys("comm.send"),
-        vec!["message", "subject", "toAgentKey", "wake"],
-        "comm.send L1 schema must be role-addressed only without taskId/sessionId/autoFix noise"
+    assert!(
+        !explicit_defs.iter().any(|d| d.name == "comm.send"),
+        "comm.send must stay Layer-2 outside the fixed 20-primitive model surface"
     );
 
     let mut report = Vec::new();
@@ -220,7 +218,11 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
 #[test]
 fn dependency_requirements_l1_schema_exposes_allowed_enum_values() {
     let implicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::IMPLICIT);
-    for tool_name in ["swarm.spawn", "swarm.rewire"] {
+    assert!(
+        !implicit_defs.iter().any(|d| d.name == "swarm.rewire"),
+        "swarm.rewire must stay Layer-2 outside the fixed 20-primitive model surface"
+    );
+    for tool_name in ["swarm.spawn"] {
         let def = implicit_defs
             .iter()
             .find(|d| d.name == tool_name)
@@ -558,8 +560,8 @@ fn worker_mcp_tools_masked_when_disabled_and_implicit_footer_shows_swarm_slots()
     let worker_prompt =
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
     assert!(
-        worker_prompt.contains("swarm.read("),
-        "compiled worker prompt must point to swarm.read("
+        worker_prompt.contains("swarm.read"),
+        "compiled worker prompt must mention swarm.read for Layer-2 task inspection"
     );
 
     let full_tag = format_swarm_slot_occupancy_tag(7, 7, 0);

@@ -2179,7 +2179,7 @@ mod checkpoint_version_transition_tests {
     #[test]
     fn implicit_wakeup_injects_live_children_digest_in_dynamic_tail() {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir()
         };
@@ -2274,7 +2274,7 @@ mod checkpoint_version_transition_tests {
 
     #[test]
     fn subagents_share_byte_identical_system_prompt_with_directive_memory_index() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-subagent-mem-idx-{}", uuid::Uuid::new_v4().simple()));
         let proj_dir = dir.join("proj");
         ha_store::ensure_dir_exists(&proj_dir).unwrap();
@@ -2341,7 +2341,7 @@ mod checkpoint_version_transition_tests {
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(w2_directive.contains("<project-memory-index"), "missing index tag: {w2_directive}");
+        assert!(w2_directive.contains("# 项目记忆 ("), "missing project memory index catalog: {w2_directive}");
         assert!(w2_directive.contains("新增动态规则"), "missing newest approved title: {w2_directive}");
         assert!(!w2_directive.contains("不得影响系统前缀缓存"), "index-only must not embed full body: {w2_directive}");
 
@@ -2350,7 +2350,7 @@ mod checkpoint_version_transition_tests {
 
     #[test]
     fn incremental_journal_input_scan_matches_pure_replay_helpers() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-scan-parity-{}", uuid::Uuid::new_v4().simple()));
         ha_store::ensure_dir_exists(&dir).unwrap();
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
@@ -2429,7 +2429,7 @@ mod checkpoint_version_transition_tests {
 
     #[tokio::test]
     async fn explicit_user_followup_injects_inflight_project_tasks_and_soft_goal_update_hint() {
-        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
             "ha-ctx-inflight-{}",
             uuid::Uuid::new_v4().simple()
         ));

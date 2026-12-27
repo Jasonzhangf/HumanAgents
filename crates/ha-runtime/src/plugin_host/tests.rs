@@ -7,6 +7,7 @@ use super::registry::PromotePluginOutcome;
 use super::routing::{bind_rehearsal_project, unbind_rehearsal_project, ResolvedPluginSlot};
 use super::PluginHost;
 use super::DEFAULT_OBSERVING_FAILURE_THRESHOLD;
+use super::rehearsal::CompleteRehearsalInput;
 use ha_operators::fsm::{
     default_risk_tier_for_kind, HotOverrideEntryState, HotOverrideKind, HotOverrideRegistryState,
     HotOverrideStatus, PluginObservationVerdict,
@@ -27,7 +28,7 @@ struct TempTestDir(PathBuf);
 
 impl TempTestDir {
     fn new(prefix: &str) -> Self {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = PathBuf::from(ha_types::test_tmp_root());
         let dir = base.join(format!("{prefix}-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).expect("create test temp dir under /Volumes/extension/tmp/humanagent");
         Self(dir)
@@ -585,15 +586,15 @@ async fn rehearsal_orchestrator_routes_vnext_promotes_medium_and_gates_high_risk
 
     // 2. complete_rehearsal with passed=true & error_count=0 persists receipt & ReadyToPromote.
     let outcome = host
-        .complete_rehearsal(
-            "calc-tool",
-            "2.0.0",
-            "task-rehearsal-calc-2",
-            true,
-            0,
-            18,
-            "deterministic smoke passed",
-        )
+        .complete_rehearsal(CompleteRehearsalInput {
+            plugin_id: "calc-tool",
+            version: "2.0.0",
+            e2e_task_id: "task-rehearsal-calc-2",
+            e2e_task_passed: true,
+            error_count: 0,
+            latency_p95_ms: 18,
+            summary: "deterministic smoke passed",
+        })
         .await
         .expect("complete rehearsal pass");
     assert!(outcome.passed);
@@ -669,7 +670,7 @@ async fn rehearsal_orchestrator_routes_vnext_promotes_medium_and_gates_high_risk
         Some("loopback_mock")
     );
     let qq_outcome = host
-        .complete_rehearsal("qq-gw", "0.2.0", "task-qq-1", true, 0, 11, "loopback ok")
+        .complete_rehearsal(CompleteRehearsalInput { plugin_id: "qq-gw", version: "0.2.0", e2e_task_id: "task-qq-1", e2e_task_passed: true, error_count: 0, latency_p95_ms: 11, summary: "loopback ok" })
         .await
         .expect("complete qq rehearsal");
     assert!(qq_outcome.passed);
@@ -719,7 +720,7 @@ async fn rehearsal_complete_fails_closed_on_errors_or_failed_task_and_blocks_pro
     // Case A: error_count > 0 fails deterministic gate.
     host.begin_rehearsal("flaky-tool", "2.0.0", None).await.expect("begin A");
     let fail_a = host
-        .complete_rehearsal("flaky-tool", "2.0.0", "task-err", true, 2, 40, "two errors")
+        .complete_rehearsal(CompleteRehearsalInput { plugin_id: "flaky-tool", version: "2.0.0", e2e_task_id: "task-err", e2e_task_passed: true, error_count: 2, latency_p95_ms: 40, summary: "two errors" })
         .await
         .expect("complete A");
     assert!(!fail_a.passed);
@@ -735,7 +736,7 @@ async fn rehearsal_complete_fails_closed_on_errors_or_failed_task_and_blocks_pro
     // Case B: e2e_task_passed == false fails deterministic gate even with 0 errors.
     host.begin_rehearsal("flaky-tool", "2.0.0", None).await.expect("begin B");
     let fail_b = host
-        .complete_rehearsal("flaky-tool", "2.0.0", "task-fail", false, 0, 15, "e2e failed")
+        .complete_rehearsal(CompleteRehearsalInput { plugin_id: "flaky-tool", version: "2.0.0", e2e_task_id: "task-fail", e2e_task_passed: false, error_count: 0, latency_p95_ms: 15, summary: "e2e failed" })
         .await
         .expect("complete B");
     assert!(!fail_b.passed);
@@ -902,7 +903,7 @@ async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observ
         .expect("stage wasm v2");
     host.begin_rehearsal("echo-op", "2.0.0", None).await.expect("begin wasm v2");
     let rcpt = host
-        .complete_rehearsal("echo-op", "2.0.0", "t-wasm-ok", true, 0, 5, "wasm ok")
+        .complete_rehearsal(CompleteRehearsalInput { plugin_id: "echo-op", version: "2.0.0", e2e_task_id: "t-wasm-ok", e2e_task_passed: true, error_count: 0, latency_p95_ms: 5, summary: "wasm ok" })
         .await
         .expect("complete wasm v2");
     assert!(rcpt.passed);
@@ -929,7 +930,7 @@ async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observ
 #[tokio::test]
 async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_grading() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        let p = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let p = std::path::PathBuf::from(ha_types::test_tmp_root());
         ha_store::ensure_dir_exists(&p).expect("create test temp dir under /Volumes/extension/tmp/humanagent");
         p
     } else {
@@ -1375,7 +1376,7 @@ async fn sweep_observing_plugins_promotes_elapsed_idle_and_prunes_and_wires_glob
 
     // Rehearse & promote v3 -> Observing; production Global fiber switches to v3 and v1 fiber is disposed.
     host.begin_rehearsal("cordis-tool", "3.0.0", None).await.expect("begin v3");
-    host.complete_rehearsal("cordis-tool", "3.0.0", "t-v3", true, 0, 5, "ok")
+    host.complete_rehearsal(CompleteRehearsalInput { plugin_id: "cordis-tool", version: "3.0.0", e2e_task_id: "t-v3", e2e_task_passed: true, error_count: 0, latency_p95_ms: 5, summary: "ok" })
         .await
         .expect("complete v3");
     host.promote_plugin("cordis-tool", "3.0.0", true)

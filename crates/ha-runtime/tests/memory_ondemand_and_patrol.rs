@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn make_temp_dir(prefix: &str) -> PathBuf {
-    let dir = PathBuf::from("/Volumes/extension/tmp/humanagent")
+    let dir = PathBuf::from(ha_types::test_tmp_root())
         .join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&dir).unwrap();
     dir

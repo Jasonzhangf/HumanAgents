@@ -21,7 +21,7 @@ struct TempTestDir(PathBuf);
 
 impl TempTestDir {
     fn new(prefix: &str) -> Self {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = PathBuf::from(ha_types::test_tmp_root());
         let short_id = &Uuid::new_v4().simple().to_string()[..8];
         let dir = base.join(format!("{prefix}-{short_id}"));
         fs::create_dir_all(&dir).expect("create test temp dir");
@@ -524,15 +524,15 @@ async fn real_agy_sidecar_full_rehearsal_promote_drain_and_rollback_e2e() {
 
     // 5. Complete deterministic rehearsal gate -> ReadyToPromote + receipt persisted.
     let outcome = host
-        .complete_rehearsal(
-            "ha-plugin-agy",
-            "2.0.0",
-            "task-rehearsal-real-agy",
-            true,
-            0,
-            15,
-            "real agy sidecar smoke probe passed",
-        )
+        .complete_rehearsal(ha_runtime::plugin_host::CompleteRehearsalInput {
+            plugin_id: "ha-plugin-agy",
+            version: "2.0.0",
+            e2e_task_id: "task-rehearsal-real-agy",
+            e2e_task_passed: true,
+            error_count: 0,
+            latency_p95_ms: 15,
+            summary: "real agy sidecar smoke probe passed",
+        })
         .await
         .expect("complete rehearsal");
     assert!(outcome.passed);

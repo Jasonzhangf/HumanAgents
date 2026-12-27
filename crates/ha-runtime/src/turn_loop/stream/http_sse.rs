@@ -323,13 +323,15 @@ impl KernelRuntime {
                                         turn.transition(TurnOp::CallModel)?;
                                         let warmup_guard = self
                                             .acquire_prefix_warmup_gate(
-                                                &resolved_provider_id,
-                                                &endpoint.model,
-                                                slot_project_scope,
-                                                slot_role_tag,
-                                                task_id,
-                                                !has_warmed_step,
-                                                snap.subagent_role.is_some(),
+                                                crate::provider_health::PrefixWarmupGateRequest {
+                                                    provider_id: &resolved_provider_id,
+                                                    model: &endpoint.model,
+                                                    project_scope: slot_project_scope,
+                                                    role_tag: slot_role_tag,
+                                                    task_id,
+                                                    is_first_step: !has_warmed_step,
+                                                    is_concurrent_subagent: snap.subagent_role.is_some(),
+                                                },
                                                 abort_rx,
                                             )
                                             .await;

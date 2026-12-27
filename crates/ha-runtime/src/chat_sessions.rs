@@ -932,7 +932,7 @@ impl KernelRuntime {
         let chat_path = self.chat_path_for_session(Some(agent_key), Some(&sid));
         let had_file = chat_path.is_file();
         if had_file {
-            fs::remove_file(&chat_path)?;
+            ha_store::remove_file_if_exists(&chat_path)?;
         }
         let key = session_ledger_key(agent_key, &sid);
         let next_active_sid = {
@@ -1329,7 +1329,7 @@ mod tests {
     fn make_test_runtime(name: &str) -> (std::sync::Arc<KernelRuntime>, tempfile::TempDir) {
         let tmp = tempfile::Builder::new()
             .prefix(&format!("ha-chat-search-{name}-"))
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(ha_types::test_tmp_root())
             .expect("create chat search test tempdir");
         let dir = tmp.path().to_path_buf();
         let cfg = resolve_kernel_config(Some(ConfigOverrides {

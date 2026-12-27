@@ -489,3 +489,54 @@ fn durable_agent_vocabulary_contracts_stay_locked() {
         "skills/internal-tools/SKILL.md must guide proactive checkpoint.op(action=\"save\") milestone check-ins"
     );
 }
+
+#[test]
+fn parallel_fanout_and_shared_worktree_worker_contract() {
+    use ha_types::{ConsoleAgentRole, SubagentRole};
+
+    for (label, role, sub) in [
+        ("implicit", ConsoleAgentRole::Implicit, None),
+        ("explicit", ConsoleAgentRole::Explicit, None),
+        ("tech_master", ConsoleAgentRole::TechMaster, None),
+    ] {
+        let prompt = ha_config::prompt_profile(role, sub).prompt;
+        assert!(
+            prompt.contains("shards=[...]"),
+            "{label} prompt must guide parallel shards=[...]"
+        );
+        assert!(
+            prompt.contains("same Git worktree"),
+            "{label} prompt must clarify same Git worktree sharing"
+        );
+        assert!(
+            !prompt.contains("ONLY when all hold"),
+            "{label} prompt must not retain overly restrictive triple-gate wording"
+        );
+        assert!(
+            !prompt.contains("duplicate-context/merge waste"),
+            "{label} prompt must not retain duplicate-context/merge waste wording"
+        );
+    }
+
+    let worker_prompt =
+        ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
+    for required in [
+        "NEVER touch, revert, stash, or stage them",
+        "swarm.post(kind=\"question\"|\"blocker\")",
+    ] {
+        assert!(
+            worker_prompt.contains(required),
+            "worker prompt must include `{required}`"
+        );
+    }
+
+    let spawn_spec = ha_config::lookup_op_contract("swarm.spawn").expect("swarm.spawn contract");
+    assert!(
+        !spawn_spec.l2_guide.contains("duplicate-context/merge waste"),
+        "swarm.spawn l2_guide must not retain duplicate-context/merge waste wording"
+    );
+    assert!(
+        spawn_spec.l2_guide.contains("disjoint writeScope"),
+        "swarm.spawn l2_guide must mention disjoint writeScope"
+    );
+}

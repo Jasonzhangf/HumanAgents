@@ -1257,11 +1257,18 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let options = ctx.args.option_labels("options");
+    ha_operators::fsm::evaluate_task_transition(
+        ctx.snap,
+        ha_operators::fsm::TaskOp::AskUser,
+        &ha_operators::fsm::TaskOpContext {
+            caller_role: Some(caller_role),
+            ..Default::default()
+        },
+    )?;
+    let formatted_q =
+        ha_operators::escalation_op::validate_and_format_human_approval_brief(ctx.args.0)?;
     if !ctx.rt.is_active_ceo_node() {
-        let q = ctx
-            .args
-            .trimmed("question")
-            .ok_or("ask.user 缺少必填参数 question：框架禁止自动补全默认审批问题文案。")?;
+        let q = formatted_q.as_str();
         ctx.rt
             .escalate_task_agent_ask(ctx.task_id, q, &options, ctx.holder)
             .map_err(|e| e.to_string())?;
@@ -1292,16 +1299,6 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             "userCorrectionMemoryTaskId": user_correction_memory_task_id,
         }));
     }
-    ha_operators::fsm::evaluate_task_transition(
-        ctx.snap,
-        ha_operators::fsm::TaskOp::AskUser,
-        &ha_operators::fsm::TaskOpContext {
-            caller_role: Some(caller_role),
-            ..Default::default()
-        },
-    )?;
-    let formatted_q =
-        ha_operators::escalation_op::validate_and_format_human_approval_brief(ctx.args.0)?;
     let multi_select = ctx
         .args
         .alias_bool_or(&["multiSelect", "isMultiSelect", "multi_select"], false);
@@ -1465,7 +1462,7 @@ mod tests {
 
     #[tokio::test]
     async fn swarm_send_steer_returns_compact_task_receipt() {
-        let base_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base_tmp = std::path::PathBuf::from(ha_types::test_tmp_root());
         std::fs::create_dir_all(&base_tmp).expect("create temp root");
         let tmp = tempfile::tempdir_in(&base_tmp).expect("create tempdir");
         let ws_dir = tmp.path().join("ws");

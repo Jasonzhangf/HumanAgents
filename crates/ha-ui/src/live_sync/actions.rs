@@ -1,5 +1,6 @@
 // @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::mux;
 use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
 use crate::ops::RemoteAuthIssueKind;
 
@@ -1147,34 +1148,43 @@ pub fn ingest_http_response(
         ),
         || {
             let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            let notice = if ok {
-                match tag {
-                    "op:cluster.designate_ceo" => "已更新 Active CEO 指定".to_string(),
-                    "op:node.register_manual" => {
-                        store.manual_node_form_open = false;
-                        "已登记 Tier 0 节点并触发探活".to_string()
-                    }
-                    "op:node.update_override" => "已保存节点覆盖配置".to_string(),
-                    "op:node.archive" => "已更新节点归档状态".to_string(),
-                    "op:storage.set_default" => "已更新默认存储路由".to_string(),
-                    "op:storage.probe_node" => {
-                        let online = val.get("online").and_then(Value::as_bool).unwrap_or(false);
-                        if online {
-                            let ms = val.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
-                            format!("探活在线（{ms}ms）")
-                        } else {
-                            let err = val.get("error").and_then(Value::as_str).unwrap_or("离线");
-                            format!("探活失败：{err}")
-                        }
-                    }
-                    _ => "操作已完成".to_string(),
-                }
-            } else {
+            when(tag == "op:node.register_manual", || {
+                store.manual_node_form_open = false;
+            });
+            const NOTICE_ROWS: &[(&str, &str)] = &[
+                ("op:cluster.designate_ceo", "已更新 Active CEO 指定"),
+                ("op:node.register_manual", "已登记 Tier 0 节点并触发探活"),
+                ("op:node.update_override", "已保存节点覆盖配置"),
+                ("op:node.archive", "已更新节点归档状态"),
+                ("op:storage.set_default", "已更新默认存储路由"),
+                ("op:storage.probe_node", "操作已完成"),
+            ];
+            let base_notice = NOTICE_ROWS
+                .iter()
+                .find(|(key, _)| *key == tag)
+                .map(|(_, label)| *label)
+                .unwrap_or("操作已完成");
+            let online = val.get("online").and_then(Value::as_bool).unwrap_or(false);
+            let ms = val.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
+            let err = val.get("error").and_then(Value::as_str).unwrap_or("离线");
+            let probe_notice = mux::mux2_owned(
+                online,
+                format!("探活在线（{ms}ms）"),
+                format!("探活失败：{err}"),
+            );
+            let success_notice = mux::mux2_owned(
+                tag == "op:storage.probe_node",
+                probe_notice,
+                base_notice.to_string(),
+            );
+            let notice = mux::mux2_owned(
+                ok,
+                success_notice,
                 val.get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("操作失败")
-                    .to_string()
-            };
+                    .to_string(),
+            );
             store.node_action_notice = Some(notice);
             push_get_effect(store, "nodes", "api/nodes");
             push_get_effect(store, "nodes_metrics", "api/nodes/metrics");

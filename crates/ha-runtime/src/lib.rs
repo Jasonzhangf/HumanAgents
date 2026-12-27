@@ -485,14 +485,16 @@ impl KernelRuntime {
         let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
         let initial_power_mode = system_metrics::load_initial_power_mode(
             &config.data_root,
-            config.low_power,
-            config.ultra_low_power,
-            config.low_power_max_concurrency,
-            config.low_power_memory_soft_limit_mb,
-            config.low_power_cpu_soft_limit_pct,
-            config.low_power_gpu_soft_limit_pct,
-            config.cli_low_power_override,
-            config.cli_ultra_low_power_override,
+            system_metrics::InitialPowerModeOverrides {
+                default_enabled: config.low_power,
+                ultra_low_power: config.ultra_low_power,
+                max_concurrency: config.low_power_max_concurrency,
+                memory_soft_limit_mb: config.low_power_memory_soft_limit_mb,
+                cpu_soft_limit_pct: config.low_power_cpu_soft_limit_pct,
+                gpu_soft_limit_pct: config.low_power_gpu_soft_limit_pct,
+                cli_force_low_power: config.cli_low_power_override,
+                cli_force_ultra_low_power: config.cli_ultra_low_power_override,
+            },
         );
         let initial_tier = initial_power_mode.effective_tier();
         let tier_profile = ha_operators::system_metrics_op::resolve_power_tier_profile(initial_tier);

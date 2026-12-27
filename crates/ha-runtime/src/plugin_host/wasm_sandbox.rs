@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn wasm_sandbox_caches_compiled_module_and_enforces_custom_io_limit() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-wasm-cache-{}", uuid::Uuid::new_v4().simple()));
         ha_store::ensure_dir_exists(&dir).expect("create temp dir");
         let wasm_path = dir.join("echo.wasm");

@@ -17,12 +17,20 @@ struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            PathBuf::from("/Volumes/extension/tmp/humanagent")
+            PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent-tests")
         };
         let dir = base.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
+        // Phase 1 node management starts fresh data roots as NodeMaster with no
+        // Active CEO; these KV-cache cases exercise local interactive Explicit
+        // turns (ask.user), so seed this node as the explicitly designated CEO.
+        std::fs::write(
+            dir.join("node.json"),
+            r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+        )
+        .unwrap();
         Self(dir)
     }
 }
@@ -763,6 +771,13 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         imp_msgs[swarm_idx]["content"][0].get("cache_control").is_none(),
         "BP3/BP4 must NOT land on <project-swarm-concurrency> wrapper in multi-step turn"
     );
+    let swarm_notice = imp_msgs[swarm_idx].to_string();
+    for required in ["shards=[...]", "writeScope", "不要把同一"] {
+        assert!(
+            swarm_notice.contains(required),
+            "live <project-swarm-concurrency> notice must include `{required}`: {swarm_notice}"
+        );
+    }
     let trailing_tool_result = imp_msgs
         .iter()
         .rev()

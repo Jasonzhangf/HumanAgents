@@ -2109,6 +2109,11 @@ flowchart LR
     ACT_human -->|"http_api"| PERM_human_http_api__stats__
     PERM_human_http_api__stats__ -->|"allow"| TGT_stats__
     ACT_human(["human"])
+    PERM_human_http_api__storage__{"human:http_api->storage.*"}
+    TGT_storage__[("storage.*")]
+    ACT_human -->|"http_api"| PERM_human_http_api__storage__
+    PERM_human_http_api__storage__ -->|"allow"| TGT_storage__
+    ACT_human(["human"])
     PERM_human_http_api__system__{"human:http_api->system.*"}
     TGT_system__[("system.*")]
     ACT_human -->|"http_api"| PERM_human_http_api__system__
@@ -2223,6 +2228,11 @@ flowchart LR
     TGT_runtime__[("runtime.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__runtime__
     PERM_human_http_query__runtime__ -->|"allow"| TGT_runtime__
+    ACT_human(["human"])
+    PERM_human_http_query__storage__{"human:http_query->storage.*"}
+    TGT_storage__[("storage.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__storage__
+    PERM_human_http_query__storage__ -->|"allow"| TGT_storage__
     ACT_human(["human"])
     PERM_human_http_query__task__{"human:http_query->task.*"}
     TGT_task__[("task.*")]
@@ -4012,6 +4022,7 @@ flowchart LR
     PERM_human_http_api__qqbot__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__runtime__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__stats__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_api__storage__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__system__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__task__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S5StreamStepRoute
@@ -4036,6 +4047,7 @@ flowchart LR
     PERM_human_http_query__provider__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__storage__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__upgrade__ -->|allows| PCIRC_S5StreamStepRoute
@@ -4300,6 +4312,7 @@ flowchart LR
     PERM_human_http_api__qqbot__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__runtime__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__stats__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_api__storage__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__system__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__task__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4324,6 +4337,7 @@ flowchart LR
     PERM_human_http_query__provider__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__storage__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__upgrade__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4538,6 +4552,7 @@ flowchart LR
     PERM_human_http_api__qqbot__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__runtime__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__stats__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_api__storage__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__system__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__task__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S9ClusterRoute
@@ -4562,6 +4577,7 @@ flowchart LR
     PERM_human_http_query__provider__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__storage__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__upgrade__ -->|allows| PCIRC_S9ClusterRoute

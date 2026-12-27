@@ -8,6 +8,7 @@ use ha_operators::memory_lifecycle_op::{
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
     build_memory_proposal_entry_pure, build_user_correction_memory_analysis_plan_pure,
+    UserCorrectionMemoryAnalysisInput,
     canonical_memory_audit_agent_key, clip_markdown_chars_pure, compose_explicit_persona_and_user_prompt_pure,
     evaluate_memory_audit_project_change_gate, evaluate_memory_audit_trigger_mode,
     format_memory_index_catalog_pure, plan_complete_memory_independent_review_pure,
@@ -795,7 +796,7 @@ impl KernelRuntime {
                     "[合并追加 · 同项目用户情绪/纠偏信号]\n新增来源任务：{}\n触发节点：{holder} via `{trigger_tool}`{reply_note}\n请与当前复盘任务合并分析，避免重复建单或重复提出相同建议。",
                     source_task.task_id
                 );
-                let _ = self.store.with_task_journal(&existing_tid, |journal| {
+                if let Err(err) = self.store.with_task_journal(&existing_tid, |journal| {
                     let Some(latest) = journal.rebuild_task_snapshot(&existing_tid) else {
                         return Ok(());
                     };
@@ -813,7 +814,9 @@ impl KernelRuntime {
                     inp.insert("deliveryEventId".into(), serde_json::Value::String(dedupe_id));
                     journal.append(&journal.journal_path(&existing_tid), "task.input", inp)?;
                     Ok::<_, ha_types::KernelError>(())
-                });
+                }) {
+                    eprintln!("[memory] coalesce journal append failed for task={existing_tid}: {err}");
+                }
                 return Some(existing_tid);
             }
             ha_operators::fsm::MemoryCorrectionCoalesceDisposition::SkipRecentDuplicate => {
@@ -849,16 +852,18 @@ impl KernelRuntime {
         let reply_excerpt = agent_reply_excerpt.map(|s| s.chars().take(400).collect::<String>());
         let trigger_nonce = &uuid::Uuid::new_v4().simple().to_string()[..8];
         let plan = build_user_correction_memory_analysis_plan_pure(
-            &source_task.task_id,
-            proj_id,
-            &project_name,
-            holder,
-            trigger_tool,
-            &directive_excerpt,
-            &user_signals,
-            reply_excerpt.as_deref(),
-            workspace_cwd.as_deref(),
-            trigger_nonce,
+            UserCorrectionMemoryAnalysisInput {
+                source_task_id: &source_task.task_id,
+                project_id: proj_id,
+                project_name: &project_name,
+                triggering_agent: holder,
+                trigger_tool,
+                task_directive_excerpt: &directive_excerpt,
+                recent_user_signals: &user_signals,
+                agent_reply_excerpt: reply_excerpt.as_deref(),
+                workspace_cwd: workspace_cwd.as_deref(),
+                trigger_nonce,
+            },
         );
         let created = self
             .create_task(

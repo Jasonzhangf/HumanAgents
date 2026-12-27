@@ -547,6 +547,15 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     let tier_profile = runtime.power_tier_profile();
     #[cfg(feature = "bundled-plugins")]
     ha_plugins::install_default_plugins(&runtime);
+    eprintln!(
+        "[ha-server][boot] ts={} version={} pid={} exe={}",
+        chrono::Utc::now().to_rfc3339(),
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "unknown".to_string()),
+    );
     match ha_runtime::plugin_host::SidecarPluginDiscovery::discover_and_start_active(
         &runtime.plugin_host,
     )

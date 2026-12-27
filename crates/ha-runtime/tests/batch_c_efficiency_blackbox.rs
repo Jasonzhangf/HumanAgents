@@ -17,7 +17,7 @@ struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            PathBuf::from("/Volumes/extension/tmp/humanagent/tests")
+            PathBuf::from(ha_types::test_tmp_root()).join("tests")
         } else {
             std::env::temp_dir().join("humanagent-tests")
         };

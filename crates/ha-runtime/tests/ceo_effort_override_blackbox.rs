@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 #[test]
 fn update_ceo_provider_override_persists_and_clears_effort_without_clobbering_model() {
-    let tmp = PathBuf::from(format!(
-        "/Volumes/extension/tmp/humanagent/ceo-effort-test-{}",
+    let tmp = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+        "ceo-effort-test-{}",
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&tmp).expect("create temp data root");

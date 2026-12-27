@@ -282,8 +282,16 @@ fn close_task(
             let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
             let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
             let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_closeout(
-                journal, &locked, outcome, raw_summary,
-                effective_user_delivery, &process_label, fc, closeout,
+                journal,
+                &locked,
+                crate::review_gate::TerminalSummaryInput {
+                    outcome,
+                    summary: raw_summary,
+                    detail: effective_user_delivery,
+                    process_label: &process_label,
+                    file_changes: fc,
+                },
+                closeout,
             )?;
             task_close_at_snapshot_op(
                 journal, &locked, ctx.holder, &admitted.close_roles, outcome,

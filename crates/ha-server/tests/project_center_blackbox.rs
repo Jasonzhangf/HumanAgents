@@ -1950,7 +1950,7 @@ async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox(
 #[tokio::test]
 async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
     let ext_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent-tests")
     };
@@ -2137,7 +2137,7 @@ async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
 #[tokio::test]
 async fn project_center_updates_and_projects_per_project_berserk_mode() {
     let ext_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent-tests")
     };
