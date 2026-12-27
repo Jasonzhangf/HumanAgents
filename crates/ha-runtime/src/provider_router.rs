@@ -53,6 +53,14 @@ impl KernelRuntime {
                     "firstResponseTimeoutMs": e.first_response_timeout_ms,
                     "maxTokens": e.max_tokens,
                     "sendPromptCacheKey": e.send_prompt_cache_key,
+                    "maxInFlight": st
+                        .provider_max_inflight
+                        .get(&e.id)
+                        .or_else(|| {
+                            st.provider_max_inflight
+                                .get(ha_config::canonical_provider_id(&e.id))
+                        })
+                        .copied(),
                     "promptCacheRetention": e.prompt_cache_retention,
                     "anthropicCacheTtl": e.anthropic_cache_ttl,
                     "oauthStatus": oauth_status,
@@ -172,6 +180,37 @@ impl KernelRuntime {
             let mut st = self.write_provider();
             st.provider_pool.insert(saved.id.clone(), saved);
         }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    pub fn set_provider_max_inflight(
+        &self,
+        provider_id: &str,
+        max_in_flight: Option<usize>,
+    ) -> Result<Value, KernelError> {
+        let canon = ha_config::canonical_provider_id(provider_id).to_string();
+        ha_config::upsert_provider_max_inflight_in_config_toml(
+            &self.config.data_root,
+            provider_id,
+            max_in_flight,
+        )
+        .map_err(KernelError::Invalid)?;
+        {
+            let mut st = self.write_provider();
+            match max_in_flight {
+                Some(cap) => {
+                    st.provider_max_inflight.insert(canon.clone(), cap);
+                    st.provider_max_inflight.insert(provider_id.trim().to_string(), cap);
+                }
+                None => {
+                    st.provider_max_inflight.remove(&canon);
+                    st.provider_max_inflight.remove(provider_id.trim());
+                }
+            }
+        }
+        self.provider_gate_notify.notify_waiters();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)

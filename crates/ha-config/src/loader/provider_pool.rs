@@ -90,6 +90,7 @@ pub(super) fn load_provider_sections(
     max_concurrent_tasks: usize,
     named_providers: &mut BTreeMap<String, ModelEndpointConfig>,
     provider_pool: &mut BTreeMap<String, ProviderPoolEntry>,
+    provider_max_inflight: &mut BTreeMap<String, usize>,
     subagent_defaults: &mut BTreeMap<String, SubagentDefaultConfig>,
     project_concurrency: &mut BTreeMap<String, ProjectConcurrencyConfig>,
     project_provider_overrides: &mut BTreeMap<String, ProjectProviderOverrideConfig>,
@@ -182,6 +183,16 @@ pub(super) fn load_provider_sections(
             let anthropic_cache_ttl = get_str(sec, "anthropicCacheTtl")
                 .or_else(|| get_str(sec, "anthropic_cache_ttl"))
                 .map(ToString::to_string);
+            if let Some(cap) = sec
+                .get("maxInFlight")
+                .or_else(|| sec.get("max_in_flight"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+            {
+                let canon_pid = crate::canonical_provider_id(pid).to_string();
+                provider_max_inflight.insert(canon_pid, cap);
+                provider_max_inflight.insert(pid.to_string(), cap);
+            }
             provider_pool.insert(
                 pid.to_string(),
                 ProviderPoolEntry {

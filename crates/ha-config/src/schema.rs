@@ -342,6 +342,8 @@ pub struct KernelRuntimeConfig {
     pub endpoints: BTreeMap<String, ModelEndpointConfig>,
     pub providers: BTreeMap<String, ModelEndpointConfig>,
     pub provider_pool: BTreeMap<String, ProviderPoolEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_max_inflight: BTreeMap<String, usize>,
     pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideConfig>,

@@ -301,6 +301,38 @@ pub fn inspect_workspace_instructions_for_role(
         .expect("static role workspace instruction policy lookup must succeed")
 }
 
+/// Normalizes absolute worktree paths inside the rendered `## Workspace Skills` section to
+/// project-relative paths (e.g. `.agents/skills/foo/SKILL.md`) so concurrent sibling workers
+/// operating in isolated git worktrees share a byte-identical static system prompt prefix.
+/// Leaves `SkillSummaryItem.path` untouched for direct disk reads (`$skill` auto-loading).
+pub fn normalize_workspace_skill_prompt_paths(prompt: &str, workspace_cwd: Option<&str>) -> String {
+    let Some(cwd_raw) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+        return prompt.to_string();
+    };
+    let marker = "## Workspace Skills";
+    let Some(section_start) = prompt.find(marker) else {
+        return prompt.to_string();
+    };
+    let cwd_trimmed = cwd_raw.trim_end_matches('/');
+    if cwd_trimmed.is_empty() {
+        return prompt.to_string();
+    }
+    let prefix_needle = format!("`{cwd_trimmed}/");
+    let body_start = section_start + marker.len();
+    let section_end = prompt[body_start..]
+        .find("\n## ")
+        .map_or(prompt.len(), |off| body_start + off);
+    let section = &prompt[section_start..section_end];
+    if !section.contains(&prefix_needle) {
+        return prompt.to_string();
+    }
+    let mut out = String::with_capacity(prompt.len());
+    out.push_str(&prompt[..section_start]);
+    out.push_str(&section.replace(&prefix_needle, "`"));
+    out.push_str(&prompt[section_end..]);
+    out
+}
+
 pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
     inspect_workspace_instructions_for_role(
         ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,

@@ -81,6 +81,7 @@ impl KernelRuntime {
         let mut readonly_exploration_state = ha_operators::fsm::ReadonlyExplorationState::default();
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
         let mut tool_fold_cache_state = super::super::tool_fold::ToolFoldCacheAnchorState::default();
+        let mut has_warmed_step = tool_fold_cache_state.anchor_count() > 0;
         let mut force_rotate_next_step = false;
         let mut truncation_retries_used: u8 = 0;
         let mut last_output_cap_fit = ha_operators::fsm::OutputCapFitDecision {
@@ -320,6 +321,19 @@ impl KernelRuntime {
                                     }
                                     StreamStepRoute::ModelCall => {
                                         turn.transition(TurnOp::CallModel)?;
+                                        let warmup_guard = self
+                                            .acquire_prefix_warmup_gate(
+                                                &resolved_provider_id,
+                                                &endpoint.model,
+                                                slot_project_scope,
+                                                slot_role_tag,
+                                                task_id,
+                                                !has_warmed_step,
+                                                snap.subagent_role.is_some(),
+                                                abort_rx,
+                                            )
+                                            .await;
+                                        if let Some(mut warmup_guard) = warmup_guard {
                                         if let Some(permit) = self
                                             .acquire_provider_congestion_permit(&resolved_provider_id, task_id, abort_rx)
                                             .await
@@ -368,6 +382,11 @@ impl KernelRuntime {
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(task_id, &mut codec, req, abort_rx).await;
                                             drop(permit);
+                                            if matches!(attempt_res, Some(Ok(_))) {
+                                                has_warmed_step = true;
+                                                warmup_guard.mark_warmed();
+                                            }
+                                            drop(warmup_guard);
                                             if let (Some(key), Some(action)) =
                                                 (attempt_sticky_key, codec.last_turn_state_action())
                                             {
@@ -525,6 +544,10 @@ impl KernelRuntime {
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            turn.transition(TurnOp::Abort)?;
+                                            ControlFlow::Break(())
+                                        }
                                         } else {
                                             turn.transition(TurnOp::Abort)?;
                                             ControlFlow::Break(())

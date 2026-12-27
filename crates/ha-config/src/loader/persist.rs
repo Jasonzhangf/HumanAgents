@@ -98,6 +98,11 @@ pub fn upsert_provider_in_config_toml(
         .and_then(|m| m.get("apiKey"))
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
+    let existing_max_in_flight = root
+        .get(&sec_key)
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("maxInFlight").or_else(|| m.get("max_in_flight")))
+        .and_then(|v| v.as_u64());
 
     let final_api_key = entry
         .api_key
@@ -171,6 +176,9 @@ pub fn upsert_provider_in_config_toml(
     if let Some(send_key) = entry.send_prompt_cache_key {
         sec.insert("sendPromptCacheKey".into(), Value::Bool(send_key));
     }
+    if let Some(cap) = existing_max_in_flight {
+        sec.insert("maxInFlight".into(), Value::Number(cap.into()));
+    }
 
     root.insert(sec_key, Value::Object(sec));
     write_config_toml_atomic(data_root, &root)?;
@@ -180,6 +188,35 @@ pub fn upsert_provider_in_config_toml(
     saved.kind = kind;
     saved.api_key = final_api_key;
     Ok(saved)
+}
+
+/// Updates or removes `maxInFlight` in `[providers.<id>]` inside `<data_root>/config.toml`.
+pub fn upsert_provider_max_inflight_in_config_toml(
+    data_root: &Path,
+    provider_id: &str,
+    max_in_flight: Option<usize>,
+) -> Result<(), String> {
+    let clean_id = sanitize_provider_id(provider_id)?;
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+    let sec_key = format!("providers.{clean_id}");
+    let mut sec = root
+        .get(&sec_key)
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    sec.remove("max_in_flight");
+    match max_in_flight {
+        Some(cap) => {
+            sec.insert("maxInFlight".into(), Value::Number((cap as u64).into()));
+        }
+        None => {
+            sec.remove("maxInFlight");
+        }
+    }
+    root.insert(sec_key, Value::Object(sec));
+    write_config_toml_atomic(data_root, &root)
 }
 
 /// Deletes a `[providers.<id>]` section from `<data_root>/config.toml`.

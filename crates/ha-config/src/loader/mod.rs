@@ -409,6 +409,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut project_concurrency = BTreeMap::<String, ProjectConcurrencyConfig>::new();
     let mut named_providers = BTreeMap::<String, ModelEndpointConfig>::new();
     let mut provider_pool = BTreeMap::<String, ProviderPoolEntry>::new();
+    let mut provider_max_inflight = BTreeMap::<String, usize>::new();
     let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
     let mut project_provider_overrides =
         BTreeMap::<String, ProjectProviderOverrideConfig>::new();
@@ -583,6 +584,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             st.max_concurrent_tasks,
             &mut named_providers,
             &mut provider_pool,
+            &mut provider_max_inflight,
             &mut subagent_defaults,
             &mut project_concurrency,
             &mut project_provider_overrides,
@@ -847,6 +849,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         endpoints,
         providers,
         provider_pool,
+        provider_max_inflight,
         subagent_defaults,
         project_provider_overrides,
         image_generation,
