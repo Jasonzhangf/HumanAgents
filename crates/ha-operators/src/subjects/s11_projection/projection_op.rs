@@ -24,6 +24,8 @@ pub fn compact_checkpoint(mut ckpt: CheckpointData) -> CheckpointData {
     ckpt.summary = truncate_chars(&ckpt.summary, 300);
     ckpt.detail.clear();
     ckpt.detail.shrink_to_fit();
+    ckpt.lookup_history.clear();
+    ckpt.lookup_history.shrink_to_fit();
     ckpt.recovery_state = None;
     if let Some(ref mut comp) = ckpt.compressed {
         comp.summary = truncate_chars(&comp.summary, 300);

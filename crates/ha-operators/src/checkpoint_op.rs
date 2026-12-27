@@ -8,6 +8,283 @@ use uuid::Uuid;
 
 pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 3;
 pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
+pub const MAX_CHECKPOINT_KEY_FACTS: usize = 48;
+pub const MAX_CHECKPOINT_ARTIFACTS: usize = 32;
+pub const MAX_CHECKPOINT_LOOKUP_HISTORY: usize = 32;
+const STOP_PROCESS_PLACEHOLDER: &str = "停止本轮执行并写入收口 checkpoint";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LookupToolKind {
+    File,
+    Code,
+    Exec,
+}
+
+struct LookupToolSpec {
+    tool: &'static str,
+    kind: LookupToolKind,
+}
+
+const LOOKUP_TOOL_SPEC_TABLE: &[LookupToolSpec] = &[
+    LookupToolSpec { tool: "read_file", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "file.read", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "read_image", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "edit_file", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "file.edit", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "write_file", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "file.write", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "apply_patch", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "fs.op", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "fs.multi_edit", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "fs.regex_replace", kind: LookupToolKind::File },
+    LookupToolSpec { tool: "code.op", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "code.search", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "code.symbols", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "code.calls", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "code.value_flow", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "code.query", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "code.discover_verify", kind: LookupToolKind::Code },
+    LookupToolSpec { tool: "exec_command", kind: LookupToolKind::Exec },
+    LookupToolSpec { tool: "exec.op", kind: LookupToolKind::Exec },
+    LookupToolSpec { tool: "remote.exec", kind: LookupToolKind::Exec },
+];
+
+fn lookup_arg_val<'a>(args: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Value> {
+    args.get(key)
+        .filter(|v| !v.is_null())
+        .or_else(|| args.get("params").and_then(Value::as_object).and_then(|p| p.get(key)))
+        .filter(|v| !v.is_null())
+}
+
+fn lookup_arg_str<'a>(args: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    lookup_arg_val(args, key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn compact_single_line(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        let mut out: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn lookup_dedup_key(entry: &str) -> String {
+    let trimmed = entry.trim();
+    let body = if trimmed.starts_with("[seq=") {
+        trimmed
+            .find("] ")
+            .map(|idx| &trimmed[idx + 2..])
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    body.trim().to_lowercase()
+}
+
+fn push_dedup_latest(out: &mut Vec<String>, seen_idx: &mut BTreeMap<String, usize>, item: String) {
+    let key = lookup_dedup_key(&item);
+    if key.is_empty() {
+        return;
+    }
+    if let Some(prev_idx) = seen_idx.remove(&key) {
+        out[prev_idx].clear();
+    }
+    let idx = out.len();
+    out.push(item);
+    seen_idx.insert(key, idx);
+}
+
+fn finalize_lookup_cap(entries: Vec<String>) -> Vec<String> {
+    let non_empty: Vec<String> = entries
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let drop_n = non_empty.len().saturating_sub(MAX_CHECKPOINT_LOOKUP_HISTORY);
+    non_empty.into_iter().skip(drop_n).collect()
+}
+
+pub fn extract_lookup_history_from_journal(
+    entries: &[ha_types::JournalEntry],
+    from_seq: u64,
+    to_seq: u64,
+) -> Vec<String> {
+    let mut result_seqs: BTreeMap<String, u64> = BTreeMap::new();
+    for entry in entries {
+        if entry.seq < from_seq || entry.seq > to_seq || entry.kind != "tool.result" {
+            continue;
+        }
+        if let Some(cid) = entry
+            .data
+            .get("callId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            result_seqs.insert(cid.to_string(), entry.seq);
+        }
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut seen_idx: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in entries {
+        if entry.seq < from_seq || entry.seq > to_seq || entry.kind != "tool.call" {
+            continue;
+        }
+        let Some(name) = entry
+            .data
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(spec) =
+            appsdk_table_engine::find_rule(LOOKUP_TOOL_SPEC_TABLE, |r| r.tool == name)
+                .ok()
+                .flatten()
+        else {
+            continue;
+        };
+        let Some(args) = entry.data.get("arguments").and_then(Value::as_object) else {
+            continue;
+        };
+        let (op_label, target) = match spec.kind {
+            LookupToolKind::File => {
+                let Some(path) = lookup_arg_str(args, "path")
+                    .or_else(|| lookup_arg_str(args, "filePath"))
+                else {
+                    continue;
+                };
+                let op = if name == "fs.op" {
+                    lookup_arg_str(args, "action")
+                        .map(|a| format!("fs.{a}"))
+                        .unwrap_or_else(|| name.to_string())
+                } else {
+                    name.to_string()
+                };
+                let start_line = lookup_arg_val(args, "startLine").and_then(Value::as_u64);
+                let end_line = lookup_arg_val(args, "endLine").and_then(Value::as_u64);
+                let line_suffix = match (start_line, end_line) {
+                    (Some(s), Some(e)) => format!(" (L{s}-{e})"),
+                    (Some(s), None) => format!(" (L{s}-)"),
+                    (None, Some(e)) => format!(" (L-{e})"),
+                    (None, None) => String::new(),
+                };
+                (op, format!("{}{line_suffix}", compact_single_line(path, 90)))
+            }
+            LookupToolKind::Code => {
+                let op = if name == "code.op" {
+                    lookup_arg_str(args, "action")
+                        .map(|a| format!("code.{a}"))
+                        .unwrap_or_else(|| name.to_string())
+                } else {
+                    name.to_string()
+                };
+                let primary = lookup_arg_str(args, "pattern")
+                    .or_else(|| lookup_arg_str(args, "symbol"))
+                    .or_else(|| lookup_arg_str(args, "query"))
+                    .or_else(|| lookup_arg_str(args, "path"));
+                let scope = lookup_arg_str(args, "scope");
+                let target = match (primary, scope) {
+                    (Some(p), Some(s)) => format!(
+                        "{} @ {}",
+                        compact_single_line(p, 60),
+                        compact_single_line(s, 36)
+                    ),
+                    (Some(p), None) => compact_single_line(p, 90),
+                    (None, Some(s)) => format!("@ {}", compact_single_line(s, 80)),
+                    (None, None) => continue,
+                };
+                (op, target)
+            }
+            LookupToolKind::Exec => {
+                let Some(cmd) = lookup_arg_str(args, "command") else {
+                    continue;
+                };
+                (name.to_string(), compact_single_line(cmd, 80))
+            }
+        };
+        let call_id = entry
+            .data
+            .get("callId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let seq_tag = match call_id.and_then(|cid| result_seqs.get(cid).copied()) {
+            Some(rseq) => format!("[seq={}->{rseq}]", entry.seq),
+            None => format!("[seq={}]", entry.seq),
+        };
+        let line = format!("{seq_tag} {op_label} {target}");
+        push_dedup_latest(&mut out, &mut seen_idx, line);
+    }
+    finalize_lookup_cap(out)
+}
+
+fn merge_dedup_front(new_items: &[String], parent_items: &[String], cap: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeMap::<String, ()>::new();
+    for raw in new_items.iter().chain(parent_items.iter()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.contains_key(&key) {
+            continue;
+        }
+        seen.insert(key, ());
+        out.push(trimmed.to_string());
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
+
+pub fn merge_checkpoint_facts_and_artifacts(
+    parent_ckpt: Option<&CheckpointData>,
+    new_facts: &[String],
+    new_artifacts: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let (parent_facts, parent_artifacts) = match parent_ckpt.and_then(|c| c.compressed.as_ref()) {
+        Some(comp) => (comp.key_facts.as_slice(), comp.artifacts.as_slice()),
+        None => (&[][..], &[][..]),
+    };
+    (
+        merge_dedup_front(new_facts, parent_facts, MAX_CHECKPOINT_KEY_FACTS),
+        merge_dedup_front(new_artifacts, parent_artifacts, MAX_CHECKPOINT_ARTIFACTS),
+    )
+}
+
+pub fn merge_checkpoint_lookup_history(
+    parent_ckpt: Option<&CheckpointData>,
+    new_lookups: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen_idx: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(parent) = parent_ckpt {
+        for item in &parent.lookup_history {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                push_dedup_latest(&mut out, &mut seen_idx, trimmed.to_string());
+            }
+        }
+    }
+    for item in new_lookups {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() {
+            push_dedup_latest(&mut out, &mut seen_idx, trimmed.to_string());
+        }
+    }
+    finalize_lookup_cap(out)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct RetainedSaveTail {
@@ -193,12 +470,118 @@ fn derive_checkpoint_title(summary: &str, compressed: Option<&CompressedCheckpoi
     }
 }
 
-fn derive_checkpoint_detail(summary: &str, compressed: Option<&CompressedCheckpoint>) -> String {
-    compressed
+pub fn derive_checkpoint_detail(
+    summary: &str,
+    compressed: Option<&CompressedCheckpoint>,
+    lookup_history: &[String],
+    checkpoint_id: &str,
+    journal_from_seq: Option<u64>,
+    journal_to_seq: Option<u64>,
+) -> String {
+    let base = compressed
         .and_then(|c| c.result.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(summary)
-        .to_string()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| summary.trim());
+
+    let facts: Vec<&str> = compressed
+        .map(|c| {
+            c.key_facts
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let artifacts: Vec<&str> = compressed
+        .map(|c| {
+            c.artifacts
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let file_changes: Vec<String> = compressed
+        .map(|c| {
+            c.file_changes
+                .iter()
+                .map(|fc| format!("{} (+{}/-{})", fc.path, fc.added, fc.removed))
+                .collect()
+        })
+        .unwrap_or_default();
+    let lookups: Vec<&str> = lookup_history
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let next_goal: Option<&str> = compressed
+        .and_then(|c| c.process.as_deref())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty() && *s != STOP_PROCESS_PLACEHOLDER && !base.contains(*s)
+        });
+
+    if facts.is_empty()
+        && artifacts.is_empty()
+        && file_changes.is_empty()
+        && lookups.is_empty()
+        && next_goal.is_none()
+    {
+        return base.to_string();
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    if !base.is_empty() {
+        if base.trim_start().starts_with("## ") {
+            sections.push(base.to_string());
+        } else {
+            sections.push(format!("### 事实核定总结\n{base}"));
+        }
+    }
+    if !facts.is_empty() {
+        let body = facts
+            .iter()
+            .map(|f| format!("- {f}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(format!("### 已核验事实与实测证据\n{body}"));
+    }
+    if !artifacts.is_empty() || !file_changes.is_empty() {
+        let mut lines = Vec::new();
+        for a in &artifacts {
+            lines.push(format!("- {a}"));
+        }
+        for fc in &file_changes {
+            lines.push(format!("- {fc}"));
+        }
+        sections.push(format!("### 重要成果与产物\n{}", lines.join("\n")));
+    }
+    if let Some(goal) = next_goal {
+        sections.push(format!("### 下一步行动\n{goal}"));
+    }
+    if !lookups.is_empty() {
+        let body = lookups
+            .iter()
+            .map(|l| format!("- {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(format!("### 文件与代码查询历史\n{body}"));
+    }
+
+    let seq_range_line = match (journal_from_seq, journal_to_seq) {
+        (Some(f), Some(t)) => format!("- 流水范围：`seq={f}..{t}`\n"),
+        _ => String::new(),
+    };
+    sections.push(format!(
+        "### 回查指引（查原记录优先于重复搜索）\n\
+         {seq_range_line}\
+         - 完整详情：`checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", full=true)`\n\
+         - 按关键词检索流水：`checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"<关键词>\")`\n\
+         - 按 seq 精确回读：`checkpoint.op(action=\"trace\", seq=<seq>, full=true)`\n\
+         - 下一轮如需核对已查文件、行号、命令或报错原文，先看上方查询历史与已核验事实并按 `seq` / `keyword` 回查流水，避免重复通读或盲目重搜。"
+    ));
+    sections.join("\n\n")
 }
 
 pub fn commit_checkpoint(
@@ -250,10 +633,19 @@ pub fn commit_checkpoint_with_task_status_and_closeout(
 pub struct PreparedCheckpoint(CheckpointData);
 
 pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
+    let checkpoint_id = format!("ckpt-{}", Uuid::new_v4());
+    let detail = derive_checkpoint_detail(
+        &input.summary,
+        input.compressed.as_ref(),
+        &[],
+        &checkpoint_id,
+        None,
+        None,
+    );
     PreparedCheckpoint(CheckpointData {
-        checkpoint_id: format!("ckpt-{}", Uuid::new_v4()),
+        checkpoint_id,
         title: derive_checkpoint_title(&input.summary, input.compressed.as_ref()),
-        detail: derive_checkpoint_detail(&input.summary, input.compressed.as_ref()),
+        detail,
         outcome: input.outcome,
         summary: input.summary,
         created_at: chrono::Utc::now().to_rfc3339(),
@@ -269,12 +661,28 @@ pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
 impl PreparedCheckpoint {
     pub fn data(&self) -> &CheckpointData { &self.0 }
 
+    fn refresh_detail(&mut self) {
+        self.0.detail = derive_checkpoint_detail(
+            &self.0.summary,
+            self.0.compressed.as_ref(),
+            &self.0.lookup_history,
+            &self.0.checkpoint_id,
+            self.0.journal_from_seq,
+            self.0.journal_to_seq,
+        );
+    }
+
     pub fn set_recovery_state(&mut self, state: Value) {
         self.0.recovery_state = Some(state);
     }
 
     pub fn set_title(&mut self, title: String) {
         self.0.title = title;
+    }
+
+    pub fn set_lookup_history(&mut self, lookup_history: Vec<String>) {
+        self.0.lookup_history = lookup_history;
+        self.refresh_detail();
     }
 
     pub fn set_closeout_metadata(&mut self, meta: ha_types::CloseoutMetadata) {
@@ -296,6 +704,7 @@ impl PreparedCheckpoint {
         self.0.journal_from_seq = journal_from_seq;
         self.0.journal_to_seq = journal_to_seq;
         self.0.workspace_fingerprint = workspace_fingerprint;
+        self.refresh_detail();
     }
 
     pub fn commit(
@@ -539,6 +948,153 @@ mod tests {
         assert_eq!(
             guard[0].1.get("toolSchemaVersion").and_then(Value::as_str),
             Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION)
+        );
+    }
+
+    #[test]
+    fn derive_checkpoint_detail_preserves_legacy_simple_checkpoint() {
+        let out = derive_checkpoint_detail("simple summary", None, &[], "ckpt-1", None, None);
+        assert_eq!(out, "simple summary");
+
+        let empty_comp = CompressedCheckpoint {
+            summary: "stop".into(),
+            purpose: Some("stop title".into()),
+            process: Some(STOP_PROCESS_PLACEHOLDER.into()),
+            result: Some("stop result".into()),
+            key_facts: Vec::new(),
+            artifacts: Vec::new(),
+            file_changes: Vec::new(),
+        };
+        let out2 = derive_checkpoint_detail("stop", Some(&empty_comp), &[], "ckpt-2", None, None);
+        assert_eq!(out2, "stop result");
+    }
+
+    #[test]
+    fn derive_checkpoint_detail_renders_structured_handoff_and_query_commands() {
+        let comp = CompressedCheckpoint {
+            summary: "root cause found".into(),
+            purpose: Some("audit".into()),
+            process: Some("Patch checkpoint_op.rs and run tests".into()),
+            result: Some("Confirmed derive_checkpoint_detail dropped facts.".into()),
+            key_facts: vec!["checkpoint_op.rs:196 only returned result".into()],
+            artifacts: vec!["PR #347 merged".into()],
+            file_changes: vec![ha_types::FileChangeRecord {
+                path: "crates/ha-operators/src/checkpoint_op.rs".into(),
+                added: 12,
+                removed: 3,
+                diff: None,
+                byte_evidence: None,
+            }],
+        };
+        let lookups = vec!["[seq=3->4] read_file crates/ha-operators/src/checkpoint_op.rs (L1-20)".into()];
+        let detail = derive_checkpoint_detail(
+            "root cause found",
+            Some(&comp),
+            &lookups,
+            "ckpt-rich",
+            Some(1),
+            Some(12),
+        );
+        assert!(detail.contains("### 事实核定总结"));
+        assert!(detail.contains("### 已核验事实与实测证据"));
+        assert!(detail.contains("checkpoint_op.rs:196 only returned result"));
+        assert!(detail.contains("### 重要成果与产物"));
+        assert!(detail.contains("PR #347 merged"));
+        assert!(detail.contains("crates/ha-operators/src/checkpoint_op.rs (+12/-3)"));
+        assert!(detail.contains("### 下一步行动"));
+        assert!(detail.contains("Patch checkpoint_op.rs and run tests"));
+        assert!(detail.contains("### 文件与代码查询历史"));
+        assert!(detail.contains("[seq=3->4] read_file crates/ha-operators/src/checkpoint_op.rs (L1-20)"));
+        assert!(detail.contains("### 回查指引（查原记录优先于重复搜索）"));
+        assert!(detail.contains("seq=1..12"));
+        assert!(detail.contains("checkpoint.op(action=\"read\", checkpointId=\"ckpt-rich\", full=true)"));
+        assert!(detail.contains("checkpoint.op(action=\"trace\", checkpointId=\"ckpt-rich\", keyword=\"<关键词>\")"));
+        assert!(detail.contains("checkpoint.op(action=\"trace\", seq=<seq>, full=true)"));
+    }
+
+    #[test]
+    fn extract_lookup_history_pairs_seqs_dedups_and_caps() {
+        let mk = |seq: u64, kind: &str, data: BTreeMap<String, Value>| ha_types::JournalEntry {
+            seq,
+            ts: "2026-12-27T00:00:00Z".into(),
+            kind: kind.into(),
+            data,
+        };
+        let mut entries = vec![
+            mk(1, "tool.call", BTreeMap::from([
+                ("callId".into(), serde_json::json!("c1")),
+                ("name".into(), serde_json::json!("read_file")),
+                ("arguments".into(), serde_json::json!({"path": "src/a.rs", "startLine": 1, "endLine": 50})),
+            ])),
+            mk(2, "tool.result", BTreeMap::from([("callId".into(), serde_json::json!("c1"))])),
+            mk(3, "tool.call", BTreeMap::from([
+                ("callId".into(), serde_json::json!("c2")),
+                ("name".into(), serde_json::json!("code.op")),
+                ("arguments".into(), serde_json::json!({"action": "search", "pattern": "derive_checkpoint_detail", "scope": "crates"})),
+            ])),
+            mk(4, "tool.result", BTreeMap::from([("callId".into(), serde_json::json!("c2"))])),
+            mk(5, "tool.call", BTreeMap::from([
+                ("callId".into(), serde_json::json!("c3")),
+                ("name".into(), serde_json::json!("read_file")),
+                ("arguments".into(), serde_json::json!({"path": "src/a.rs", "startLine": 1, "endLine": 50})),
+            ])),
+            mk(6, "tool.result", BTreeMap::from([("callId".into(), serde_json::json!("c3"))])),
+        ];
+        let history = extract_lookup_history_from_journal(&entries, 1, 6);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0], "[seq=3->4] code.search derive_checkpoint_detail @ crates");
+        assert_eq!(history[1], "[seq=5->6] read_file src/a.rs (L1-50)");
+
+        for i in 0..40u64 {
+            entries.push(mk(10 + i, "tool.call", BTreeMap::from([
+                ("callId".into(), serde_json::json!(format!("bulk-{i}"))),
+                ("name".into(), serde_json::json!("read_file")),
+                ("arguments".into(), serde_json::json!({"path": format!("src/f{i}.rs")})),
+            ])));
+        }
+        let capped = extract_lookup_history_from_journal(&entries, 1, 100);
+        assert_eq!(capped.len(), MAX_CHECKPOINT_LOOKUP_HISTORY);
+        assert!(capped.last().unwrap().contains("src/f39.rs"));
+    }
+
+    #[test]
+    fn merge_helpers_carry_forward_and_deduplicate() {
+        let parent = CheckpointData {
+            checkpoint_id: "ckpt-parent".into(),
+            lookup_history: vec![
+                "[seq=1->2] read_file src/a.rs".into(),
+                "[seq=3->4] read_file src/b.rs".into(),
+            ],
+            compressed: Some(CompressedCheckpoint {
+                summary: "prev".into(),
+                purpose: None,
+                process: None,
+                result: None,
+                key_facts: vec!["Fact One".into(), "Fact Two".into()],
+                artifacts: vec!["PR #1".into()],
+                file_changes: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        let (facts, artifacts) = merge_checkpoint_facts_and_artifacts(
+            Some(&parent),
+            &["fact one".into(), "Fact Three".into()],
+            &["PR #2".into(), "pr #1".into()],
+        );
+        assert_eq!(facts, vec!["fact one", "Fact Three", "Fact Two"]);
+        assert_eq!(artifacts, vec!["PR #2", "pr #1"]);
+
+        let lookups = merge_checkpoint_lookup_history(
+            Some(&parent),
+            &["[seq=10->11] read_file src/a.rs".into(), "[seq=12] read_file src/c.rs".into()],
+        );
+        assert_eq!(
+            lookups,
+            vec![
+                "[seq=3->4] read_file src/b.rs",
+                "[seq=10->11] read_file src/a.rs",
+                "[seq=12] read_file src/c.rs",
+            ]
         );
     }
 }
