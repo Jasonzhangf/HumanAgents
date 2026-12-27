@@ -58,6 +58,17 @@ fn resolve_category(
     Ok(classify_upgrade_target_category_with_overrides(target_plugin, category_overrides).to_string())
 }
 
+/// Borrowed parameters for `UpgradeInboxStore::submit_request_with_overrides`.
+pub struct SubmitUpgradeRequest<'a> {
+    pub reporter: &'a str,
+    pub target_plugin: &'a str,
+    pub summary: &'a str,
+    pub desired_capability: &'a str,
+    pub evidence_refs: &'a [String],
+    pub category_hint: Option<&'a str>,
+    pub category_overrides: &'a BTreeMap<String, String>,
+}
+
 /// Durable single-owner store for `~/.humanagent/upgrade_inbox.json`.
 pub struct UpgradeInboxStore {
     table: ha_store::TypedStateTable<UpgradeInboxState>,
@@ -99,44 +110,38 @@ impl UpgradeInboxStore {
         evidence_refs: &[String],
         category_hint: Option<&str>,
     ) -> Result<(UpgradeRequestRecord, bool), String> {
-        self.submit_request_with_overrides(
+        let empty = BTreeMap::new();
+        self.submit_request_with_overrides(SubmitUpgradeRequest {
             reporter,
             target_plugin,
             summary,
             desired_capability,
             evidence_refs,
             category_hint,
-            &BTreeMap::new(),
-        )
+            category_overrides: &empty,
+        })
     }
 
     /// Submit a structured upgrade request applying hot-reloadable `category_overrides`
     /// (overrides may never downgrade `kernel_ota` targets). Deduplicates on normalized `dedupKey`
     /// against active (non-terminal) requests, merges `reporters` & `evidenceRefs`, and increments
     /// `reportCount`. Never starts execution or sets `autoPromoteLowRisk = true`.
-    #[allow(clippy::too_many_arguments)]
     pub fn submit_request_with_overrides(
         &self,
-        reporter: &str,
-        target_plugin: &str,
-        summary: &str,
-        desired_capability: &str,
-        evidence_refs: &[String],
-        category_hint: Option<&str>,
-        category_overrides: &BTreeMap<String, String>,
+        req: SubmitUpgradeRequest<'_>,
     ) -> Result<(UpgradeRequestRecord, bool), String> {
-        let target = clean_non_empty(target_plugin, "targetPlugin")?;
-        let summary_clean = clean_non_empty(summary, "summary")?;
-        let capability = clean_non_empty(desired_capability, "desiredCapability")?;
-        let evidence = clean_evidence_refs(evidence_refs)?;
-        let reporter_clean = reporter.trim();
+        let target = clean_non_empty(req.target_plugin, "targetPlugin")?;
+        let summary_clean = clean_non_empty(req.summary, "summary")?;
+        let capability = clean_non_empty(req.desired_capability, "desiredCapability")?;
+        let evidence = clean_evidence_refs(req.evidence_refs)?;
+        let reporter_clean = req.reporter.trim();
         let reporter_key = if reporter_clean.is_empty() {
             "unknown".to_string()
         } else {
             reporter_clean.to_string()
         };
         let dedup_key = compute_upgrade_dedup_key(&target, &summary_clean);
-        let category = resolve_category(&target, category_hint, category_overrides)?;
+        let category = resolve_category(&target, req.category_hint, req.category_overrides)?;
 
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state()?;
@@ -403,30 +408,32 @@ mod tests {
             ("kernel-ota".to_string(), "low_risk_plugin".to_string()),
         ]);
 
+        let ev1 = ["task-201".to_string()];
         let (overridden, _) = store
-            .submit_request_with_overrides(
-                "p1:explicit",
-                "ha-plugin-qqbot",
-                "Tune reconnect jitter",
-                "Configurable jitter",
-                &["task-201".into()],
-                None,
-                &overrides,
-            )
+            .submit_request_with_overrides(SubmitUpgradeRequest {
+                reporter: "p1:explicit",
+                target_plugin: "ha-plugin-qqbot",
+                summary: "Tune reconnect jitter",
+                desired_capability: "Configurable jitter",
+                evidence_refs: &ev1,
+                category_hint: None,
+                category_overrides: &overrides,
+            })
             .unwrap();
         assert_eq!(overridden.category, "low_risk_plugin");
 
         // Safety invariant: overrides may never downgrade kernel_ota.
+        let ev2 = ["task-202".to_string()];
         let (kernel, _) = store
-            .submit_request_with_overrides(
-                "p1:explicit",
-                "kernel-ota",
-                "Modify WAL format",
-                "Keep kernel_ota locked",
-                &["task-202".into()],
-                None,
-                &overrides,
-            )
+            .submit_request_with_overrides(SubmitUpgradeRequest {
+                reporter: "p1:explicit",
+                target_plugin: "kernel-ota",
+                summary: "Modify WAL format",
+                desired_capability: "Keep kernel_ota locked",
+                evidence_refs: &ev2,
+                category_hint: None,
+                category_overrides: &overrides,
+            })
             .unwrap();
         assert_eq!(kernel.category, "kernel_ota");
     }
