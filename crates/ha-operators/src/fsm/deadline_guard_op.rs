@@ -184,6 +184,7 @@ pub struct UnresolvedWaitFacts {
     pub is_active_or_scheduled: bool,
     pub is_paused_or_closed_or_design: bool,
     pub is_human_wait: bool,
+    pub is_interactive_user_session: bool,
     pub has_internal_approval: bool,
     pub is_user_root: bool,
     pub has_live_descendants: bool,
@@ -207,6 +208,7 @@ table_rule! {
         pub is_active_or_scheduled: Option<bool>,
         pub is_paused_or_closed_or_design: Option<bool>,
         pub is_human_wait: Option<bool>,
+        pub is_interactive_user_session: Option<bool>,
         pub has_internal_approval: Option<bool>,
         pub is_user_root: Option<bool>,
         pub has_live_descendants: Option<bool>,
@@ -245,6 +247,13 @@ pub const UNRESOLVED_WAIT_ADMISSION_TABLE: &[UnresolvedWaitAdmissionRule] = &[
         is_human_wait: Some(true),
         disposition: UnresolvedWaitDisposition::SkipNotEligible,
         rationale: "等待人类审批或提问由两阶段人类等待超时策略接管",
+            ..UnresolvedWaitAdmissionRule::dflt()
+        },
+    UnresolvedWaitAdmissionRule {
+        has_internal_approval: Some(false),
+        is_interactive_user_session: Some(true),
+        disposition: UnresolvedWaitDisposition::SkipNotEligible,
+        rationale: "用户交互根会话无内部审批阻塞时等待用户继续交互，不触发孤儿等待超时失败",
             ..UnresolvedWaitAdmissionRule::dflt()
         },
     UnresolvedWaitAdmissionRule {
@@ -314,6 +323,10 @@ pub fn evaluate_unresolved_wait_disposition(
                     facts.is_paused_or_closed_or_design,
                 )
                 && matches(rule.is_human_wait, facts.is_human_wait)
+                && matches(
+                    rule.is_interactive_user_session,
+                    facts.is_interactive_user_session,
+                )
                 && matches(rule.has_internal_approval, facts.has_internal_approval)
                 && matches(rule.is_user_root, facts.is_user_root)
                 && matches(rule.has_live_descendants, facts.has_live_descendants)
