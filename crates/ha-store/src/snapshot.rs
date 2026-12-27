@@ -747,11 +747,18 @@ fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         delivery_event_id,
     });
     s.active_goal_patch_seq = s.active_goal_patch_seq.max(patch_seq);
-    let label = if mode == ha_types::GoalPatchMode::Replace {
-        "目标更新"
-    } else {
-        "目标补充"
-    };
+// @table:protocols id=snapshot.goal_patch_label direction=ui
+const GOAL_PATCH_MODE_LABELS: &[(ha_types::GoalPatchMode, &str)] = &[
+    (ha_types::GoalPatchMode::Replace, "目标更新"),
+    (ha_types::GoalPatchMode::Append, "目标补充"),
+];
+
+    let label = pipeline_runtime::operators::lut::map_key_or(
+        GOAL_PATCH_MODE_LABELS,
+        &mode,
+        "目标补充",
+    )
+    .expect("unique goal patch mode label");
     s.progress_note = Some(format!(
         "{label} #{patch_seq}：{}",
         text.chars().take(80).collect::<String>()

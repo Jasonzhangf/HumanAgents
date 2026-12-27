@@ -3,30 +3,144 @@
 //! Mirrors the V1 context panel contract: task layers are listed in prompt order (`#1..#9`), and
 //! model requests are listed newest-first with their request messages/tools/response in context order.
 
+// @chip:circuit-pure
+
 use crate::ops::escape_html;
 use crate::store::{
     DebugContextBudget, DebugContextLayerRow, DebugContextLiveContext, DebugContextLiveMessageRow,
     DebugContextLiveRoleStat, DebugContextMessageRow, DebugContextRequestView,
     DebugContextSnapshot, DebugRequestIndexRow, UiV2AppStore,
 };
-use pipeline_runtime::operators::mux;
+use pipeline_runtime::operators::{
+    flag_lut::{FlagRow, FlagRowPolicy, IS, NOT},
+    lut, mux,
+};
 use serde_json::Value;
 
+// @table:protocols id=context_inspection.layer_scope direction=ui
+const LAYER_SCOPE_TABLE: &[(&str, (&str, &str))] = &[
+    ("system", ("lifetime", "PREFIX")),
+    ("tools", ("lifetime", "PREFIX")),
+    ("persona", ("lifetime", "PREFIX")),
+    ("directive", ("task", "TASK")),
+    ("memory", ("task", "TASK")),
+    ("checkpoints", ("history", "HISTORY")),
+    ("pointer", ("history", "HISTORY")),
+    ("live", ("turn", "TURN")),
+];
+
+// @table:protocols id=context_inspection.group_meta direction=ui
+const GROUP_META_TABLE: &[(&str, (&str, &str, &str))] = &[
+    (
+        "lifetime",
+        (
+            "PREFIX",
+            "会话固定前缀",
+            "会话期间固定 · 跨请求复用 / Prompt Cache 前缀",
+        ),
+    ),
+    (
+        "task",
+        ("TASK", "任务上下文", "任务生命周期内稳定，任务变更时更新"),
+    ),
+    (
+        "history",
+        ("HISTORY", "持久化历史", "append-only Checkpoints 与尾部指针"),
+    ),
+    (
+        "turn",
+        ("TURN", "当前轮动态", "每轮请求重建，不属于固定缓存前缀"),
+    ),
+];
+
+// @table:protocols id=context_inspection.role_display direction=ui
+const ROLE_DISPLAY_TABLE: &[(&str, (&str, &str))] = &[
+    ("system", ("系统", "ctx-role-system")),
+    ("user", ("用户", "ctx-role-user")),
+    ("assistant", ("助手", "ctx-role-assistant")),
+    ("tool", ("工具", "ctx-role-tool")),
+];
+
+const LAYER_GROUP_ORDER: &[&str] = &["lifetime", "task", "history", "turn", "other"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeltaSign {
+    Zero,
+    Positive,
+    Negative,
+}
+
+// @table:decisions id=context_inspection.delta_sign hit=unique
+const DELTA_SIGN_ROWS: &[FlagRow<DeltaSign, 2>] = &[
+    // [is_positive, is_negative]
+    FlagRow {
+        when: [IS, NOT],
+        out: DeltaSign::Positive,
+    },
+    FlagRow {
+        when: [NOT, IS],
+        out: DeltaSign::Negative,
+    },
+    FlagRow {
+        when: [NOT, NOT],
+        out: DeltaSign::Zero,
+    },
+    FlagRow {
+        when: [IS, IS],
+        out: DeltaSign::Zero,
+    },
+];
+
+fn fmt_delta_positive(delta: i64) -> String {
+    format!("+{delta}")
+}
+
+fn fmt_delta_negative(delta: i64) -> String {
+    format!("{delta}")
+}
+
+fn fmt_delta_zero(_: i64) -> String {
+    "±0".to_string()
+}
+
+const DELTA_SIGN_FORMATTERS: &[(DeltaSign, fn(i64) -> String)] = &[
+    (DeltaSign::Positive, fmt_delta_positive),
+    (DeltaSign::Negative, fmt_delta_negative),
+    (DeltaSign::Zero, fmt_delta_zero),
+];
+
+fn when(cond: bool, f: impl FnOnce()) {
+    mux::mux2_lazy(cond, (), |_| f(), |_| ());
+}
+
+fn truncate_with_suffix(raw: &str, max_chars: usize, suffix: &str) -> String {
+    mux::mux2_lazy(
+        raw.chars().count() <= max_chars,
+        (),
+        |_| raw.to_string(),
+        |_| {
+            let mut out: String = raw.chars().take(max_chars).collect();
+            out.push_str(suffix);
+            out
+        },
+    )
+}
+
 fn truncate_text(raw: &str, max_chars: usize) -> String {
-    if raw.chars().count() <= max_chars {
-        return raw.to_string();
-    }
-    let mut out: String = raw.chars().take(max_chars).collect();
-    out.push_str("\n…（已截断）");
-    out
+    truncate_with_suffix(raw, max_chars, "\n…（已截断）")
+}
+
+fn truncate_inline(raw: &str, max_chars: usize) -> String {
+    truncate_with_suffix(raw, max_chars, "…")
 }
 
 fn value_text(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
+    mux::mux2_lazy(
+        v.is_null(),
+        (),
+        |_| String::new(),
+        |_| mux::mux_opt_lazy(v.as_str(), str::to_string, || v.to_string()),
+    )
 }
 
 fn parse_layer_rows(arr: &[Value]) -> Vec<DebugContextLayerRow> {
@@ -60,10 +174,7 @@ fn parse_layer_rows(arr: &[Value]) -> Vec<DebugContextLayerRow> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            content: l
-                .get("content")
-                .map(value_text)
-                .unwrap_or_default(),
+            content: l.get("content").map(value_text).unwrap_or_default(),
         })
         .collect();
     rows.sort_by_key(|r| r.order);
@@ -84,13 +195,11 @@ fn parse_message_rows(arr: &[Value]) -> Vec<DebugContextMessageRow> {
                 .or_else(|| m.get("tool_calls"))
                 .map(value_text)
                 .unwrap_or_default();
-            if !tool_calls.is_empty() && tool_calls != "null" {
-                if !content.is_empty() {
-                    content.push_str("\n");
-                }
+            when(!tool_calls.is_empty() && tool_calls != "null", || {
+                when(!content.is_empty(), || content.push('\n'));
                 content.push_str("[toolCalls] ");
                 content.push_str(&tool_calls);
-            }
+            });
             DebugContextMessageRow {
                 role,
                 content: truncate_text(&content, 4000),
@@ -111,13 +220,13 @@ fn parse_request_view(active: &Value) -> Option<DebugContextRequestView> {
         .and_then(|r| r.get("tools").and_then(Value::as_array))
         .map(|arr| {
             arr.iter()
-                .map(|t| match t {
-                    Value::String(s) => s.clone(),
-                    other => other
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("tool")
-                        .to_string(),
+                .map(|t| {
+                    mux::mux_opt_lazy(t.as_str(), str::to_string, || {
+                        t.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string()
+                    })
                 })
                 .collect::<Vec<_>>()
         })
@@ -145,25 +254,42 @@ fn parse_request_view(active: &Value) -> Option<DebugContextRequestView> {
         .map(|arr| parse_layer_rows(arr))
         .unwrap_or_default();
     let mut usage_parts: Vec<String> = Vec::new();
-    if let Some(model) = data.get("model").and_then(Value::as_str) {
-        if !model.is_empty() {
-            usage_parts.push(model.to_string());
-        }
-    }
-    if let Some(usage) = response.and_then(|r| r.get("usage")) {
-        let input = usage.get("inputTokens").and_then(Value::as_u64).unwrap_or(0);
-        let output = usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0);
-        if input > 0 || output > 0 {
-            usage_parts.push(format!("入 {} / 出 {}", format_tokens_k(input), format_tokens_k(output)));
-        }
-    }
-    if let Some(hit) = response.and_then(|r| r.get("cacheHitRate")).and_then(Value::as_f64) {
-        usage_parts.push(format!("缓存 {hit}%"));
-    }
-    let index = active
-        .get("index")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
+    mux::mux_opt_lazy(
+        data.get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !m.is_empty()),
+        |model| usage_parts.push(model.to_string()),
+        || (),
+    );
+    mux::mux_opt_lazy(
+        response.and_then(|r| r.get("usage")),
+        |usage| {
+            let input = usage
+                .get("inputTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output = usage
+                .get("outputTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            when(input > 0 || output > 0, || {
+                usage_parts.push(format!(
+                    "入 {} / 出 {}",
+                    format_tokens_k(input),
+                    format_tokens_k(output)
+                ));
+            });
+        },
+        || (),
+    );
+    mux::mux_opt_lazy(
+        response
+            .and_then(|r| r.get("cacheHitRate"))
+            .and_then(Value::as_f64),
+        |hit| usage_parts.push(format!("缓存 {hit}%")),
+        || (),
+    );
+    let index = active.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
     Some(DebugContextRequestView {
         index,
         request_id: data
@@ -195,29 +321,45 @@ fn parse_request_view(active: &Value) -> Option<DebugContextRequestView> {
     })
 }
 
+fn format_count_k(n: u64) -> String {
+    mux::mux2_lazy(
+        n >= 1000,
+        (),
+        |_| format!("{:.1}K", n as f64 / 1000.0),
+        |_| n.to_string(),
+    )
+}
+
 fn format_tokens_k(t: u64) -> String {
-    if t >= 1000 {
-        format!("{:.1}K", t as f64 / 1000.0)
-    } else {
-        t.to_string()
-    }
+    format_count_k(t)
+}
+
+fn format_chars(n: u64) -> String {
+    format_count_k(n)
 }
 
 fn parse_live_context(val: Option<&Value>) -> Option<DebugContextLiveContext> {
     let lc = val?;
-    if !lc.is_object() {
+    let Some(()) = lc.is_object().then_some(()) else {
         return None;
-    }
+    };
     let by_role = lc
         .get("byRole")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .map(|r| DebugContextLiveRoleStat {
-                    role: r.get("role").and_then(Value::as_str).unwrap_or("msg").to_string(),
+                    role: r
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("msg")
+                        .to_string(),
                     count: r.get("count").and_then(Value::as_u64).unwrap_or(0),
                     chars: r.get("chars").and_then(Value::as_u64).unwrap_or(0),
-                    estimated_tokens: r.get("estimatedTokens").and_then(Value::as_u64).unwrap_or(0),
+                    estimated_tokens: r
+                        .get("estimatedTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
                 })
                 .collect::<Vec<_>>()
         })
@@ -229,12 +371,30 @@ fn parse_live_context(val: Option<&Value>) -> Option<DebugContextLiveContext> {
             arr.iter()
                 .enumerate()
                 .map(|(pos, m)| DebugContextLiveMessageRow {
-                    index: m.get("index").and_then(Value::as_u64).map(|v| v as usize).unwrap_or(pos),
-                    role: m.get("role").and_then(Value::as_str).unwrap_or("msg").to_string(),
+                    index: m
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize)
+                        .unwrap_or(pos),
+                    role: m
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("msg")
+                        .to_string(),
                     chars: m.get("chars").and_then(Value::as_u64).unwrap_or(0),
-                    estimated_tokens: m.get("estimatedTokens").and_then(Value::as_u64).unwrap_or(0),
-                    truncated: m.get("truncated").and_then(Value::as_bool).unwrap_or(false),
-                    preview: m.get("preview").and_then(Value::as_str).unwrap_or("").to_string(),
+                    estimated_tokens: m
+                        .get("estimatedTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    truncated: m
+                        .get("truncated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    preview: m
+                        .get("preview")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     content: m.get("content").map(value_text).unwrap_or_default(),
                 })
                 .collect::<Vec<_>>()
@@ -247,7 +407,10 @@ fn parse_live_context(val: Option<&Value>) -> Option<DebugContextLiveContext> {
             .map(|v| v as usize)
             .unwrap_or(messages.len()),
         total_chars: lc.get("totalChars").and_then(Value::as_u64).unwrap_or(0),
-        estimated_tokens: lc.get("estimatedTokens").and_then(Value::as_u64).unwrap_or(0),
+        estimated_tokens: lc
+            .get("estimatedTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         by_role,
         messages,
     })
@@ -258,14 +421,23 @@ fn parse_context_budget(val: Option<&Value>) -> Option<DebugContextBudget> {
     cb.is_object().then(|| DebugContextBudget {
         used_tokens: cb.get("usedTokens").and_then(Value::as_u64).unwrap_or(0),
         window_tokens: cb.get("windowTokens").and_then(Value::as_u64).unwrap_or(0),
-        system_prompt_tokens: cb.get("systemPromptTokens").and_then(Value::as_u64).unwrap_or(0),
-        role_prompt_tokens: cb.get("rolePromptTokens").and_then(Value::as_u64).unwrap_or(0),
+        system_prompt_tokens: cb
+            .get("systemPromptTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        role_prompt_tokens: cb
+            .get("rolePromptTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         tools_tokens: cb.get("toolsTokens").and_then(Value::as_u64).unwrap_or(0),
         checkpoints_total_tokens: cb
             .get("checkpointsTotalTokens")
             .and_then(Value::as_u64)
             .unwrap_or(0),
-        live_turn_tokens: cb.get("liveTurnTokens").and_then(Value::as_u64).unwrap_or(0),
+        live_turn_tokens: cb
+            .get("liveTurnTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         live_turn_estimated_tokens: cb
             .get("liveTurnEstimatedTokens")
             .and_then(Value::as_u64)
@@ -275,7 +447,10 @@ fn parse_context_budget(val: Option<&Value>) -> Option<DebugContextBudget> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        is_estimated: cb.get("isEstimated").and_then(Value::as_bool).unwrap_or(true),
+        is_estimated: cb
+            .get("isEstimated")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     })
 }
 
@@ -328,14 +503,12 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
         .get("activeIndex")
         .and_then(Value::as_u64)
         .map(|v| v as usize);
-    let mut active_request = val
-        .get("activeRequest")
-        .and_then(parse_request_view);
-    if let Some(req) = active_request.as_mut() {
-        if let Some(idx) = active_index {
-            req.index = idx;
-        }
-    }
+    let mut active_request = val.get("activeRequest").and_then(parse_request_view);
+    mux::mux_opt_lazy(
+        active_request.as_mut().zip(active_index),
+        |(req, idx)| req.index = idx,
+        || (),
+    );
     let total_requests = val
         .get("totalRequests")
         .and_then(Value::as_u64)
@@ -363,32 +536,28 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
 }
 
 fn layer_scope(role: &str) -> (&'static str, &'static str) {
-    match role {
-        "system" | "tools" | "persona" => ("lifetime", "PREFIX"),
-        "directive" | "memory" => ("task", "TASK"),
-        "checkpoints" | "pointer" => ("history", "HISTORY"),
-        "live" => ("turn", "TURN"),
-        _ => ("other", "OTHER"),
-    }
+    lut::map_key_or(LAYER_SCOPE_TABLE, &role, ("other", "OTHER")).expect("unique layer scope")
 }
 
 fn group_meta(key: &str) -> (&'static str, &'static str, &'static str) {
-    match key {
-        "lifetime" => ("PREFIX", "会话固定前缀", "会话期间固定 · 跨请求复用 / Prompt Cache 前缀"),
-        "task" => ("TASK", "任务上下文", "任务生命周期内稳定，任务变更时更新"),
-        "history" => ("HISTORY", "持久化历史", "append-only Checkpoints 与尾部指针"),
-        "turn" => ("TURN", "当前轮动态", "每轮请求重建，不属于固定缓存前缀"),
-        _ => ("OTHER", "其他分层", ""),
-    }
+    lut::map_key_or(GROUP_META_TABLE, &key, ("OTHER", "其他分层", "")).expect("unique group meta")
 }
 
-fn truncate_inline(raw: &str, max_chars: usize) -> String {
-    if raw.chars().count() <= max_chars {
-        return raw.to_string();
-    }
-    let mut out: String = raw.chars().take(max_chars).collect();
-    out.push_str("…");
-    out
+fn role_display(role: &str) -> (&'static str, &'static str) {
+    lut::map_key_or(
+        ROLE_DISPLAY_TABLE,
+        &role.to_ascii_lowercase().as_str(),
+        ("其他", "ctx-role-msg"),
+    )
+    .expect("unique role display")
+}
+
+fn role_label(role: &str) -> &'static str {
+    role_display(role).0
+}
+
+fn role_class(role: &str) -> &'static str {
+    role_display(role).1
 }
 
 fn render_layer_node(layer: &DebugContextLayerRow) -> String {
@@ -404,15 +573,14 @@ fn render_layer_node(layer: &DebugContextLayerRow) -> String {
         |_| "未加载".to_string(),
         |_| format!("~{} tok", format_tokens_k(est_tokens)),
     );
-    let summary_html = if layer.summary.trim().is_empty() {
-        String::new()
-    } else {
-        format!(r#"<div class="ctx-layer-summary">{summary}</div>"#)
-    };
+    let summary_html = mux::mux2_lazy(
+        layer.summary.trim().is_empty(),
+        (),
+        |_| String::new(),
+        |_| format!(r#"<div class="ctx-layer-summary">{summary}</div>"#),
+    );
     format!(
         r#"<details class="ctx-layer-node" data-ctx-layer="{order}" data-morph-key="ctx-layer-{order}"><summary class="ctx-layer-head"><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-layer-name">{title}</span><span class="ctx-layer-bytes">{size}</span><button type="button" class="ctx-layer-detail-btn" data-ui-act="ctx-layer-detail" data-layer-order="{order}">详情 ›</button></summary><div class="ctx-layer-body">{summary_html}<pre class="ctx-layer-content ctx-layer-excerpt">{content}</pre></div></details>"#,
-        group = group,
-        badge = badge,
     )
 }
 
@@ -422,18 +590,13 @@ fn render_layer_nodes(layers: &[DebugContextLayerRow]) -> String {
 
 fn render_layer_group(key: &str, layers: &[&DebugContextLayerRow]) -> String {
     let (badge, title, meta) = group_meta(key);
-    let mut out = format!(
-        r#"<details class="ctx-layer-group" data-ctx-group="{key}" open><summary class="ctx-group-head"><span class="ctx-life-badge is-{key}">{badge}</span><span class="ctx-group-title">{title}</span><span class="ctx-group-meta">{meta}</span></summary><div class="ctx-group-body">"#,
-        key = key,
-        badge = badge,
-        title = title,
-        meta = meta,
-    );
-    for layer in layers {
-        out.push_str(&render_layer_node(layer));
-    }
-    out.push_str("</div></details>");
-    out
+    let body = layers
+        .iter()
+        .map(|layer| render_layer_node(layer))
+        .collect::<String>();
+    format!(
+        r#"<details class="ctx-layer-group" data-ctx-group="{key}" open><summary class="ctx-group-head"><span class="ctx-life-badge is-{key}">{badge}</span><span class="ctx-group-title">{title}</span><span class="ctx-group-meta">{meta}</span></summary><div class="ctx-group-body">{body}</div></details>"#,
+    )
 }
 
 fn live_effective_tokens(ctx: &DebugContextSnapshot) -> u64 {
@@ -442,77 +605,85 @@ fn live_effective_tokens(ctx: &DebugContextSnapshot) -> u64 {
         .as_ref()
         .map(|b| b.live_turn_tokens)
         .unwrap_or(0);
-    if budget_tokens > 0 {
-        return budget_tokens;
-    }
-    ctx.live_context
-        .as_ref()
-        .map(|lc| {
-            lc.estimated_tokens.max(
-                lc.messages
-                    .iter()
-                    .map(|m| m.estimated_tokens)
-                    .sum::<u64>(),
-            )
-        })
-        .unwrap_or(0)
+    mux::mux2_lazy(
+        budget_tokens > 0,
+        (),
+        |_| budget_tokens,
+        |_| {
+            ctx.live_context
+                .as_ref()
+                .map(|lc| {
+                    lc.estimated_tokens
+                        .max(lc.messages.iter().map(|m| m.estimated_tokens).sum::<u64>())
+                })
+                .unwrap_or(0)
+        },
+    )
 }
 
 fn format_delta_i64(delta: i64, unit: &str) -> String {
-    let num = if delta > 0 {
-        format!("+{delta}")
-    } else if delta < 0 {
-        format!("{delta}")
-    } else {
-        "±0".to_string()
-    };
-    if unit.is_empty() {
-        num
-    } else {
-        format!("{num} {unit}")
+    let sign = FlagRowPolicy {
+        rules: DELTA_SIGN_ROWS,
     }
+    .decide([delta > 0, delta < 0])
+    .expect("complete delta sign table");
+    let num = lut::dispatch_ordered(
+        DELTA_SIGN_FORMATTERS,
+        |(k, _)| *k == sign,
+        |(_, f)| *f,
+        delta,
+    )
+    .expect("complete delta sign formatter");
+    mux::mux2_lazy(
+        unit.is_empty(),
+        (),
+        |_| num.clone(),
+        |_| format!("{num} {unit}"),
+    )
 }
 
 fn live_message_diff_text(
     cur: &DebugContextLiveMessageRow,
     prev: Option<&DebugContextLiveMessageRow>,
 ) -> String {
-    let Some(prev) = prev else {
-        return "首条 · 无上一轮对比".to_string();
-    };
-    let mut parts = vec![format!(
-        "Δtok {} · Δ字 {}",
-        format_delta_i64(cur.estimated_tokens as i64 - prev.estimated_tokens as i64, ""),
-        format_delta_i64(cur.chars as i64 - prev.chars as i64, ""),
-    )];
-    if !cur.role.eq_ignore_ascii_case(&prev.role) {
-        parts.push(format!(
-            "{}→{}",
-            role_label(&prev.role),
-            role_label(&cur.role)
-        ));
-    }
-    if cur.content == prev.content {
-        parts.push("内容无变化".to_string());
-    } else {
-        let a: Vec<char> = prev.content.chars().collect();
-        let b: Vec<char> = cur.content.chars().collect();
-        let mut prefix = 0;
-        while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
-            prefix += 1;
-        }
-        let mut suffix = 0;
-        while suffix < a.len().saturating_sub(prefix)
-            && suffix < b.len().saturating_sub(prefix)
-            && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
-        {
-            suffix += 1;
-        }
-        let removed = a.len().saturating_sub(prefix + suffix);
-        let added = b.len().saturating_sub(prefix + suffix);
-        parts.push(format!("内容 +{added}字 / -{removed}字"));
-    }
-    parts.join(" · ")
+    mux::mux_opt_lazy(
+        prev,
+        |prev| {
+            let mut parts = vec![format!(
+                "Δtok {} · Δ字 {}",
+                format_delta_i64(
+                    cur.estimated_tokens as i64 - prev.estimated_tokens as i64,
+                    ""
+                ),
+                format_delta_i64(cur.chars as i64 - prev.chars as i64, ""),
+            )];
+            when(!cur.role.eq_ignore_ascii_case(&prev.role), || {
+                parts.push(format!("{}→{}", role_label(&prev.role), role_label(&cur.role)));
+            });
+            let content_diff = mux::mux2_lazy(
+                cur.content == prev.content,
+                (),
+                |_| "内容无变化".to_string(),
+                |_| {
+                    let a: Vec<char> = prev.content.chars().collect();
+                    let b: Vec<char> = cur.content.chars().collect();
+                    let prefix = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+                    let suffix = a[prefix..]
+                        .iter()
+                        .rev()
+                        .zip(b[prefix..].iter().rev())
+                        .take_while(|(x, y)| x == y)
+                        .count();
+                    let removed = a.len().saturating_sub(prefix + suffix);
+                    let added = b.len().saturating_sub(prefix + suffix);
+                    format!("内容 +{added}字 / -{removed}字")
+                },
+            );
+            parts.push(content_diff);
+            parts.join(" · ")
+        },
+        || "首条 · 无上一轮对比".to_string(),
+    )
 }
 
 fn render_live_treemap_cell(
@@ -524,41 +695,51 @@ fn render_live_treemap_cell(
     let height = ((pct / 100.0 * 340.0).round() as u64).max(120);
     let size = format!("~{} tok", format_tokens_k(live_tokens));
     let n = live.messages.len();
-    let mut panes = String::new();
-    for (pos, msg) in live.messages.iter().enumerate() {
-        let is_last = pos + 1 == n;
-        let prev = pos.checked_sub(1).and_then(|i| live.messages.get(i));
-        let diff = escape_html(&live_message_diff_text(msg, prev));
-        let raw_preview = if msg.preview.trim().is_empty() {
-            msg.content.as_str()
-        } else {
-            msg.preview.as_str()
-        };
-        let preview = escape_html(&friendly_preview(raw_preview));
-        let active_cls = if is_last { " is-active" } else { "" };
-        let hidden_attr = if is_last { "" } else { " hidden" };
-        panes.push_str(&format!(
-            r#"<div class="ctx-live-step-pane{active_cls}" data-live-pane="{pos}"{hidden_attr}><button type="button" class="ctx-live-step-main" data-ui-act="ctx-live-detail" data-live-index="{pos}"><span class="ctx-live-step-meta"><span class="ctx-msg-role">{role}</span><span class="ctx-live-step-size">~{tok} tok · {chars} 字</span></span><span class="ctx-live-step-preview">{preview}</span></button><span class="ctx-live-step-diff" data-live-diff="{pos}">较上一轮：{diff}</span></div>"#,
-            pos = pos,
-            role = role_label(&msg.role),
-            tok = format_tokens_k(msg.estimated_tokens),
-            chars = format_chars(msg.chars),
-            preview = preview,
-            diff = diff,
-        ));
-    }
-    if panes.is_empty() {
-        panes.push_str(r#"<div class="ctx-live-step-empty">当前无活跃消息</div>"#);
-    }
-    let prev_disabled = if n <= 1 { " disabled" } else { "" };
+    let rendered_panes = live
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(pos, msg)| {
+            let is_last = pos + 1 == n;
+            let prev = pos.checked_sub(1).and_then(|i| live.messages.get(i));
+            let diff = escape_html(&live_message_diff_text(msg, prev));
+            let raw_preview = mux::mux2(
+                msg.preview.trim().is_empty(),
+                msg.content.as_str(),
+                msg.preview.as_str(),
+            );
+            let preview = escape_html(&friendly_preview(raw_preview));
+            let active_cls = mux::mux2(is_last, " is-active", "");
+            let hidden_attr = mux::mux2(is_last, "", " hidden");
+            format!(
+                r#"<div class="ctx-live-step-pane{active_cls}" data-live-pane="{pos}"{hidden_attr}><button type="button" class="ctx-live-step-main" data-ui-act="ctx-live-detail" data-live-index="{pos}"><span class="ctx-live-step-meta"><span class="ctx-msg-role">{role}</span><span class="ctx-live-step-size">~{tok} tok · {chars} 字</span></span><span class="ctx-live-step-preview">{preview}</span></button><span class="ctx-live-step-diff" data-live-diff="{pos}">较上一轮：{diff}</span></div>"#,
+                pos = pos,
+                role = role_label(&msg.role),
+                tok = format_tokens_k(msg.estimated_tokens),
+                chars = format_chars(msg.chars),
+                preview = preview,
+                diff = diff,
+            )
+        })
+        .collect::<String>();
+    let panes = mux::mux2_lazy(
+        rendered_panes.is_empty(),
+        (),
+        |_| r#"<div class="ctx-live-step-empty">当前无活跃消息</div>"#.to_string(),
+        |_| rendered_panes,
+    );
+    let prev_disabled = mux::mux2(n <= 1, " disabled", "");
     let next_disabled = " disabled";
-    let nav = if n == 0 {
-        String::new()
-    } else {
-        format!(
-            r#"<div class="ctx-live-step-nav"><button type="button" class="ctx-live-step-btn" data-ctx-live-step="prev"{prev_disabled}>‹ 上一条（旧）</button><span class="ctx-live-step-counter">第 {n} / {n} 条</span><button type="button" class="ctx-live-step-btn" data-ctx-live-step="next"{next_disabled}>下一条（新） ›</button></div>"#,
-        )
-    };
+    let nav = mux::mux2_lazy(
+        n == 0,
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="ctx-live-step-nav"><button type="button" class="ctx-live-step-btn" data-ctx-live-step="prev"{prev_disabled}>‹ 上一条（旧）</button><span class="ctx-live-step-counter">第 {n} / {n} 条</span><button type="button" class="ctx-live-step-btn" data-ctx-live-step="next"{next_disabled}>下一条（新） ›</button></div>"#,
+            )
+        },
+    );
     format!(
         r#"<div class="ctx-treemap-cell is-turn ctx-treemap-live" data-ctx-live-treemap="1" style="height:{height}px"><div class="ctx-treemap-row"><span class="ctx-life-badge is-turn">TURN</span><span class="ctx-treemap-name">当前轮消息</span><span class="ctx-treemap-size">{size}</span><span class="ctx-treemap-pct">{pct:.1}%</span></div><div class="ctx-live-step-panes">{panes}</div>{nav}</div>"#
     )
@@ -576,38 +757,43 @@ fn render_layer_treemap(ctx: &DebugContextSnapshot) -> String {
         .as_ref()
         .filter(|lc| !lc.messages.is_empty() || lc.estimated_tokens > 0);
     let live_tokens = live_effective_tokens(ctx);
-    if layers.is_empty() && live.is_none() {
-        return r#"<div class="ctx-treemap-empty">暂无可展示的分层占用</div>"#.to_string();
-    }
-    let layer_tokens: u64 = layers
-        .iter()
-        .map(|layer| (layer.bytes / 4).max(1))
-        .sum();
-    let total_tokens: u64 = layer_tokens.saturating_add(live_tokens).max(1);
-    let mut out = String::from(r#"<div class="ctx-treemap" data-ctx-treemap="1">"#);
-    for layer in layers {
-        let est_tokens = (layer.bytes / 4).max(1);
-        let pct = (est_tokens as f64 / total_tokens as f64) * 100.0;
-        let height = ((pct / 100.0 * 340.0).round() as u64).max(30);
-        let (group, badge) = layer_scope(&layer.role);
-        let title = escape_html(&layer.layer);
-        let size = format!("~{} tok", format_tokens_k(est_tokens));
-        let summary = escape_html(&layer.summary);
-        let summary_html = if height >= 54 && !layer.summary.trim().is_empty() {
-            format!(r#"<span class="ctx-treemap-summary">{summary}</span>"#)
-        } else {
-            String::new()
-        };
-        out.push_str(&format!(
-            r#"<button type="button" class="ctx-treemap-cell is-{group}" style="height:{height}px" data-ui-act="ctx-layer-detail" data-layer-order="{order}" title="{title} · {size} · {pct:.1}%"><span class="ctx-treemap-row"><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-treemap-name">{title}</span><span class="ctx-treemap-size">{size}</span><span class="ctx-treemap-pct">{pct:.1}%</span></span>{summary_html}</button>"#,
-            order = layer.order,
-        ));
-    }
-    if let Some(live) = live {
-        out.push_str(&render_live_treemap_cell(live, live_tokens.max(1), total_tokens));
-    }
-    out.push_str("</div>");
-    out
+    mux::mux2_lazy(
+        layers.is_empty() && live.is_none(),
+        (),
+        |_| r#"<div class="ctx-treemap-empty">暂无可展示的分层占用</div>"#.to_string(),
+        |_| {
+            let layer_tokens: u64 = layers.iter().map(|layer| (layer.bytes / 4).max(1)).sum();
+            let total_tokens: u64 = layer_tokens.saturating_add(live_tokens).max(1);
+            let cells_html = layers
+                .iter()
+                .map(|layer| {
+                    let est_tokens = (layer.bytes / 4).max(1);
+                    let pct = (est_tokens as f64 / total_tokens as f64) * 100.0;
+                    let height = ((pct / 100.0 * 340.0).round() as u64).max(30);
+                    let (group, badge) = layer_scope(&layer.role);
+                    let title = escape_html(&layer.layer);
+                    let size = format!("~{} tok", format_tokens_k(est_tokens));
+                    let summary = escape_html(&layer.summary);
+                    let summary_html = mux::mux2_lazy(
+                        height >= 54 && !layer.summary.trim().is_empty(),
+                        (),
+                        |_| format!(r#"<span class="ctx-treemap-summary">{summary}</span>"#),
+                        |_| String::new(),
+                    );
+                    format!(
+                        r#"<button type="button" class="ctx-treemap-cell is-{group}" style="height:{height}px" data-ui-act="ctx-layer-detail" data-layer-order="{order}" title="{title} · {size} · {pct:.1}%"><span class="ctx-treemap-row"><span class="ctx-life-badge is-{group}">{badge}</span><span class="ctx-treemap-name">{title}</span><span class="ctx-treemap-size">{size}</span><span class="ctx-treemap-pct">{pct:.1}%</span></span>{summary_html}</button>"#,
+                        order = layer.order,
+                    )
+                })
+                .collect::<String>();
+            let live_html = mux::mux_opt_lazy(
+                live,
+                |live| render_live_treemap_cell(live, live_tokens.max(1), total_tokens),
+                String::new,
+            );
+            format!(r#"<div class="ctx-treemap" data-ctx-treemap="1">{cells_html}{live_html}</div>"#)
+        },
+    )
 }
 
 fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> String {
@@ -620,25 +806,32 @@ fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> St
         .map(|x| x.window_tokens)
         .filter(|v| *v > 0)
         .unwrap_or(u64::from(store.provider_model.context_limit_tokens));
-    let pct = if window > 0 {
-        ((used as f64 / window as f64) * 1000.0).round() / 10.0
-    } else {
-        0.0
-    };
+    let pct = mux::mux2_lazy(
+        window > 0,
+        (),
+        |_| ((used as f64 / window as f64) * 1000.0).round() / 10.0,
+        |_| 0.0,
+    );
     let system = b.map(|x| x.system_prompt_tokens).unwrap_or(0);
     let tools = b.map(|x| x.tools_tokens).unwrap_or(0);
     let ckpt = b.map(|x| x.checkpoints_total_tokens).unwrap_or(0);
     let live = b.map(|x| x.live_turn_tokens).unwrap_or(0);
     let live_est = b.map(|x| x.live_turn_estimated_tokens).unwrap_or(0);
     let source = b
-        .map(|x| if x.is_estimated { "字符估算" } else { "最近请求观测" })
+        .map(|x| mux::mux2(x.is_estimated, "字符估算", "最近请求观测"))
         .unwrap_or("估算");
     let lifetime = system.saturating_add(tools);
-    let live_note = if live_est > 0 && live > 0 && live_est.abs_diff(live) > live / 5 {
-        format!("按最近请求观测切片；消息字符估算 {} tok", format_tokens_k(live_est))
-    } else {
-        "按最近一次请求输入中的活跃消息切片".to_string()
-    };
+    let live_note = mux::mux2_lazy(
+        live_est > 0 && live > 0 && live_est.abs_diff(live) > live / 5,
+        (),
+        |_| {
+            format!(
+                "按最近请求观测切片；消息字符估算 {} tok",
+                format_tokens_k(live_est)
+            )
+        },
+        |_| "按最近一次请求输入中的活跃消息切片".to_string(),
+    );
     format!(
         r#"<div class="ctx-budget-card" data-ctx-budget="1"><div class="ctx-budget-top"><span class="ctx-budget-title">窗口占用</span><b class="ctx-budget-used">{used_k} / {win_k}</b><span class="ctx-budget-pct">{pct:.1}%</span><span class="ctx-budget-source">{source}</span></div><div class="ctx-budget-bar"><i style="width:{bar_pct:.1}%"></i></div><div class="ctx-budget-segs"><div class="ctx-budget-seg is-lifetime"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-lifetime">PREFIX</span><span class="ctx-budget-seg-name">固定前缀</span><span class="ctx-budget-seg-val">{life_k} tok</span></div><div class="ctx-budget-seg-note">系统提示 {sys_k}（含角色/规则） · 工具清单 {tools_k}</div></div><div class="ctx-budget-seg is-history"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-history">HISTORY</span><span class="ctx-budget-seg-name">检查点</span><span class="ctx-budget-seg-val">{ckpt_k} tok</span></div><div class="ctx-budget-seg-note">append-only 历史摘要</div></div><div class="ctx-budget-seg is-turn"><div class="ctx-budget-seg-head"><span class="ctx-life-badge is-turn">TURN</span><span class="ctx-budget-seg-name">当前轮消息</span><span class="ctx-budget-seg-val">{live_k} tok</span></div><div class="ctx-budget-seg-note">{live_note}</div></div></div></div>"#,
         used_k = format_tokens_k(used),
@@ -656,163 +849,171 @@ fn render_context_budget(ctx: &DebugContextSnapshot, store: &UiV2AppStore) -> St
 }
 
 fn render_request_view_body(req: &DebugContextRequestView) -> String {
-    let mut out = String::new();
-    if !req.usage_line.is_empty() {
-        out.push_str(&format!(
-            r#"<div class="ctx-request-usage">{}</div>"#,
-            escape_html(&req.usage_line)
-        ));
-    }
-    if !req.layers.is_empty() {
-        out.push_str(r#"<div class="ctx-sub-title">请求分层（按顺序）</div><div class="ctx-layer-list">"#);
-        out.push_str(&render_layer_nodes(&req.layers));
-        out.push_str("</div>");
-    }
-    out.push_str(&format!(
-        r#"<div class="ctx-sub-title">Request 消息（{} 条 · 按上下文顺序）</div>"#,
-        req.messages.len()
-    ));
-    if req.messages.is_empty() {
-        out.push_str(r#"<div class="ctx-empty-line">此请求未记录消息</div>"#);
-    } else {
-        for (idx, msg) in req.messages.iter().enumerate() {
-            out.push_str(&format!(
-                r#"<details class="ctx-msg-node" data-ctx-msg="{idx}" data-morph-key="ctx-msg-{idx}"><summary class="ctx-msg-head"><span class="ctx-msg-role">{}</span></summary><pre class="ctx-msg-content">{}</pre></details>"#,
-                escape_html(&msg.role),
-                escape_html(&msg.content)
-            ));
-        }
-    }
-    out.push_str(&format!(
+    let usage_html = mux::mux2_lazy(
+        req.usage_line.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="ctx-request-usage">{}</div>"#,
+                escape_html(&req.usage_line)
+            )
+        },
+    );
+    let layers_html = mux::mux2_lazy(
+        req.layers.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="ctx-sub-title">请求分层（按顺序）</div><div class="ctx-layer-list">{}</div>"#,
+                render_layer_nodes(&req.layers)
+            )
+        },
+    );
+    let msgs_html = mux::mux2_lazy(
+        req.messages.is_empty(),
+        (),
+        |_| r#"<div class="ctx-empty-line">此请求未记录消息</div>"#.to_string(),
+        |_| {
+            req.messages
+                .iter()
+                .enumerate()
+                .map(|(idx, msg)| {
+                    format!(
+                        r#"<details class="ctx-msg-node" data-ctx-msg="{idx}" data-morph-key="ctx-msg-{idx}"><summary class="ctx-msg-head"><span class="ctx-msg-role">{}</span></summary><pre class="ctx-msg-content">{}</pre></details>"#,
+                        escape_html(&msg.role),
+                        escape_html(&msg.content)
+                    )
+                })
+                .collect::<String>()
+        },
+    );
+    let tools_html = format!(
         r#"<details class="ctx-tool-node" data-morph-key="ctx-tools"><summary class="ctx-msg-head"><span class="ctx-msg-role">工具清单（{}）</span></summary><pre class="ctx-layer-content">{}</pre></details>"#,
         req.tools.len(),
         escape_html(&req.tools.join(", "))
-    ));
-    if !req.response_text.is_empty() {
-        out.push_str(&format!(
-            r#"<details class="ctx-tool-node" data-morph-key="ctx-resp-text"><summary class="ctx-msg-head"><span class="ctx-msg-role">Response 文本（{} 字符）</span></summary><pre class="ctx-layer-content">{}</pre></details>"#,
-            req.response_text.chars().count(),
-            escape_html(&req.response_text)
-        ));
-    }
-    if !req.response_tool_calls.is_empty() {
-        out.push_str(&format!(
-            r#"<details class="ctx-tool-node" data-morph-key="ctx-resp-calls"><summary class="ctx-msg-head"><span class="ctx-msg-role">Response 工具调用（{}）</span></summary>"#,
-            req.response_tool_calls.len()
-        ));
-        for (idx, call) in req.response_tool_calls.iter().enumerate() {
-            out.push_str(&format!(
-                r#"<pre class="ctx-layer-content">#{}. {}</pre>"#,
-                idx + 1,
-                escape_html(call)
-            ));
-        }
-        out.push_str("</details>");
-    }
-    out
-}
-
-fn format_chars(n: u64) -> String {
-    if n >= 1000 {
-        format!("{:.1}K", n as f64 / 1000.0)
-    } else {
-        n.to_string()
-    }
-}
-
-fn role_label(role: &str) -> &'static str {
-    match role.to_ascii_lowercase().as_str() {
-        "system" => "系统",
-        "user" => "用户",
-        "assistant" => "助手",
-        "tool" => "工具",
-        _ => "其他",
-    }
+    );
+    let resp_text_html = mux::mux2_lazy(
+        req.response_text.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<details class="ctx-tool-node" data-morph-key="ctx-resp-text"><summary class="ctx-msg-head"><span class="ctx-msg-role">Response 文本（{} 字符）</span></summary><pre class="ctx-layer-content">{}</pre></details>"#,
+                req.response_text.chars().count(),
+                escape_html(&req.response_text)
+            )
+        },
+    );
+    let resp_calls_html = mux::mux2_lazy(
+        req.response_tool_calls.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let items = req
+                .response_tool_calls
+                .iter()
+                .enumerate()
+                .map(|(idx, call)| {
+                    format!(
+                        r#"<pre class="ctx-layer-content">#{}. {}</pre>"#,
+                        idx + 1,
+                        escape_html(call)
+                    )
+                })
+                .collect::<String>();
+            format!(
+                r#"<details class="ctx-tool-node" data-morph-key="ctx-resp-calls"><summary class="ctx-msg-head"><span class="ctx-msg-role">Response 工具调用（{}）</span></summary>{items}</details>"#,
+                req.response_tool_calls.len(),
+            )
+        },
+    );
+    format!(
+        r#"{usage_html}{layers_html}<div class="ctx-sub-title">Request 消息（{} 条 · 按上下文顺序）</div>{msgs_html}{tools_html}{resp_text_html}{resp_calls_html}"#,
+        req.messages.len(),
+    )
 }
 
 fn friendly_preview(raw: &str) -> String {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim();
-    let without_tag = if trimmed.starts_with('<') {
-        match trimmed.find('>') {
-            Some(pos) => trimmed[pos + 1..].trim(),
-            None => trimmed,
-        }
-    } else {
-        trimmed
-    };
-    let text = if without_tag.is_empty() { trimmed } else { without_tag };
+    let without_tag = mux::mux2_lazy(
+        trimmed.starts_with('<'),
+        (),
+        |_| mux::mux_opt_lazy(trimmed.find('>'), |pos| trimmed[pos + 1..].trim(), || trimmed),
+        |_| trimmed,
+    );
+    let text = mux::mux2(without_tag.is_empty(), trimmed, without_tag);
     text.chars().take(180).collect()
 }
 
 fn render_live_context(ctx: &DebugContextLiveContext) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        r#"<div class="ctx-live-context" data-ctx-live-context="1"><div class="ctx-inspect-head"><span class="ctx-inspect-title">本轮活跃消息</span><span class="ctx-inspect-meta">{} 条 · 字符估算 {} tok · {} 字符</span></div>"#,
+    let role_stats_html = mux::mux2_lazy(
+        ctx.by_role.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let items = ctx
+                .by_role
+                .iter()
+                .filter(|stat| stat.count > 0)
+                .map(|stat| {
+                    format!(
+                        r#"<span class="ctx-role-stat"><b>{}</b> {} 条 · 约 {} tok</span>"#,
+                        role_label(&stat.role),
+                        stat.count,
+                        format_tokens_k(stat.estimated_tokens)
+                    )
+                })
+                .collect::<String>();
+            format!(r#"<div class="ctx-role-stats">{items}</div>"#)
+        },
+    );
+    let list_html = mux::mux2_lazy(
+        ctx.messages.is_empty(),
+        (),
+        |_| r#"<div class="ctx-empty-line">当前没有活跃消息</div>"#.to_string(),
+        |_| {
+            let items = ctx
+                .messages
+                .iter()
+                .map(|msg| {
+                    let role_cls = role_class(&msg.role);
+                    let raw_preview = mux::mux2(
+                        msg.preview.trim().is_empty(),
+                        msg.content.as_str(),
+                        msg.preview.as_str(),
+                    );
+                    let preview = escape_html(&friendly_preview(raw_preview));
+                    let content = escape_html(&msg.content);
+                    let trunc_mark = mux::mux2(msg.truncated, " · 已截断", "");
+                    format!(
+                        r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head ctx-live-msg-head"><span class="ctx-msg-role {role_cls}">{role_label}</span><span class="ctx-msg-tokens">~{tok} tok · {chars} 字{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
+                        idx = msg.index,
+                        role_label = role_label(&msg.role),
+                        role_cls = role_cls,
+                        tok = format_tokens_k(msg.estimated_tokens),
+                        chars = format_chars(msg.chars),
+                        trunc_mark = trunc_mark,
+                        preview = preview,
+                        content = content,
+                    )
+                })
+                .collect::<String>();
+            format!(r#"<div class="ctx-live-list">{items}</div>"#)
+        },
+    );
+    format!(
+        r#"<div class="ctx-live-context" data-ctx-live-context="1"><div class="ctx-inspect-head"><span class="ctx-inspect-title">本轮活跃消息</span><span class="ctx-inspect-meta">{} 条 · 字符估算 {} tok · {} 字符</span></div>{role_stats_html}{list_html}</div>"#,
         ctx.message_count,
         format_tokens_k(ctx.estimated_tokens),
-        format_chars(ctx.total_chars)
-    ));
-    if !ctx.by_role.is_empty() {
-        out.push_str(r#"<div class="ctx-role-stats">"#);
-        for stat in &ctx.by_role {
-            if stat.count == 0 {
-                continue;
-            }
-            out.push_str(&format!(
-                r#"<span class="ctx-role-stat"><b>{}</b> {} 条 · 约 {} tok</span>"#,
-                role_label(&stat.role),
-                stat.count,
-                format_tokens_k(stat.estimated_tokens)
-            ));
-        }
-        out.push_str("</div>");
-    }
-    if ctx.messages.is_empty() {
-        out.push_str(r#"<div class="ctx-empty-line">当前没有活跃消息</div>"#);
-        out.push_str("</div>");
-        return out;
-    }
-    out.push_str(r#"<div class="ctx-live-list">"#);
-    for msg in &ctx.messages {
-        let role_lower = msg.role.to_ascii_lowercase();
-        let role_cls = match role_lower.as_str() {
-            "system" => "ctx-role-system",
-            "user" => "ctx-role-user",
-            "assistant" => "ctx-role-assistant",
-            "tool" => "ctx-role-tool",
-            _ => "ctx-role-msg",
-        };
-        let raw_preview = if msg.preview.trim().is_empty() {
-            msg.content.as_str()
-        } else {
-            msg.preview.as_str()
-        };
-        let preview = escape_html(&friendly_preview(raw_preview));
-        let content = escape_html(&msg.content);
-        let trunc_mark = if msg.truncated { " · 已截断" } else { "" };
-        out.push_str(&format!(
-            r#"<details class="ctx-msg-node ctx-live-msg" data-ctx-live-msg="{idx}" data-morph-key="ctx-live-msg-{idx}"><summary class="ctx-msg-head ctx-live-msg-head"><span class="ctx-msg-role {role_cls}">{role_label}</span><span class="ctx-msg-tokens">~{tok} tok · {chars} 字{trunc_mark}</span><span class="ctx-msg-preview">{preview}</span></summary><pre class="ctx-msg-content">{content}</pre></details>"#,
-            idx = msg.index,
-            role_label = role_label(&msg.role),
-            role_cls = role_cls,
-            tok = format_tokens_k(msg.estimated_tokens),
-            chars = format_chars(msg.chars),
-            trunc_mark = trunc_mark,
-            preview = preview,
-            content = content,
-        ));
-    }
-    out.push_str("</div></div>");
-    out
+        format_chars(ctx.total_chars),
+    )
 }
 
 pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
     let ctx = &store.debug_context;
-    let mut out = String::with_capacity(10000);
-    out.push_str(r#"<div class="ctx-inspect" data-ctx-inspect="1">"#);
-    out.push_str(r#"<section class="ctx-request-frame" data-ctx-request-frame="1">"#);
-    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">本次请求上下文</span><span class="ctx-inspect-meta">"#);
     let (used, window) = ctx
         .budget
         .as_ref()
@@ -822,85 +1023,84 @@ pub fn render_context_inspection_html(store: &UiV2AppStore) -> String {
             u64::from(store.provider_model.context_used_tokens),
             u64::from(store.provider_model.context_limit_tokens),
         ));
-    out.push_str(&format!(
-        "窗口 {}/{} tokens",
-        format_tokens_k(used),
-        format_tokens_k(window)
-    ));
-    out.push_str(r#"</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>"#);
-    out.push_str(&render_context_budget(ctx, store));
-    out.push_str(&render_layer_treemap(ctx));
+    let budget_html = render_context_budget(ctx, store);
+    let treemap_html = render_layer_treemap(ctx);
+    let groups_html = LAYER_GROUP_ORDER
+        .iter()
+        .filter_map(|&key| {
+            let grouped: Vec<&DebugContextLayerRow> = ctx
+                .task_layers
+                .iter()
+                .filter(|l| layer_scope(&l.role).0 == key)
+                .collect();
+            let live_opt = ctx.live_context.as_ref().filter(|_| key == "turn");
+            mux::gate_opt(!grouped.is_empty() || live_opt.is_some(), {
+                let group_html = render_layer_group(key, &grouped);
+                let live_html = mux::mux_opt_lazy(live_opt, render_live_context, String::new);
+                format!("{group_html}{live_html}")
+            })
+        })
+        .collect::<String>();
+    let sections_html = mux::mux2_lazy(
+        groups_html.is_empty(),
+        (),
+        |_| r#"<div class="ctx-empty-line">当前会话暂无上下文分层记录</div>"#.to_string(),
+        |_| groups_html,
+    );
 
-    let group_order = ["lifetime", "task", "history", "turn", "other"];
-    let mut rendered_any = false;
-    for key in group_order {
-        let grouped: Vec<&DebugContextLayerRow> = ctx
-            .task_layers
-            .iter()
-            .filter(|l| layer_scope(&l.role).0 == key)
-            .collect();
-        let has_live = key == "turn" && ctx.live_context.is_some();
-        if grouped.is_empty() && !has_live {
-            continue;
-        }
-        rendered_any = true;
-        out.push_str(&render_layer_group(key, &grouped));
-        if let Some(live) = ctx.live_context.as_ref().filter(|_| key == "turn") {
-            out.push_str(&render_live_context(live));
-        }
-    }
-    if !rendered_any {
-        out.push_str(r#"<div class="ctx-empty-line">当前会话暂无上下文分层记录</div>"#);
-    }
-    out.push_str("</section>");
+    let requests_html = mux::mux2_lazy(
+        ctx.request_index.is_empty() && ctx.active_request.is_none(),
+        (),
+        |_| r#"<div class="ctx-empty-line">暂无模型请求记录</div>"#.to_string(),
+        |_| {
+            let newest_index = ctx.request_index.last().map(|r| r.index);
+            let rows = ctx
+                .request_index
+                .iter()
+                .rev()
+                .map(|row| {
+                    let selected = ctx
+                        .active_request
+                        .as_ref()
+                        .is_some_and(|r| r.index == row.index)
+                        || ctx.selected_index == Some(row.index);
+                    let is_newest = newest_index == Some(row.index);
+                    let phase = escape_html(&row.phase);
+                    let model = escape_html(&row.model);
+                    let ts_short = escape_html(row.ts.get(11..19).unwrap_or(&row.ts));
+                    let req_id_fallback = format!("#{}", row.index + 1);
+                    let req_id = escape_html(mux::mux2(
+                        row.request_id.is_empty(),
+                        req_id_fallback.as_str(),
+                        row.request_id.as_str(),
+                    ));
+                    let open_attr = mux::mux2(selected, " open", "");
+                    let selected_cls = mux::mux2(selected, " is-selected", "");
+                    let newest_badge =
+                        mux::mux2(is_newest, r#"<span class="ctx-badge">最新</span>"#, "");
+                    let matching = ctx.active_request.as_ref().filter(|r| r.index == row.index);
+                    let body = mux::mux_opt_lazy(matching, render_request_view_body, || {
+                        format!(
+                            r#"<div class="ctx-request-hint">请求 {req_id}</div><button type="button" class="subtle-btn ctx-load-req-btn" data-ui-act="debug-pick-req" data-req-index="{idx}">查看这一轮上下文</button>"#,
+                            idx = row.index,
+                        )
+                    });
+                    format!(
+                        r#"<details class="ctx-request-node{selected_cls}" data-ctx-req="{idx}" data-morph-key="ctx-req-{idx}"{open_attr}><summary class="ctx-request-head"><span class="ctx-request-phase">[{phase}]</span><span class="ctx-request-model">{model}</span>{newest_badge}<span class="ctx-request-meta">{ts_short}</span></summary><div class="ctx-request-body">{body}</div></details>"#,
+                        idx = row.index,
+                    )
+                })
+                .collect::<String>();
+            format!(r#"<div class="ctx-request-list">{rows}</div>"#)
+        },
+    );
 
-    out.push_str(r#"<div class="ctx-inspect-head"><span class="ctx-inspect-title">历史请求（最新优先）</span><span class="ctx-inspect-meta">"#);
-    out.push_str(&format!("{} 个请求", ctx.total_requests));
-    out.push_str(r#"</span></div>"#);
-    if ctx.request_index.is_empty() && ctx.active_request.is_none() {
-        out.push_str(r#"<div class="ctx-empty-line">暂无模型请求记录</div>"#);
-    } else {
-        out.push_str(r#"<div class="ctx-request-list">"#);
-        let newest_index = ctx.request_index.last().map(|r| r.index);
-        for row in ctx.request_index.iter().rev() {
-            let selected = ctx.active_request.as_ref().is_some_and(|r| r.index == row.index)
-                || ctx.selected_index == Some(row.index);
-            let is_newest = newest_index == Some(row.index);
-            let phase = escape_html(&row.phase);
-            let model = escape_html(&row.model);
-            let ts_short = escape_html(row.ts.get(11..19).unwrap_or(&row.ts));
-            let req_id_fallback = format!("#{}", row.index + 1);
-            let req_id = escape_html(if row.request_id.is_empty() {
-                &req_id_fallback
-            } else {
-                &row.request_id
-            });
-            let open_attr = if selected { " open" } else { "" };
-            let selected_cls = if selected { " is-selected" } else { "" };
-            let newest_badge = if is_newest {
-                r#"<span class="ctx-badge">最新</span>"#
-            } else {
-                ""
-            };
-            out.push_str(&format!(
-                r#"<details class="ctx-request-node{selected_cls}" data-ctx-req="{idx}" data-morph-key="ctx-req-{idx}"{open_attr}><summary class="ctx-request-head"><span class="ctx-request-phase">[{phase}]</span><span class="ctx-request-model">{model}</span>{newest_badge}<span class="ctx-request-meta">{ts_short}</span></summary><div class="ctx-request-body">"#,
-                idx = row.index,
-            ));
-            let matching = ctx.active_request.as_ref().filter(|r| r.index == row.index);
-            if let Some(req) = matching {
-                out.push_str(&render_request_view_body(req));
-            } else {
-                out.push_str(&format!(
-                    r#"<div class="ctx-request-hint">请求 {req_id}</div><button type="button" class="subtle-btn ctx-load-req-btn" data-ui-act="debug-pick-req" data-req-index="{idx}">查看这一轮上下文</button>"#,
-                    idx = row.index,
-                ));
-            }
-            out.push_str("</div></details>");
-        }
-        out.push_str("</div>");
-    }
-    out.push_str("</div>");
-    out
+    format!(
+        r#"<div class="ctx-inspect" data-ctx-inspect="1"><section class="ctx-request-frame" data-ctx-request-frame="1"><div class="ctx-inspect-head"><span class="ctx-inspect-title">本次请求上下文</span><span class="ctx-inspect-meta">窗口 {used_k}/{win_k} tokens</span><button type="button" class="subtle-btn" data-ui-act="ctx-collapse-all" title="折叠全部上下文节点">全部折叠</button></div>{budget_html}{treemap_html}{sections_html}</section><div class="ctx-inspect-head"><span class="ctx-inspect-title">历史请求（最新优先）</span><span class="ctx-inspect-meta">{total} 个请求</span></div>{requests_html}</div>"#,
+        used_k = format_tokens_k(used),
+        win_k = format_tokens_k(window),
+        total = ctx.total_requests,
+    )
 }
 
 fn render_live_message_detail_drawer(store: &UiV2AppStore, idx: usize) -> Option<String> {
@@ -925,50 +1125,51 @@ fn render_live_message_detail_drawer(store: &UiV2AppStore, idx: usize) -> Option
 }
 
 fn render_layer_detail_drawer(store: &UiV2AppStore) -> String {
-    if let Some(idx) = store.selected_context_live_msg {
-        if let Some(html) = render_live_message_detail_drawer(store, idx) {
-            return html;
-        }
-    }
-    let Some(order) = store.selected_context_layer else {
-        return String::new();
-    };
-    let Some(layer) = store
-        .debug_context
-        .task_layers
-        .iter()
-        .find(|l| l.order == order)
-    else {
-        return String::new();
-    };
-    let (group, badge) = layer_scope(&layer.role);
-    let (_, group_title, group_meta) = group_meta(group);
-    let size = mux::mux2_lazy(
-        layer.bytes == 0,
-        (),
-        |_| "未加载".to_string(),
-        |_| format!("~{} tok", format_tokens_k(layer.bytes / 4)),
-    );
-    format!(
-        r#"<div class="ctx-detail-overlay" data-ctx-detail="1"><button type="button" class="ctx-detail-backdrop" data-ui-act="ctx-layer-detail-close" aria-label="关闭详情"></button><aside class="ctx-detail-drawer" role="dialog" aria-label="上下文分层详情"><div class="ctx-detail-head"><div class="ctx-detail-title-wrap"><span class="ctx-life-badge is-{group}">{badge}</span><b class="ctx-detail-title">{title}</b></div><button type="button" class="subtle-btn" data-ui-act="ctx-layer-detail-close">关闭</button></div><div class="ctx-detail-meta"><span>关系：{group_title} · {group_meta}</span><span>生命周期：{badge}</span><span>大小：{size}</span><span>角色：{role}</span></div><div class="ctx-detail-summary">{summary}</div><pre class="ctx-detail-content">{content}</pre></aside></div>"#,
-        group = group,
-        badge = badge,
-        title = escape_html(&layer.layer),
-        group_title = group_title,
-        group_meta = escape_html(group_meta),
-        size = size,
-        role = escape_html(&layer.role),
-        summary = escape_html(&layer.summary),
-        content = escape_html(&layer.content),
+    let live_drawer = store
+        .selected_context_live_msg
+        .and_then(|idx| render_live_message_detail_drawer(store, idx));
+    mux::mux_opt_lazy(
+        live_drawer,
+        |html| html,
+        || {
+            let Some(order) = store.selected_context_layer else {
+                return String::new();
+            };
+            let Ok(layer) =
+                lut::lookup_ordered(&store.debug_context.task_layers, |l| l.order == order)
+            else {
+                return String::new();
+            };
+            let (group, badge) = layer_scope(&layer.role);
+            let (_, group_title, group_meta) = group_meta(group);
+            let size = mux::mux2_lazy(
+                layer.bytes == 0,
+                (),
+                |_| "未加载".to_string(),
+                |_| format!("~{} tok", format_tokens_k(layer.bytes / 4)),
+            );
+            format!(
+                r#"<div class="ctx-detail-overlay" data-ctx-detail="1"><button type="button" class="ctx-detail-backdrop" data-ui-act="ctx-layer-detail-close" aria-label="关闭详情"></button><aside class="ctx-detail-drawer" role="dialog" aria-label="上下文分层详情"><div class="ctx-detail-head"><div class="ctx-detail-title-wrap"><span class="ctx-life-badge is-{group}">{badge}</span><b class="ctx-detail-title">{title}</b></div><button type="button" class="subtle-btn" data-ui-act="ctx-layer-detail-close">关闭</button></div><div class="ctx-detail-meta"><span>关系：{group_title} · {group_meta}</span><span>生命周期：{badge}</span><span>大小：{size}</span><span>角色：{role}</span></div><div class="ctx-detail-summary">{summary}</div><pre class="ctx-detail-content">{content}</pre></aside></div>"#,
+                group = group,
+                badge = badge,
+                title = escape_html(&layer.layer),
+                group_title = group_title,
+                group_meta = escape_html(group_meta),
+                size = size,
+                role = escape_html(&layer.role),
+                summary = escape_html(&layer.summary),
+                content = escape_html(&layer.content),
+            )
+        },
     )
 }
 
 pub fn render_context_inspection_drawer(store: &UiV2AppStore) -> String {
-    let mut out = String::with_capacity(10000);
-    out.push_str(&render_context_inspection_html(store));
-    out.push_str(r#"<div class="ctx-compact-row"><button type="button" class="subtle-btn" data-slash-cmd="/compact" title="将当前轮对话提纯写入 L3 Checkpoint">立即执行 /compact 归档压缩</button></div>"#);
-    out.push_str(&render_layer_detail_drawer(store));
-    out
+    format!(
+        r#"{}<div class="ctx-compact-row"><button type="button" class="subtle-btn" data-slash-cmd="/compact" title="将当前轮对话提纯写入 L3 Checkpoint">立即执行 /compact 归档压缩</button></div>{}"#,
+        render_context_inspection_html(store),
+        render_layer_detail_drawer(store),
+    )
 }
 
 #[cfg(test)]

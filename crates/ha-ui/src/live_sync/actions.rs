@@ -889,12 +889,19 @@ pub fn ingest_http_response(
     );
     when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
     when(tag == "local_kernel_status", || {
+        // @table:protocols id=actions.local_kernel_status_msg direction=ui
+        const LOCAL_KERNEL_STATUS_MESSAGES: &[(Option<bool>, &str)] = &[
+            (Some(true), "本地内核运行正常"),
+            (Some(false), "本地内核未运行"),
+            (None, "已同步本地内核状态"),
+        ];
         let running = val.get("running").and_then(Value::as_bool);
-        let msg = match running {
-            Some(true) => "本地内核运行正常",
-            Some(false) => "本地内核未运行",
-            None => "已同步本地内核状态",
-        };
+        let msg = pipeline_runtime::operators::lut::map_key_or(
+            LOCAL_KERNEL_STATUS_MESSAGES,
+            &running,
+            "已同步本地内核状态",
+        )
+        .expect("unique local kernel status message");
         store.remote_flags.status_notice = Some(msg.to_string());
     });
     when(tag.starts_with("op:vscreen."), || hydrate_vscreen_op_result(store, tag, &val));
