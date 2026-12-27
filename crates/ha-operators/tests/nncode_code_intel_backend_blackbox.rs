@@ -333,3 +333,215 @@ fn execute_with_logging_appends_one_telemetry_line_and_passes_attribution() {
     assert_eq!(rec["chars"].as_u64(), Some(out.chars().count() as u64));
     assert_eq!(rec["args"], serde_json::json!(expected_args), "logged args must echo the invoked argv");
 }
+
+fn repo_root_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn make_tool_call(id: &str, name: &str, args: &[(&str, Value)]) -> ha_types::ToolCall {
+    let mut map = std::collections::BTreeMap::new();
+    for (k, v) in args {
+        map.insert((*k).to_string(), v.clone());
+    }
+    ha_types::ToolCall {
+        call_id: id.to_string(),
+        name: name.to_string(),
+        arguments: map,
+    }
+}
+
+fn readonly_sandbox() -> ha_types::SandboxConfig {
+    ha_types::SandboxConfig {
+        mode: ha_types::SandboxMode::ReadOnly,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn humanagent_code_tool_entry_pipeline_runs_real_nncode_all_subcommands_under_readonly_sandbox() {
+    let fixture = Fixture::new("nncode-entry-e2e");
+    let logs_root = fixture.root.join("logs");
+    let repo = repo_root_path();
+    let sandbox = readonly_sandbox();
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "task-entry-e2e",
+        agent_key: Some("proj:worker"),
+        workspace_root: &repo,
+        logs_root: Some(&logs_root),
+        sandbox: &sandbox,
+        is_runtime_data_root: false,
+        android_storage_policy: None,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. code.op(action="search") -> unwrap_meta_tool_call -> s5_tool_sandbox -> real nn-code search
+    let op_search = make_tool_call(
+        "c-search",
+        "code.op",
+        &[
+            ("action", serde_json::json!("search")),
+            ("query", serde_json::json!("normalize_hit")),
+            ("scope", serde_json::json!("crates/ha-operators/src/code_intel")),
+        ],
+    );
+    let unwrapped_search =
+        ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&op_search).unwrap();
+    assert_eq!(unwrapped_search.name, "code.search");
+
+    // 2. code.symbols
+    let symbols_call = make_tool_call(
+        "c-symbols",
+        "code.symbols",
+        &[
+            ("symbol", serde_json::json!("execute_with_logging")),
+            ("scope", serde_json::json!("crates/ha-operators/src/code_intel")),
+        ],
+    );
+
+    // 3. code.calls
+    let calls_call = make_tool_call(
+        "c-calls",
+        "code.calls",
+        &[
+            ("entrySymbol", serde_json::json!("execute_with_logging")),
+            ("direction", serde_json::json!("callers")),
+            ("maxDepth", serde_json::json!(2)),
+            ("scope", serde_json::json!("crates/ha-operators/src")),
+        ],
+    );
+
+    // 4. code.value_flow
+    let vf_call = make_tool_call(
+        "c-vf",
+        "code.value_flow",
+        &[
+            ("anchorSymbol", serde_json::json!("outcome")),
+            ("direction", serde_json::json!("origin")),
+            ("scope", serde_json::json!("crates/ha-operators/src/code_intel/mod.rs")),
+        ],
+    );
+
+    // 5. code.query (unscoped multi-lang batch)
+    let query_call = make_tool_call(
+        "c-query",
+        "code.query",
+        &[("symbol", serde_json::json!("execute_with_logging"))],
+    );
+
+    // 6. Invalid direction for code.calls must be rejected by policy table before execution
+    let bad_dir_call = make_tool_call(
+        "c-bad-dir",
+        "code.calls",
+        &[
+            ("entrySymbol", serde_json::json!("execute_with_logging")),
+            ("direction", serde_json::json!("origin")),
+        ],
+    );
+
+    let (r_search, r_symbols, r_calls, r_vf, r_query, r_bad) = with_nn_code_bin(None, || {
+        rt.block_on(async {
+            let a = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &unwrapped_search, None, None).await;
+            let b = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &symbols_call, None, None).await;
+            let c = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &calls_call, None, None).await;
+            let d = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &vf_call, None, None).await;
+            let e = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &query_call, None, None).await;
+            let f = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &bad_dir_call, None, None).await;
+            (a, b, c, d, e, f)
+        })
+    });
+
+    assert!(r_search.ok, "code.search failed: {}", r_search.output);
+    let v_search: Value = serde_json::from_str(&r_search.output).unwrap();
+    assert_eq!(v_search["backend"], "nn-code");
+    assert_eq!(v_search["status"], "achieved");
+    assert_eq!(
+        v_search["matches"][0]["file"],
+        "crates/ha-operators/src/code_intel/nncode.rs"
+    );
+
+    assert!(r_symbols.ok, "code.symbols failed: {}", r_symbols.output);
+    let v_symbols: Value = serde_json::from_str(&r_symbols.output).unwrap();
+    assert_eq!(v_symbols["status"], "achieved");
+    assert_eq!(
+        v_symbols["verifiedMatches"][0]["file"],
+        "crates/ha-operators/src/code_intel/mod.rs"
+    );
+
+    assert!(r_calls.ok, "code.calls failed: {}", r_calls.output);
+    let v_calls: Value = serde_json::from_str(&r_calls.output).unwrap();
+    assert_eq!(v_calls["status"], "achieved");
+    assert_eq!(v_calls["verifiedMatches"][0]["edge"], "call_edge");
+
+    assert!(r_vf.ok, "code.value_flow failed: {}", r_vf.output);
+    let v_vf: Value = serde_json::from_str(&r_vf.output).unwrap();
+    assert_eq!(v_vf["status"], "incomplete");
+    assert_eq!(v_vf["verifiedMatches"][0]["edge"], "flow_origin_write");
+
+    assert!(r_query.ok, "code.query failed: {}", r_query.output);
+    let v_query: Value = serde_json::from_str(&r_query.output).unwrap();
+    assert_eq!(v_query["status"], "achieved");
+    assert!(v_query["verifiedCount"].as_u64().unwrap() >= 1);
+    let rust_entry = v_query["resultsByLanguage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["language"] == "rust")
+        .expect("rust entry in resultsByLanguage");
+    assert_eq!(
+        rust_entry["verifiedMatches"][0]["file"],
+        "crates/ha-operators/src/code_intel/mod.rs"
+    );
+
+    assert!(!r_bad.ok, "invalid direction must fail in policy table");
+    assert!(r_bad.output.contains("invalid --direction"));
+
+    let log = fs::read_to_string(logs_root.join("code-intel.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 5, "5 executed queries must append 5 log lines");
+}
+
+#[test]
+fn humanagent_code_tool_entry_missing_binary_is_fail_closed() {
+    let fixture = Fixture::new("nncode-entry-missing");
+    let logs_root = fixture.root.join("logs");
+    let missing_bin = fixture.root.join("does-not-exist-nn-code");
+    let repo = repo_root_path();
+    let sandbox = readonly_sandbox();
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "task-entry-missing",
+        agent_key: Some("proj:worker"),
+        workspace_root: &repo,
+        logs_root: Some(&logs_root),
+        sandbox: &sandbox,
+        is_runtime_data_root: false,
+        android_storage_policy: None,
+    };
+    let call = make_tool_call(
+        "c-missing",
+        "code.search",
+        &[("query", serde_json::json!("normalize_hit"))],
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let res = with_nn_code_bin(Some(&missing_bin), || {
+        rt.block_on(ha_operators::tool_ops::run_tool_operator_with_cancel(
+            &ctx, &call, None, None,
+        ))
+    });
+    assert!(!res.ok, "missing nn-code binary must fail closed");
+    assert!(
+        res.output.contains("Fail-Closed"),
+        "expected Fail-Closed error, got: {}",
+        res.output
+    );
+}

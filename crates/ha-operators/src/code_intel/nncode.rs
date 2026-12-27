@@ -187,6 +187,9 @@ pub fn normalize(subcmd: &str, rc: i32, stdout: &str) -> Normalized {
             }
         }
     };
+    if let Some(lang_results) = value.get("resultsByLanguage").and_then(Value::as_array) {
+        return normalize_multi_lang(subcmd, rc, &value, lang_results);
+    }
     let status = value
         .get("status")
         .and_then(Value::as_str)
@@ -305,6 +308,99 @@ pub fn normalize(subcmd: &str, rc: i32, stdout: &str) -> Normalized {
     Normalized {
         status: status.clone(),
         verified_count,
+        ok: status == "achieved",
+        delivered: true,
+        text: Value::Object(root).to_string(),
+    }
+}
+
+fn normalize_multi_lang(
+    subcmd: &str,
+    rc: i32,
+    value: &Value,
+    lang_results: &[Value],
+) -> Normalized {
+    let total_verified = value
+        .get("totalVerified")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if total_verified > 0 {
+                "achieved".to_string()
+            } else if lang_results
+                .iter()
+                .any(|e| e.get("status").and_then(Value::as_str) == Some("incomplete"))
+            {
+                "incomplete".to_string()
+            } else {
+                status_from_rc(rc).to_string()
+            }
+        });
+
+    let mut normalized_langs = Vec::with_capacity(lang_results.len());
+    for entry in lang_results {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let files: Vec<String> = obj
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect())
+            .unwrap_or_default();
+        let callers: Vec<String> = obj
+            .get("callers")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect())
+            .unwrap_or_default();
+        let mut norm_entry = obj.clone();
+        for label in ["verifiedMatches", "matches"] {
+            if let Some(hits) = obj.get(label).and_then(Value::as_array) {
+                let mut norm_hits = Vec::with_capacity(hits.len());
+                for hit in hits {
+                    if let Some(hit_obj) = hit.as_object() {
+                        match normalize_hit(subcmd, hit_obj, &files, &callers) {
+                            Ok(h) => norm_hits.push(h),
+                            Err(e) => {
+                                return Normalized {
+                                    status: "error".to_string(),
+                                    verified_count: 0,
+                                    ok: false,
+                                    delivered: false,
+                                    text: format!(
+                                        "nn-code {subcmd} resultsByLanguage {label} normalization failed: {e}"
+                                    ),
+                                };
+                            }
+                        }
+                    }
+                }
+                norm_entry.insert(label.to_string(), Value::Array(norm_hits));
+            }
+        }
+        normalized_langs.push(Value::Object(norm_entry));
+    }
+
+    let mut root = Map::new();
+    root.insert("backend".to_string(), json!("nn-code"));
+    root.insert("subcmd".to_string(), json!(subcmd));
+    root.insert("status".to_string(), json!(status));
+    root.insert("rc".to_string(), json!(rc));
+    root.insert("verifiedCount".to_string(), json!(total_verified));
+    root.insert("totalVerified".to_string(), json!(total_verified));
+    for key in ["schema", "skippedExtensions"] {
+        if let Some(v) = value.get(key) {
+            root.insert(key.to_string(), v.clone());
+        }
+    }
+    root.insert("resultsByLanguage".to_string(), Value::Array(normalized_langs));
+
+    Normalized {
+        status: status.clone(),
+        verified_count: total_verified,
         ok: status == "achieved",
         delivered: true,
         text: Value::Object(root).to_string(),
