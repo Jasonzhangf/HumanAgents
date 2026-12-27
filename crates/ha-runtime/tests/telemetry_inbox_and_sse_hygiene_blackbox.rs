@@ -1099,7 +1099,9 @@ async fn checkpoint_read_include_trace_compact_stays_under_inline_limit() {
         .expect("checkpoint.read full includeTrace");
     assert!(full_res.ok, "{}", full_res.output);
     let rf: Value = serde_json::from_str(&full_res.output).unwrap();
-    assert!(rf["traceEntries"].as_array().unwrap().len() > 12);
+    assert!(rf["totalTraceEntries"].as_u64().unwrap() >= 25);
+    assert_eq!(rf["traceTruncated"], Value::Bool(true));
+    assert!(!rf["traceEntries"].as_array().unwrap().is_empty());
     assert!(
         rf["traceEntries"]
             .as_array()

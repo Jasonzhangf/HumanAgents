@@ -16,6 +16,14 @@ fn make_temp_dir(prefix: &str) -> PathBuf {
 }
 
 fn make_fake_runtime(dir: &PathBuf) -> Arc<KernelRuntime> {
+    let node_cfg = dir.join("node.json");
+    if !node_cfg.exists() {
+        fs::write(
+            &node_cfg,
+            r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+        )
+        .unwrap();
+    }
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),

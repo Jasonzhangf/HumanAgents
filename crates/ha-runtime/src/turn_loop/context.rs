@@ -2341,7 +2341,7 @@ mod checkpoint_version_transition_tests {
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(w2_directive.contains("<project-memory-index"), "missing index tag: {w2_directive}");
+        assert!(w2_directive.contains("# 项目记忆 ("), "missing project memory index catalog: {w2_directive}");
         assert!(w2_directive.contains("新增动态规则"), "missing newest approved title: {w2_directive}");
         assert!(!w2_directive.contains("不得影响系统前缀缓存"), "index-only must not embed full body: {w2_directive}");
 

@@ -23,6 +23,14 @@ impl TempDirGuard {
         };
         let dir = base.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
+        // Phase 1 node management starts fresh data roots as NodeMaster with no
+        // Active CEO; these KV-cache cases exercise local interactive Explicit
+        // turns (ask.user), so seed this node as the explicitly designated CEO.
+        std::fs::write(
+            dir.join("node.json"),
+            r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+        )
+        .unwrap();
         Self(dir)
     }
 }

@@ -155,7 +155,7 @@ async fn explicit_direct_steer_on_implicit_leaf_worker_rejected_end_to_end() {
 }
 
 #[test]
-fn worktree_task_loads_agents_md_strictly_from_main_repo_not_worktree() {
+fn worktree_task_prefers_worktree_agents_md_and_skills_over_registered_root() {
     let root = temp_dir("agents-ssot");
     let data_root = root.join("data");
     let main_repo = root.join("main-repo");
@@ -213,13 +213,13 @@ fn worktree_task_loads_agents_md_strictly_from_main_repo_not_worktree() {
 
     let proj_debug = rt.debug_context_projection(&explicit_key, Some(&wt_task));
     assert!(
-        proj_debug.system_prompt.contains("MAIN_SSOT_RULE_20261225"),
-        "expected main repo AGENTS.md rule in system_prompt, got:\n{}",
+        proj_debug.system_prompt.contains("STALE_WT_RULE_OLD"),
+        "expected task worktree AGENTS.md rule in system_prompt, got:\n{}",
         proj_debug.system_prompt
     );
     assert!(
-        !proj_debug.system_prompt.contains("STALE_WT_RULE_OLD"),
-        "stale worktree AGENTS.md rule leaked into system_prompt:\n{}",
+        !proj_debug.system_prompt.contains("MAIN_SSOT_RULE_20261225"),
+        "registered main root AGENTS.md must not override the task worktree copy:\n{}",
         proj_debug.system_prompt
     );
 
