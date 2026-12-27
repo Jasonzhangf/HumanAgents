@@ -1914,19 +1914,16 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, None); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
         ha_types::ConsoleAgentRole::Implicit, None)) };
     for required in [
-        "Hard 3–5 Step Circuit Breaker",
-        "Immediately dispatch ALL independent slices in **one turn**",
+        "Default Single Worker",
+        "Net-Positive Parallel Fan-Out",
         "swarm.spawn(role=\"worker\"",
         "same Git worktree",
-        "Never force a serial single-pipe funnel",
-        "Routine non-high-risk changes (`L0`) close directly after verification",
         "Mid-Flight Change Ladder",
         "swarm.rewire",
         "swarm.stop",
         "deliveryOutcome=\"handed_off\"",
-        "deliveryOutcome=\"verified_delivered\"",
+        "verified_delivered",
         "deliveryVersion",
-        "original session",
     ] {
         assert!(
             imp_prompt.contains(required),

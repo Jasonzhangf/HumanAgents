@@ -47,6 +47,7 @@ pub mod patrol_fsm_op;
 pub mod queue_admission_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
+pub mod plugin_lifecycle_fsm_op;
 pub mod repeat_tool_guard_op;
 pub mod runtime_policy_dag;
 pub mod stall_watchdog_op;
@@ -262,6 +263,19 @@ pub use pause_fsm_op::{
 pub use plan_step_fsm_op::{
     evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
+};
+pub use plugin_lifecycle_fsm_op::{
+    default_risk_tier_for_kind, enabled_plugin_lifecycle_operations,
+    evaluate_plugin_lifecycle_transition, evaluate_plugin_observation_verdict,
+    evaluate_plugin_promotion_authority, evaluate_plugin_routing_decision,
+    is_kind_transport_compatible, is_plugin_lifecycle_op_enabled, is_rehearsal_receipt_valid,
+    is_risk_tier_high_or_kernel, is_sidecar_transport, validate_plugin_manifest,
+    PluginLifecycleOp, PluginObservationVerdict, PluginPromotionDecision, PluginRouteTarget,
+    ALL_PLUGIN_LIFECYCLE_OPS, DEFAULT_PLUGIN_CIRCUIT_BREAKER_THRESHOLD,
+    DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS, PLUGIN_DEFAULT_RISK_TIER_TABLE,
+    PLUGIN_KIND_TRANSPORT_COMPAT_TABLE, PLUGIN_OBSERVATION_VERDICT_TABLE,
+    PLUGIN_PROMOTION_AUTHORITY_TABLE, PLUGIN_RISK_HUMAN_GATE_TABLE, PLUGIN_ROUTING_DECISION_TABLE,
+    PLUGIN_TRANSPORT_IS_SIDECAR_TABLE,
 };
 pub use stall_watchdog_op::{
     evaluate_boot_review_wakeup_hydration, evaluate_stall_candidate_eligibility,

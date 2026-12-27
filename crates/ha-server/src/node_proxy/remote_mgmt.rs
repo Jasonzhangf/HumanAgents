@@ -108,9 +108,10 @@ pub async fn post_daemon_upgrade(
         )
             .into_response();
     }
-    let staged = crate::daemon::stage_and_activate_release(
+    let staged = crate::daemon::stage_and_activate_release_with_ui(
         st.runtime.data_root(),
         &tmp_bin,
+        ui_bundle_ready.then_some(ui_temp.as_path()),
         body.version.as_deref(),
     );
     if let Err(err) = std::fs::remove_file(&tmp_bin) {
@@ -156,7 +157,12 @@ pub async fn post_daemon_upgrade(
                         .map(|h| !h.is_null())
                         .unwrap_or(false);
                     if !healthy && can_rb {
-                        if let Err(err) = crate::daemon::rollback_daemon_release(&data_root) {
+                        if let Err(err) = crate::daemon::rollback_daemon_release_with_ui(
+                            &data_root,
+                            Some(&ui_root),
+                            "remote_ota_health_probe_failed",
+                            None,
+                        ) {
                             eprintln!("[ha-server][remote_mgmt] rollback_daemon_release failed: {err}");
                         }
                         if let Err(err) = crate::daemon::run_daemon_subcommand(
