@@ -3716,8 +3716,12 @@ mod tests {
     }
 
     fn test_cfg(tag: &str) -> CuaConfig {
-        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("ha-cua-goal-{tag}-{}", std::process::id()));
+        let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("ha-cua-tests")
+        };
+        let root = base.join(format!("ha-cua-goal-{tag}-{}", std::process::id()));
         if root.exists() { let _ = std::fs::remove_dir_all(&root); }
         std::fs::create_dir_all(&root).expect("mkdir");
         let mut cfg = CuaConfig::default();

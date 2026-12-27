@@ -20,8 +20,53 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const VERIFY_DIR: &str = "/Volumes/extension/tmp/humanagent/cua-nn-v2-verify";
-const SIDECAR_PORT: u16 = 17892;
 const DEFAULT_NN_INFER_BIN: &str = "/Volumes/extension/code/NNAnything/dist/bin/nn-infer";
+
+fn pick_ephemeral_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral port")
+        .local_addr()
+        .expect("local addr")
+        .port()
+}
+
+fn sidecar_port() -> u16 {
+    static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *PORT.get_or_init(pick_ephemeral_port)
+}
+
+fn resolve_v2_nn_infer_bin() -> Option<PathBuf> {
+    let path = std::env::var("NN_INFER_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(DEFAULT_NN_INFER_BIN));
+    if !path.exists() {
+        return None;
+    }
+    let out = Command::new(&path).arg("--help").output().ok()?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if combined.contains("--init-if-missing") {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn verify_temp_dir(suffix: &str) -> PathBuf {
+    let base = if Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from(VERIFY_DIR)
+    } else {
+        std::env::temp_dir().join("ha-cua-verify")
+    };
+    if suffix.is_empty() {
+        base
+    } else {
+        PathBuf::from(format!("{}{suffix}", base.display()))
+    }
+}
 
 // 16-dim goal vectors: [0..8 intent, 8..12 op, 12..16 context (active_container, in_modal, allow_destructive, prefer_primary)]
 fn goal_vec(intent: usize, op: usize, ctx: [f64; 4]) -> Vec<f64> {
@@ -900,7 +945,7 @@ fn observe_and_record(
                 "sourceFamily": source_family,
                 "splitBucket": split_bucket,
                 "isAnchor": is_anchor,
-                "sidecarPort": SIDECAR_PORT,
+                "sidecarPort": sidecar_port(),
                 "evidenceAnchor": format!("{source_family}:{split_bucket}:{gold_element_id}")
             }),
         })
@@ -911,18 +956,16 @@ fn observe_and_record(
 
 #[test]
 fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
-    let nn_infer_bin = std::env::var("NN_INFER_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_NN_INFER_BIN));
-    assert!(
-        nn_infer_bin.exists(),
-        "Published nn-infer binary not found at {}",
-        nn_infer_bin.display()
-    );
+    let Some(nn_infer_bin) = resolve_v2_nn_infer_bin() else {
+        eprintln!(
+            "SKIP: NNBIN v2 nn-infer binary not available (set NN_INFER_BIN to a v2 binary)"
+        );
+        return;
+    };
 
-    let temp_dir = PathBuf::from(VERIFY_DIR);
-    let _sidecar = SidecarGuard::launch(&nn_infer_bin, SIDECAR_PORT, temp_dir.clone());
-    let client = NnLoopbackClient::from_port(SIDECAR_PORT).expect("client");
+    let temp_dir = verify_temp_dir("");
+    let _sidecar = SidecarGuard::launch(&nn_infer_bin, sidecar_port(), temp_dir.clone());
+    let client = NnLoopbackClient::from_port(sidecar_port()).expect("client");
 
     let mut cfg = CuaConfig::default();
     cfg.home_dir = temp_dir.join("cua-home");
@@ -957,7 +1000,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "appHandle": handle,
                     "windowId": 77,
                     "goalVec": goal_account(),
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                 }),
             })
             .expect("pre-train nn_decide");
@@ -1002,7 +1045,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                         "sourceFamily": "desktop_ocr_chat",
                         "splitBucket": "train",
                         "isAnchor": v < 1,
-                        "sidecarPort": SIDECAR_PORT,
+                        "sidecarPort": sidecar_port(),
                         "evidenceAnchor": format!("ocr_train_{v}")
                     }),
                 })
@@ -1038,7 +1081,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "sourceFamily": "desktop_ocr_chat",
                     "splitBucket": "dev",
                     "isAnchor": false,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                     "evidenceAnchor": format!("ocr_dev_{v}")
                 }),
             })
@@ -1113,7 +1156,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "windowId": 77,
                     "goalVec": goal_account(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                 }),
             })
             .expect("decide account");
@@ -1128,7 +1171,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "windowId": 77,
                     "goalVec": goal_password(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                 }),
             })
             .expect("decide password");
@@ -1158,7 +1201,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                         "windowId": 77,
                         "goalVec": goal_card_active_edit(),
                         "threshold": 0.70,
-                        "sidecarPort": SIDECAR_PORT,
+                        "sidecarPort": sidecar_port(),
                     }),
                 })
                 .expect("decide active card");
@@ -1198,7 +1241,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "windowId": 77,
                     "goalVec": goal_submit_send(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                 }),
             })
             .expect("base decide");
@@ -1249,7 +1292,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                         "windowId": 77,
                         "goalVec": goal_submit_send(),
                         "threshold": 0.70,
-                        "sidecarPort": SIDECAR_PORT,
+                        "sidecarPort": sidecar_port(),
                     }),
                 })
                 .expect("perm decide");
@@ -1285,7 +1328,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "windowId": 77,
                     "goalVec": goal_ood_unseen(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                 }),
             })
             .expect("ood decide");
@@ -1312,7 +1355,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "windowId": 77,
                     "goalVec": goal_account(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                     "autoAct": true,
                     "actMode": "set_value",
                     "value": "alice@example.com",
@@ -1334,7 +1377,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "windowId": 77,
                     "goalVec": goal_submit_send(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                     "autoAct": true,
                     "actMode": "click",
                 }),
@@ -1482,7 +1525,7 @@ fn nn_v2_desktop_e2e_benchmark_and_real_vision_ocr() {
                     "includeOcrFallback": true,
                     "goalVec": goal_submit_send(),
                     "threshold": 0.70,
-                    "sidecarPort": SIDECAR_PORT,
+                    "sidecarPort": sidecar_port(),
                     "autoAct": true
                 }),
             })
@@ -1613,14 +1656,16 @@ fn rec_shorthand_sample(
 
 #[test]
 fn dogfood_ab_single_call_vs_raw() {
-    let nn_infer_bin = std::env::var("NN_INFER_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_NN_INFER_BIN));
-    assert!(nn_infer_bin.exists(), "nn-infer binary missing");
+    let Some(nn_infer_bin) = resolve_v2_nn_infer_bin() else {
+        eprintln!(
+            "SKIP: NNBIN v2 nn-infer binary not available (set NN_INFER_BIN to a v2 binary)"
+        );
+        return;
+    };
 
-    let ab_port: u16 = 17893;
+    let ab_port: u16 = pick_ephemeral_port();
     let ab_url = format!("http://127.0.0.1:{ab_port}");
-    let temp_dir = PathBuf::from(format!("{VERIFY_DIR}-ab"));
+    let temp_dir = verify_temp_dir("-ab");
     let _sidecar = SidecarGuard::launch(&nn_infer_bin, ab_port, temp_dir.clone());
     let client = NnLoopbackClient::from_port(ab_port).expect("ab client");
 
@@ -2190,7 +2235,7 @@ try png.write(to: URL(fileURLWithPath: outPath))
 #[cfg(target_os = "macos")]
 #[test]
 fn multi_sender_group_mention_detection_real_vision_ocr() {
-    let temp_dir = PathBuf::from(format!("{VERIFY_DIR}-group-ocr"));
+    let temp_dir = verify_temp_dir("-group-ocr");
     if temp_dir.exists() {
         fs::remove_dir_all(&temp_dir).expect("clean group ocr dir");
     }
