@@ -145,7 +145,7 @@ fn render_single_group_row(row: &PlanarGroupRow) -> String {
         .filter(|sub| !sub.trim().is_empty())
         .map(|sub| {
             format!(
-                r#"<div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">{}</div>"#,
+                r#"<div class="group-item-sub">{}</div>"#,
                 escape_html(sub)
             )
         })
@@ -153,9 +153,9 @@ fn render_single_group_row(row: &PlanarGroupRow) -> String {
 
     let left_block = mux::mux2_owned(
         icon_part.is_empty(),
-        format!(r#"<div style="min-width:0;"><div style="font-weight:550;">{title_html}</div>{sub_html}</div>"#),
+        format!(r#"<div class="group-item-lead"><div class="group-item-title">{title_html}</div>{sub_html}</div>"#),
         format!(
-            r#"<div style="display:flex;align-items:center;gap:10px;min-width:0;">{icon_part}<div style="min-width:0;"><div style="font-weight:600;color:var(--text);">{title_html}</div>{sub_html}</div></div>"#
+            r#"<div class="group-item-lead has-icon">{icon_part}<div class="group-item-text"><div class="group-item-title">{title_html}</div>{sub_html}</div></div>"#
         ),
     );
 
@@ -165,7 +165,7 @@ fn render_single_group_row(row: &PlanarGroupRow) -> String {
         .filter(|tr| !tr.is_empty())
         .map(|tr| {
             let inner = render_dot_label(row.trailing_dot, tr, false);
-            format!(r#"<span style="font-size:12px;color:var(--text);flex-shrink:0;">{inner}</span>"#)
+            format!(r#"<span class="group-item-trail">{inner}</span>"#)
         })
         .unwrap_or_default();
 
@@ -209,6 +209,9 @@ mod tests {
         let html = render_planar_group_box(&rows);
         assert!(html.contains(r#"class="group-box""#));
         assert!(html.contains("group-item is-static"));
+        assert!(html.contains(r#"class="group-item-lead""#));
+        assert!(html.contains(r#"class="group-item-trail""#));
+        assert!(!html.contains("flex-shrink:0"));
         assert!(html.contains(r#"data-ui-act="switch-account""#));
         assert!(html.contains("status-dot is-ok"));
     }
