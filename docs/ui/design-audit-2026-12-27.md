@@ -145,3 +145,13 @@
 复验结果：`@google/design.md lint` 0 errors/0 warnings；`generate-ui-semantic-css.mjs --check` 通过；`test:ui:syntax`、`test:ui:behavior`、`cargo test -p ha-ui` 与 `tests/e2e/v2-ui-empirical.mjs` 通过；Playwright 运行态复扫桌面/移动主界面、Board、Stats、Workspaces、Settings、Search、Context 叠加层命中 0 box-shadow / 0 渐变；390px Context 底部抽屉实测 `border-radius: 14px`、`box-shadow: none`；Session 标题 13px、小图标最小尺寸 15px。
 
 仍未在本轮处理的遗留项：Global Flat 层之前的旧 base CSS 中仍有历史阴影/渐变/左侧强调条规则（运行时已被 flat 层覆盖，但源码级清理需单独收口，避免大范围 CSS 改写风险）。
+## 旧 base CSS 源码级清理闭环记录（2026-12-27）
+
+分支 `feat/ui-legacy-css-cleanup-20261227` 在 PR #343 之后继续完成 Global Flat 层之前的历史规则收口：
+
+- **阴影清零**：删除旧侧栏 v2–v6、弹层、抽屉、任务坞、Freshness 面板、请求帧、搜索弹窗、更新横幅等 57 条非 `none` 的 `box-shadow` 声明；`--ha-shadow-sheet` / `--ha-shadow-pop` 不再被任何选择器消费。
+- **渐变清理**：6 条渐变的背景/选择框箭头全部移除（`composer-select` 改原生控件；OTA 重启条改纯色），仅保留 `.v2-task-ticker` 的文本渐隐 `mask-image`。
+- **强调条与旧侧栏装饰中性化**：移除任务结论/错误提示/消息的左侧语义条，旧侧栏 V2–V5 的项目选中描边、彩色 inset 左侧条、角色色树分支、彩色 Type Badge 与角色按钮底/边框统一换成中性文字叠加底或 1px `--edge` 结构线；`border-left` 声明由 69 降为 56，剩余均为 1px 中性树状缩进/抽屉/引用分隔或状态树导引。
+- **结构收敛**：移动抽屉与底部 sheet 统一 14px 圆角，scope menu / popover / 搜索弹窗改中性边框平面容器，去掉内嵌 3px 阴影与外圈 1px 阴影。
+
+复验结果：`generate-ui-semantic-css.mjs --check` 通过；`@google/design.md lint` 0 errors/0 warnings；`test:ui:syntax`、`test:ui:behavior`、`cargo test -p ha-ui` 与 `tests/e2e/v2-ui-empirical.mjs` 通过；清理前后 10 张页面截图逐像素比对，除 Board/Stats 实时数据变化外其余 8 张 diff=0；Playwright 运行态复扫全页面 0 box-shadow / 0 背景渐变 / 0 选中态彩色问题；`box-shadow` 非 none 声明 57 → 0，渐变行 6 → 1（仅文本渐隐 mask）。
