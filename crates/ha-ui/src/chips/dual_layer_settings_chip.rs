@@ -1798,19 +1798,22 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
         |p| format!("已匹配：{} ({}) · 专属升级官 {}:tech_master", p.name, p.id, p.id),
         || "未匹配到源码项目（请在下方配置并保存源码仓库绝对路径）".to_string(),
     );
-    let esc_matched_label = escape_html(&matched_label);
     let matched_dot = mux::mux2(
         matched_proj.is_some(),
         DotSemantic::Normal,
         DotSemantic::Abnormal,
     );
-    out.push_str(&render_planar_group_box(&[PlanarGroupRow::static_kv(
-        "源码仓库绑定（isSelfSource）",
-        matched_label,
-        matched_dot,
-    )]));
+    out.push_str(&render_planar_group_box(&[PlanarGroupRow {
+        leading_icon: None,
+        title: "源码仓库绑定（isSelfSource）".into(),
+        subtitle: Some(matched_label),
+        trailing_text: Some(mux::mux2(matched_proj.is_some(), "已匹配", "未匹配").into()),
+        trailing_dot: matched_dot,
+        action_attr: None,
+        highlighted: false,
+    }]));
     out.push_str(&format!(
-        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-self-source-repo">selfSourceRepoPath</label><input type="text" id="input-self-source-repo" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{esc_repo_path}" placeholder="/Volumes/extension/code/humanagent" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-hint">{esc_matched_label}</div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="runtime-set-self-source-repo" style="background:var(--text);color:var(--bg);font-weight:650;">保存绑定</button></div></div></div></div>"#
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-self-source-repo">selfSourceRepoPath</label><input type="text" id="input-self-source-repo" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{esc_repo_path}" placeholder="/Volumes/extension/code/humanagent" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-hint">修改后点击保存立即生效，并自动关联该项目的 TechMaster 升级官</div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="runtime-set-self-source-repo" style="background:var(--text);color:var(--bg);font-weight:650;">保存绑定</button></div></div></div></div>"#
     ));
 
     // Section B: Gate 1 Upgrade Approval Inbox
