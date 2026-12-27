@@ -329,44 +329,62 @@ impl KernelRuntime {
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("[{} · {}]\n{}", req.banner_tag, req.title, req.directive));
         let is_enqueue_mode = matches!(req.wake_mode, SessionDeliveryWakeMode::Enqueue { .. });
-        let mut was_reopened = false;
+        let was_reopened;
         let mut post_action = pre_action;
+        let mut prev_was_human = initial_snap.last_input_is_human_origin;
 
         if let Some(eid) = clean_eid {
-            // Race-free single consumption serialized by `JsonlStore::cas_task_transition`
-            // (reusing the store's per-journal path lock + `ownerEpoch` CAS with zero extra locks).
-            let mut won_cas = false;
-            for _ in 0..16 {
-                let Some(latest) = self.store.rebuild_task_snapshot(req.task_id) else {
+            // Race-free single consumption + optional reopen serialized inside ONE
+            // `with_task_journal` lock acquisition. `task.reopened` is written before
+            // `task.input` so a crash can never leave a consumed `deliveryEventId` on a closed task.
+            let note_c = input_text.clone();
+            let src_c: &'static str = spec.source;
+            let is_human_c = spec.is_human_origin;
+            let raw_c = req
+                .raw_user_text
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let eid_c = eid.to_string();
+            let imgs_val = (!req.images.is_empty())
+                .then(|| serde_json::to_value(req.images).ok())
+                .flatten();
+            let reopen_reason_c = req.reopen_reason.to_string();
+            let outcome = self.store.with_task_journal(req.task_id, |journal| {
+                let Some(latest) = journal.rebuild_task_snapshot(req.task_id) else {
                     return Err(KernelError::UnknownTask(req.task_id.to_string()));
                 };
                 if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
-                    self.write_scheduler()
-                        .tasks
-                        .insert(req.task_id.to_string(), Arc::new(latest));
-                    let task = self
-                        .get_task(req.task_id)
-                        .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
-                    return Ok(SessionDeliveryResult { task, woke: false });
+                    return Ok((false, latest, false, pre_action, false));
                 }
-                let expected_ep = latest.owner_epoch;
-                let note_c = input_text.clone();
-                let src_c: &'static str = spec.source;
-                let is_human_c = spec.is_human_origin;
-                let raw_c = req
-                    .raw_user_text
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
-                let eid_c = eid.to_string();
-                let imgs_val = (!req.images.is_empty())
-                    .then(|| serde_json::to_value(req.images).ok())
-                    .flatten();
-                match self.store.cas_task_transition(
+                let pre_input_was_human = latest.last_input_is_human_origin;
+                let locked_pre = evaluate_session_delivery_wake_for_snapshot(
+                    &latest,
+                    false,
+                    is_shared_main,
+                );
+                let mut reopened = false;
+                let latest_for_cas = if is_enqueue_mode && locked_pre.needs_reopen() {
+                    reopened = true;
+                    let mut reopen_data = BTreeMap::new();
+                    reopen_data.insert("reason".into(), Value::String(reopen_reason_c));
+                    journal.append(
+                        &journal.journal_path(req.task_id),
+                        "task.reopened",
+                        reopen_data,
+                    )?;
+                    journal
+                        .rebuild_task_snapshot(req.task_id)
+                        .unwrap_or(latest)
+                } else {
+                    latest
+                };
+                let expected_ep = latest_for_cas.owner_epoch;
+                let (_, snap_after_input) = journal.cas_task_transition_box(
                     req.task_id,
                     expected_ep,
                     "task.input",
-                    move |_, _| {
+                    Box::new(move |_, _| {
                         let mut inp = BTreeMap::new();
                         inp.insert("text".into(), Value::String(note_c));
                         inp.insert("source".into(), Value::String(src_c.to_string()));
@@ -384,74 +402,83 @@ impl KernelRuntime {
                         }
                         inp.insert("deliveryEventId".into(), Value::String(eid_c));
                         inp
-                    },
-                ) {
-                    Ok((_, snap_after_input)) => {
-                        post_action = evaluate_session_delivery_wake_for_snapshot(
-                            &snap_after_input,
+                    }),
+                )?;
+                let post = evaluate_session_delivery_wake_for_snapshot(
+                    &snap_after_input,
+                    false,
+                    is_shared_main,
+                );
+                Ok((true, snap_after_input, reopened, post, pre_input_was_human))
+            })??;
+            let (applied, snap_after_tx, reopened, post, pre_input_was_human) = outcome;
+            self.write_scheduler()
+                .tasks
+                .insert(req.task_id.to_string(), Arc::new(snap_after_tx));
+            if !applied {
+                let task = self
+                    .get_task(req.task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
+                return Ok(SessionDeliveryResult { task, woke: false });
+            }
+            prev_was_human = pre_input_was_human;
+            was_reopened = reopened;
+            post_action = post;
+        } else {
+            let (mut inp, mirror_to_chat) =
+                task_input_fields(&input_text, req.input_source, false, None)?;
+            if let Some(raw) =
+                pipeline_runtime::operators::parse_gate::first_non_empty(&[req.raw_user_text.as_deref()])
+            {
+                inp.insert("rawUserText".into(), Value::String(raw.to_string()));
+            }
+            if !req.images.is_empty() {
+                if let Ok(v) = serde_json::to_value(req.images) {
+                    inp.insert("images".into(), v);
+                }
+            }
+            let reopen_reason_c = req.reopen_reason.to_string();
+            let (entry, reopened, pre_input_was_human) =
+                self.store.with_task_journal(req.task_id, |journal| {
+                    let latest_opt = journal.rebuild_task_snapshot(req.task_id);
+                    let pre_input_was_human = latest_opt
+                        .as_ref()
+                        .map(|s| s.last_input_is_human_origin)
+                        .unwrap_or(prev_was_human);
+                    let needs_reopen = match latest_opt.as_ref() {
+                        Some(latest) => evaluate_session_delivery_wake_for_snapshot(
+                            latest,
                             false,
                             is_shared_main,
-                        );
-                        self.write_scheduler()
-                            .tasks
-                            .insert(req.task_id.to_string(), Arc::new(snap_after_input));
-                        if is_enqueue_mode && post_action.needs_reopen() {
-                            was_reopened = true;
-                            let mut reopen_data = BTreeMap::new();
-                            reopen_data.insert(
-                                "reason".into(),
-                                Value::String(req.reopen_reason.to_string()),
-                            );
-                            self.store.append(
-                                &self.store.journal_path(req.task_id),
-                                "task.reopened",
-                                reopen_data,
-                            )?;
-                        }
-                        won_cas = true;
-                        break;
+                        )
+                        .needs_reopen(),
+                        None => pre_action.needs_reopen(),
+                    };
+                    let jpath = journal.journal_path(req.task_id);
+                    let mut reopened = false;
+                    if is_enqueue_mode && needs_reopen {
+                        reopened = true;
+                        let mut reopen_data = BTreeMap::new();
+                        reopen_data.insert("reason".into(), Value::String(reopen_reason_c));
+                        journal.append(&jpath, "task.reopened", reopen_data)?;
                     }
-                    Err(KernelError::CasConflict { .. }) => continue,
-                    Err(err) => return Err(err),
+                    let entry = journal.append(&jpath, "task.input", inp)?;
+                    Ok::<_, KernelError>((entry, reopened, pre_input_was_human))
+                })??;
+            prev_was_human = pre_input_was_human;
+            was_reopened = reopened;
+            self.record_task_real_progress(req.task_id, "task.input", None, &entry.ts, None);
+            if mirror_to_chat {
+                if let Some(snap) = self.get_task(req.task_id).map(|t| t.snapshot) {
+                    self.mirror_task_input_to_chat(
+                        req.task_id,
+                        &snap,
+                        &input_text,
+                        req.raw_user_text,
+                        req.images,
+                    );
                 }
             }
-            if !won_cas {
-                if let Some(latest) = self.store.rebuild_task_snapshot(req.task_id) {
-                    if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
-                        self.write_scheduler()
-                            .tasks
-                            .insert(req.task_id.to_string(), Arc::new(latest));
-                        let task = self
-                            .get_task(req.task_id)
-                            .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
-                        return Ok(SessionDeliveryResult { task, woke: false });
-                    }
-                }
-                return Err(KernelError::Invalid(format!(
-                    "并发交付事件 CAS 竞争超限：{} ({eid})",
-                    req.task_id
-                )));
-            }
-        } else {
-            if is_enqueue_mode && pre_action.needs_reopen() {
-                was_reopened = true;
-                let mut reopen_data = BTreeMap::new();
-                reopen_data.insert("reason".into(), Value::String(req.reopen_reason.to_string()));
-                self.store.append(
-                    &self.store.journal_path(req.task_id),
-                    "task.reopened",
-                    reopen_data,
-                )?;
-            }
-            self.record_task_input_with_delivery_id(
-                req.task_id,
-                &input_text,
-                req.input_source,
-                req.raw_user_text,
-                req.images,
-                false,
-                None,
-            )?;
         }
 
         if is_enqueue_mode {
@@ -492,12 +519,6 @@ impl KernelRuntime {
             }
         }
 
-        let prev_was_human = self
-            .read_scheduler()
-            .tasks
-            .get(req.task_id)
-            .map(|t| t.last_input_is_human_origin)
-            .unwrap_or(false);
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(req.task_id) {
             post_action =
                 evaluate_session_delivery_wake_for_snapshot(&rebuilt, false, is_shared_main);
@@ -683,6 +704,110 @@ impl KernelRuntime {
                     .ok_or(KernelError::UnknownTask(tid))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deliver_and_wake_task_preserves_prev_was_human_for_preemption_with_delivery_event_id() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = temp_root.join(format!(
+            "ha-preempt-eid-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bg task".into(),
+                    directive: "background check".into(),
+                    project_id: Some("proj".into()),
+                    agent_key: Some("proj:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id.clone();
+
+        // Seed an active background turn (`last_input_is_human_origin = false`).
+        rt.store
+            .append(
+                &rt.store.journal_path(&tid),
+                "task.input",
+                BTreeMap::from([
+                    ("text".into(), Value::String("bg wake".into())),
+                    ("source".into(), Value::String("ticket_wakeup".into())),
+                    ("isHumanOrigin".into(), Value::Bool(false)),
+                ]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&tid),
+                "task.started",
+                BTreeMap::new(),
+            )
+            .unwrap();
+        let bg_snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        assert!(!bg_snap.last_input_is_human_origin);
+
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut st = rt.write_scheduler();
+            st.tasks.insert(tid.clone(), Arc::new(bg_snap));
+            st.active.insert(tid.clone());
+            st.abort_txs.insert(tid.clone(), abort_tx);
+        }
+
+        let res = rt
+            .deliver_and_wake_task(SessionDeliveryRequest {
+                task_id: &tid,
+                title: "human message",
+                directive: "please handle this now",
+                formatted_text: Some("please handle this now"),
+                raw_user_text: Some("please handle this now"),
+                ticket_id: None,
+                images: &[],
+                banner_tag: "user",
+                reopen_reason: "user",
+                input_source: "user",
+                delivery_event_id: Some("eid-preempt-1"),
+                wake_mode: SessionDeliveryWakeMode::Enqueue {
+                    drain_immediately: false,
+                    park_on_approval_wait: false,
+                },
+            })
+            .expect("deliver_and_wake_task");
+        assert!(res.woke);
+        assert!(
+            *abort_rx.borrow(),
+            "human input with delivery_event_id must preempt active background turn"
+        );
+        assert!(res.task.snapshot.last_input_is_human_origin);
+        assert!(res
+            .task
+            .snapshot
+            .consumed_delivery_ids
+            .iter()
+            .any(|id| id == "eid-preempt-1"));
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
 

@@ -133,90 +133,125 @@ impl JsonlStore {
             .collect()
     }
 
-    /// Hierarchical compression: every 100 unindexed checkpoints OR >=80% of context_window_tokens.
+    /// Hierarchical compression: every 100 unindexed checkpoints OR >=75% of context_window_tokens.
     pub fn ensure_hierarchical_checkpoint_index(
         &self,
         task_id: &str,
         estimated_context_tokens: usize,
         context_window_tokens: usize,
     ) -> Result<Vec<CheckpointIndexLayer>, KernelError> {
-        let Some(snap) = self.rebuild_task_snapshot(task_id) else {
-            return Ok(Vec::new());
-        };
-        let mut layers = self.get_checkpoint_index_layers(task_id);
-        if snap.checkpoints.is_empty() {
-            return Ok(layers);
-        }
-        let mut indexed: HashSet<String> = HashSet::new();
-        for l in &layers {
-            for cid in &l.checkpoint_ids {
-                indexed.insert(cid.clone());
-            }
-        }
-        let unindexed: Vec<&CheckpointData> = snap
-            .checkpoints
-            .iter()
-            .filter(|c| !indexed.contains(&c.checkpoint_id))
-            .collect();
-        let journal_path = self.journal_path(task_id).display().to_string();
+        self.ensure_hierarchical_checkpoint_index_with_tunables(
+            task_id,
+            estimated_context_tokens,
+            context_window_tokens,
+            100,
+            75,
+        )
+    }
 
-        let mut write_batch = |batch: &[&CheckpointData], trigger: IndexCompressionTrigger| -> Result<(), KernelError> {
-            if batch.is_empty() {
-                return Ok(());
+    /// Parameterized hierarchical checkpoint index compression guarded by a per-path lock
+    /// across read-index -> compute -> append.
+    pub fn ensure_hierarchical_checkpoint_index_with_tunables(
+        &self,
+        task_id: &str,
+        estimated_context_tokens: usize,
+        context_window_tokens: usize,
+        batch_size: usize,
+        compact_threshold_percent: u8,
+    ) -> Result<Vec<CheckpointIndexLayer>, KernelError> {
+        let batch_size = batch_size.max(1);
+        let threshold_pct = compact_threshold_percent.clamp(1, 100) as usize;
+        let idx_path = self.checkpoint_index_path(task_id);
+        self.with_path_lock(&idx_path, || {
+            let Some(snap) = self.rebuild_task_snapshot(task_id) else {
+                return Ok(Vec::new());
+            };
+            let mut layers = self.get_checkpoint_index_layers(task_id);
+            if snap.checkpoints.is_empty() {
+                return Ok(layers);
             }
-            let first = batch[0];
-            let last = batch[batch.len() - 1];
-            let highlights: String = batch
+            let mut indexed: HashSet<String> = HashSet::new();
+            for l in &layers {
+                for cid in &l.checkpoint_ids {
+                    indexed.insert(cid.clone());
+                }
+            }
+            let unindexed: Vec<&CheckpointData> = snap
+                .checkpoints
                 .iter()
-                .take(6)
-                .map(|c| {
-                    let s = c.compressed.as_ref().map(|x| x.summary.as_str()).unwrap_or(c.summary.as_str());
-                    format!("[{}/{}] {}", c.checkpoint_id, c.outcome, s.chars().take(80).collect::<String>())
-                })
-                .collect::<Vec<_>>()
-                .join(" ; ");
-            let layer = CheckpointIndexLayer {
-                index_id: format!("idx-{}-{}", layers.len() + 1, &Uuid::new_v4().simple().to_string()[..6]),
-                created_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                trigger,
-                count: batch.len(),
-                from_checkpoint_id: first.checkpoint_id.clone(),
-                to_checkpoint_id: last.checkpoint_id.clone(),
-                checkpoint_ids: batch.iter().map(|c| c.checkpoint_id.clone()).collect(),
-                time_range: TimeRange {
-                    start: snap.created_at.clone(),
-                    end: snap.updated_at.clone(),
-                },
-                summary: format!(
-                    "按时间顺序归档 {} 轮 Checkpoint（{}..{}）：{}。原始记录位于 {}。",
-                    batch.len(),
-                    first.checkpoint_id,
-                    last.checkpoint_id,
-                    highlights,
-                    journal_path
-                ),
-                source_path: journal_path.clone(),
-            };
-            let Value::Object(map) = serde_json::to_value(&layer)? else {
-                return Ok(());
-            };
-            let btree: BTreeMap<String, Value> = map.into_iter().collect();
-            self.append(&self.checkpoint_index_path(task_id), "checkpoint.index", btree)?;
-            layers.push(layer);
-            Ok(())
-        };
+                .filter(|c| !indexed.contains(&c.checkpoint_id))
+                .collect();
+            let journal_path = self.journal_path(task_id).display().to_string();
 
-        let mut cursor = 0usize;
-        while unindexed.len().saturating_sub(cursor) >= 100 {
-            write_batch(&unindexed[cursor..cursor + 100], IndexCompressionTrigger::Checkpoint100)?;
-            cursor += 100;
-        }
-        let remaining = &unindexed[cursor..];
-        let threshold_80 = (context_window_tokens * 8) / 10;
-        if estimated_context_tokens >= threshold_80 && remaining.len() > 10 {
-            write_batch(&remaining[..remaining.len() - 10], IndexCompressionTrigger::Context80pct)?;
-        }
-        Ok(layers)
+            let mut write_batch = |batch: &[&CheckpointData], trigger: IndexCompressionTrigger| -> Result<(), KernelError> {
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                let first = batch[0];
+                let last = batch[batch.len() - 1];
+                let highlights: String = batch
+                    .iter()
+                    .take(6)
+                    .map(|c| {
+                        let s = c.compressed.as_ref().map(|x| x.summary.as_str()).unwrap_or(c.summary.as_str());
+                        format!("[{}/{}] {}", c.checkpoint_id, c.outcome, s.chars().take(80).collect::<String>())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ; ");
+                let layer = CheckpointIndexLayer {
+                    index_id: format!("idx-{}-{}", layers.len() + 1, &Uuid::new_v4().simple().to_string()[..6]),
+                    created_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    trigger,
+                    count: batch.len(),
+                    from_checkpoint_id: first.checkpoint_id.clone(),
+                    to_checkpoint_id: last.checkpoint_id.clone(),
+                    checkpoint_ids: batch.iter().map(|c| c.checkpoint_id.clone()).collect(),
+                    time_range: TimeRange {
+                        start: if first.created_at.is_empty() {
+                            snap.created_at.clone()
+                        } else {
+                            first.created_at.clone()
+                        },
+                        end: if last.created_at.is_empty() {
+                            snap.updated_at.clone()
+                        } else {
+                            last.created_at.clone()
+                        },
+                    },
+                    summary: format!(
+                        "按时间顺序归档 {} 轮 Checkpoint（{}..{}）：{}。原始记录位于 {}。",
+                        batch.len(),
+                        first.checkpoint_id,
+                        last.checkpoint_id,
+                        highlights,
+                        journal_path
+                    ),
+                    source_path: journal_path.clone(),
+                };
+                let Value::Object(map) = serde_json::to_value(&layer)? else {
+                    return Ok(());
+                };
+                let btree: BTreeMap<String, Value> = map.into_iter().collect();
+                self.append_unlocked(&idx_path, "checkpoint.index", btree)?;
+                layers.push(layer);
+                Ok(())
+            };
+
+            let mut cursor = 0usize;
+            while unindexed.len().saturating_sub(cursor) >= batch_size {
+                write_batch(
+                    &unindexed[cursor..cursor + batch_size],
+                    IndexCompressionTrigger::Checkpoint100,
+                )?;
+                cursor += batch_size;
+            }
+            let remaining = &unindexed[cursor..];
+            let threshold_tokens = context_window_tokens.saturating_mul(threshold_pct) / 100;
+            if estimated_context_tokens >= threshold_tokens && remaining.len() > 10 {
+                write_batch(&remaining[..remaining.len() - 10], IndexCompressionTrigger::Context80pct)?;
+            }
+            Ok(layers)
+        })
     }
 }
 

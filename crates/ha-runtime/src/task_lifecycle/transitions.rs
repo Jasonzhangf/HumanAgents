@@ -2,6 +2,17 @@ use std::sync::Arc;
 use super::*;
 use pipeline_runtime::ontology::CompositeChip;
 
+fn live_turn_lru_map() -> &'static std::sync::Mutex<HashMap<String, u64>> {
+    static LRU: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    LRU.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn next_live_turn_lru_tick() -> u64 {
+    static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn task_input_fields(
     text: &str,
     source: &str,
@@ -300,12 +311,12 @@ impl KernelRuntime {
                 .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id));
             let already_persisted_in_input = self
                 .store
-                .replay(&self.store.journal_path(task_id))
+                .journal_input_scan(task_id)
+                .inbound
                 .iter()
-                .any(|entry| {
-                    entry.kind == "task.input"
-                        && entry.data.get("deliveryEventId").and_then(Value::as_str)
-                            == Some(ev_id)
+                .any(|fact| {
+                    fact.kind == ha_store::InboundJournalKind::Input
+                        && fact.delivery_event_id.as_deref() == Some(ev_id)
                 });
             if already_consumed_in_projection || already_persisted_in_input {
                 return Ok(None);
@@ -341,11 +352,12 @@ impl KernelRuntime {
 
     pub(crate) fn has_persisted_task_input_event(&self, task_id: &str, ev_id: &str) -> bool {
         self.store
-            .replay(&self.store.journal_path(task_id))
+            .journal_input_scan(task_id)
+            .inbound
             .iter()
-            .any(|entry| {
-                entry.kind == "task.input"
-                    && entry.data.get("deliveryEventId").and_then(Value::as_str) == Some(ev_id)
+            .any(|fact| {
+                fact.kind == ha_store::InboundJournalKind::Input
+                    && fact.delivery_event_id.as_deref() == Some(ev_id)
             })
     }
 
@@ -381,9 +393,13 @@ impl KernelRuntime {
             let decision = if active || queued || failed_status {
                 ha_operators::fsm::NotificationWakeDecision::WakeNow
             } else {
-                let window_ms = self
-                    .notification_coalesce_window_ms
-                    .load(std::sync::atomic::Ordering::Relaxed);
+                let window_ms = if self.skip_recovery {
+                    0
+                } else {
+                    self.bedrock_tunables()
+                        .turn_loop
+                        .notification_coalesce_window_ms
+                };
                 let elapsed_ms = self
                     .read_mailbox()
                     .last_notification_wake_at
@@ -1085,7 +1101,7 @@ impl KernelRuntime {
         }
         let path = self.live_turn_context_path(task_id);
         if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
+            if let Err(err) = ha_store::ensure_dir_exists(parent) {
                 eprintln!(
                     "[ha-runtime][task] create_dir_all {} failed: {err}",
                     parent.display()
@@ -1113,6 +1129,10 @@ impl KernelRuntime {
         }
         // Evict any stale in-RAM copy since disk is now authoritative for this running turn.
         self.live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        live_turn_lru_map()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
@@ -1145,27 +1165,41 @@ impl KernelRuntime {
         }
         let cap = self.live_turn_cache_cap.max(1);
         let mut map = self.live_turn_contexts.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= cap && !map.contains_key(task_id) {
-            if let Some(evict_key) = map.keys().next().cloned() {
+        let mut lru = live_turn_lru_map().lock().unwrap_or_else(|e| e.into_inner());
+        while map.len() >= cap && !map.contains_key(task_id) {
+            let victim = map
+                .keys()
+                .min_by_key(|k| (lru.get(*k).copied().unwrap_or(0), k.as_str()))
+                .cloned();
+            if let Some(evict_key) = victim {
                 map.remove(&evict_key);
+                lru.remove(&evict_key);
+            } else {
+                break;
             }
         }
         map.insert(task_id.to_string(), ctx);
+        lru.insert(task_id.to_string(), next_live_turn_lru_tick());
     }
 
     /// Loads a saved live turn context from memory first, falling back to disk after a daemon restart.
     pub(crate) fn take_live_turn_context(&self, task_id: &str) -> Option<LiveTurnContext> {
-        if let Some(ctx) = self
+        let removed = self
             .live_turn_contexts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(task_id)
-        {
+            .remove(task_id);
+        live_turn_lru_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        if let Some(ctx) = removed {
             return Some(ctx);
         }
         let path = self.live_turn_context_path(task_id);
-        let raw = std::fs::read_to_string(&path).ok()?;
-        serde_json::from_str::<LiveTurnContext>(&raw).ok()
+        ha_store::read_json_document::<LiveTurnContext>(&path)
+            .ok()
+            .flatten()
     }
 
     /// Read-only snapshot of the active live-turn message history for context inspection.
@@ -1177,12 +1211,16 @@ impl KernelRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .get(task_id)
         {
+            live_turn_lru_map()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(task_id.to_string(), next_live_turn_lru_tick());
             return Some(ctx.messages.clone());
         }
         let path = self.live_turn_context_path(task_id);
-        let raw = std::fs::read_to_string(&path).ok()?;
-        serde_json::from_str::<LiveTurnContext>(&raw)
+        ha_store::read_json_document::<LiveTurnContext>(&path)
             .ok()
+            .flatten()
             .map(|ctx| ctx.messages)
     }
 
@@ -1211,18 +1249,22 @@ impl KernelRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
+        live_turn_lru_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
         self.latest_usage_input_tokens
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(tid, _), _| tid != task_id);
         let ltc_path = self.live_turn_context_path(task_id);
-        if let Err(err) = std::fs::remove_file(&ltc_path) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[ha-runtime][task] remove {} failed: {err}",
-                    ltc_path.display()
-                );
-            }
+        if let Err(err) =
+            ha_types::with_path_lock(&ltc_path, || ha_store::remove_file_if_exists(&ltc_path))
+        {
+            eprintln!(
+                "[ha-runtime][task] remove {} failed: {err}",
+                ltc_path.display()
+            );
         }
     }
 

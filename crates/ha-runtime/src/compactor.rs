@@ -768,7 +768,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn trim_debug(root: &Path, dry_run: bool, report: &mut CompactionReport) -> Result<(), String> {
+fn trim_debug(
+    root: &Path,
+    debug_log_limit_mb: u64,
+    dry_run: bool,
+    report: &mut CompactionReport,
+) -> Result<(), String> {
     let debug = root.join("debug");
     let Ok(rd) = fs::read_dir(&debug) else { return Ok(()) };
     let mut files = Vec::new();
@@ -781,12 +786,12 @@ fn trim_debug(root: &Path, dry_run: bool, report: &mut CompactionReport) -> Resu
         }
     }
     let total: u64 = files.iter().map(|(_, len, _)| *len).sum();
-    const LIMIT: u64 = 100 * 1024 * 1024;
-    if total <= LIMIT {
+    let limit = debug_log_limit_mb.saturating_mul(1024 * 1024);
+    if total <= limit {
         return Ok(());
     }
     files.sort();
-    let mut need = total - LIMIT;
+    let mut need = total - limit;
     for (_, len, path) in files {
         if need == 0 { break; }
         report.debug_bytes_reclaimed += len;
@@ -804,6 +809,16 @@ pub fn compact_data_root(
     days: u64,
     offload_dir: Option<&Path>,
     dry_run: bool,
+) -> Result<CompactionReport, String> {
+    compact_data_root_with_debug_limit(root, days, offload_dir, dry_run, 100)
+}
+
+fn compact_data_root_with_debug_limit(
+    root: &Path,
+    days: u64,
+    offload_dir: Option<&Path>,
+    dry_run: bool,
+    debug_log_limit_mb: u64,
 ) -> Result<CompactionReport, String> {
     let now = chrono::Utc::now();
     let cutoff = now - chrono::Duration::days(days as i64);
@@ -824,7 +839,7 @@ pub fn compact_data_root(
     compact_tasks(root, &archive_root, cutoff, dry_run, &mut report)?;
     compact_main_evidence(root, &archive_root, cutoff_secs, dry_run, &mut report)?;
     rotate_backups(root, &archive_root, offload_dir, dry_run, &mut report)?;
-    trim_debug(root, dry_run, &mut report)?;
+    trim_debug(root, debug_log_limit_mb, dry_run, &mut report)?;
     if !dry_run {
         fs::create_dir_all(&archive_root)
             .map_err(|e| format!("create {}: {e}", archive_root.display()))?;
@@ -850,7 +865,9 @@ impl crate::KernelRuntime {
         dry_run: bool,
     ) -> Result<CompactionReport, String> {
         let root = &self.config.data_root;
-        let report = compact_data_root(root, days, offload_dir, dry_run)?;
+        let debug_log_limit_mb = self.bedrock_tunables().storage_and_boot.debug_log_limit_mb;
+        let report =
+            compact_data_root_with_debug_limit(root, days, offload_dir, dry_run, debug_log_limit_mb)?;
         if !dry_run {
             self.store
                 .invalidate_path_caches(&crate::tickets::tickets_ledger_path(root));
