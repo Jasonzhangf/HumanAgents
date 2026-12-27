@@ -765,6 +765,30 @@ fn op_agent_session_archive((st, id, body): ResourceOpCall) -> ResourceOpOutcome
     })
 }
 
+fn op_agent_session_restore((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_resp(super::json_ok_or_bad_request((|| {
+        let sid = req_str(&body, "sessionId")?;
+        st.runtime
+            .restore_chat_session(&id, sid)
+            .map_err(err_str)
+    })()))
+}
+
+fn op_agent_session_delete((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let sid = match req_str(&body, "sessionId") {
+            Ok(s) => s.to_string(),
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        let res = st
+            .runtime
+            .delete_chat_session(&id, &sid)
+            .await
+            .map_err(err_str);
+        super::json_ok_or_bad_request(res)
+    })
+}
+
 fn op_agent_session_remove((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     let seq = opt_u64(&body, "seq").unwrap_or(0);
     let sid = opt_trimmed(&body, "sessionId");
@@ -2548,6 +2572,8 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("agent.session_revive", "Task", None, "human_ui_only", op_agent_session_revive),
     op_row("agent.session_rename", "Task", None, "human_ui_only", op_agent_session_rename),
     op_row("agent.session_archive", "Task", None, "human_ui_only", op_agent_session_archive),
+    op_row("agent.session_restore", "Task", None, "human_ui_only", op_agent_session_restore),
+    op_row("agent.session_delete", "Task", None, "human_ui_only", op_agent_session_delete),
     op_row("agent.session_remove", "Task", None, "human_ui_only", op_agent_session_remove),
     op_row("agent.session_fork", "Task", None, "human_ui_only", op_agent_session_fork),
     op_row("agent.session_rerun", "Task", None, "human_ui_only", op_agent_session_rerun),

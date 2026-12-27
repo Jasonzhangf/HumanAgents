@@ -38,6 +38,9 @@ pub struct SessionRowVm {
     pub worker_count: usize,
     pub pending_count: usize,
     pub is_history: bool,
+    pub archived: bool,
+    pub can_swipe_manage: bool,
+    pub relative_age: String,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +106,34 @@ fn count_project_workers(
                 && is_worker_task(t, endpoint_agent_key, store)
         })
         .count()
+}
+
+fn format_session_relative_age(updated_at: &str, now_ms: i64) -> String {
+    let ts_opt = UiV2AppStore::parse_timestamp_ms(updated_at);
+    let valid = now_ms > 0 && ts_opt.is_some();
+    mux::mux2_lazy(
+        valid,
+        (),
+        |_| {
+            let ts_ms = ts_opt.unwrap_or(now_ms);
+            let diff_secs = now_ms.saturating_sub(ts_ms).max(0) / 1000;
+            let mins = format!("{}m", (diff_secs / 60).max(1));
+            let hours = format!("{}h", (diff_secs / 3600).max(1));
+            let days = format!("{}d", (diff_secs / 86_400).max(1));
+            let months = format!("{}mo", (diff_secs / (86_400 * 30)).max(1));
+            mux::priority_mux(
+                [
+                    (diff_secs < 60, "刚刚"),
+                    (diff_secs < 3600, mins.as_str()),
+                    (diff_secs < 86_400, hours.as_str()),
+                    (diff_secs < 86_400 * 30, days.as_str()),
+                ],
+                months.as_str(),
+            )
+            .to_string()
+        },
+        |_| String::new(),
+    )
 }
 
 fn session_rows_for_agent(
@@ -186,6 +217,9 @@ fn session_rows_for_agent(
             let is_search_highlight = highlight_sid == Some(s.session_id.as_str());
             let is_tech_master =
                 ha_types::ConsoleAgentRole::from_agent_key(agent_key) == ha_types::ConsoleAgentRole::TechMaster;
+            let archived = s.archived;
+            let can_swipe_manage = !(store.is_ceo_agent_key(agent_key) && is_main);
+            let relative_age = format_session_relative_age(&s.updated_at, store.boot_now_ms);
             SessionRowVm {
                 session_id: s.session_id,
                 agent_key: agent_key.to_string(),
@@ -203,7 +237,10 @@ fn session_rows_for_agent(
                 has_unreviewed,
                 worker_count: workers,
                 pending_count: pending,
-                is_history: s.archived || (!s.is_main && !has_live && !has_unreviewed && !is_active),
+                is_history: archived || (!s.is_main && !has_live && !has_unreviewed && !is_active),
+                archived,
+                can_swipe_manage,
+                relative_age,
             }
         })
         .collect();
@@ -445,10 +482,29 @@ fn render_session_worker_badge(row: &SessionRowVm) -> String {
                         r#"<span class="worker-badge is-live"><span class="dot live" aria-hidden="true"></span>{text}</span>"#
                     )
                 },
-                |_| String::from(r#"<span class="worker-badge is-zero">0 workers</span>"#),
+                |_| String::new(),
             )
         },
     )
+}
+
+fn render_session_right_slot(row: &SessionRowVm) -> String {
+    let age_html = mux::mux2_lazy(
+        row.relative_age.is_empty(),
+        (),
+        |_| String::new(),
+        |_| format!(r#"<span class="session-age tabular">{}</span>"#, escape_html(&row.relative_age)),
+    );
+    let inner = mux::priority_mux(
+        [
+            (row.archived, r#"<span class="session-arch-tag">已归档</span>"#),
+            (row.dot_cls == "alert", r#"<span class="dot alert" aria-label="待审批"></span>"#),
+            (row.dot_cls == "live", r#"<span class="dot live" aria-label="进行中"></span>"#),
+            (row.dot_cls == "unread", r#"<span class="dot unread" aria-label="未读更新"></span>"#),
+        ],
+        age_html.as_str(),
+    );
+    format!(r#"<span class="session-right-slot">{inner}</span>"#)
 }
 
 fn session_row_rank(r: &SessionRowVm) -> u8 {
@@ -469,40 +525,65 @@ fn session_row_html(row: &SessionRowVm) -> String {
     let esc_title = escape_html(&row.title);
     let selected_cls = mux::mux2(row.is_active, " is-selected", "");
     let hit_cls = mux::mux2(row.is_search_highlight, " is-search-hit", "");
+    let archived_cls = mux::mux2(row.archived, " is-archived", "");
     let aria_current = mux::mux2(row.is_active, "true", "false");
     let icon_html = mux::mux2_lazy(
         row.is_tech_master,
         (),
         |_| {
-            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 12, DotSemantic::None);
             format!(r#"<span class="session-ic" aria-hidden="true">{tm_ic}</span>"#)
         },
         |_| String::new(),
     );
-    let preview_html = mux::mux2_lazy(
-        row.is_tech_master,
+    let right_slot = render_session_right_slot(row);
+    let show_foot = !row.archived && (row.worker_count > 0 || row.pending_count > 0);
+    let foot_html = mux::mux2_lazy(
+        show_foot,
         (),
         |_| {
-            mux::mux2_lazy(
-                row.preview.is_empty(),
-                (),
-                |_| String::from("TechMaster · 升级官"),
-                |_| format!("TechMaster · {}", escape_html(&row.preview)),
-            )
+            let worker_badge = render_session_worker_badge(row);
+            let role_tag = mux::mux2(row.is_tech_master, "TechMaster", "交互 Agent");
+            format!(r#"<span class="session-foot"><span class="session-sub">{role_tag}</span>{worker_badge}</span>"#)
         },
-        |_| {
-            mux::mux2_lazy(
-                row.preview.is_empty(),
-                (),
-                |_| String::from("交互 Agent"),
-                |_| format!("交互 Agent · {}", escape_html(&row.preview)),
-            )
-        },
+        |_| String::new(),
     );
-    let worker_badge = render_session_worker_badge(row);
-    format!(
-        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main">{icon_html}<span class="session-title">{esc_title}</span><span class="dot {dot}" aria-hidden="true"></span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
-        dot = row.dot_cls,
+    let main_btn = format!(
+        r#"<button type="button" class="session-row{selected_cls}{hit_cls}{archived_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main">{icon_html}<span class="session-title">{esc_title}</span>{right_slot}</span>{foot_html}</button>"#,
+    );
+    let inline_restore = mux::mux2_lazy(
+        row.archived,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="session-restore-inline" data-restore-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" aria-label="恢复会话">恢复</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    mux::mux2_lazy(
+        row.can_swipe_manage,
+        main_btn,
+        |btn_html| {
+            let primary_action = mux::mux2_lazy(
+                row.archived,
+                (),
+                |_| {
+                    format!(
+                        r#"<button type="button" class="session-swipe-btn is-restore" data-restore-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" aria-label="恢复会话">恢复</button>"#
+                    )
+                },
+                |_| {
+                    format!(
+                        r#"<button type="button" class="session-swipe-btn is-archive" data-archive-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" aria-label="归档会话">归档</button>"#
+                    )
+                },
+            );
+            format!(
+                r#"<div class="session-swipe-item{archived_cls}" data-session-swipe-key="{esc_agent}#{esc_sid}"><div class="session-swipe-actions">{primary_action}<button type="button" class="session-swipe-btn is-delete" data-delete-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" aria-label="删除会话">删除</button></div><div class="session-swipe-foreground">{btn_html}{inline_restore}</div></div>"#
+            )
+        },
+        |btn_html| btn_html,
     )
 }
 
@@ -646,11 +727,12 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 r#"<div class="proj-local-search"><span class="proj-local-search-ic" aria-hidden="true">{search_ic}</span><input type="text" data-project-local-search="{esc_id}" placeholder="筛选 {esc_name} 会话…" value="{esc_q}" aria-label="筛选 {esc_name} 会话" />{clear_btn}</div>"#
             ));
 
+            let show_archived_in_list = !local_q_lower.is_empty();
             let mut filtered: Vec<&SessionRowVm> = proj
                 .sessions
                 .iter()
                 .chain(proj.tech_master_sessions.iter())
-                .filter(|r| session_matches_query(r, &local_q_lower))
+                .filter(|r| (show_archived_in_list || !r.archived) && session_matches_query(r, &local_q_lower))
                 .collect();
             filtered.sort_by(|a, b| {
                 session_row_rank(b)
@@ -881,6 +963,9 @@ fn collect_local_search_hits(store: &UiV2AppStore) -> Vec<SessionSearchHit> {
         .filter(|proj| !scope_current || proj.id == active_pid)
     {
         agent_keys.push((proj.id.clone(), project_explicit_agent_key(&proj.id)));
+        when(proj.is_self_source, || {
+            agent_keys.push((proj.id.clone(), format!("{}:tech_master", proj.id)));
+        });
     }
     let mut hits = Vec::new();
     for (pid, ak) in agent_keys {
@@ -961,17 +1046,28 @@ fn render_search_hit_html(hit: &SessionSearchHit, query: &str) -> String {
         |_| String::from(r#"<span class="search-hit-badge">正文命中</span>"#),
         |_| String::new(),
     );
+    let archived_cls = mux::mux2(hit.archived, " is-archived", "");
     let state_badge = mux::mux2(
         hit.archived,
-        r#"<span class="search-hit-badge">归档</span>"#,
+        r#"<span class="search-hit-badge is-archived">已归档</span>"#,
         mux::mux2(
             hit.has_live_task,
             r#"<span class="search-hit-badge is-live">进行中</span>"#,
             "",
         ),
     );
+    let restore_btn = mux::mux2_lazy(
+        hit.archived,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="search-hit-restore-btn" data-restore-chat-session="{esc_sid}" data-chat-agent-key="{esc_ak}" aria-label="恢复归档会话">恢复</button>"#
+            )
+        },
+        |_| String::new(),
+    );
     format!(
-        r#"<button type="button" class="search-hit" data-search-hit-agent="{esc_ak}" data-search-hit-session="{esc_sid}" data-search-hit-project="{esc_pid}"><span class="search-hit-top"><span class="search-hit-title"><span class="{dot_cls}" aria-hidden="true"></span><span>{title_html}</span>{state_badge}{body_badge}</span><span class="search-hit-proj">{pid_html}</span></span><span class="search-hit-snippet">{snippet_html}</span><span class="search-hit-meta tabular">{esc_updated}</span></button>"#
+        r#"<div class="search-hit-item{archived_cls}"><button type="button" class="search-hit" data-search-hit-agent="{esc_ak}" data-search-hit-session="{esc_sid}" data-search-hit-project="{esc_pid}"><span class="search-hit-top"><span class="search-hit-title"><span class="{dot_cls}" aria-hidden="true"></span><span>{title_html}</span>{state_badge}{body_badge}</span><span class="search-hit-proj">{pid_html}</span></span><span class="search-hit-snippet">{snippet_html}</span><span class="search-hit-meta tabular">{esc_updated}</span></button>{restore_btn}</div>"#
     )
 }
 
@@ -1160,7 +1256,7 @@ mod tests {
                 accepts_external_ingress: false,
                 last_message_preview: format!("预览 {i}"),
                 updated_at: format!("2026-12-0{i}T00:00:00Z"),
-                archived: true,
+                archived: false,
             });
         }
         store.sessions_by_agent.insert(ak, list);
@@ -1764,7 +1860,7 @@ mod tests {
             "remote TechMaster agentKey missing: {list_html}"
         );
         assert!(list_html.contains("另一台机器开的升级会话"), "{list_html}");
-        assert!(list_html.contains("TechMaster · 升级调度排查"), "{list_html}");
+        assert!(list_html.contains(r#"class="session-ic""#), "{list_html}");
 
         store
             .project_local_search
@@ -1852,7 +1948,132 @@ mod tests {
         assert!(!exp.is_tech_master);
 
         let html = emit_project_node_html(proj);
-        assert!(html.contains("TechMaster · 接入契约已确认") && html.contains("1 worker"), "{html}");
-        assert!(html.contains("交互 Agent · 旧结论") && html.contains("0 workers"), "{html}");
+        assert!(html.contains("TechMaster") && html.contains("1 worker"), "{html}");
+        assert!(html.contains("空闲交互主会话") && !html.contains("0 workers"), "{html}");
+    }
+
+    #[test]
+    fn archived_sessions_hidden_from_sidebar_found_in_search_and_restorable() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.boot_now_ms = UiV2AppStore::parse_timestamp_ms("2026-12-27T10:00:00Z").unwrap();
+        store.sessions_by_agent.insert(
+            "humanagent:explicit".to_string(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".to_string(),
+                    title: "活跃主会话".to_string(),
+                    is_main: true,
+                    is_sub_session: false,
+                    updated_at: "2026-12-27T09:00:00Z".to_string(),
+                    last_message_preview: "".to_string(),
+                    accepts_external_ingress: true,
+                    has_live_task: false,
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "arch-1".to_string(),
+                    title: "已归档设计讨论".to_string(),
+                    is_main: false,
+                    is_sub_session: false,
+                    updated_at: "2026-12-22T10:00:00Z".to_string(),
+                    last_message_preview: "归档内容".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: true,
+                },
+            ],
+        );
+
+        let sidebar_html = render_space_index_chip(&store).unwrap();
+        assert!(sidebar_html.contains("活跃主会话"), "{sidebar_html}");
+        assert!(sidebar_html.contains(r#"class="session-swipe-item""#), "{sidebar_html}");
+        assert!(sidebar_html.contains(r#"data-archive-chat-session="main""#), "{sidebar_html}");
+        assert!(sidebar_html.contains(r#"data-delete-chat-session="main""#), "{sidebar_html}");
+        assert!(sidebar_html.contains(r#"<span class="session-age tabular">1h</span>"#), "{sidebar_html}");
+        assert!(!sidebar_html.contains("已归档设计讨论"), "archived session must be hidden from normal sidebar: {sidebar_html}");
+
+        // Project-local search includes archived sessions with restore button
+        store.project_local_search.insert("humanagent".into(), "归档".into());
+        let local_html = render_space_index_chip(&store).unwrap();
+        assert!(local_html.contains("已归档设计讨论"), "{local_html}");
+        assert!(local_html.contains(r#"data-restore-chat-session="arch-1""#), "{local_html}");
+        assert!(local_html.contains("已归档"), "{local_html}");
+
+        // Global search includes archived sessions with badge + restore button
+        store.apply_action(crate::store::UiV2Action::OpenGlobalSearch { scope: Some("all".into()) }).unwrap();
+        store.apply_action(crate::store::UiV2Action::SetGlobalSearchQuery { query: "归档".into() }).unwrap();
+        let modal = render_global_search_modal(&store);
+        assert!(modal.contains("已归档"), "{modal}");
+        assert!(modal.contains(r#"data-restore-chat-session="arch-1""#), "{modal}");
+
+        // Restore brings it back to normal sidebar list
+        store.project_local_search.clear();
+        store
+            .apply_action(crate::store::UiV2Action::RestoreChatSession {
+                agent_key: "humanagent:explicit".into(),
+                session_id: "arch-1".into(),
+            })
+            .unwrap();
+        let after_restore = render_space_index_chip(&store).unwrap();
+        assert!(after_restore.contains("已归档设计讨论"), "restored session must reappear in sidebar: {after_restore}");
+        assert!(!after_restore.contains(r#"class="session-arch-tag">已归档</span>"#), "{after_restore}");
+    }
+
+    #[test]
+    fn session_right_slot_shows_blue_unread_dot_or_relative_age() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.active_agent_key = "other:explicit".into();
+        store.boot_now_ms = UiV2AppStore::parse_timestamp_ms("2026-12-27T10:00:00Z").unwrap();
+        store.sessions_by_agent.insert(
+            "humanagent:explicit".to_string(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "s-unread".to_string(),
+                    title: "未读会话".to_string(),
+                    is_main: false,
+                    is_sub_session: false,
+                    updated_at: "2026-12-27T09:50:00Z".to_string(),
+                    last_message_preview: "已完成".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "s-read".to_string(),
+                    title: "已读会话".to_string(),
+                    is_main: false,
+                    is_sub_session: false,
+                    updated_at: "2026-12-22T10:00:00Z".to_string(),
+                    last_message_preview: "旧消息".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: false,
+                },
+            ],
+        );
+        store.session_seen_at_ms.insert(
+            "humanagent:explicit#s-unread".to_string(),
+            UiV2AppStore::parse_timestamp_ms("2026-12-27T09:00:00Z").unwrap(),
+        );
+        store.session_seen_at_ms.insert(
+            "humanagent:explicit#s-read".to_string(),
+            UiV2AppStore::parse_timestamp_ms("2026-12-27T09:00:00Z").unwrap(),
+        );
+        let vm = project_space_index_vm(&store).unwrap();
+        let proj = vm.projects.iter().find(|p| p.id == "humanagent").unwrap();
+        let unread_row = proj.sessions.iter().find(|s| s.session_id == "s-unread").unwrap();
+        let read_row = proj.sessions.iter().find(|s| s.session_id == "s-read").unwrap();
+        assert_eq!(unread_row.dot_cls, "unread");
+        assert_eq!(read_row.dot_cls, "idle");
+        let unread_html = session_row_html(unread_row);
+        let read_html = session_row_html(read_row);
+        assert!(unread_html.contains(r#"<span class="dot unread" aria-label="未读更新"></span>"#), "{unread_html}");
+        assert!(read_html.contains(r#"<span class="session-age tabular">5d</span>"#), "{read_html}");
     }
 }

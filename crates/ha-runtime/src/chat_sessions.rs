@@ -908,6 +908,165 @@ impl KernelRuntime {
         }))
     }
 
+    /// Permanently delete a chat session record and its chat journal file on disk.
+    /// CEO main session stays protected by `CHAT_SESSION_ROLE_POLICY_TABLE`.
+    pub async fn delete_chat_session(
+        self: &std::sync::Arc<Self>,
+        agent_key: &str,
+        session_id: &str,
+    ) -> Result<Value, KernelError> {
+        let sid = validate_session_id(session_id)?;
+        let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        if is_main_session_id(&sid) && !policy.allow_archive_main {
+            return Err(KernelError::Invalid(
+                "CEO 主会话不可删除或归档，请使用 /new 重置或 /clear 清空。".into(),
+            ));
+        }
+        drop(
+            self.stop_session_cascade(agent_key, &sid, "session-deleted")
+                .await,
+        );
+        if let Err(err) = self.clear_queued_prompts_for_session(agent_key, &sid) {
+            eprintln!("[ha-runtime][chat_sessions] clear_queued_prompts_for_session failed: {err}");
+        }
+        let chat_path = self.chat_path_for_session(Some(agent_key), Some(&sid));
+        let had_file = chat_path.is_file();
+        if had_file {
+            fs::remove_file(&chat_path)?;
+        }
+        let key = session_ledger_key(agent_key, &sid);
+        let next_active_sid = {
+            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let removed = ledger.sessions.remove(&key);
+            if removed.is_none() && !had_file {
+                return Err(KernelError::Invalid(format!("未找到会话 `{sid}`")));
+            }
+            if ledger.last_active_by_agent.get(agent_key).map(String::as_str) == Some(sid.as_str()) {
+                let replacement = ledger
+                    .sessions
+                    .values()
+                    .filter(|r| r.agent_key == agent_key && !r.archived)
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|r| r.session_id.clone());
+                match replacement {
+                    Some(next) => {
+                        ledger.last_active_by_agent.insert(agent_key.to_string(), next);
+                    }
+                    None => {
+                        ledger.last_active_by_agent.remove(agent_key);
+                    }
+                }
+            }
+            if ledger
+                .external_ingress_by_agent
+                .get(agent_key)
+                .map(String::as_str)
+                == Some(sid.as_str())
+            {
+                let replacement = ledger
+                    .sessions
+                    .values()
+                    .filter(|r| r.agent_key == agent_key && !r.archived)
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|r| r.session_id.clone());
+                match replacement {
+                    Some(next) => {
+                        ledger
+                            .external_ingress_by_agent
+                            .insert(agent_key.to_string(), next);
+                    }
+                    None => {
+                        ledger.external_ingress_by_agent.remove(agent_key);
+                    }
+                }
+            }
+            save_chat_session_ledger(&self.config.data_root, &ledger)?;
+            if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain {
+                DEFAULT_MAIN_SESSION_ID.to_string()
+            } else {
+                ledger
+                    .last_active_by_agent
+                    .get(agent_key)
+                    .cloned()
+                    .unwrap_or_else(|| DEFAULT_MAIN_SESSION_ID.to_string())
+            }
+        };
+        self.broadcast_update(
+            "session.updated",
+            json!({
+                "agentKey": agent_key,
+                "sessionId": sid,
+                "action": "deleted",
+                "nextSessionId": next_active_sid,
+            }),
+        );
+        Ok(json!({
+            "ok": true,
+            "agentKey": agent_key,
+            "deletedSessionId": sid,
+            "nextSessionId": next_active_sid,
+        }))
+    }
+
+    /// Restore (unarchive) an archived session back into the active sidebar list.
+    /// Preserves the single External Ingress owner unless none exists for this agent.
+    pub fn restore_chat_session(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+    ) -> Result<Value, KernelError> {
+        let sid = validate_session_id(session_id)?;
+        let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        let key = session_ledger_key(agent_key, &sid);
+        let updated_rec = {
+            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let rec = ledger
+                .sessions
+                .get_mut(&key)
+                .ok_or_else(|| KernelError::Invalid(format!("未找到会话 `{sid}`")))?;
+            rec.archived = false;
+            rec.updated_at = chrono::Utc::now().to_rfc3339();
+            let cloned = rec.clone();
+            if policy.transferable_single_ingress {
+                let has_active_ingress = ledger
+                    .external_ingress_by_agent
+                    .get(agent_key)
+                    .and_then(|cur_sid| {
+                        ledger
+                            .sessions
+                            .get(&session_ledger_key(agent_key, cur_sid))
+                            .map(|r| !r.archived)
+                    })
+                    .unwrap_or(false);
+                if !has_active_ingress {
+                    ledger
+                        .external_ingress_by_agent
+                        .insert(agent_key.to_string(), sid.clone());
+                }
+            }
+            save_chat_session_ledger(&self.config.data_root, &ledger)?;
+            cloned
+        };
+        let live_slots = self.live_session_slots_for_agent(agent_key);
+        let sessions_json = self.list_sessions_json_for_agent(agent_key, true, Some(50));
+        self.broadcast_update(
+            "session.updated",
+            json!({
+                "agentKey": agent_key,
+                "sessionId": sid,
+                "action": "restored",
+            }),
+        );
+        Ok(json!({
+            "ok": true,
+            "agentKey": agent_key,
+            "sessionId": sid,
+            "restoredSessionId": sid,
+            "session": self.session_record_to_json(&updated_rec, &live_slots),
+            "sessions": sessions_json,
+        }))
+    }
+
     pub(crate) fn touch_session_on_message(
         &self,
         agent_key: &str,
@@ -1343,5 +1502,67 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["s-exact", "s-sub-new", "s-sub-old", "s-body"]);
 
+    }
+
+    #[tokio::test]
+    async fn archive_search_restore_and_delete_chat_session_lifecycle() {
+        let (rt, _tmp) = make_test_runtime("lifecycle");
+        let ak = "proj-life:explicit";
+        seed_session(&rt, ak, "s-keep", "Active Ingress", Some("current"), "2026-12-27T01:00:00Z", false);
+        seed_session(&rt, ak, "s-arch", "Archived Target", Some("secret needle"), "2026-12-26T01:00:00Z", false);
+        append_chat_msg(&rt, ak, "s-arch", "user", "hello archived body");
+        {
+            let mut ledger = rt.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            ledger.external_ingress_by_agent.insert(ak.to_string(), "s-keep".to_string());
+            ledger.last_active_by_agent.insert(ak.to_string(), "s-keep".to_string());
+            save_chat_session_ledger(&rt.config.data_root, &ledger).unwrap();
+        }
+
+        let arch = rt.archive_chat_session(ak, "s-arch").await.unwrap();
+        assert_eq!(arch["archivedSessionId"], "s-arch");
+
+        // Excluded from default active list
+        let active_ids: Vec<String> = rt
+            .list_sessions_for_agent(ak, false, Some(20))
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert!(!active_ids.contains(&"s-arch".to_string()));
+
+        // Still discoverable via search with archived=true
+        let search = rt.search_chat_sessions("Archived Target", Some("proj-life"), "all", false, 20);
+        assert_eq!(search["total"], 1);
+        assert_eq!(search["hits"][0]["sessionId"], "s-arch");
+        assert_eq!(search["hits"][0]["archived"], true);
+
+        // Restore brings it back without hijacking external ingress from s-keep
+        let restored = rt.restore_chat_session(ak, "s-arch").unwrap();
+        assert_eq!(restored["restoredSessionId"], "s-arch");
+        assert_eq!(rt.resolve_external_ingress_session_id(ak), "s-keep");
+        let after_restore_ids: Vec<String> = rt
+            .list_sessions_for_agent(ak, false, Some(20))
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert!(after_restore_ids.contains(&"s-arch".to_string()));
+
+        // Delete permanently removes ledger record and chat jsonl file
+        let chat_file = rt.chat_path_for_session(Some(ak), Some("s-arch"));
+        assert!(chat_file.is_file());
+        let del = rt.delete_chat_session(ak, "s-arch").await.unwrap();
+        assert_eq!(del["deletedSessionId"], "s-arch");
+        assert!(!chat_file.is_file());
+        let search_after = rt.search_chat_sessions("Archived Target", Some("proj-life"), "all", false, 20);
+        assert_eq!(search_after["total"], 0);
+        let all_after_ids: Vec<String> = rt
+            .list_sessions_for_agent(ak, true, Some(20))
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert!(!all_after_ids.contains(&"s-arch".to_string()));
+
+        // CEO main session remains protected
+        let ceo_del = rt.delete_chat_session("global:ceo", "main").await;
+        assert!(ceo_del.is_err());
     }
 }

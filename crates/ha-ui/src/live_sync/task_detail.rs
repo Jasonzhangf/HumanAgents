@@ -58,7 +58,9 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     on_some(snap_val.get("planSteps").and_then(Value::as_array), |ps| { for step in ps {
             let st = str_or(step, "status", "state").unwrap_or("pending");
             let txt = str_or(step, "step", "title").unwrap_or("");
-            when(!txt.is_empty(), || { plan_steps.push((st.to_string(), txt.to_string())); });
+            when(!txt.is_empty() && !st.eq_ignore_ascii_case("removed"), || {
+                plan_steps.push((st.to_string(), txt.to_string()));
+            });
         } });
 
     let mut journal_traces = Vec::new();

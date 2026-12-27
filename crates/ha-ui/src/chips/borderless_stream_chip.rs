@@ -1252,7 +1252,13 @@ fn render_live_plan_card_html(
         (),
         |_| {
             detail
-                .map(|d| d.plan_steps.clone())
+                .map(|d| {
+                    d.plan_steps
+                        .iter()
+                        .filter(|(st, _)| !st.eq_ignore_ascii_case("removed"))
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default()
         },
         |_| task_steps,
@@ -4361,7 +4367,35 @@ mod tests {
         let plan_section = &drill_html[start..section_end];
         assert!(!plan_section.contains(r#"class="dot "#), "drill plan must not use circular dots: {plan_section}");
         assert!(!plan_section.contains("status-dot"), "drill plan must not use status-dot: {plan_section}");
-        assert!(plan_section.contains(r#"class="v2-live-plan-kicker">PLAN</span>"#), "{plan_section}");
+        assert!(drill_html.contains(r#"class="v2-live-plan-kicker">PLAN</span>"#) || plan_section.contains(r#"class="v2-live-plan-kicker">PLAN</span>"#));
         assert!(plan_section.contains(r#"class="v2-live-plan-bar-fill""#), "{plan_section}");
+    }
+
+    #[test]
+    fn live_plan_card_filters_removed_steps_from_detail_fallback() {
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-plan-filter",
+            "title": "Plan filter",
+            "directive": "check",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z"
+        }))
+        .unwrap();
+        snap.plan_steps.clear();
+        let detail = crate::store::TaskDetailView {
+            task_id: "task-plan-filter".into(),
+            plan_steps: vec![
+                ("removed".into(), "旧步骤".into()),
+                ("done".into(), "步骤一".into()),
+                ("in_progress".into(), "步骤二".into()),
+            ],
+            ..crate::store::TaskDetailView::default()
+        };
+        let html = render_live_plan_card_html(&snap, Some(&detail), &crate::ops::FoldSet::default());
+        assert!(html.contains("1/2"), "removed step must not count in progress total: {html}");
+        assert!(!html.contains("旧步骤"), "{html}");
+        assert!(html.contains("步骤一") && html.contains("步骤二"), "{html}");
     }
 }

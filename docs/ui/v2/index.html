@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="44c874544d62b9c3" />
+  <meta name="ha-ui-build-id" content="9071f10a4d7ac248" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -334,7 +334,7 @@
       { menu: '.proj-action-menu', trigger: '[data-sidebar-project-menu]' },
       { menu: '.v2-prov-popover-row', trigger: '.v2-prov-cell-btn, [data-bop*="provider_cell"]' },
     ];
-    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh]';
+    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh]';
 
     function isPopoverVisible(el) {
       return Boolean(el && !el.hasAttribute('hidden') && el.getClientRects && el.getClientRects().length > 0);
@@ -849,7 +849,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
     let globalSearchDebounceTimer = 0;
     const localSearchDebounceTimers = new Map();
     function inferShellTier(widthPx) {
@@ -1446,6 +1446,7 @@
             const tpl = document.createElement('template');
             tpl.innerHTML = diff.leftHtml;
             morphChildren(curLeft, tpl.content);
+            reapplyOpenSessionSwipe();
             scrollState.lastHtml.leftHtml = diff.leftHtml;
             if (curLeft.scrollTop !== leftTop) curLeft.scrollTop = leftTop;
             if (localPid) {
@@ -2614,9 +2615,21 @@
       }
 
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
+      if (Date.now() < suppressSessionClickUntil && btn.classList && btn.classList.contains('session-row')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      const openSwipeItem = btn.closest ? btn.closest('.session-swipe-item.is-swipe-open') : null;
+      if (openSwipeItem && btn.classList && btn.classList.contains('session-row')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeOpenSessionSwipe();
+        return;
+      }
       const ds = btn.dataset;
 
       if (ds.searchScope) {
@@ -3003,12 +3016,39 @@
       }
       if (ds.archiveChatSession) {
         ev.stopPropagation();
+        ev.preventDefault();
+        closeOpenSessionSwipe();
         blurDrawerInputOnUserCommit();
         return void dispatchAction({
           act: 'archive_chat_session',
           agent_key: ds.chatAgentKey || '',
           session_id: ds.archiveChatSession,
         });
+      }
+      if (ds.deleteChatSession) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        closeOpenSessionSwipe();
+        if (!window.confirm('确认永久删除该会话及其聊天记录？删除后不可恢复。')) {
+          return;
+        }
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'delete_chat_session',
+          agent_key: ds.chatAgentKey || '',
+          session_id: ds.deleteChatSession,
+        });
+      }
+      if (ds.restoreChatSession) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        closeOpenSessionSwipe();
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'restore_chat_session',
+          agent_key: ds.chatAgentKey || '',
+          session_id: ds.restoreChatSession,
+        }, true);
       }
       if (ds.reviveChatSession) {
         ev.stopPropagation();
@@ -4311,6 +4351,166 @@
         }, 280);
       });
     }
+
+    let openSessionSwipeKey = null;
+    let suppressSessionClickUntil = 0;
+    const SESSION_SWIPE_ACTION_WIDTH = 112;
+    const SESSION_SWIPE_OPEN_THRESHOLD = 44;
+
+    function closeOpenSessionSwipe(exceptKey) {
+      if (!rootEl) return;
+      if (exceptKey && openSessionSwipeKey === exceptKey) return;
+      const openItems = rootEl.querySelectorAll('.session-swipe-item.is-swipe-open');
+      openItems.forEach((el) => {
+        el.classList.remove('is-swipe-open', 'is-dragging');
+        const fg = el.querySelector('.session-swipe-foreground');
+        if (fg) fg.style.transform = '';
+      });
+      if (!exceptKey) openSessionSwipeKey = null;
+    }
+
+    function reapplyOpenSessionSwipe() {
+      if (!rootEl || !openSessionSwipeKey) return;
+      const items = rootEl.querySelectorAll('.session-swipe-item[data-session-swipe-key]');
+      let found = false;
+      items.forEach((el) => {
+        const key = el.getAttribute('data-session-swipe-key');
+        if (key === openSessionSwipeKey) {
+          el.classList.add('is-swipe-open');
+          found = true;
+        } else {
+          el.classList.remove('is-swipe-open');
+        }
+      });
+      if (!found) openSessionSwipeKey = null;
+    }
+
+    function initSessionSwipeActions() {
+      if (!rootEl || rootEl.dataset.sessionSwipeBound === '1') return;
+      rootEl.dataset.sessionSwipeBound = '1';
+      let drag = null;
+
+      function startSwipe(item, clientX, clientY, source, pointerId) {
+        const key = item.getAttribute('data-session-swipe-key');
+        if (!key) return;
+        const fg = item.querySelector('.session-swipe-foreground');
+        if (!fg) return;
+        if (openSessionSwipeKey && openSessionSwipeKey !== key) {
+          closeOpenSessionSwipe(key);
+        }
+        drag = {
+          item,
+          fg,
+          key,
+          source,
+          pointerId,
+          startX: clientX,
+          startY: clientY,
+          baseOffset: item.classList.contains('is-swipe-open') ? -SESSION_SWIPE_ACTION_WIDTH : 0,
+          offset: item.classList.contains('is-swipe-open') ? -SESSION_SWIPE_ACTION_WIDTH : 0,
+          locked: null,
+        };
+      }
+
+      function moveSwipe(clientX, clientY, ev) {
+        if (!drag) return;
+        const dx = clientX - drag.startX;
+        const dy = clientY - drag.startY;
+        if (drag.locked === null) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+            drag.locked = 'x';
+            drag.item.classList.add('is-dragging');
+          } else {
+            drag.locked = 'y';
+            drag = null;
+            return;
+          }
+        }
+        if (drag.locked !== 'x') return;
+        if (ev && ev.cancelable) ev.preventDefault();
+        const raw = drag.baseOffset + dx;
+        const clamped = Math.max(-SESSION_SWIPE_ACTION_WIDTH - 12, Math.min(0, raw));
+        drag.offset = clamped;
+        drag.fg.style.transform = `translate3d(${clamped}px, 0, 0)`;
+      }
+
+      function finishSwipe() {
+        if (!drag) return;
+        const cur = drag;
+        drag = null;
+        if (cur.locked !== 'x') return;
+        cur.item.classList.remove('is-dragging');
+        cur.fg.style.transform = '';
+        suppressSessionClickUntil = Date.now() + 260;
+        const shouldOpen = cur.offset <= -SESSION_SWIPE_OPEN_THRESHOLD;
+        if (shouldOpen) {
+          closeOpenSessionSwipe(cur.key);
+          cur.item.classList.add('is-swipe-open');
+          openSessionSwipeKey = cur.key;
+        } else {
+          cur.item.classList.remove('is-swipe-open');
+          if (openSessionSwipeKey === cur.key) openSessionSwipeKey = null;
+        }
+      }
+
+      rootEl.addEventListener('touchstart', (ev) => {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        const item = ev.target && ev.target.closest ? ev.target.closest('.session-swipe-foreground') : null;
+        if (!item) return;
+        const wrap = item.closest('.session-swipe-item');
+        if (!wrap) return;
+        startSwipe(wrap, ev.touches[0].clientX, ev.touches[0].clientY, 'touch', null);
+      }, { passive: true });
+
+      rootEl.addEventListener('touchmove', (ev) => {
+        if (!drag || drag.source !== 'touch' || !ev.touches || ev.touches.length !== 1) return;
+        moveSwipe(ev.touches[0].clientX, ev.touches[0].clientY, ev);
+      }, { passive: false });
+
+      rootEl.addEventListener('touchend', () => {
+        if (drag && drag.source === 'touch') finishSwipe();
+      }, { passive: true });
+      rootEl.addEventListener('touchcancel', () => {
+        if (drag && drag.source === 'touch') finishSwipe();
+      }, { passive: true });
+
+      rootEl.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType !== 'mouse' || ev.button !== 0) return;
+        const fg = ev.target && ev.target.closest ? ev.target.closest('.session-swipe-foreground') : null;
+        if (!fg) return;
+        const wrap = fg.closest('.session-swipe-item');
+        if (!wrap) return;
+        startSwipe(wrap, ev.clientX, ev.clientY, 'mouse', ev.pointerId);
+      }, { passive: true });
+
+      window.addEventListener('pointermove', (ev) => {
+        if (!drag || drag.source !== 'mouse' || ev.pointerId !== drag.pointerId) return;
+        moveSwipe(ev.clientX, ev.clientY, ev);
+      }, { passive: false });
+
+      window.addEventListener('pointerup', (ev) => {
+        if (drag && drag.source === 'mouse' && ev.pointerId === drag.pointerId) finishSwipe();
+      }, { passive: true });
+      window.addEventListener('pointercancel', (ev) => {
+        if (drag && drag.source === 'mouse' && ev.pointerId === drag.pointerId) finishSwipe();
+      }, { passive: true });
+
+      document.addEventListener('pointerdown', (ev) => {
+        if (!openSessionSwipeKey) return;
+        const wrap = ev.target && ev.target.closest ? ev.target.closest('.session-swipe-item') : null;
+        if (!wrap || wrap.getAttribute('data-session-swipe-key') !== openSessionSwipeKey) {
+          closeOpenSessionSwipe();
+        }
+      }, { passive: true, capture: true });
+
+      rootEl.addEventListener('scroll', (ev) => {
+        if (openSessionSwipeKey && slotForEventTarget(ev.target) === 'left') {
+          closeOpenSessionSwipe();
+        }
+      }, { passive: true, capture: true });
+    }
+    initSessionSwipeActions();
 
     bootUiV2().catch((err) => {
       rootEl.innerHTML = `<div style="padding:24px;color:#ffffff;font-family:monospace;">UI V2 WASM 初始化失败: ${String(err)}</div>`;

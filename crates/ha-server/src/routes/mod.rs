@@ -27,7 +27,7 @@ pub mod api {
     pub use super::*;
 }
 
-use ha_operators::projection_op::{compact_snapshot_for_list, enrich_task_projection_json};
+use ha_operators::projection_op::enrich_task_projection_json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -35,7 +35,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 pub fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
-    compact_snapshot_for_list(&mut t.snapshot);
+    ha_runtime::compact_snapshot_for_list_preserving_active_plan(&mut t.snapshot);
     let v = json!(t);
     enrich_task_projection_json(v, &t.snapshot)
 }
