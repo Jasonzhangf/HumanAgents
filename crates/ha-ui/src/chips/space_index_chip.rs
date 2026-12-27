@@ -496,7 +496,7 @@ fn session_row_html(row: &SessionRowVm) -> String {
     );
     let worker_badge = render_session_worker_badge(row);
     format!(
-        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main"><span class="dot {dot}" aria-hidden="true"></span>{icon_html}<span class="session-title">{esc_title}</span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
+        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main">{icon_html}<span class="session-title">{esc_title}</span><span class="dot {dot}" aria-hidden="true"></span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
         dot = row.dot_cls,
     )
 }
@@ -620,7 +620,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
                 let plus_ic = render_icon_svg(IconId::ActPlus, 11, DotSemantic::None);
                 sessions_html.push_str(&format!(
-                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="dot {exp_dot}" aria-hidden="true"></span><span class="session-title">交互 Agent</span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="dot {tm_dot}" aria-hidden="true"></span><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
+                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="session-title">交互 Agent</span><span class="dot {exp_dot}" aria-hidden="true"></span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span><span class="dot {tm_dot}" aria-hidden="true"></span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
                 ));
             });
             let local_q = proj.local_query.trim();
@@ -1604,6 +1604,29 @@ mod tests {
         assert!(p_recent2.is_expanded && p_recent2.unreviewed_count == 1);
         let html2 = emit_project_node_html(p_recent2);
         assert!(html2.contains("has-unread") && html2.contains(r#"dot unread"#) && html2.contains("已完成"));
+        let session_main_start = html2
+            .find(r#"<span class="session-main">"#)
+            .expect("session-main rendered");
+        let session_main_slice = &html2[session_main_start..];
+        let unread_title_pos = session_main_slice
+            .find(r#"<span class="session-title">"#)
+            .expect("session-title rendered");
+        let unread_dot_pos = session_main_slice
+            .find(r#"<span class="dot unread""#)
+            .expect("unread dot rendered");
+        assert!(
+            unread_title_pos < unread_dot_pos,
+            "session title must appear before right-aligned status dot: {session_main_slice}"
+        );
+        let live_row_html = session_row_html(&SessionRowVm {
+            dot_cls: "live",
+            ..sub2.clone()
+        });
+        assert!(
+            live_row_html.find(r#"<span class="session-title">"#).unwrap()
+                < live_row_html.find(r#"<span class="dot live""#).unwrap(),
+            "live session title must appear before right-aligned status dot: {live_row_html}"
+        );
 
         // Manually collapsing a project with unreviewed completion keeps the blue folder badge visible.
         store.folds.close("space_proj:p-recent");
