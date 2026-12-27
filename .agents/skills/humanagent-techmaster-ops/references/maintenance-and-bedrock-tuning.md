@@ -1,6 +1,6 @@
 # Maintenance, Hot-Reloadable `BedrockTunables` & Passive Health
 
-The Tier 1 Sealed Bedrock binary (`// @evolution:slow-bedrock`) externalizes 75 live-wired numeric and override parameters into `BedrockTunables` (`crates/ha-types/src/bedrock_tunables.rs`). Tune runtime behavior via configuration before considering any binary change.
+The Tier 1 Sealed Bedrock binary (`// @evolution:slow-bedrock`) externalizes 76 live-wired numeric and override parameters into `BedrockTunables` (`crates/ha-types/src/bedrock_tunables.rs`). Tune runtime behavior via configuration before considering any binary change.
 
 ## 1. How to Update `BedrockTunables` (No Rebuild, No Restart)
 
@@ -12,9 +12,9 @@ The Tier 1 Sealed Bedrock binary (`// @evolution:slow-bedrock`) externalizes 75 
   - Boot-time loading runs `clamp_bedrock_tunables` so partial or legacy `runtime-settings.json` files never brick startup.
   - HTTP writes run `validate_bedrock_tunables_strict` and reject out-of-range values or broken cross-field invariants (fail-closed).
 
-## 2. All 75 Live-Wired `BedrockTunables` Fields (JSON `camelCase`)
+## 2. All 76 Live-Wired `BedrockTunables` Fields (JSON `camelCase`)
 
-### `context` (32 fields)
+### `context` (33 fields)
 
 | Field | Default | Strict Range / Invariant |
 | --- | --- | --- |
@@ -28,6 +28,7 @@ The Tier 1 Sealed Bedrock binary (`// @evolution:slow-bedrock`) externalizes 75 
 | `toolFoldSingleMinChars` | `1500` | `256..=16384` |
 | `toolFoldBatchTriggerChars` | `28000` | `4000..=200000` |
 | `toolFoldPreviewMaxChars` | `240` | `64..=2000` |
+| `toolFoldCacheBlockAlignTokens` | `8192` | `0..=65536` (server `inputTokens`-anchored KV-cache block alignment; `0` disables alignment) |
 | `toolOutputInlineDefaultChars` | `12000` | `2000..=64000` |
 | `toolOutputInlineHighNoiseChars` | `8000` | `2000..=64000` (`<= default`) |
 | `contextWatermarkSuggestOffsetPercent` | `30` | `10..=50` |

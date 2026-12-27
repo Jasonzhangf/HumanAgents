@@ -63,6 +63,9 @@ pub use turn_loop::tool_exec::{
     execute_with_external_side_effect_idempotency, match_high_risk_idempotent_external_tool,
     HighRiskIdempotentToolRule,
 };
+pub use turn_loop::tool_fold::{
+    fold_old_tool_outputs_aligned_with_tunables, ToolFoldCacheAnchorState, ToolOutputFoldReport,
+};
 pub use escalation::ApprovalInboxQueryHandle;
 pub use runtime_helpers::{
     adaptive_host_profile, adaptive_host_profile_for_tier, detect_host_memory_mb,
