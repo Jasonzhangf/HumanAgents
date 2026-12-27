@@ -110,15 +110,17 @@ pub fn is_user_facing_holder_key_pure(holder: &str) -> bool {
 }
 
 
-/// Pure accumulator folding `ModelEvent` stream chunks into `(text, reasoning, calls, usage, first_token_ms, finish_reason, err)`.
+/// Pure accumulator folding `ModelEvent` stream chunks into `(text, streamed_text, reasoning, calls, usage, first_token_ms, finish_reason, saw_completed, err)`.
 #[derive(Debug, Default)]
 pub struct StreamAttemptEventFold {
     pub first_token_ms: Option<u64>,
     pub text: String,
+    pub streamed_text: String,
     pub reasoning: String,
     pub calls: Vec<ToolCall>,
     pub usage: Option<ModelUsage>,
     pub finish_reason: Option<String>,
+    pub saw_completed: bool,
     pub error: Option<(String, String, bool)>,
 }
 
@@ -138,7 +140,12 @@ impl StreamAttemptEventFold {
             } = evt
             else {
                 let ha_types::ModelEvent::ReasoningDelta { delta } = evt else {
+                    let ha_types::ModelEvent::TextDelta { delta } = evt else {
+                        self.first_token_ms.get_or_insert(elapsed_ms);
+                        return;
+                    };
                     self.first_token_ms.get_or_insert(elapsed_ms);
+                    self.streamed_text.push_str(&delta);
                     return;
                 };
                 self.first_token_ms.get_or_insert(elapsed_ms);
@@ -146,6 +153,7 @@ impl StreamAttemptEventFold {
                 return;
             };
             self.first_token_ms.get_or_insert(elapsed_ms);
+            self.saw_completed = true;
             self.text = text;
             self.calls = tool_calls;
             self.usage = usage;
@@ -154,6 +162,176 @@ impl StreamAttemptEventFold {
         };
         self.error = Some((code, message, retryable));
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamAttemptSettlementKind {
+    SurfaceProviderError,
+    RejectMissingTerminal,
+    AcceptCompleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamAttemptSettlementRow {
+    pub has_error: Option<bool>,
+    pub saw_completed: Option<bool>,
+    pub kind: StreamAttemptSettlementKind,
+}
+
+// @table:decisions object=StreamAttemptSettlement module=s5_stream_step_adjudicator
+pub const STREAM_ATTEMPT_SETTLEMENT_TABLE: &[StreamAttemptSettlementRow] = &[
+    StreamAttemptSettlementRow {
+        has_error: Some(true),
+        saw_completed: None,
+        kind: StreamAttemptSettlementKind::SurfaceProviderError,
+    },
+    StreamAttemptSettlementRow {
+        has_error: Some(false),
+        saw_completed: Some(false),
+        kind: StreamAttemptSettlementKind::RejectMissingTerminal,
+    },
+    StreamAttemptSettlementRow {
+        has_error: Some(false),
+        saw_completed: Some(true),
+        kind: StreamAttemptSettlementKind::AcceptCompleted,
+    },
+];
+
+/// Compact hot-port request for `S5StreamAttemptAdjudicator` (`8B <= 64B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamAttemptSettlementRequest {
+    pub duration_ms: u64,
+}
+
+/// Read-only context for `S5StreamAttemptAdjudicator`.
+pub struct StreamAttemptSettlementContext<'a> {
+    pub fold: &'a StreamAttemptEventFold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassifiedStreamAttempt {
+    pub duration_ms: u64,
+    pub kind: StreamAttemptSettlementKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum StreamAttemptSettlementOutcome {
+    Settled {
+        text: String,
+        reasoning: String,
+        calls: Vec<ToolCall>,
+        usage: Option<ModelUsage>,
+        duration_ms: u64,
+        first_token_ms: Option<u64>,
+        finish_reason: Option<String>,
+    },
+    Failed {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+}
+
+fn classify_stream_attempt_termination(
+    ctx: &StreamAttemptSettlementContext<'_>,
+    req: StreamAttemptSettlementRequest,
+) -> Result<ClassifiedStreamAttempt, String> {
+    let has_error = ctx.fold.error.is_some();
+    let saw_completed = ctx.fold.saw_completed;
+    let row = appsdk_table_engine::find_rule(STREAM_ATTEMPT_SETTLEMENT_TABLE, |r| {
+        r.has_error.is_none_or(|v| cmp::eq(v, has_error))
+            && r.saw_completed.is_none_or(|v| cmp::eq(v, saw_completed))
+    })
+    .map_err(|code| code.to_string())?
+    .ok_or_else(|| "missing stream attempt settlement rule".to_string())?;
+    Ok(ClassifiedStreamAttempt {
+        duration_ms: req.duration_ms,
+        kind: row.kind,
+    })
+}
+
+fn synthesize_stream_attempt_outcome(
+    ctx: &StreamAttemptSettlementContext<'_>,
+    classified: ClassifiedStreamAttempt,
+) -> Result<StreamAttemptSettlementOutcome, String> {
+    let is_provider_error = cmp::eq(
+        classified.kind,
+        StreamAttemptSettlementKind::SurfaceProviderError,
+    );
+    let is_missing_terminal = cmp::eq(
+        classified.kind,
+        StreamAttemptSettlementKind::RejectMissingTerminal,
+    );
+    Ok(mux::mux2_lazy(
+        is_provider_error,
+        (),
+        |_| {
+            let (code, message, retryable) = ctx
+                .fold
+                .error
+                .clone()
+                .unwrap_or_else(|| ("provider.error".to_string(), "unknown provider error".to_string(), false));
+            StreamAttemptSettlementOutcome::Failed {
+                code,
+                message,
+                retryable,
+            }
+        },
+        |_| {
+            mux::mux2_lazy(
+                is_missing_terminal,
+                (),
+                |_| StreamAttemptSettlementOutcome::Failed {
+                    code: "provider.missing_terminal".to_string(),
+                    message: "model stream ended without Completed or Error terminal event".to_string(),
+                    retryable: true,
+                },
+                |_| {
+                    let final_text = mux::mux2_lazy(
+                        !ctx.fold.text.trim().is_empty(),
+                        (),
+                        |_| ctx.fold.text.clone(),
+                        |_| ctx.fold.streamed_text.clone(),
+                    );
+                    StreamAttemptSettlementOutcome::Settled {
+                        text: final_text,
+                        reasoning: ctx.fold.reasoning.clone(),
+                        calls: ctx.fold.calls.clone(),
+                        usage: ctx.fold.usage.clone(),
+                        duration_ms: classified.duration_ms,
+                        first_token_ms: ctx.fold.first_token_ms,
+                        finish_reason: ctx.fold.finish_reason.clone(),
+                    }
+                },
+            )
+        },
+    ))
+}
+
+/// Compile-time wired S5 stream attempt termination adjudicator (rejects silent missing-terminal streams).
+#[compile_chips(typed)]
+pub fn s5_stream_attempt_adjudicator<'a>() -> impl CompositeChip<StreamAttemptSettlementContext<'a>, StreamAttemptSettlementRequest, StreamAttemptSettlementOutcome, > {
+    StaticChain::bind_chips(
+        "S5StreamAttemptAdjudicator",
+        "stream_attempt_settlement_request",
+        "stream_attempt_settlement_outcome",
+        [
+            Chip::new(
+                "ClassifyStreamAttemptTermination",
+                "stream_attempt_settlement_request",
+                "classified_stream_attempt",
+                Effect::Pure,
+                classify_stream_attempt_termination,
+            ),
+            Chip::new(
+                "SynthesizeStreamAttemptOutcome",
+                "classified_stream_attempt",
+                "stream_attempt_settlement_outcome",
+                Effect::Pure,
+                synthesize_stream_attempt_outcome,
+            ),
+        ],
+    )
 }
 
 fn format_epoch_ms_secs_rfc3339(epoch_ms: i64) -> String {
@@ -190,6 +368,12 @@ pub enum StreamOutputToolCallVisibility {
 pub const STREAM_OUTPUT_TOOL_VISIBILITY_TABLE: &[(bool, StreamOutputToolCallVisibility)] = &[
     (true, StreamOutputToolCallVisibility::CompactionMaskTools),
     (false, StreamOutputToolCallVisibility::PassThroughTools),
+];
+
+// @table:decisions object=StreamOutputLedgerStatus module=s5_stream_step_adjudicator
+pub const STREAM_OUTPUT_LEDGER_STATUS_TABLE: &[(bool, bool, Option<&str>)] = &[
+    (true, true, None),
+    (false, false, Some("UPSTREAM_EMPTY_RESPONSE")),
 ];
 
 /// Declarative chat-preamble policy for user-facing `ExecuteToolCalls` steps.
@@ -367,6 +551,12 @@ fn normalize_model_output_telemetry(
 
     let has_valid_response = !(effective_tool_calls.is_empty() && ctx.text.trim().is_empty());
     let confirm_resume_and_inbox = has_valid_response && !pending_rotation_active;
+    let ledger_status =
+        appsdk_table_engine::find_rule(STREAM_OUTPUT_LEDGER_STATUS_TABLE, |r| {
+            cmp::eq(r.0, has_valid_response)
+        })
+        .map_err(|code| code.to_string())?
+        .ok_or_else(|| "missing stream output ledger status rule".to_string())?;
 
     let usage_record = UsageLedgerRecord {
         ts: format_epoch_ms_secs_rfc3339(req.now_epoch_ms),
@@ -379,8 +569,8 @@ fn normalize_model_output_telemetry(
         agent_category: ctx.stat_agent_cat.to_string(),
         work_role: ctx.stat_work_role.to_string(),
         task_id: Some(ctx.task_id.to_string()),
-        ok: true,
-        error_code: None,
+        ok: ledger_status.1,
+        error_code: ledger_status.2.map(str::to_string),
         input_tokens: u_in,
         output_tokens: u_out,
         cached_input_tokens: u_cached,
@@ -711,6 +901,8 @@ pub struct StreamStepErrorContext<'a> {
     pub tried_providers_after_insert: &'a [String],
     pub sample_id_suffix: &'a str,
     pub failover_target: Option<(&'a str, &'a str)>,
+    pub max_transient_retries: usize,
+    pub transient_retries_before_failover: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -765,11 +957,13 @@ fn classify_and_resolve_stream_error_decision(
     req: StreamStepErrorRequest,
 ) -> Result<ResolvedStreamErrorDecision, String> {
     let error_kind = classify_turn_error_kind(ctx.error_code, ctx.error_message);
-    let plan = ctx.counters_before.error_plan(
+    let plan = ctx.counters_before.error_plan_with_tunables(
         error_kind,
         ctx.error_retryable,
         ctx.is_design_member,
         req.aborted,
+        ctx.max_transient_retries,
+        ctx.transient_retries_before_failover,
     );
     let decision = plan.resolve(req.has_backup_candidate, req.aborted);
     let turn_op = turn_op_for_error_decision(&decision);

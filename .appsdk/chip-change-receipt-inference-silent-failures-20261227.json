@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-inference-silent-failures-composite-20261227",
+  "phase": "verified_green",
+  "bug_id": "BUG-HA-INFERENCE-SILENT-FAIL-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test s5_inference_silent_failure_whitebox empty_stream_output_marks_usage_ledger_failed_instead_of_ok",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest empty_stream_output_marks_usage_ledger_failed_instead_of_ok ... FAILED\n\nfailures:\n\n---- empty_stream_output_marks_usage_ledger_failed_instead_of_ok stdout ----\n\nthread 'empty_stream_output_marks_usage_ledger_failed_instead_of_ok' (191589832) panicked at crates/ha-operators/tests/s5_inference_silent_failure_whitebox.rs:64:5:\nempty upstream response must record usage_record.ok = false, not silently ok = true\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    empty_stream_output_marks_usage_ledger_failed_instead_of_ok\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s\n     Running tests/s5_inference_silent_failure_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/s5_inference_silent_failure_whitebox-613559505564b299)\nerror: test failed, to rerun pass `-p ha-operators --test s5_inference_silent_failure_whitebox`\n",
+    "ran_at": "2026-12-27T22:41:26Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test inference_silent_failure_blackbox blackbox_empty_inference_output_marks_usage_ledger_failed",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_empty_inference_output_marks_usage_ledger_failed ... FAILED\n\nfailures:\n\n---- blackbox_empty_inference_output_marks_usage_ledger_failed stdout ----\n\nthread 'blackbox_empty_inference_output_marks_usage_ledger_failed' (191632557) panicked at crates/ha-runtime/tests/inference_silent_failure_blackbox.rs:237:5:\nassertion `left == right` failed: empty upstream inference response must be recorded with ok=false: {\"agentCategory\":\"explicit\",\"agentKey\":\"proj-17eb3701:explicit\",\"cacheSlot\":\"ha-slot-proj-17eb3701-explicit-s0\",\"cachedInputTokens\":0,\"inputTokens\":120,\"keyId\":\"no-key\",\"latencyMs\":3,\"model\":\"gpt-5.4\",\"ok\":true,\"outputTokens\":0,\"projectId\":\"proj-17eb3701\",\"providerId\":\"rcc-responses\",\"stickyTurnStateHit\":false,\"taskId\":\"task-c65a7763\",\"totalTokens\":120,\"ts\":\"2026-12-27T22:44:01Z\",\"tsMs\":1798411441210,\"workRole\":\"interaction\"}\n  left: Some(true)\n right: Some(false)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_empty_inference_output_marks_usage_ledger_failed\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-inference-silent-failures-composite-20261227/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 07s\n     Running tests/inference_silent_failure_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/inference_silent_failure_blackbox-dc82a3beadf674e4)\nerror: test failed, to rerun pass `-p ha-runtime --test inference_silent_failure_blackbox`\n",
+    "ran_at": "2026-12-27T22:44:02Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test s5_inference_silent_failure_whitebox empty_stream_output_marks_usage_ledger_failed_instead_of_ok",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest empty_stream_output_marks_usage_ledger_failed_instead_of_ok ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/s5_inference_silent_failure_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/s5_inference_silent_failure_whitebox-613559505564b299)\n",
+    "ran_at": "2026-12-27T22:55:27Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test inference_silent_failure_blackbox blackbox_empty_inference_output_marks_usage_ledger_failed",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_empty_inference_output_marks_usage_ledger_failed ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.19s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/inference_silent_failure_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/inference_silent_failure_blackbox-dc82a3beadf674e4)\n",
+    "ran_at": "2026-12-27T22:55:29Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 606,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 279,
+    "sealed_refs": 8,
+    "indexed_files": 280,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T22:55:32Z",
+  "bug_bound_at": "2026-12-27T22:44:02Z",
+  "verified_at": "2026-12-27T22:55:32Z"
+}

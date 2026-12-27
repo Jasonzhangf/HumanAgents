@@ -6,10 +6,12 @@ use ha_operators::fsm::{TurnOp, TurnStepCounters, TurnStepDecision};
 use ha_operators::subjects::s5_stream_step_adjudicator::{
     build_empty_response_failover_journal_pure, build_empty_response_retry_journal_pure,
     is_user_facing_holder_key_pure,
-    resolve_stream_stat_project_id_pure, s5_stream_step_error_adjudicator,
-    s5_stream_step_output_adjudicator, PostDecisionOutputActionPlan, StreamAttemptEventFold,
-    StreamErrorFollowUpPlan, StreamStepErrorContext, StreamStepErrorRequest,
-    StreamStepOutputContext, StreamStepOutputRequest, DEFAULT_STREAM_STEP_POLICY_TABLE,
+    resolve_stream_stat_project_id_pure, s5_stream_attempt_adjudicator,
+    s5_stream_step_error_adjudicator, s5_stream_step_output_adjudicator,
+    PostDecisionOutputActionPlan, StreamAttemptEventFold, StreamAttemptSettlementContext,
+    StreamAttemptSettlementOutcome, StreamAttemptSettlementRequest, StreamErrorFollowUpPlan,
+    StreamStepErrorContext, StreamStepErrorRequest, StreamStepOutputContext,
+    StreamStepOutputRequest, DEFAULT_STREAM_STEP_POLICY_TABLE,
 };
 use ha_operators::subjects::s5_turn_verification::{
     resolve_checkpoint_rotation_empty_lookup, s5_checkpoint_rotation_response,
@@ -644,17 +646,30 @@ impl KernelRuntime {
                 self.broadcast_update("model.text", payload);
             }
             let duration_ms = started.elapsed().as_millis() as u64;
-            match fold.error {
-                Some((code, message, retryable)) => Err(RetryError { code, message, retryable }),
-                None => Ok((
-                    fold.text,
-                    fold.reasoning,
-                    fold.calls,
-                    fold.usage,
+            let settled = s5_stream_attempt_adjudicator().run(
+                &StreamAttemptSettlementContext { fold: &fold },
+                StreamAttemptSettlementRequest { duration_ms },
+            );
+            match settled {
+                Ok(StreamAttemptSettlementOutcome::Settled {
+                    text,
+                    reasoning,
+                    calls,
+                    usage,
                     duration_ms,
-                    fold.first_token_ms,
-                    fold.finish_reason,
-                )),
+                    first_token_ms,
+                    finish_reason,
+                }) => Ok((text, reasoning, calls, usage, duration_ms, first_token_ms, finish_reason)),
+                Ok(StreamAttemptSettlementOutcome::Failed {
+                    code,
+                    message,
+                    retryable,
+                }) => Err(RetryError { code, message, retryable }),
+                Err(chip_err) => Err(RetryError {
+                    code: "stream.adjudicator".into(),
+                    message: chip_err,
+                    retryable: false,
+                }),
             }
         };
         tokio::select! {
@@ -836,10 +851,12 @@ impl KernelRuntime {
             ("model.text", "输出响应中", out_plan.text_journal_data),
         ] {
             if let Some(map) = opt_map {
-                if let Ok(entry) = self.store.append(&self.store.journal_path(task_id), kind, map) {
-                    wrote_live_output = true;
-                    self.record_task_real_progress(task_id, kind, None, &entry.ts, Some(label));
-                }
+                let entry = self
+                    .store
+                    .append(&self.store.journal_path(task_id), kind, map)
+                    .map_err(|err| format!("append {kind} failed: {err}"))?;
+                wrote_live_output = true;
+                self.record_task_real_progress(task_id, kind, None, &entry.ts, Some(label));
             }
         }
         if wrote_live_output {
@@ -1301,6 +1318,8 @@ impl KernelRuntime {
                 tried_providers_after_insert: &tried_after_vec,
                 sample_id_suffix: &sample_suffix,
                 failover_target,
+                max_transient_retries: turn_loop_tunables.max_transient_retries,
+                transient_retries_before_failover: turn_loop_tunables.transient_retries_before_failover,
             };
             let res = s5_stream_step_error_adjudicator().run(
                 &err_ctx,
