@@ -94,6 +94,7 @@ fn projection_live_stats_epoch(t: &ProjectedTask) -> u64 {
     s.output_tokens.hash(&mut h);
     s.cached_input_tokens.hash(&mut h);
     s.total_tokens.hash(&mut h);
+    s.last_request_latency_ms.hash(&mut h);
     s.total_latency_ms.hash(&mut h);
     s.duration_ms.hash(&mut h);
     format!("{:?}", s).hash(&mut h);

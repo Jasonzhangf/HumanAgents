@@ -491,6 +491,14 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
         .and_then(|s| s.get("lastRequestCachedInputTokens").or_else(|| s.get("last_request_cached_input_tokens")))
         .and_then(value_as_u64_rounded)
         .unwrap_or(0);
+    let last_request_latency_ms = ls
+        .and_then(|s| s.get("lastRequestLatencyMs").or_else(|| s.get("last_request_latency_ms")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let total_latency_ms = ls
+        .and_then(|s| s.get("totalLatencyMs").or_else(|| s.get("total_latency_ms")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
     let step_count = tool_calls.saturating_add(model_calls).max(turn_count);
     Some((
         task_id,
@@ -511,6 +519,8 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
             last_request_input_tokens,
             last_request_output_tokens,
             last_request_cached_input_tokens,
+            last_request_latency_ms,
+            total_latency_ms,
         },
     ))
 }
@@ -538,6 +548,10 @@ pub(crate) fn merge_task_live_telemetry(
         entry.last_request_output_tokens = tele.last_request_output_tokens;
         entry.last_request_cached_input_tokens = tele.last_request_cached_input_tokens;
     });
+    when(tele.last_request_latency_ms > 0, || {
+        entry.last_request_latency_ms = tele.last_request_latency_ms;
+    });
+    entry.total_latency_ms = entry.total_latency_ms.max(tele.total_latency_ms);
     entry.total_tokens = entry.total_tokens.max(tele.total_tokens);
 }
 

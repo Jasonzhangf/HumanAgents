@@ -949,6 +949,30 @@ pub struct TaskLiveTelemetry {
     pub last_request_input_tokens: u64,
     pub last_request_output_tokens: u64,
     pub last_request_cached_input_tokens: u64,
+    pub last_request_latency_ms: u64,
+    pub total_latency_ms: u64,
+}
+
+impl TaskLiveTelemetry {
+    pub fn token_speed_tps(&self) -> Option<f64> {
+        if self.last_request_output_tokens > 0 && self.last_request_latency_ms > 0 {
+            Some((self.last_request_output_tokens as f64) * 1000.0 / (self.last_request_latency_ms as f64))
+        } else if self.output_tokens > 0 && self.total_latency_ms > 0 {
+            Some((self.output_tokens as f64) * 1000.0 / (self.total_latency_ms as f64))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn format_token_speed_label(tps: f64) -> String {
+    if !tps.is_finite() || tps <= 0.0 {
+        String::new()
+    } else if tps >= 100.0 {
+        format!("{tps:.0} tok/s")
+    } else {
+        format!("{tps:.1} tok/s")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -969,6 +993,7 @@ pub struct LiveJournalStep {
     pub status: String,
     pub ts: String,
     pub ask: Option<LiveAskUser>,
+    pub token_speed_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

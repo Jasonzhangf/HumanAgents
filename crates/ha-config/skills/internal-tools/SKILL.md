@@ -34,7 +34,7 @@ user-invocable: true
 - 原生 macOS 桌面 CUA（`cua.op` / `cua.batch` / `cua.reset`）：通过 `Invalid Action Masking` 仅向 `Scoped Leaf Worker` 与 `TechMaster` 开放；Coordinator / Orchestrator 需委托 `Worker` 执行 GUI/AX/截图任务。
 
 ## 4. 租约任务、跨项目 SLA Ticket、定时器与结构化 HITL 中断
-- `scope.status()` / `board.read()` / `session.list()` / `task.inspect({ taskId })`（显式停滞探针 `InspectStall`） / `comm.send` / `comm.inbox`
+- `scope.status()` / `board.read()` / `session.list()` / `task.inspect({ taskId })`（显式停滞探针 `InspectStall`） / `comm.send` / `comm.inbox({ seqs?, sinceSeq?, fromAgent?, keyword?, compact?, full?, offset?, limit?, charOffset?, charLimit? })` / `inbox.list`（别名 `inbox.read`，支持 `ids`/`category`/`status`/`priority`/`keyword`/`refTaskId` 批量直读与防溢写分页；禁 shell 手翻 `agent-inbox.json` 或 `.ha-tmp/spills/`）
 - `task.create(...)` / `swarm.spawn(...)` / `swarm.send(deliveryMode="steer"|"queue")` / `swarm.rewire` / `swarm.stop` / `task.handoff` / `task.resume` / `task.close`
 - `ticket.create({ projectId, kind, title, description, bugIds?, assigneeAgentKey? })` / `ticket.list` / `ticket.update` / `ticket.resolve` / `ticket.reject`
 - `review.write_report({ content, title? })`（仅独立只读 Reviewer 签发版本绑定 `.md` 报告）

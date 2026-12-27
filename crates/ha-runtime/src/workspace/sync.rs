@@ -725,24 +725,42 @@ impl KernelRuntime {
             .collect()
     }
 
-    /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
-    pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
+    /// Reads inbox entries for `agent_key`. When `advance_cursor` is true, advances the persistent
+    /// unread cursor to the latest sequence number.
+    pub fn read_agent_inbox_entries(
+        &self,
+        agent_key: &str,
+        include_read: bool,
+        advance_cursor: bool,
+    ) -> Vec<ha_types::JournalEntry> {
         let dir = self.agent_safe_dir(agent_key);
         let cursor_path = dir.join("inbox-cursor.json");
         let last_read = Self::comm_inbox_cursor(&cursor_path);
         let entries = self.comm_inbox_history(agent_key);
-        let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
-        if max_seq > last_read {
-            if let Err(e) = ha_store::write_json_document(
-                &cursor_path,
-                &serde_json::json!({ "lastSeq": max_seq }),
-            ) {
-                eprintln!("[ha-runtime] persist inbox cursor failed ({}): {e}", cursor_path.display());
+        if advance_cursor {
+            let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
+            if max_seq > last_read {
+                if let Err(e) = ha_store::write_json_document(
+                    &cursor_path,
+                    &serde_json::json!({ "lastSeq": max_seq }),
+                ) {
+                    eprintln!(
+                        "[ha-runtime] persist inbox cursor failed ({}): {e}",
+                        cursor_path.display()
+                    );
+                }
             }
         }
         entries
             .into_iter()
             .filter(|e| include_read || e.seq > last_read)
+            .collect()
+    }
+
+    /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
+    pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
+        self.read_agent_inbox_entries(agent_key, include_read, true)
+            .into_iter()
             .filter_map(|e| serde_json::to_value(e).ok())
             .collect()
     }

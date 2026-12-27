@@ -724,6 +724,12 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
         " is-fail",
         mux::mux2(is_running, " is-running", ""),
     );
+    let speed_html = mux::mux2_lazy(
+        step.token_speed_label.is_empty(),
+        &step.token_speed_label,
+        |_| String::new(),
+        |spd| format!(r#"<span class="v2-live-step-speed tabular">{}</span>"#, escape_html(spd)),
+    );
     let ts_html = mux::mux2_lazy(
         step.ts.is_empty(),
         &step.ts,
@@ -735,13 +741,13 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
         step,
         |step| {
             format!(
-                r#"<div class="v2-live-step-row{st_cls}">{glyph}<span class="v2-live-step-title">{}</span>{ts_html}</div>"#,
+                r#"<div class="v2-live-step-row{st_cls}">{glyph}<span class="v2-live-step-title">{}</span>{speed_html}{ts_html}</div>"#,
                 escape_html(&step.title)
             )
         },
         |step| {
             format!(
-                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row">{glyph}<span class="v2-live-step-title">{}</span>{ts_html}<span class="v2-live-step-chevron" aria-hidden="true">▸</span></summary><pre class="v2-live-step-detail">{}</pre></details>"#,
+                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row">{glyph}<span class="v2-live-step-title">{}</span>{speed_html}{ts_html}<span class="v2-live-step-chevron" aria-hidden="true">▸</span></summary><pre class="v2-live-step-detail">{}</pre></details>"#,
                 escape_html(&step.title),
                 escape_html(&step.detail)
             )
@@ -1040,6 +1046,16 @@ fn render_live_inline_telemetry_html(
             format!(
                 r#"<span class="v2-live-meta-item v2-live-meta-detail">缓存命中 {}</span>"#,
                 escape_html(&pct)
+            )
+        }));
+        let speed_lbl = t
+            .token_speed_tps()
+            .map(crate::store::format_token_speed_label)
+            .filter(|s| !s.is_empty());
+        items.extend(speed_lbl.map(|spd| {
+            format!(
+                r#"<span class="v2-live-meta-item v2-live-meta-detail v2-live-speed tabular">速度 {}</span>"#,
+                escape_html(&spd)
             )
         }));
         items.extend((last_input > 0).then(|| {
@@ -3794,6 +3810,7 @@ mod tests {
                         status: "ok".into(),
                         ts: "00:00".into(),
                         ask: None,
+                        token_speed_label: String::new(),
                     },
                     crate::store::LiveJournalStep {
                         id: "step-1".into(),
@@ -3804,6 +3821,7 @@ mod tests {
                         status: "running".into(),
                         ts: "00:01".into(),
                         ask: None,
+                        token_speed_label: "42.5 tok/s".into(),
                     },
                 ],
                 ..Default::default()
@@ -3825,6 +3843,7 @@ mod tests {
                 last_request_input_tokens: 60_000,
                 last_request_output_tokens: 3_000,
                 last_request_cached_input_tokens: 30_000,
+                last_request_latency_ms: 75_000,
                 ..Default::default()
             },
         );
@@ -3844,6 +3863,7 @@ mod tests {
         assert!(!html.contains("请求状态"), "{html}");
         assert!(html.contains("共 5 步"), "{html}");
         assert!(html.contains("缓存命中 50%"), "{html}");
+        assert!(html.contains("速度 40.0 tok/s"), "{html}");
         assert!(html.contains("上下文 60.0K tok"), "{html}");
         assert!(html.contains("单次请求 63.0K tok"), "{html}");
         assert!(!html.contains("上下文 120.0K"), "{html}");
@@ -3863,6 +3883,7 @@ mod tests {
         assert!(expanded.contains("第二行思考内容"), "{expanded}");
         assert!(expanded.contains("v2-live-step-item is-running"), "{expanded}");
         assert!(expanded.contains("v2-live-step-svg is-spinning"), "{expanded}");
+        assert!(expanded.contains("v2-live-step-speed tabular") && expanded.contains("42.5 tok/s"), "{expanded}");
         assert!(expanded.contains("执行命令 · cargo test"), "{expanded}");
         assert!(!expanded.contains("v2-live-step-item\" data-step-kind=\"reasoning"), "{expanded}");
     }
@@ -3890,6 +3911,7 @@ mod tests {
                     status: "ok".into(),
                     ts: "00:01".into(),
                     ask: None,
+                    token_speed_label: String::new(),
                 }],
                 ..Default::default()
             },
@@ -3974,6 +3996,7 @@ mod tests {
                             mode: "spec_confirm".into(),
                             answer: None,
                         }),
+                        token_speed_label: String::new(),
                     },
                     crate::store::LiveJournalStep {
                         id: "step-1".into(),
@@ -3989,6 +4012,7 @@ mod tests {
                             mode: "spec_confirm".into(),
                             answer: None,
                         }),
+                        token_speed_label: String::new(),
                     },
                     crate::store::LiveJournalStep {
                         id: "step-2".into(),
@@ -3999,6 +4023,7 @@ mod tests {
                         status: "ok".into(),
                         ts: "07:51:21".into(),
                         ask: None,
+                        token_speed_label: String::new(),
                     },
                 ],
                 ..Default::default()

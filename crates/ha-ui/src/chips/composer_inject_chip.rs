@@ -137,6 +137,7 @@ pub struct ComposerDockViewModel<'a> {
     pub slash_skills: &'a [SlashSkillRow],
     pub target_ref: Option<&'a TargetTaskRef>,
     pub context_pct: u64,
+    pub token_speed_label: Option<String>,
     pub busy_input_mode: &'a str,
     pub active_provider: &'a str,
     pub active_model: &'a str,
@@ -186,6 +187,45 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
     let ak = store.active_agent_key.as_str();
     let session_has_live_task =
         store.session_has_live_execution(ak, &store.active_session_id);
+    let token_speed_label = mux::mux2_lazy(
+        store.scene == PrimaryScene::ImplicitReadonlyDrill,
+        store,
+        |store| {
+            store
+                .active_drill_task_id
+                .as_deref()
+                .and_then(|tid| store.task_live_telemetry.get(tid))
+                .and_then(|t| t.token_speed_tps())
+                .map(crate::store::format_token_speed_label)
+                .filter(|s| !s.is_empty())
+        },
+        |store| {
+            let pid = store.active_project_id.as_str();
+            let ak_str = store.active_agent_key.as_str();
+            let sid = store.active_session_id.as_str();
+            let is_ceo = store.is_ceo_agent_key(ak_str);
+            store
+                .sse_store
+                .tasks()
+                .values()
+                .filter(|t| {
+                    mux::mux2(
+                        is_ceo,
+                        t.agent_key.as_deref() == Some(ak_str)
+                            || t.current_owner.as_deref() == Some(ak_str),
+                        store.task_belongs_to_session(t, pid, ak_str, sid),
+                    )
+                })
+                .filter_map(|t| {
+                    let tele = store.task_live_telemetry.get(&t.task_id)?;
+                    let tps = tele.token_speed_tps()?;
+                    Some((t.status.is_live(), t.updated_at.as_str(), tps))
+                })
+                .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+                .map(|(_, _, tps)| crate::store::format_token_speed_label(tps))
+                .filter(|s| !s.is_empty())
+        },
+    );
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_agent_key: ak,
@@ -205,6 +245,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         slash_skills: &store.slash_skills,
         target_ref: store.target_task_ref.as_ref(),
         context_pct,
+        token_speed_label,
         busy_input_mode: &store.busy_input_mode,
         active_provider: &store.provider_model.active_provider,
         active_model: &store.provider_model.active_model,
@@ -302,13 +343,23 @@ fn emit_composer_quick_toolbar(
     let model_label = escape_html(&btn_lbl);
     let model_tooltip = escape_html(&tooltip_lbl);
     let context_ring = render_context_ring(vm.context_pct);
+    let speed_pill = mux::mux_opt_lazy(
+        vm.token_speed_label.as_deref(),
+        |spd| {
+            format!(
+                r#"<span class="composer-speed-pill tabular" title="当前输出速度">{}</span>"#,
+                escape_html(spd)
+            )
+        },
+        String::new,
+    );
     let more_cls = mux::mux2(vm.composer_more_open, " is-open", "");
     let more_aria = mux::mux2(vm.composer_more_open, "true", "false");
     let more_lbl = mux::mux2(vm.composer_more_open, "收起 ▴", "设置 ▾");
     let plus_cls = mux::mux2(vm.composer_plus_open, " is-open", "");
     let plus_aria = mux::mux2(vm.composer_plus_open, "true", "false");
     format!(
-        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
+        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button>{context_ring}{speed_pill}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
     )
 }
 
@@ -867,5 +918,38 @@ mod tests {
         let live_dock = render_composer_dock_chip(&store).unwrap();
         assert!(live_dock.contains("id=\"ha-composer-stop\""));
         assert!(live_dock.contains(r#"data-bop="runtime:global:ceo:stop_agent""#));
+    }
+
+    #[test]
+    fn composer_shows_token_speed_pill_when_session_has_telemetry() {
+        let mut store = UiV2AppStore::new(1280);
+        store.active_agent_key = "global:ceo".into();
+        let idle = render_composer_dock_chip(&store).unwrap();
+        assert!(!idle.contains("composer-speed-pill"), "{idle}");
+
+        let task: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-spd-1",
+            "agentKey": "global:ceo",
+            "currentOwner": "global:ceo",
+            "ownerEpoch": 1,
+            "title": "Speed check",
+            "directive": "run",
+            "status": "running",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z"
+        }))
+        .unwrap();
+        let _m = store.sse_store.upsert_task_snapshot(None, task);
+        store.task_live_telemetry.insert(
+            "task-spd-1".into(),
+            crate::store::TaskLiveTelemetry {
+                last_request_output_tokens: 1_200,
+                last_request_latency_ms: 10_000,
+                ..Default::default()
+            },
+        );
+        let with_spd = render_composer_dock_chip(&store).unwrap();
+        assert!(with_spd.contains(r#"class="composer-speed-pill tabular""#), "{with_spd}");
+        assert!(with_spd.contains("120 tok/s"), "{with_spd}");
     }
 }

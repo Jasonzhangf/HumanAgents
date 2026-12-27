@@ -2062,3 +2062,205 @@ async fn swarm_read_compact_include_transcript_stays_under_inline_limit_with_hea
     let rv: Value = serde_json::from_str(&read_res.output).unwrap();
     assert_eq!(rv["transcriptTruncated"], Value::Bool(true));
 }
+
+#[tokio::test]
+async fn inbox_list_and_comm_inbox_support_batch_read_search_and_pagination() {
+    let tmp = TempRunDir::new("inbox_batch_read_search");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "InboxBatchProj").unwrap();
+    let proj_id = proj.id;
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    let caller = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Inbox batch caller".into(),
+                directive: "verify inbox.list / inbox.read / comm.inbox".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create caller");
+    let tid = caller.snapshot.task_id.clone();
+    let snap = caller.snapshot.clone();
+
+    let (item_long, _) = rt
+        .enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+            target_agent_key: explicit_key.clone(),
+            project_id: Some(proj_id.clone()),
+            category: ha_types::InboxCategory::Task,
+            priority: ha_types::InboxPriority::P1,
+            title: "Alpha long summary".into(),
+            summary: format!("needle-alpha {}", "x".repeat(450)),
+            source: "proj:implicit".into(),
+            dedupe_key: None,
+            ref_task_id: Some("task-ref-1".into()),
+            ref_ticket_id: None,
+        })
+        .expect("enqueue item 1");
+    let (item_done, _) = rt
+        .enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+            target_agent_key: explicit_key.clone(),
+            project_id: Some(proj_id.clone()),
+            category: ha_types::InboxCategory::Approval,
+            priority: ha_types::InboxPriority::P2,
+            title: "Beta archived".into(),
+            summary: "needle-beta done detail".into(),
+            source: "proj:implicit".into(),
+            dedupe_key: None,
+            ref_task_id: Some("task-ref-2".into()),
+            ref_ticket_id: None,
+        })
+        .expect("enqueue item 2");
+    rt.complete_inbox_items(&explicit_key, &[item_done.id.clone()], false)
+        .expect("complete item 2");
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    // 1. Default compact list truncates long summary and excludes done
+    let compact_res = rt
+        .handle_kernel_tool(
+            &tid,
+            &snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "ibx-compact".into(),
+                name: "inbox.list".into(),
+                arguments: mk_args(json!({ "limit": 10 })),
+            },
+            &[],
+        )
+        .await
+        .expect("inbox.list compact");
+    assert!(compact_res.ok, "{}", compact_res.output);
+    let cv: Value = serde_json::from_str(&compact_res.output).unwrap();
+    assert_eq!(cv["total"], 1);
+    assert_eq!(cv["items"][0]["id"], item_long.id);
+    assert_eq!(cv["items"][0]["summaryTruncated"], Value::Bool(true));
+
+    // 2. Batch read via alias `inbox.read` with ids includes done item, returns full text, reports missingIds
+    let batch_res = rt
+        .handle_kernel_tool(
+            &tid,
+            &snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "ibx-batch".into(),
+                name: "inbox.read".into(),
+                arguments: mk_args(json!({
+                    "ids": [item_long.id, item_done.id, "ibx-missing"],
+                    "charOffset": 0,
+                    "charLimit": 250,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("inbox.read batch");
+    assert!(batch_res.ok, "{}", batch_res.output);
+    let bv: Value = serde_json::from_str(&batch_res.output).unwrap();
+    assert_eq!(bv["total"], 2);
+    assert_eq!(bv["compact"], Value::Bool(false));
+    assert_eq!(bv["missingIds"], json!(["ibx-missing"]));
+    let long_hit = bv["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == item_long.id)
+        .unwrap();
+    assert_eq!(long_hit["summaryHasMore"], Value::Bool(true));
+    assert_eq!(long_hit["summaryNextCharOffset"], 250);
+
+    // 3. Keyword + status=done filter finds done item
+    let kw_res = rt
+        .handle_kernel_tool(
+            &tid,
+            &snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "ibx-kw".into(),
+                name: "inbox.list".into(),
+                arguments: mk_args(json!({ "status": "done", "keyword": "needle-beta" })),
+            },
+            &[],
+        )
+        .await
+        .expect("inbox.list kw done");
+    assert!(kw_res.ok, "{}", kw_res.output);
+    let kv: Value = serde_json::from_str(&kw_res.output).unwrap();
+    assert_eq!(kv["total"], 1);
+    assert_eq!(kv["items"][0]["id"], item_done.id);
+
+    // 4. comm.inbox targeted seqs query does NOT advance unread cursor
+    let safe_ak: String = explicit_key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let inbox_path = tmp.path.join("agents").join(safe_ak).join("inbox.jsonl");
+    let mut d1 = BTreeMap::new();
+    d1.insert("fromAgentKey".into(), json!("global:ceo"));
+    d1.insert("subject".into(), json!("First note"));
+    d1.insert("message".into(), json!(format!("alpha-msg {}", "m".repeat(400))));
+    let e1 = rt.store.append(&inbox_path, "comm.message", d1).unwrap();
+    let mut d2 = BTreeMap::new();
+    d2.insert("fromAgentKey".into(), json!("proj:implicit"));
+    d2.insert("subject".into(), json!("Second note"));
+    d2.insert("message".into(), json!("beta-msg unread"));
+    let _e2 = rt.store.append(&inbox_path, "comm.message", d2).unwrap();
+
+    let targeted = rt
+        .handle_kernel_tool(
+            &tid,
+            &snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "ci-seq".into(),
+                name: "comm.inbox".into(),
+                arguments: mk_args(json!({ "seqs": [e1.seq], "full": true })),
+            },
+            &[],
+        )
+        .await
+        .expect("comm.inbox seqs");
+    assert!(targeted.ok, "{}", targeted.output);
+    let tv: Value = serde_json::from_str(&targeted.output).unwrap();
+    assert_eq!(tv["total"], 1);
+    assert_eq!(tv["messages"][0]["seq"], e1.seq);
+    assert_eq!(tv["messages"][0]["data"]["message"].as_str().unwrap().len(), 410);
+
+    // Subsequent plain comm.inbox() still sees BOTH unread messages because targeted query did not advance cursor
+    let unread = rt
+        .handle_kernel_tool(
+            &tid,
+            &snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "ci-unread".into(),
+                name: "comm.inbox".into(),
+                arguments: mk_args(json!({ "compact": true })),
+            },
+            &[],
+        )
+        .await
+        .expect("comm.inbox unread");
+    assert!(unread.ok, "{}", unread.output);
+    let uv: Value = serde_json::from_str(&unread.output).unwrap();
+    assert_eq!(uv["total"], 2);
+    assert_eq!(uv["messages"][0]["data"]["messageTruncated"], Value::Bool(true));
+}
