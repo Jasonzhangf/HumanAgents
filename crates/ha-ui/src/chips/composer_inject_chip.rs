@@ -13,8 +13,9 @@ use crate::micro_chips::{
     render_sec_label_spaced, render_selected_mcp_pills_bar, BentoTileSpec, ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
-    escape_html, is_storage_bridge_client, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_remote_ui_only_client, is_storage_bridge_client, ui_l0_dom_projection,
+    ui_l0_view_guard, PrimaryScene, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{QueuedPromptEntry, SlashSkillRow, TargetTaskRef, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
@@ -144,6 +145,7 @@ pub struct ComposerDockViewModel<'a> {
     pub composer_more_open: bool,
     pub composer_plus_open: bool,
     pub is_android_bridge: bool,
+    pub is_remote_ui_only: bool,
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
@@ -211,6 +213,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         composer_more_open: store.folds.is_open("composer_more"),
         composer_plus_open: store.composer_plus_open,
         is_android_bridge: is_storage_bridge_client(&store.bootstrap),
+        is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
     })
 }
 
@@ -352,9 +355,17 @@ fn emit_composer_plus_popover(vm: &ComposerDockViewModel<'_>) -> String {
         "本机能力扩展槽（Android）",
         "能力与快捷入口",
     );
-    let tiles_html = mux::mux2(
-        vm.is_android_bridge,
-        r#"<button type="button" class="cap-tile" data-open-drawer="mobile_exec"><span class="cap-tile-lbl">手机执行</span><span class="cap-tile-sub">屏幕 / Shell / 浏览器</span></button><button type="button" class="cap-tile" data-android-cmd="openPermissionSetup"><span class="cap-tile-lbl">系统权限</span><span class="cap-tile-sub">无障碍 / Shizuku</span></button><button type="button" class="cap-tile" data-android-cmd="openFileBrowser" data-android-tab="workspace"><span class="cap-tile-lbl">文件与存储</span><span class="cap-tile-sub">工作区 / 挂载目录</span></button>"#,
+    let tiles_html = mux::priority_mux(
+        [
+            (
+                vm.is_android_bridge,
+                r#"<button type="button" class="cap-tile" data-open-drawer="mobile_exec"><span class="cap-tile-lbl">手机执行</span><span class="cap-tile-sub">屏幕 / Shell / 浏览器</span></button><button type="button" class="cap-tile" data-android-cmd="openPermissionSetup"><span class="cap-tile-lbl">系统权限</span><span class="cap-tile-sub">无障碍 / Shizuku</span></button><button type="button" class="cap-tile" data-android-cmd="openFileBrowser" data-android-tab="workspace"><span class="cap-tile-lbl">文件与存储</span><span class="cap-tile-sub">工作区 / 挂载目录</span></button>"#,
+            ),
+            (
+                vm.is_remote_ui_only,
+                r#"<button type="button" class="cap-tile" data-route="nav.settings.client"><span class="cap-tile-lbl">远端节点</span><span class="cap-tile-sub">连接与主机</span></button><button type="button" class="cap-tile" data-open-drawer="allowed_paths"><span class="cap-tile-lbl">允许目录</span><span class="cap-tile-sub">免审批边界</span></button><button type="button" class="cap-tile" data-goto-panel="stats"><span class="cap-tile-lbl">用量统计</span><span class="cap-tile-sub">Token 与费用</span></button>"#,
+            ),
+        ],
         r#"<button type="button" class="cap-tile" data-open-drawer="mobile_exec"><span class="cap-tile-lbl">手机执行</span><span class="cap-tile-sub">屏幕 / Shell / 浏览器</span></button><button type="button" class="cap-tile" data-open-drawer="allowed_paths"><span class="cap-tile-lbl">允许目录</span><span class="cap-tile-sub">免审批边界</span></button><button type="button" class="cap-tile" data-route="nav.settings.client"><span class="cap-tile-lbl">远端节点</span><span class="cap-tile-sub">连接与主机</span></button>"#,
     );
     format!(

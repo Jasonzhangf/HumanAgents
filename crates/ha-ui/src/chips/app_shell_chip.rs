@@ -19,9 +19,9 @@ use crate::chips::{
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::ops::{
-    escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard,
-    DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard,
-    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_remote_ui_only_client, lookup_remote_auth_issue_meta, ui_l0_dom_projection,
+    ui_l0_view_guard, DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -220,8 +220,13 @@ fn render_scope_menu(
         |tid| format!(r#"data-drill-task="{}""#, escape_html(tid)),
         || r#"data-route="nav.ceo_pulse""#.to_string(),
     );
+    let mobile_exec_item = mux::mux2(
+        is_remote_ui_only_client(&store.bootstrap),
+        "",
+        r#"<button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button>"#,
+    );
     format!(
-        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button><button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button></div></div>"#
+        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button>{mobile_exec_item}<button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button><button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button></div></div>"#
     )
 }
 
@@ -867,5 +872,22 @@ mod tests {
         store.scope_menu_open = true;
         store.apply_action(UiV2Action::ExitDrill).unwrap();
         assert!(!store.scope_menu_open);
+    }
+
+    #[test]
+    fn scope_menu_hides_mobile_exec_on_harmony_remote_ui_only() {
+        let mut store = UiV2AppStore::new(390);
+        store.bootstrap.platform = crate::ops::ClientPlatform::Harmony;
+        store.bootstrap.mode = "remote-ui-only".to_string();
+        store.bootstrap.capabilities.remote_ui_only = true;
+        let menu = render_scope_menu(&store, "Demo", 0, None);
+        assert!(!menu.contains(r#"data-open-drawer="mobile_exec""#));
+        assert!(!menu.contains("手机执行"));
+        assert!(menu.contains("用量统计"));
+
+        store.bootstrap.platform = crate::ops::ClientPlatform::Android;
+        store.bootstrap.capabilities.remote_ui_only = false;
+        let android_menu = render_scope_menu(&store, "Demo", 0, None);
+        assert!(android_menu.contains(r#"data-open-drawer="mobile_exec""#));
     }
 }
