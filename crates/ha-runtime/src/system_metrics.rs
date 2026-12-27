@@ -17,6 +17,7 @@ use ha_operators::system_metrics_op::{
 use ha_operators::system_metrics_op::parse_df_posix_kb;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 use std::sync::Arc;
 #[cfg(any(target_os = "linux", target_os = "android"))]
