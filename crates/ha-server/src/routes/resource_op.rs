@@ -1276,7 +1276,9 @@ fn op_node_register_manual((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
                 let rt = std::sync::Arc::clone(&st.runtime);
                 let nid = node_id.clone();
                 tokio::spawn(async move {
-                    let _ = rt.probe_tier0_node(&nid).await;
+                    if let Err(err) = rt.probe_tier0_node(&nid).await {
+                        eprintln!("[cluster] initial manual probe failed for node={nid}: {err}");
+                    }
                 });
             }
             sync_resp(Json(json!({ "ok": true, "node": saved })).into_response())
@@ -2708,7 +2710,7 @@ mod tests {
 
     fn test_temp_dir(tag: &str) -> std::path::PathBuf {
         let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };

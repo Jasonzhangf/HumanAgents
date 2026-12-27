@@ -25,6 +25,11 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
     let ui_dir = dir.join("ui");
     fs::create_dir_all(&ui_dir).unwrap();
     fs::write(ui_dir.join("index.html"), "<!doctype html><title>HumanAgent</title>").unwrap();
+    fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .unwrap();
 
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
@@ -418,7 +423,7 @@ async fn blackbox_bug_cli_external_report_dispatch_show_lifecycle() {
     rt.pause_project(project).await;
 
     let tmp_root = if std::path::Path::new("/Volumes/extension").is_dir() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir()
     };
@@ -551,7 +556,7 @@ async fn blackbox_bug_cli_external_report_dispatch_show_lifecycle() {
 async fn blackbox_workspace_cli_create_list_and_bug_dispatch_flow() {
     let (base, rt, dir, handle) = spawn_test_server().await;
     let tmp_root = if std::path::Path::new("/Volumes/extension").is_dir() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir()
     };

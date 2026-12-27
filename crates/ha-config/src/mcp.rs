@@ -645,7 +645,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = PathBuf::from(ha_types::test_tmp_root());
         let dir = if base.parent().is_some_and(|p| p.exists()) {
             base.join(format!("ha-cfg-mcp-{tag}-{}", uuid_like_suffix()))
         } else {

@@ -2336,134 +2336,101 @@ fn render_stats_panel(store: &UiV2AppStore) -> String {
 }
 
 fn node_type_label(t: &str) -> &'static str {
-    match t {
-        "storage" => "存储节点",
-        "router" => "路由器",
-        "vps" => "VPS",
-        "dev_host" => "开发主机",
-        "mobile" => "移动端",
-        _ => "主机",
-    }
+    const ROWS: &[(&str, &str)] = &[
+        ("storage", "存储节点"),
+        ("router", "路由器"),
+        ("vps", "VPS"),
+        ("dev_host", "开发主机"),
+        ("mobile", "移动端"),
+        ("host", "主机"),
+    ];
+    ROWS.iter()
+        .find(|(key, _)| *key == t)
+        .map(|(_, label)| *label)
+        .unwrap_or("主机")
 }
 
 fn agent_tier_label(t: &str) -> &'static str {
-    match t {
-        "tier0_remote_exec_only" => "T0 纯远控",
-        "tier1_thin_agent" => "T1 瘦代理",
-        "tier2_full_agent" => "T2 全量 Agent",
-        "tier3_dev_cluster_member" => "T3 开发集群",
-        _ => "T0 纯远控",
-    }
+    const ROWS: &[(&str, &str)] = &[
+        ("tier0_remote_exec_only", "T0 纯远控"),
+        ("tier1_thin_agent", "T1 瘦代理"),
+        ("tier2_full_agent", "T2 全量 Agent"),
+        ("tier3_dev_cluster_member", "T3 开发集群"),
+    ];
+    ROWS.iter()
+        .find(|(key, _)| *key == t)
+        .map(|(_, label)| *label)
+        .unwrap_or("T0 纯远控")
 }
 
-fn render_nodes_panel(store: &UiV2AppStore) -> String {
-    let mut out = render_sec_label("网络节点控制中心 · Active CEO / Node Master / 存储池", "Nodes");
-
-    // Area 1: Account Control Banner & Subview Switcher
-    let ceo_badge = match store.active_ceo_node_id.as_deref() {
-        Some(ceo_id) => format!(
-            r#"<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span style="font-size:12px;color:var(--text-2);">当前 Active CEO</span><code style="font-size:12px;padding:2px 8px;border:1px solid var(--line-1);border-radius:6px;color:var(--text);">{}</code><span style="font-size:11px;color:var(--text-3);">其余节点均为 Node Master（离线自治）</span></div>"#,
-            escape_html(ceo_id)
-        ),
-        None => r#"<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span style="font-size:12px;color:var(--status-warning);">尚未指定 Active CEO · 当前所有节点作为 Node Master 独立工作</span><button type="button" class="chip-btn" data-nodes-action="designate_ceo" data-node-id="">指定本机为 Active CEO</button></div>"#.to_string(),
-    };
-    let readonly_note = if !store.can_mutate_global_registry {
-        r#"<div style="margin-top:6px;font-size:11.5px;color:var(--text-3);">只读缓存模式：Active CEO 已在其他节点生效，本 Node Master 仅允许本地运行，不可修改全局节点覆盖或默认存储。</div>"#
-    } else {
-        ""
-    };
-    let notice_html = store
-        .node_action_notice
-        .as_deref()
-        .map(|m| {
-            format!(
-                r#"<div style="margin-top:6px;font-size:11.5px;color:var(--text-2);border-left:2px solid var(--line-1);padding-left:8px;">{}</div>"#,
-                escape_html(m)
-            )
-        })
-        .unwrap_or_default();
-    out.push_str(&format!(
-        r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;">{ceo_badge}{readonly_note}{notice_html}</div>"#
-    ));
-
-    let cur_sub = store.nodes_subview.as_str();
-    let sub_btn = |key: &str, label: &str| {
-        let active_style = if cur_sub == key || (key == "overview" && cur_sub.is_empty()) {
-            "border-color:var(--text);color:var(--text);font-weight:600;"
-        } else {
-            ""
-        };
-        format!(
-            r#"<button type="button" class="chip-btn" style="{active_style}" data-nodes-subview="{key}">{label}</button>"#
-        )
-    };
-    out.push_str(&format!(
-        r#"<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">{}{}{}<button type="button" class="chip-btn" style="margin-left:auto;" data-nodes-action="refresh">刷新</button></div>"#,
-        sub_btn("overview", "节点总览"),
-        sub_btn("storage", "存储池与默认路由"),
-        sub_btn("dev_groups", "开发组拓扑"),
-    ));
-
-    if cur_sub == "storage" {
-        // Storage Pool Subview
-        if let Some(ref fc_id) = store.storage_pool.fail_closed_node_id {
+fn render_nodes_storage_subview(store: &UiV2AppStore) -> String {
+    let mut out = String::new();
+    out.push_str(&mux::mux_opt_lazy(
+        store.storage_pool.fail_closed_node_id.as_deref(),
+        |fc_id| {
             let scope = store.storage_pool.fail_closed_scope.as_deref().unwrap_or("global");
-            out.push_str(&format!(
+            format!(
                 r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;border-color:var(--status-danger);"><div style="font-size:12.5px;color:var(--status-danger);font-weight:600;">Fail-Closed 存储告警</div><div style="font-size:12px;color:var(--text-2);margin-top:4px;">已配置的 {scope} 默认存储节点 <code>{}</code> 当前离线或不可用。系统不会静默切换到其他存储节点，请恢复节点或显式变更默认路由。</div></div>"#,
                 escape_html(fc_id)
-            ));
-        }
-        let resolved_summary = match store.storage_pool.resolved_default_node_id.as_deref() {
-            Some(nid) => {
-                let name = store.storage_pool.resolved_default_name.as_deref().unwrap_or(nid);
-                let scope = store.storage_pool.resolved_scope.as_deref().unwrap_or("auto_selected");
-                format!(
-                    r#"当前解析默认存储：<code>{}</code>（{} · 来源：{scope}）"#,
-                    escape_html(name),
-                    escape_html(nid)
-                )
-            }
-            None => "当前无可用在线默认存储节点".to_string(),
-        };
-        let clear_btn = if store.storage_pool.global_default_node_id.is_some() && store.can_mutate_global_registry {
-            r#"<button type="button" class="chip-btn" data-nodes-action="clear_global_storage">清除全局默认（允许自动选主）</button>"#
-        } else {
-            ""
-        };
-        out.push_str(&format!(
-            r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><div style="font-size:12px;color:var(--text);">{resolved_summary}</div>{clear_btn}</div>"#
-        ));
+            )
+        },
+        String::new,
+    ));
+    let resolved_summary = mux::mux_opt_lazy(
+        store.storage_pool.resolved_default_node_id.as_deref(),
+        |nid| {
+            let name = store.storage_pool.resolved_default_name.as_deref().unwrap_or(nid);
+            let scope = store.storage_pool.resolved_scope.as_deref().unwrap_or("auto_selected");
+            format!(
+                r#"当前解析默认存储：<code>{}</code>（{} · 来源：{scope}）"#,
+                escape_html(name),
+                escape_html(nid)
+            )
+        },
+        || "当前无可用在线默认存储节点".to_string(),
+    );
+    let clear_btn = mux::mux2(
+        store.storage_pool.global_default_node_id.is_some() && store.can_mutate_global_registry,
+        r#"<button type="button" class="chip-btn" data-nodes-action="clear_global_storage">清除全局默认（允许自动选主）</button>"#,
+        "",
+    );
+    out.push_str(&format!(
+        r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><div style="font-size:12px;color:var(--text);">{resolved_summary}</div>{clear_btn}</div>"#
+    ));
 
-        let storage_nodes: Vec<&NodeRegistryRow> = store
-            .node_registry
-            .iter()
-            .filter(|n| !n.archived && (n.has_storage || n.node_type == "storage"))
-            .collect();
-        if storage_nodes.is_empty() {
-            out.push_str(r#"<div class="group-box" style="padding:14px;font-size:12px;color:var(--text-3);">尚未发现存储节点。可在“节点总览”中登记 NAS / 存储节点或编辑现有节点附加存储协议声明。</div>"#);
-        } else {
-            for sn in &storage_nodes {
-                let star = if sn.is_global_default_storage { " ★ 全局默认" } else { "" };
-                let protos = if sn.storage_protocols.is_empty() {
-                    "未声明协议".to_string()
-                } else {
-                    sn.storage_protocols.join(" / ")
-                };
-                let mount = if sn.storage_mount_hint.is_empty() {
-                    "未配置挂载提示".to_string()
-                } else {
-                    sn.storage_mount_hint.clone()
-                };
-                let status_txt = if sn.online { "在线" } else { "离线" };
-                let action_btn = if store.can_mutate_global_registry && !sn.is_global_default_storage {
+    let storage_nodes: Vec<&NodeRegistryRow> = store
+        .node_registry
+        .iter()
+        .filter(|n| !n.archived && (n.has_storage || n.node_type == "storage"))
+        .collect();
+    out.push_str(&mux::mux2_lazy(
+        storage_nodes.is_empty(),
+        &storage_nodes,
+        |_| r#"<div class="group-box" style="padding:14px;font-size:12px;color:var(--text-3);">尚未发现存储节点。可在“节点总览”中登记 NAS / 存储节点或编辑现有节点附加存储协议声明。</div>"#.to_string(),
+        |nodes| {
+            let mut rendered = String::new();
+            for sn in nodes.iter().copied() {
+                let star = mux::mux2(sn.is_global_default_storage, " ★ 全局默认", "");
+                let protos = mux::mux2_owned(
+                    sn.storage_protocols.is_empty(),
+                    "未声明协议".to_string(),
+                    sn.storage_protocols.join(" / "),
+                );
+                let mount = mux::mux2_owned(
+                    sn.storage_mount_hint.is_empty(),
+                    "未配置挂载提示".to_string(),
+                    sn.storage_mount_hint.clone(),
+                );
+                let status_txt = mux::mux2(sn.online, "在线", "离线");
+                let action_btn = mux::mux2_owned(
+                    store.can_mutate_global_registry && !sn.is_global_default_storage,
                     format!(
                         r#"<button type="button" class="chip-btn" data-nodes-action="set_global_storage" data-node-id="{}">设为全局默认</button>"#,
                         escape_html(&sn.node_id)
-                    )
-                } else {
-                    String::new()
-                };
-                out.push_str(&format!(
+                    ),
+                    String::new(),
+                );
+                rendered.push_str(&format!(
                     r#"<div class="group-box" style="padding:12px 14px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;"><div><div style="font-size:13px;color:var(--text);font-weight:600;">{}{star} <span style="font-size:11px;font-weight:400;color:var(--text-3);">({status_txt} · 优先级 {})</span></div><div style="font-size:11.5px;color:var(--text-2);margin-top:3px;">协议：{} · 挂载提示：<code>{}</code></div></div><div style="display:flex;gap:6px;">{action_btn}</div></div>"#,
                     escape_html(&sn.display_name),
                     sn.storage_priority,
@@ -2471,230 +2438,134 @@ fn render_nodes_panel(store: &UiV2AppStore) -> String {
                     escape_html(&mount),
                 ));
             }
-        }
-        // Project overrides table
-        if !store.storage_pool.project_overrides.is_empty() {
-            let rows: Vec<Vec<String>> = store
-                .storage_pool
-                .project_overrides
-                .iter()
-                .map(|(pid, nid)| vec![pid.clone(), nid.clone()])
-                .collect();
-            out.push_str(&render_hairline_table(
+            rendered
+        },
+    ));
+
+    let rows: Vec<Vec<String>> = store
+        .storage_pool
+        .project_overrides
+        .iter()
+        .map(|(pid, nid)| vec![pid.clone(), nid.clone()])
+        .collect();
+    out.push_str(&mux::mux2_lazy(
+        rows.is_empty(),
+        &rows,
+        |_| String::new(),
+        |rows| {
+            render_hairline_table(
                 Some("项目级默认存储覆盖"),
                 &["项目 ID".into(), "绑定存储节点".into()],
-                &rows,
+                rows,
                 None,
-            ));
-        }
-        if store.can_mutate_global_registry && !storage_nodes.is_empty() && !store.projects.is_empty() {
-            let proj_opts: String = store
-                .projects
-                .iter()
-                .map(|p| {
-                    format!(
-                        r#"<option value="{}">{}</option>"#,
-                        escape_html(&p.id),
-                        escape_html(&p.name)
-                    )
-                })
-                .collect();
-            let node_opts: String = storage_nodes
-                .iter()
-                .map(|n| {
-                    format!(
-                        r#"<option value="{}">{}</option>"#,
-                        escape_html(&n.node_id),
-                        escape_html(&n.display_name)
-                    )
-                })
-                .collect();
-            out.push_str(&format!(
-                r#"<div class="group-box" style="padding:12px 14px;margin-top:10px;"><div style="font-size:12px;color:var(--text);margin-bottom:8px;">新增/更新项目覆盖</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><select id="ha-storage-proj-sel" class="chip-btn">{proj_opts}</select><select id="ha-storage-node-sel" class="chip-btn">{node_opts}</select><button type="button" class="chip-btn" data-nodes-action="set_project_storage">绑定项目默认存储</button></div></div>"#
-            ));
-        }
-    } else if cur_sub == "dev_groups" {
-        // DevGroup Topology Subview (Phase 3 preview)
-        let dev_hosts: Vec<&NodeRegistryRow> = store
-            .node_registry
+            )
+        },
+    ));
+
+    let can_bind_override = store.can_mutate_global_registry
+        && !storage_nodes.is_empty()
+        && !store.projects.is_empty();
+    out.push_str(&mux::mux2_owned(can_bind_override, {
+        let proj_opts: String = store
+            .projects
             .iter()
-            .filter(|n| !n.archived && (n.node_type == "dev_host" || n.services.iter().any(|s| s == "dev_workspace")))
-            .collect();
-        out.push_str(r#"<div class="group-box" style="padding:14px;margin-bottom:10px;"><div style="font-size:13px;color:var(--text);font-weight:600;">开发组拓扑（Phase 3 规划预览）</div><div style="font-size:12px;color:var(--text-2);margin-top:4px;">DevGroup 将以虚拟能力编组叠加在下方开发主机之上，支持跨组目录感知与基于 Ticket + SwarmBoard + ReviewReceipt 的显式协作验收。</div></div>"#);
-        let rows: Vec<Vec<String>> = dev_hosts
-            .iter()
-            .map(|n| {
-                vec![
-                    n.display_name.clone(),
-                    n.role_label.clone(),
-                    n.platform.clone(),
-                    agent_tier_label(&n.agent_tier).to_string(),
-                    if n.online { "在线".into() } else { "离线".into() },
-                ]
+            .map(|p| {
+                format!(
+                    r#"<option value="{}">{}</option>"#,
+                    escape_html(&p.id),
+                    escape_html(&p.name)
+                )
             })
             .collect();
-        out.push_str(&render_hairline_table(
-            Some("已发现的开发主机候选节点"),
-            &["节点".into(), "角色".into(), "平台".into(), "执行层级".into(), "状态".into()],
-            &rows,
-            Some(4),
-        ));
-    } else {
-        // Area 2: Overview Subview (filters + grouped list + Tier 0 register form + inspector)
-        let f_type = store.nodes_filter_type.as_str();
-        let f_tier = store.nodes_filter_tier.as_str();
-        let chip = |attr: &str, val: &str, cur: &str, label: &str| {
-            let st = if cur == val || (val == "all" && cur.is_empty()) {
-                "border-color:var(--text);color:var(--text);font-weight:600;"
-            } else {
-                ""
-            };
-            format!(r#"<button type="button" class="chip-btn" style="{st}" {attr}="{val}">{label}</button>"#)
-        };
-        let add_btn = if store.can_mutate_global_registry {
-            r#"<button type="button" class="chip-btn" style="margin-left:auto;" data-nodes-action="toggle_manual_form">+ 登记 Tier 0 节点</button>"#
-        } else {
-            ""
-        };
-        out.push_str(&format!(
-            r#"<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">{}{}{}{}{}{}{}{add_btn}</div>"#,
-            chip("data-nodes-filter-type", "all", f_type, "全部类型"),
-            chip("data-nodes-filter-type", "storage", f_type, "存储"),
-            chip("data-nodes-filter-type", "router", f_type, "路由器"),
-            chip("data-nodes-filter-type", "vps", f_type, "VPS"),
-            chip("data-nodes-filter-type", "host", f_type, "主机"),
-            chip("data-nodes-filter-type", "dev_host", f_type, "开发主机"),
-            chip("data-nodes-filter-type", "mobile", f_type, "移动端"),
-        ));
-        out.push_str(&format!(
-            r#"<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">{}{}{}{}{}</div>"#,
-            chip("data-nodes-filter-tier", "all", f_tier, "全部层级"),
-            chip("data-nodes-filter-tier", "tier0_remote_exec_only", f_tier, "T0 纯远控"),
-            chip("data-nodes-filter-tier", "tier1_thin_agent", f_tier, "T1 瘦代理"),
-            chip("data-nodes-filter-tier", "tier2_full_agent", f_tier, "T2 全量"),
-            chip("data-nodes-filter-tier", "tier3_dev_cluster_member", f_tier, "T3 开发集群"),
-        ));
-
-        if store.manual_node_form_open && store.can_mutate_global_registry {
-            out.push_str(
-                r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="font-size:12.5px;color:var(--text);font-weight:600;margin-bottom:8px;">登记 Tier 0 哑节点（路由器 / NAS / 无 Agent VPS）</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;"><input id="ha-mn-id" class="chip-btn" style="text-align:left;" placeholder="节点 ID（如 t2s-nas）" /><input id="ha-mn-name" class="chip-btn" style="text-align:left;" placeholder="显示名称" /><select id="ha-mn-type" class="chip-btn"><option value="storage">存储节点</option><option value="router">路由器</option><option value="vps">VPS</option><option value="host">主机</option><option value="dev_host">开发主机</option><option value="mobile">移动端</option></select><select id="ha-mn-platform" class="chip-btn"><option value="nas">NAS</option><option value="openwrt">OpenWrt</option><option value="linux">Linux</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="android">Android</option><option value="ios">iOS</option></select><input id="ha-mn-host" class="chip-btn" style="text-align:left;" placeholder="探测地址（如 100.77.11.8）" /><input id="ha-mn-port" class="chip-btn" style="text-align:left;" placeholder="探测端口（如 445）" /><input id="ha-mn-mount" class="chip-btn" style="text-align:left;" placeholder="存储挂载提示（可选）" /><input id="ha-mn-note" class="chip-btn" style="text-align:left;" placeholder="备注（可选）" /></div><div style="display:flex;gap:8px;margin-top:8px;"><button type="button" class="chip-btn" data-nodes-action="submit_manual_node">提交登记</button><button type="button" class="chip-btn" data-nodes-action="toggle_manual_form">取消</button></div></div>"#,
-            );
-        }
-
-        if !store.node_registry.is_empty() {
-            let filtered: Vec<&NodeRegistryRow> = store
-                .node_registry
-                .iter()
-                .filter(|n| !n.archived)
-                .filter(|n| f_type == "all" || f_type.is_empty() || n.node_type == f_type)
-                .filter(|n| f_tier == "all" || f_tier.is_empty() || n.agent_tier == f_tier)
-                .collect();
-            let mut list_html = String::new();
-            for n in &filtered {
-                let selected = store.selected_node_id.as_deref() == Some(n.node_id.as_str());
-                let border_style = if selected {
-                    "border-color:var(--text);"
-                } else {
-                    ""
-                };
-                let star = if n.is_global_default_storage { " ★" } else { "" };
-                let lat = n
-                    .probe_latency_ms
-                    .map(|ms| format!(" · {ms}ms"))
-                    .unwrap_or_default();
-                let svcs = if n.services.is_empty() {
-                    String::new()
-                } else {
-                    n.services.join(" · ")
-                };
-                let status_txt = if n.online { "在线" } else { "离线" };
-                list_html.push_str(&format!(
-                    r#"<div class="group-box" style="padding:10px 12px;margin-bottom:6px;cursor:pointer;{border_style}" data-select-node="{}"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><div style="font-size:13px;color:var(--text);font-weight:600;">{}{star} <span style="font-size:11px;font-weight:400;color:var(--text-2);margin-left:6px;">{}</span></div><div style="font-size:11.5px;color:var(--text-2);">{} · {} · {}{lat}</div></div><div style="font-size:11px;color:var(--text-3);margin-top:4px;">{} · {} · {svcs}</div></div>"#,
+        let node_opts: String = storage_nodes
+            .iter()
+            .map(|n| {
+                format!(
+                    r#"<option value="{}">{}</option>"#,
                     escape_html(&n.node_id),
-                    escape_html(&n.display_name),
-                    escape_html(&n.role_label),
-                    node_type_label(&n.node_type),
-                    escape_html(&n.platform),
-                    status_txt,
-                    agent_tier_label(&n.agent_tier),
-                    escape_html(&n.cpu_mem_label),
-                ));
-            }
-            if list_html.is_empty() {
-                list_html = r#"<div class="group-box" style="padding:14px;font-size:12px;color:var(--text-3);">当前筛选条件下无匹配节点。</div>"#.to_string();
-            }
-            out.push_str(&list_html);
+                    escape_html(&n.display_name)
+                )
+            })
+            .collect();
+        format!(
+            r#"<div class="group-box" style="padding:12px 14px;margin-top:10px;"><div style="font-size:12px;color:var(--text);margin-bottom:8px;">新增/更新项目覆盖</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><select id="ha-storage-proj-sel" class="chip-btn">{proj_opts}</select><select id="ha-storage-node-sel" class="chip-btn">{node_opts}</select><button type="button" class="chip-btn" data-nodes-action="set_project_storage">绑定项目默认存储</button></div></div>"#
+        )
+    }, String::new()));
+    out
+}
 
-            // Area 3: Selected Node Inspector
-            if let Some(sel) = store
-                .selected_node_id
-                .as_deref()
-                .and_then(|sid| store.node_registry.iter().find(|r| r.node_id == sid))
-            {
-                let mut actions = String::new();
-                if sel.role != "active_ceo" && sel.has_human_agent && sel.online {
-                    actions.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-nodes-action="designate_ceo" data-node-id="{}">设为 Active CEO</button>"#,
-                        escape_html(&sel.node_id)
-                    ));
-                }
-                if store.can_mutate_global_registry && (sel.has_storage || sel.node_type == "storage") && !sel.is_global_default_storage {
-                    actions.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-nodes-action="set_global_storage" data-node-id="{}">设为全局默认存储</button>"#,
-                        escape_html(&sel.node_id)
-                    ));
-                }
-                if sel.is_manual {
-                    actions.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-nodes-action="probe_node" data-node-id="{}">立即探活</button>"#,
-                        escape_html(&sel.node_id)
-                    ));
-                }
-                if store.can_mutate_global_registry && !sel.is_self {
-                    actions.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-nodes-action="archive_node" data-node-id="{}">归档节点</button>"#,
-                        escape_html(&sel.node_id)
-                    ));
-                }
-                let type_opts: String = [
-                    ("storage", "存储节点"),
-                    ("router", "路由器"),
-                    ("vps", "VPS"),
-                    ("host", "主机"),
-                    ("dev_host", "开发主机"),
-                    ("mobile", "移动端"),
-                ]
-                .iter()
-                .map(|(v, lbl)| {
-                    let s = if sel.node_type == *v { " selected" } else { "" };
-                    format!(r#"<option value="{v}"{s}>{lbl}</option>"#)
-                })
-                .collect();
-                let override_editor = if store.can_mutate_global_registry {
-                    format!(
-                        r#"<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;"><select id="ha-ov-type" class="chip-btn">{type_opts}</select><input id="ha-ov-name" class="chip-btn" style="text-align:left;" value="{}" placeholder="覆盖显示名" /><input id="ha-ov-note" class="chip-btn" style="text-align:left;" value="{}" placeholder="备注" /><button type="button" class="chip-btn" data-nodes-action="submit_node_override" data-node-id="{}">保存分类/备注</button></div>"#,
-                        escape_html(&sel.display_name),
-                        escape_html(&sel.note),
-                        escape_html(&sel.node_id),
-                    )
-                } else {
-                    String::new()
-                };
-                out.push_str(&format!(
-                    r#"<div class="group-box" style="padding:12px 14px;margin-top:10px;"><div style="font-size:12.5px;color:var(--text);font-weight:600;">节点检视 · {} <code style="font-weight:400;margin-left:6px;">{}</code></div><div style="font-size:11.5px;color:var(--text-2);margin-top:4px;">角色：{} · 类型：{} · 平台：{} · 层级：{} · 覆盖状态：{}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:4px;">服务清单：{} · 端点：<code>{}</code></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">{actions}</div>{override_editor}</div>"#,
-                    escape_html(&sel.display_name),
-                    escape_html(&sel.node_id),
-                    escape_html(&sel.role_label),
-                    node_type_label(&sel.node_type),
-                    escape_html(&sel.platform),
-                    agent_tier_label(&sel.agent_tier),
-                    if sel.has_override { "已应用 AdminOverride" } else { "仅 Detected 自报/探测" },
-                    escape_html(&sel.services.join(", ")),
-                    escape_html(&sel.endpoint_url),
-                ));
-            }
-        } else {
-            // Fallback hairline table before first /api/nodes response arrives
+fn render_nodes_dev_groups_subview(store: &UiV2AppStore) -> String {
+    let mut out = String::new();
+    let dev_hosts: Vec<&NodeRegistryRow> = store
+        .node_registry
+        .iter()
+        .filter(|n| !n.archived && (n.node_type == "dev_host" || n.services.iter().any(|s| s == "dev_workspace")))
+        .collect();
+    out.push_str(r#"<div class="group-box" style="padding:14px;margin-bottom:10px;"><div style="font-size:13px;color:var(--text);font-weight:600;">开发组拓扑（Phase 3 规划预览）</div><div style="font-size:12px;color:var(--text-2);margin-top:4px;">DevGroup 将以虚拟能力编组叠加在下方开发主机之上，支持跨组目录感知与基于 Ticket + SwarmBoard + ReviewReceipt 的显式协作验收。</div></div>"#);
+    let rows: Vec<Vec<String>> = dev_hosts
+        .iter()
+        .map(|n| {
+            vec![
+                n.display_name.clone(),
+                n.role_label.clone(),
+                n.platform.clone(),
+                agent_tier_label(&n.agent_tier).to_string(),
+                mux::mux2_owned(n.online, "在线".into(), "离线".into()),
+            ]
+        })
+        .collect();
+    out.push_str(&render_hairline_table(
+        Some("已发现的开发主机候选节点"),
+        &["节点".into(), "角色".into(), "平台".into(), "执行层级".into(), "状态".into()],
+        &rows,
+        Some(4),
+    ));
+    out
+}
+
+fn render_nodes_overview_subview(store: &UiV2AppStore) -> String {
+    let mut out = String::new();
+    let f_type = store.nodes_filter_type.as_str();
+    let f_tier = store.nodes_filter_tier.as_str();
+    let chip = |attr: &str, val: &str, cur: &str, label: &str| {
+        let active = cur == val || (val == "all" && cur.is_empty());
+        let st = mux::mux2(active, "border-color:var(--text);color:var(--text);font-weight:600;", "");
+        format!(r#"<button type="button" class="chip-btn" style="{st}" {attr}="{val}">{label}</button>"#)
+    };
+    let add_btn = mux::mux2(
+        store.can_mutate_global_registry,
+        r#"<button type="button" class="chip-btn" style="margin-left:auto;" data-nodes-action="toggle_manual_form">+ 登记 Tier 0 节点</button>"#,
+        "",
+    );
+    out.push_str(&format!(
+        r#"<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">{}{}{}{}{}{}{}{add_btn}</div>"#,
+        chip("data-nodes-filter-type", "all", f_type, "全部类型"),
+        chip("data-nodes-filter-type", "storage", f_type, "存储"),
+        chip("data-nodes-filter-type", "router", f_type, "路由器"),
+        chip("data-nodes-filter-type", "vps", f_type, "VPS"),
+        chip("data-nodes-filter-type", "host", f_type, "主机"),
+        chip("data-nodes-filter-type", "dev_host", f_type, "开发主机"),
+        chip("data-nodes-filter-type", "mobile", f_type, "移动端"),
+    ));
+    out.push_str(&format!(
+        r#"<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">{}{}{}{}{}</div>"#,
+        chip("data-nodes-filter-tier", "all", f_tier, "全部层级"),
+        chip("data-nodes-filter-tier", "tier0_remote_exec_only", f_tier, "T0 纯远控"),
+        chip("data-nodes-filter-tier", "tier1_thin_agent", f_tier, "T1 瘦代理"),
+        chip("data-nodes-filter-tier", "tier2_full_agent", f_tier, "T2 全量"),
+        chip("data-nodes-filter-tier", "tier3_dev_cluster_member", f_tier, "T3 开发集群"),
+    ));
+
+    out.push_str(&mux::mux2(
+        store.manual_node_form_open && store.can_mutate_global_registry,
+        r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="font-size:12.5px;color:var(--text);font-weight:600;margin-bottom:8px;">登记 Tier 0 哑节点（路由器 / NAS / 无 Agent VPS）</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;"><input id="ha-mn-id" class="chip-btn" style="text-align:left;" placeholder="节点 ID（如 t2s-nas）" /><input id="ha-mn-name" class="chip-btn" style="text-align:left;" placeholder="显示名称" /><select id="ha-mn-type" class="chip-btn"><option value="storage">存储节点</option><option value="router">路由器</option><option value="vps">VPS</option><option value="host">主机</option><option value="dev_host">开发主机</option><option value="mobile">移动端</option></select><select id="ha-mn-platform" class="chip-btn"><option value="nas">NAS</option><option value="openwrt">OpenWrt</option><option value="linux">Linux</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="android">Android</option><option value="ios">iOS</option></select><input id="ha-mn-host" class="chip-btn" style="text-align:left;" placeholder="探测地址（如 100.77.11.8）" /><input id="ha-mn-port" class="chip-btn" style="text-align:left;" placeholder="探测端口（如 445）" /><input id="ha-mn-mount" class="chip-btn" style="text-align:left;" placeholder="存储挂载提示（可选）" /><input id="ha-mn-note" class="chip-btn" style="text-align:left;" placeholder="备注（可选）" /></div><div style="display:flex;gap:8px;margin-top:8px;"><button type="button" class="chip-btn" data-nodes-action="submit_manual_node">提交登记</button><button type="button" class="chip-btn" data-nodes-action="toggle_manual_form">取消</button></div></div>"#,
+        "",
+    ));
+
+    let nodes_html = mux::mux2_lazy(
+        store.node_registry.is_empty(),
+        (),
+        |_| {
             let rows_data: Vec<Vec<String>> = mux::mux2_lazy(
                 !store.node_metrics.is_empty(),
                 (),
@@ -2721,7 +2592,7 @@ fn render_nodes_panel(store: &UiV2AppStore) -> String {
                     ]]
                 },
             );
-            out.push_str(&render_hairline_table(
+            render_hairline_table(
                 Some("跨机节点算力与实时状态"),
                 &[
                     "主机节点".into(),
@@ -2731,9 +2602,193 @@ fn render_nodes_panel(store: &UiV2AppStore) -> String {
                 ],
                 &rows_data,
                 Some(3),
-            ));
-        }
-    }
+            )
+        },
+        |_| {
+            let filtered: Vec<&NodeRegistryRow> = store
+                .node_registry
+                .iter()
+                .filter(|n| !n.archived)
+                .filter(|n| f_type == "all" || f_type.is_empty() || n.node_type == f_type)
+                .filter(|n| f_tier == "all" || f_tier.is_empty() || n.agent_tier == f_tier)
+                .collect();
+            let mut list_html = String::new();
+            for n in &filtered {
+                let selected = store.selected_node_id.as_deref() == Some(n.node_id.as_str());
+                let border_style = mux::mux2(selected, "border-color:var(--text);", "");
+                let star = mux::mux2(n.is_global_default_storage, " ★", "");
+                let lat = n
+                    .probe_latency_ms
+                    .map(|ms| format!(" · {ms}ms"))
+                    .unwrap_or_default();
+                let svcs = mux::mux2_owned(n.services.is_empty(), String::new(), n.services.join(" · "));
+                let status_txt = mux::mux2(n.online, "在线", "离线");
+                list_html.push_str(&format!(
+                    r#"<div class="group-box" style="padding:10px 12px;margin-bottom:6px;cursor:pointer;{border_style}" data-select-node="{}"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><div style="font-size:13px;color:var(--text);font-weight:600;">{}{star} <span style="font-size:11px;font-weight:400;color:var(--text-2);margin-left:6px;">{}</span></div><div style="font-size:11.5px;color:var(--text-2);">{} · {} · {}{lat}</div></div><div style="font-size:11px;color:var(--text-3);margin-top:4px;">{} · {} · {svcs}</div></div>"#,
+                    escape_html(&n.node_id),
+                    escape_html(&n.display_name),
+                    escape_html(&n.role_label),
+                    node_type_label(&n.node_type),
+                    escape_html(&n.platform),
+                    status_txt,
+                    agent_tier_label(&n.agent_tier),
+                    escape_html(&n.cpu_mem_label),
+                ));
+            }
+            let list_html = mux::mux2_owned(
+                list_html.is_empty(),
+                r#"<div class="group-box" style="padding:14px;font-size:12px;color:var(--text-3);">当前筛选条件下无匹配节点。</div>"#.to_string(),
+                list_html,
+            );
+            let inspector_html = mux::mux_opt_lazy(
+                store
+                    .selected_node_id
+                    .as_deref()
+                    .and_then(|sid| store.node_registry.iter().find(|r| r.node_id == sid)),
+                |sel| {
+                    let mut actions = String::new();
+                    actions.push_str(&mux::mux2_owned(
+                        sel.role != "active_ceo" && sel.has_human_agent && sel.online,
+                        format!(
+                            r#"<button type="button" class="chip-btn" data-nodes-action="designate_ceo" data-node-id="{}">设为 Active CEO</button>"#,
+                            escape_html(&sel.node_id)
+                        ),
+                        String::new(),
+                    ));
+                    actions.push_str(&mux::mux2_owned(
+                        store.can_mutate_global_registry
+                            && (sel.has_storage || sel.node_type == "storage")
+                            && !sel.is_global_default_storage,
+                        format!(
+                            r#"<button type="button" class="chip-btn" data-nodes-action="set_global_storage" data-node-id="{}">设为全局默认存储</button>"#,
+                            escape_html(&sel.node_id)
+                        ),
+                        String::new(),
+                    ));
+                    actions.push_str(&mux::mux2_owned(
+                        sel.is_manual,
+                        format!(
+                            r#"<button type="button" class="chip-btn" data-nodes-action="probe_node" data-node-id="{}">立即探活</button>"#,
+                            escape_html(&sel.node_id)
+                        ),
+                        String::new(),
+                    ));
+                    actions.push_str(&mux::mux2_owned(
+                        store.can_mutate_global_registry && !sel.is_self,
+                        format!(
+                            r#"<button type="button" class="chip-btn" data-nodes-action="archive_node" data-node-id="{}">归档节点</button>"#,
+                            escape_html(&sel.node_id)
+                        ),
+                        String::new(),
+                    ));
+                    let type_opts: String = [
+                        ("storage", "存储节点"),
+                        ("router", "路由器"),
+                        ("vps", "VPS"),
+                        ("host", "主机"),
+                        ("dev_host", "开发主机"),
+                        ("mobile", "移动端"),
+                    ]
+                    .iter()
+                    .map(|(v, lbl)| {
+                        let s = mux::mux2(sel.node_type == *v, " selected", "");
+                        format!(r#"<option value="{v}"{s}>{lbl}</option>"#)
+                    })
+                    .collect();
+                    let override_editor = mux::mux2_owned(
+                        store.can_mutate_global_registry,
+                        format!(
+                            r#"<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;"><select id="ha-ov-type" class="chip-btn">{type_opts}</select><input id="ha-ov-name" class="chip-btn" style="text-align:left;" value="{}" placeholder="覆盖显示名" /><input id="ha-ov-note" class="chip-btn" style="text-align:left;" value="{}" placeholder="备注" /><button type="button" class="chip-btn" data-nodes-action="submit_node_override" data-node-id="{}">保存分类/备注</button></div>"#,
+                            escape_html(&sel.display_name),
+                            escape_html(&sel.note),
+                            escape_html(&sel.node_id),
+                        ),
+                        String::new(),
+                    );
+                    let override_state = mux::mux2(
+                        sel.has_override,
+                        "已应用 AdminOverride",
+                        "仅 Detected 自报/探测",
+                    );
+                    format!(
+                        r#"<div class="group-box" style="padding:12px 14px;margin-top:10px;"><div style="font-size:12.5px;color:var(--text);font-weight:600;">节点检视 · {} <code style="font-weight:400;margin-left:6px;">{}</code></div><div style="font-size:11.5px;color:var(--text-2);margin-top:4px;">角色：{} · 类型：{} · 平台：{} · 层级：{} · 覆盖状态：{override_state}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:4px;">服务清单：{} · 端点：<code>{}</code></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">{actions}</div>{override_editor}</div>"#,
+                        escape_html(&sel.display_name),
+                        escape_html(&sel.node_id),
+                        escape_html(&sel.role_label),
+                        node_type_label(&sel.node_type),
+                        escape_html(&sel.platform),
+                        agent_tier_label(&sel.agent_tier),
+                        escape_html(&sel.services.join(", ")),
+                        escape_html(&sel.endpoint_url),
+                    )
+                },
+                String::new,
+            );
+            format!("{list_html}{inspector_html}")
+        },
+    );
+    out.push_str(&nodes_html);
+    out
+}
+
+fn render_nodes_panel(store: &UiV2AppStore) -> String {
+    let mut out = render_sec_label("网络节点控制中心 · Active CEO / Node Master / 存储池", "Nodes");
+
+    // Area 1: Account Control Banner & Subview Switcher
+    let ceo_badge = mux::mux_opt_lazy(
+        store.active_ceo_node_id.as_deref(),
+        |ceo_id| format!(
+            r#"<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span style="font-size:12px;color:var(--text-2);">当前 Active CEO</span><code style="font-size:12px;padding:2px 8px;border:1px solid var(--line-1);border-radius:6px;color:var(--text);">{}</code><span style="font-size:11px;color:var(--text-3);">其余节点均为 Node Master（离线自治）</span></div>"#,
+            escape_html(ceo_id)
+        ),
+        || r#"<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span style="font-size:12px;color:var(--status-warning);">尚未指定 Active CEO · 当前所有节点作为 Node Master 独立工作</span><button type="button" class="chip-btn" data-nodes-action="designate_ceo" data-node-id="">指定本机为 Active CEO</button></div>"#.to_string(),
+    );
+    let readonly_note = mux::mux2(
+        !store.can_mutate_global_registry,
+        r#"<div style="margin-top:6px;font-size:11.5px;color:var(--text-3);">只读缓存模式：Active CEO 已在其他节点生效，本 Node Master 仅允许本地运行，不可修改全局节点覆盖或默认存储。</div>"#,
+        "",
+    );
+    let notice_html = store
+        .node_action_notice
+        .as_deref()
+        .map(|m| {
+            format!(
+                r#"<div style="margin-top:6px;font-size:11.5px;color:var(--text-2);border-left:2px solid var(--line-1);padding-left:8px;">{}</div>"#,
+                escape_html(m)
+            )
+        })
+        .unwrap_or_default();
+    out.push_str(&format!(
+        r#"<div class="group-box" style="padding:12px 14px;margin-bottom:10px;">{ceo_badge}{readonly_note}{notice_html}</div>"#
+    ));
+
+    let cur_sub = store.nodes_subview.as_str();
+    let sub_btn = |key: &str, label: &str| {
+        let active = cur_sub == key || (key == "overview" && cur_sub.is_empty());
+        let active_style = mux::mux2(active, "border-color:var(--text);color:var(--text);font-weight:600;", "");
+        format!(
+            r#"<button type="button" class="chip-btn" style="{active_style}" data-nodes-subview="{key}">{label}</button>"#
+        )
+    };
+    out.push_str(&format!(
+        r#"<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">{}{}{}<button type="button" class="chip-btn" style="margin-left:auto;" data-nodes-action="refresh">刷新</button></div>"#,
+        sub_btn("overview", "节点总览"),
+        sub_btn("storage", "存储池与默认路由"),
+        sub_btn("dev_groups", "开发组拓扑"),
+    ));
+    out.push_str(&mux::mux2_lazy(
+        cur_sub == "storage",
+        (),
+        |_| render_nodes_storage_subview(store),
+        |_| {
+            mux::mux2_lazy(
+                cur_sub == "dev_groups",
+                (),
+                |_| render_nodes_dev_groups_subview(store),
+                |_| render_nodes_overview_subview(store),
+            )
+        },
+    ));
 
     let pwr_rows = vec![PlanarGroupRow {
         leading_icon: Some((IconId::PanelStats, DotSemantic::Normal)),

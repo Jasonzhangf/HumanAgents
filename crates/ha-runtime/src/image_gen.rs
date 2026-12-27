@@ -93,7 +93,7 @@ fn sanitize_slug(prompt: &str) -> String {
 }
 
 fn temp_staging_root() -> PathBuf {
-    let preferred = PathBuf::from("/Volumes/extension/tmp/humanagent");
+    let preferred = PathBuf::from(ha_types::test_tmp_root());
     if preferred.parent().is_some_and(|p| p.exists()) {
         preferred
     } else {

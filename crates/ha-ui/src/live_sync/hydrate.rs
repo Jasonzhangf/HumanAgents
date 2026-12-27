@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use super::*;
 use crate::store::{NodeRegistryRow, StoragePoolUiState};
+use pipeline_runtime::operators::mux;
 use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
 
 pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
@@ -1093,11 +1094,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn display_cluster_role_label(raw: &str) -> &'static str {
-    if raw == "active_ceo" {
-        "Active CEO"
-    } else {
-        "Node Master"
-    }
+    mux::mux2(raw == "active_ceo", "Active CEO", "Node Master")
 }
 
 pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
@@ -1106,8 +1103,16 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
     };
     let is_full_registry = val.get("storagePool").is_some()
         || nodes_arr.iter().any(|n| n.get("nodeType").is_some());
+    mux::mux2_lazy(
+        is_full_registry,
+        (store, val, nodes_arr),
+        |(store, val, nodes_arr)| hydrate_full_node_registry(store, val, nodes_arr),
+        |(store, _val, nodes_arr)| hydrate_legacy_node_metrics(store, nodes_arr),
+    );
+}
 
-    if is_full_registry {
+fn hydrate_full_node_registry(store: &mut UiV2AppStore, val: &Value, nodes_arr: &[Value]) {
+
         store.active_ceo_node_id = val
             .get("activeCeoNodeId")
             .and_then(Value::as_str)
@@ -1122,15 +1127,15 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             .get("canMutateGlobalRegistry")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        if let Some(sp) = val.get("storagePool") {
+        on_some(val.get("storagePool"), |sp| {
             let mut proj_ov = Vec::new();
-            if let Some(map) = sp.get("projectOverrides").and_then(Value::as_object) {
+            on_some(sp.get("projectOverrides").and_then(Value::as_object), |map| {
                 for (k, v) in map {
-                    if let Some(nid) = v.as_str() {
+                    on_some(v.as_str(), |nid| {
                         proj_ov.push((k.clone(), nid.to_string()));
-                    }
+                    });
                 }
-            }
+            });
             let resolved = sp.get("resolvedDefault").filter(|v| !v.is_null());
             let alert = sp.get("failClosedAlert").filter(|v| !v.is_null());
             store.storage_pool = StoragePoolUiState {
@@ -1162,7 +1167,7 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
                     .and_then(Value::as_str)
                     .map(ToString::to_string),
             };
-        }
+        });
 
         let prev_metrics: std::collections::BTreeMap<String, (String, String)> = store
             .node_metrics
@@ -1172,14 +1177,14 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
         let mut reg_rows = Vec::with_capacity(nodes_arr.len());
         for n in nodes_arr {
             let node_id = n.get("nodeId").and_then(Value::as_str).unwrap_or("").trim();
-            if node_id.is_empty() {
+            let Some(()) = (!node_id.is_empty()).then_some(()) else {
                 continue;
-            }
+            };
             let is_self = n.get("isSelf").and_then(Value::as_bool).unwrap_or(false);
             let raw_role = n
                 .get("role")
                 .and_then(Value::as_str)
-                .unwrap_or(if is_self { "active_ceo" } else { "node_master" });
+                .unwrap_or(mux::mux2(is_self, "active_ceo", "node_master"));
             let display_name = n
                 .get("displayName")
                 .or_else(|| n.get("nickname"))
@@ -1215,8 +1220,8 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
                 .cloned()
                 .unwrap_or_else(|| {
                     (
-                        if online { "在线就绪".into() } else { "离线".into() },
-                        if online { "正常".into() } else { "离线".into() },
+                        mux::mux2_owned(online, "在线就绪".to_string(), "离线".to_string()),
+                        mux::mux2_owned(online, "正常".to_string(), "离线".to_string()),
                     )
                 });
             reg_rows.push(NodeRegistryRow {
@@ -1267,16 +1272,19 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             .selected_node_id
             .as_deref()
             .is_some_and(|sid| store.node_registry.iter().any(|r| r.node_id == sid));
-        if !sel_valid {
-            store.selected_node_id = store
+        let previous_selected = store.selected_node_id.take();
+        store.selected_node_id = mux::mux2_owned(
+            sel_valid,
+            previous_selected,
+            store
                 .node_registry
                 .iter()
                 .find(|r| !r.archived)
-                .map(|r| r.node_id.clone());
-        }
-        return;
-    }
+                .map(|r| r.node_id.clone()),
+        );
+}
 
+fn hydrate_legacy_node_metrics(store: &mut UiV2AppStore, nodes_arr: &[Value]) {
     let mut hosts = Vec::new();
     let mut metric_rows = Vec::new();
 
@@ -1448,12 +1456,15 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             is_self,
         });
 
-        if let Some(reg) = store.node_registry.iter_mut().find(|r| r.node_id == node_id) {
-            reg.cpu_mem_label = cpu_mem_label;
-            reg.status_label = status_label;
-            reg.online = online;
-            reg.role_label = role_label.to_string();
-        }
+        on_some(
+            store.node_registry.iter_mut().find(|r| r.node_id == node_id),
+            |reg| {
+                reg.cpu_mem_label = cpu_mem_label;
+                reg.status_label = status_label;
+                reg.online = online;
+                reg.role_label = role_label.to_string();
+            },
+        );
     }
 
     store.hosts = hosts;

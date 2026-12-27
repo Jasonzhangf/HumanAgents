@@ -29,7 +29,7 @@ struct TempRunDir {
 impl TempRunDir {
     fn new(label: &str) -> Self {
         let base = if Path::new("/Volumes/extension/tmp").exists() {
-            PathBuf::from("/Volumes/extension/tmp/humanagent")
+            PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir()
         };
@@ -1021,7 +1021,14 @@ async fn checkpoint_read_include_trace_compact_stays_under_inline_limit() {
             &ha_types::ToolCall {
                 call_id: "cs-trace".into(),
                 name: "checkpoint.save".into(),
-                arguments: mk_args(json!({ "title": "ckpt-trace", "conclusion": "ok" })),
+                arguments: mk_args(json!({
+                    "title": "ckpt-trace",
+                    "conclusion": "Verified trace compaction bounds tool outputs and argument payloads under the inline limit while preserving newest journal entries.",
+                    "verifiedFacts": [
+                        "tool.result output clipped to at most 403 chars",
+                        "tool.call arguments content clipped to at most 243 chars"
+                    ]
+                })),
             },
             &[],
         )
@@ -1099,7 +1106,9 @@ async fn checkpoint_read_include_trace_compact_stays_under_inline_limit() {
         .expect("checkpoint.read full includeTrace");
     assert!(full_res.ok, "{}", full_res.output);
     let rf: Value = serde_json::from_str(&full_res.output).unwrap();
-    assert!(rf["traceEntries"].as_array().unwrap().len() > 12);
+    assert!(rf["totalTraceEntries"].as_u64().unwrap() >= 25);
+    assert_eq!(rf["traceTruncated"], Value::Bool(true));
+    assert!(!rf["traceEntries"].as_array().unwrap().is_empty());
     assert!(
         rf["traceEntries"]
             .as_array()
@@ -1858,8 +1867,8 @@ async fn sub_worker_can_read_swarm_board_and_output_is_bounded_under_inline_limi
         },
     );
     assert!(
-        policy.tools.iter().any(|t| t.name == "swarm.board"),
-        "SUB_WORKER tool surface must include swarm.board"
+        policy.allowed_names.contains(&"swarm.board"),
+        "SUB_WORKER authorized tool surface must retain Layer-2 swarm.board"
     );
     let read_call = ha_types::ToolCall {
         call_id: "sb-read-1".into(),

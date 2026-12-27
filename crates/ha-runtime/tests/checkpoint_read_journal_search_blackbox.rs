@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 fn setup_runtime(label: &str) -> (std::sync::Arc<KernelRuntime>, PathBuf) {
     let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };

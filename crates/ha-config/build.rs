@@ -435,35 +435,11 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             r.name
         );
     }
-    for (tool, expected_roles) in [
-        (
-            "swarm.list",
-            RoleSurfaceMask::CEO
-                .or(RoleSurfaceMask::EXPLICIT)
-                .or(RoleSurfaceMask::IMPLICIT)
-                .or(RoleSurfaceMask::PATROL)
-                .or(RoleSurfaceMask::AUDITOR)
-                .or(RoleSurfaceMask::SUB_AUDITOR)
-                .or(RoleSurfaceMask::TECH_MASTER),
-        ),
-        (
-            "swarm.read",
-            RoleSurfaceMask::CEO
-                .or(RoleSurfaceMask::EXPLICIT)
-                .or(RoleSurfaceMask::IMPLICIT)
-                .or(RoleSurfaceMask::AUDITOR)
-                .or(RoleSurfaceMask::SUB_AUDITOR)
-                .or(RoleSurfaceMask::TECH_MASTER)
-                .or(RoleSurfaceMask::SUB_WORKER)
-                .or(RoleSurfaceMask::SUB_REVIEWER),
-        ),
-        ("swarm.rewire", RoleSurfaceMask::IMPLICIT),
-        ("swarm.post", RoleSurfaceMask::SUB_WORKER),
-    ] {
-        let r = seen.get(tool).expect("swarm visibility contract tool exists");
+    for tool in ["comm.send", "swarm.list", "swarm.read", "swarm.post", "swarm.board", "swarm.rewire"] {
+        let r = seen.get(tool).expect("Layer-2 swarm/comms op exists");
         assert!(
-            r.expose_to_model && r.hot_roles.contains(expected_roles),
-            "OPERATION_CONTRACT_TABLE `{tool}` must be exposed on expected role mask"
+            !r.expose_to_model && r.hot_roles.0 == 0,
+            "OPERATION_CONTRACT_TABLE `{tool}` must stay Layer-2 (expose_to_model=false, hot_roles=NONE)"
         );
     }
 

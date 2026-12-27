@@ -16,7 +16,7 @@ struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };
@@ -419,7 +419,15 @@ async fn plugin_promote_enforces_matching_gate1_request_and_consumes_it() {
         .unwrap();
     let reh = rt
         .plugin_host
-        .complete_rehearsal("prompt-bundle-a", "1.0.0", "task-reh-a", true, 0, 5, "ok")
+        .complete_rehearsal(ha_runtime::plugin_host::CompleteRehearsalInput {
+            plugin_id: "prompt-bundle-a",
+            version: "1.0.0",
+            e2e_task_id: "task-reh-a",
+            e2e_task_passed: true,
+            error_count: 0,
+            latency_p95_ms: 5,
+            summary: "ok",
+        })
         .await
         .unwrap();
     assert!(reh.passed);

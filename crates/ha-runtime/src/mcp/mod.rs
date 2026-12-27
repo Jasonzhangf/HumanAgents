@@ -524,7 +524,7 @@ impl McpClientManager {
         let id = session.transport.alloc_id();
         let req =
             build_mcp_events_unsubscribe_request(id, event_name, arguments, callback_url);
-        let _ = session.transport.send_request(id, &req).await?;
+        session.transport.send_request(id, &req).await?;
         Ok(())
     }
 

@@ -180,6 +180,17 @@ impl Drop for PrefixWarmupGuard<'_> {
     }
 }
 
+
+pub(crate) struct PrefixWarmupGateRequest<'a> {
+    pub provider_id: &'a str,
+    pub model: &'a str,
+    pub project_scope: &'a str,
+    pub role_tag: &'a str,
+    pub task_id: &'a str,
+    pub is_first_step: bool,
+    pub is_concurrent_subagent: bool,
+}
+
 impl KernelRuntime {
     fn congestion_clock_ms(&self) -> u64 {
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -270,18 +281,20 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn acquire_prefix_warmup_gate(
         &self,
-        provider_id: &str,
-        model: &str,
-        project_scope: &str,
-        role_tag: &str,
-        task_id: &str,
-        is_first_step: bool,
-        is_concurrent_subagent: bool,
+        request: PrefixWarmupGateRequest<'_>,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Option<PrefixWarmupGuard<'_>> {
+        let PrefixWarmupGateRequest {
+            provider_id,
+            model,
+            project_scope,
+            role_tag,
+            task_id,
+            is_first_step,
+            is_concurrent_subagent,
+        } = request;
         if *abort_rx.borrow() {
             return None;
         }
@@ -869,7 +882,7 @@ mod tests {
     use super::*;
 
     fn mk_rt() -> (std::path::PathBuf, Arc<KernelRuntime>) {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent/tests")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root()).join("tests")
             .join(format!("ph-cache-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("workspace")).expect("create temp ws");
         let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
@@ -890,13 +903,15 @@ mod tests {
 
         let mut leader = rt
             .acquire_prefix_warmup_gate(
-                "rcc-10000",
-                "omlx/Qwen4",
-                "proj-a",
-                "worker",
-                "task-1",
-                true,
-                true,
+                PrefixWarmupGateRequest {
+                    provider_id: "rcc-10000",
+                    model: "omlx/Qwen4",
+                    project_scope: "proj-a",
+                    role_tag: "worker",
+                    task_id: "task-1",
+                    is_first_step: true,
+                    is_concurrent_subagent: true,
+                },
                 &mut rx1,
             )
             .await
@@ -907,15 +922,17 @@ mod tests {
         let waiter2 = tokio::spawn(async move {
             let g = rt2
                 .acquire_prefix_warmup_gate(
-                    "rcc-10000",
-                    "omlx/Qwen4",
-                    "proj-a",
-                    "worker",
-                    "task-2",
-                    true,
-                    true,
-                    &mut rx2,
-                )
+                PrefixWarmupGateRequest {
+                    provider_id: "rcc-10000",
+                    model: "omlx/Qwen4",
+                    project_scope: "proj-a",
+                    role_tag: "worker",
+                    task_id: "task-2",
+                    is_first_step: true,
+                    is_concurrent_subagent: true,
+                },
+                &mut rx2,
+            )
                 .await
                 .expect("waiter2 acquired");
             g.is_leader
@@ -925,15 +942,17 @@ mod tests {
         let waiter3 = tokio::spawn(async move {
             let g = rt3
                 .acquire_prefix_warmup_gate(
-                    "rcc-10000",
-                    "omlx/Qwen4",
-                    "proj-a",
-                    "worker",
-                    "task-3",
-                    true,
-                    true,
-                    &mut rx3,
-                )
+                PrefixWarmupGateRequest {
+                    provider_id: "rcc-10000",
+                    model: "omlx/Qwen4",
+                    project_scope: "proj-a",
+                    role_tag: "worker",
+                    task_id: "task-3",
+                    is_first_step: true,
+                    is_concurrent_subagent: true,
+                },
+                &mut rx3,
+            )
                 .await
                 .expect("waiter3 acquired");
             g.is_leader
@@ -962,13 +981,15 @@ mod tests {
         let (_tb, mut rxb) = tokio::sync::watch::channel(false);
         let cold_leader = rt
             .acquire_prefix_warmup_gate(
-                "rcc-10000",
-                "omlx/Qwen4",
-                "proj-b",
-                "worker",
-                "task-a",
-                true,
-                true,
+                PrefixWarmupGateRequest {
+                    provider_id: "rcc-10000",
+                    model: "omlx/Qwen4",
+                    project_scope: "proj-b",
+                    role_tag: "worker",
+                    task_id: "task-a",
+                    is_first_step: true,
+                    is_concurrent_subagent: true,
+                },
                 &mut rxa,
             )
             .await
@@ -978,15 +999,17 @@ mod tests {
         let next_waiter = tokio::spawn(async move {
             let g = rtb
                 .acquire_prefix_warmup_gate(
-                    "rcc-10000",
-                    "omlx/Qwen4",
-                    "proj-b",
-                    "worker",
-                    "task-b",
-                    true,
-                    true,
-                    &mut rxb,
-                )
+                PrefixWarmupGateRequest {
+                    provider_id: "rcc-10000",
+                    model: "omlx/Qwen4",
+                    project_scope: "proj-b",
+                    role_tag: "worker",
+                    task_id: "task-b",
+                    is_first_step: true,
+                    is_concurrent_subagent: true,
+                },
+                &mut rxb,
+            )
                 .await
                 .expect("takeover");
             g.is_leader

@@ -1,5 +1,6 @@
 // @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::mux;
 use ha_types::circuit_ops::{mux2_lazy, mux_opt_lazy, on_ok, on_some, value_into_object, when};
 
 pub(crate) fn normalize_ticket_kind(raw: &str) -> &'static str {
@@ -2975,11 +2976,11 @@ pub fn on_generic_backend_op(
         when(!tid.is_empty() && store.live_sync_enabled, || {
             let enc = urlencode_component(tid);
             let raw = arg1.trim();
-            let body = if raw.starts_with('{') {
-                raw.to_string()
-            } else {
-                format!("{{\"op\":\"update_override\",\"nodeId\":{}}}", q(tid))
-            };
+            let body = mux::mux2_owned(
+                raw.starts_with('{'),
+                raw.to_string(),
+                format!("{{\"op\":\"update_override\",\"nodeId\":{}}}", q(tid)),
+            );
             push_post_raw(
                 store,
                 "op:node.update_override",
@@ -3004,11 +3005,11 @@ pub fn on_generic_backend_op(
         });
     });
     when(resource == "storage" && op == "set_default", || {
-        let scope = if arg1.trim().is_empty() { "global" } else { arg1.trim() };
+        let scope = mux::mux2(arg1.trim().is_empty(), "global", arg1.trim());
         let pid = arg2.trim();
         let tid = target_id.trim();
         when(store.live_sync_enabled, || {
-            let node_json = if tid.is_empty() { "null".to_string() } else { q(tid) };
+            let node_json = mux::mux2_owned(tid.is_empty(), "null".to_string(), q(tid));
             let body = format!(
                 "{{\"op\":\"set_default\",\"scope\":{},\"projectId\":{},\"nodeId\":{}}}",
                 q(scope),

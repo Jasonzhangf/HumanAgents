@@ -79,10 +79,12 @@ impl EventNotificationSender {
             params: serde_json::json!({ "reason": reason }),
         };
         if let Ok(permit) = Arc::clone(&self.available_bytes).try_acquire_many_owned(0) {
-            let _ = self.tx.send(QueuedEventNotification {
+            if self.tx.send(QueuedEventNotification {
                 notification: notif,
                 _permit: permit,
-            });
+            }).is_err() {
+                eprintln!("[mcp] event stream subscriber dropped terminated notification");
+            }
         }
         self.close();
     }

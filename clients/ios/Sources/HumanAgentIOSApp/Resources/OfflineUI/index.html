@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="0216c1bcac39c4be" />
+  <meta name="ha-ui-build-id" content="c7c0e620796ec008" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -329,6 +329,7 @@
     const TRANSIENT_POPOVER_SPECS = [
       { menu: '#ha-scope-menu', trigger: '#btn-scope-trigger' },
       { menu: '#ha-composer-plus-pop', trigger: '#btn-composer-plus' },
+      { menu: '#ha-composer-effort-pop', trigger: '#btn-composer-effort' },
       { menu: '.slash-popup', trigger: '#ha-composer-input' },
       { menu: '.composer-advanced', trigger: '[data-toggle-fold="composer_more"]' },
       { menu: '.proj-action-menu', trigger: '[data-sidebar-project-menu]' },
@@ -1578,6 +1579,18 @@
                   domTouched = true;
                 } else if (curPlus && nxtPlus && curPlus.innerHTML !== nxtPlus.innerHTML) {
                   morphInto(curPlus, nxtPlus);
+                  domTouched = true;
+                }
+                const curEff = curDock.querySelector('#ha-composer-effort-pop');
+                const nxtEff = nxtDock.querySelector('#ha-composer-effort-pop');
+                if (!curEff && nxtEff) {
+                  curDock.insertBefore(nxtEff, curDock.firstChild);
+                  domTouched = true;
+                } else if (curEff && !nxtEff) {
+                  curEff.remove();
+                  domTouched = true;
+                } else if (curEff && nxtEff && curEff.innerHTML !== nxtEff.innerHTML) {
+                  morphInto(curEff, nxtEff);
                   domTouched = true;
                 }
               }
@@ -3638,6 +3651,9 @@
         }
         if (ds.uiAct === 'toggle-composer-plus') {
           return void dispatchAction({ act: 'toggle_composer_plus' }, true);
+        }
+        if (ds.uiAct === 'toggle-composer-effort') {
+          return void dispatchAction({ act: 'toggle_composer_effort' }, true);
         }
         if (ds.uiAct === 'toggle-project-history') {
           const pid = ds.projectId || '';

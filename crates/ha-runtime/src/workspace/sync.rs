@@ -2,6 +2,7 @@ use super::*;
 use registry::{
     effective_self_source_repo_path, load_runtime_settings_doc, make_project,
     read_runtime_settings_doc_strict, reconcile_self_source_projects, save_runtime_settings,
+    RuntimeSettingsSaveValues,
     save_workspaces, try_save_queued_prompts, update_runtime_settings_doc,
 };
 use std::sync::Arc;
@@ -376,13 +377,15 @@ impl KernelRuntime {
         if let Some((mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode, self_repo)) = settings_snap {
             save_runtime_settings(
                 &self.config.data_root,
-                mode,
-                &overrides,
-                save_logs,
-                busy_input_mode,
-                &stats_tz,
-                mem_mode,
-                self_repo.as_deref(),
+                RuntimeSettingsSaveValues {
+                    mode: mode,
+                    overrides: &overrides,
+                    save_success_logs: save_logs,
+                    busy_input_mode,
+                    stats_timezone: &stats_tz,
+                    memory_audit_trigger_mode: mem_mode,
+                    self_source_repo_path: self_repo.as_deref(),
+                },
             )
             .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
         }
@@ -1069,15 +1072,17 @@ impl KernelRuntime {
             (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone(), st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
         if let Err(err) = save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &overrides,
-            save_logs,
-            busy_input_mode,
-            &stats_tz,
-            mem_mode,
-            self_repo.as_deref(),
-        ) {
+                &self.config.data_root,
+                RuntimeSettingsSaveValues {
+                    mode: mode,
+                    overrides: &overrides,
+                    save_success_logs: save_logs,
+                    busy_input_mode,
+                    stats_timezone: &stats_tz,
+                    memory_audit_trigger_mode: mem_mode,
+                    self_source_repo_path: self_repo.as_deref(),
+                },
+            ) {
             eprintln!("[ha-runtime] set_sandbox_mode persist failed: {err}");
         }
         mode
@@ -1102,15 +1107,17 @@ impl KernelRuntime {
             (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone(), st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
         if let Err(err) = save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &overrides,
-            save_logs,
-            busy_input_mode,
-            &stats_tz,
-            mem_mode,
-            self_repo.as_deref(),
-        ) {
+                &self.config.data_root,
+                RuntimeSettingsSaveValues {
+                    mode: mode,
+                    overrides: &overrides,
+                    save_success_logs: save_logs,
+                    busy_input_mode,
+                    stats_timezone: &stats_tz,
+                    memory_audit_trigger_mode: mem_mode,
+                    self_source_repo_path: self_repo.as_deref(),
+                },
+            ) {
             eprintln!("[ha-runtime] set_busy_input_mode persist failed: {err}");
         }
         busy_input_mode
@@ -1138,15 +1145,17 @@ impl KernelRuntime {
             )
         };
         if let Err(err) = save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &overrides,
-            save_logs,
-            busy_input_mode,
-            &stats_tz,
-            memory_audit_trigger_mode,
-            self_repo.as_deref(),
-        ) {
+                &self.config.data_root,
+                RuntimeSettingsSaveValues {
+                    mode: mode,
+                    overrides: &overrides,
+                    save_success_logs: save_logs,
+                    busy_input_mode,
+                    stats_timezone: &stats_tz,
+                    memory_audit_trigger_mode: memory_audit_trigger_mode,
+                    self_source_repo_path: self_repo.as_deref(),
+                },
+            ) {
             eprintln!("[ha-runtime] set_memory_audit_trigger_mode persist failed: {err}");
         }
         self.broadcast_update(
@@ -1177,15 +1186,17 @@ impl KernelRuntime {
             (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
         save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &overrides,
-            save_logs,
-            busy_input_mode,
-            target,
-            mem_mode,
-            self_repo.as_deref(),
-        )
+                &self.config.data_root,
+                RuntimeSettingsSaveValues {
+                    mode: mode,
+                    overrides: &overrides,
+                    save_success_logs: save_logs,
+                    busy_input_mode,
+                    stats_timezone: target,
+                    memory_audit_trigger_mode: mem_mode,
+                    self_source_repo_path: self_repo.as_deref(),
+                },
+            )
         .map_err(|e| ha_types::KernelError::Io(std::io::Error::other(e)))?;
         self.broadcast_update("settings.updated", serde_json::json!({ "statsTimezone": target }));
         Ok(target.to_string())
@@ -1244,15 +1255,17 @@ impl KernelRuntime {
             )
         };
         save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &overrides,
-            save_logs,
-            busy_input_mode,
-            &stats_tz,
-            mem_mode,
-            cleaned.as_deref(),
-        )
+                &self.config.data_root,
+                RuntimeSettingsSaveValues {
+                    mode: mode,
+                    overrides: &overrides,
+                    save_success_logs: save_logs,
+                    busy_input_mode,
+                    stats_timezone: &stats_tz,
+                    memory_audit_trigger_mode: mem_mode,
+                    self_source_repo_path: cleaned.as_deref(),
+                },
+            )
         .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
         let effective = effective_self_source_repo_path(cleaned.as_deref());
         let (changed, ws_snap) = {

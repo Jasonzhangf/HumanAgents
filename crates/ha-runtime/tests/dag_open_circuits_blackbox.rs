@@ -1,5 +1,6 @@
 //! Blackbox regression tests for DAG open-circuit fixes:
-//! - BUG-proj-787818a8-0171: Swarm tool exposure across Explicit, Implicit, Worker, Reviewer
+//! - BUG-proj-787818a8-0171: Swarm tools stay authorized across Explicit, Implicit, Worker, Reviewer
+//!   while the model-exposed surface stays fixed at 20 primitives.
 //! - BUG-proj-787818a8-0172: managed_exec completion TOCTOU race guard on turn.end
 //! - BUG-proj-787818a8-0173: Implicit manager_diagnosis enabled
 
@@ -26,9 +27,9 @@ fn tool_names(
         project_has_inflight_execution: false,
         has_enabled_mcp_servers: false,
     })
-    .tools
+    .allowed_names
     .into_iter()
-    .map(|t| t.name)
+    .map(ToString::to_string)
     .collect()
 }
 
@@ -58,7 +59,7 @@ fn role_tool_surfaces_expose_required_swarm_visibility_tools() {
 #[tokio::test]
 async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_presented() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };

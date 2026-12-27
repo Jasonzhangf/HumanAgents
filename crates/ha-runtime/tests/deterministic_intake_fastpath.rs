@@ -13,7 +13,7 @@ struct TempDataRoot(PathBuf);
 impl TempDataRoot {
     fn new(label: &str) -> Self {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            PathBuf::from("/Volumes/extension/tmp/humanagent")
+            PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };

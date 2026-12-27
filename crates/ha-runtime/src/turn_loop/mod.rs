@@ -419,7 +419,7 @@ mod storm_tests {
     #[tokio::test]
     async fn admission_error_storm_throttles_applies_backoff_and_trips_circuit_breaker() {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir()
         };
@@ -495,7 +495,7 @@ mod storm_tests {
     #[tokio::test]
     async fn drain_queue_defers_task_under_active_backoff() {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir()
         };

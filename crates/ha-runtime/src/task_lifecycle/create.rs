@@ -726,7 +726,7 @@ mod tests {
     #[tokio::test]
     async fn deliver_and_wake_task_preserves_prev_was_human_for_preemption_with_delivery_event_id() {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };
@@ -826,7 +826,7 @@ mod tests {
 
     fn setup_cas_test_runtime(label: &str) -> (Arc<KernelRuntime>, std::path::PathBuf) {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };

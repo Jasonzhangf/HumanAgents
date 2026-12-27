@@ -917,7 +917,7 @@ mod tests {
     fn run_compaction_evicts_packed_closed_tasks_from_scheduler_memory_and_keeps_archive_readable() {
         let tmp = tempfile::Builder::new()
             .prefix("ha-compactor-evict-")
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(ha_types::test_tmp_root())
             .expect("create compactor test tempdir");
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(tmp.path().to_path_buf()),

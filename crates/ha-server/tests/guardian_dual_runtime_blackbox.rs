@@ -22,7 +22,7 @@ mod unix_tests {
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = PathBuf::from(ha_types::test_tmp_root());
         let dir = base.join(format!("guardian-test-{tag}-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).expect("create temp root");
         dir

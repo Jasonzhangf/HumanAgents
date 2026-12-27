@@ -313,30 +313,11 @@ impl PluginHost {
 
     /// Completes a rehearsal session using deterministic checks (no model self-grading),
     /// persists a version-bound `RehearsalReceipt`, transitions lifecycle, and unbinds the route.
-    #[allow(clippy::too_many_arguments)]
     pub async fn complete_rehearsal(
         &self,
-        plugin_id: &str,
-        version: &str,
-        e2e_task_id: &str,
-        e2e_task_passed: bool,
-        error_count: u32,
-        latency_p95_ms: u64,
-        summary: &str,
+        input: rehearsal::CompleteRehearsalInput<'_>,
     ) -> Result<RehearsalOutcome, String> {
-        rehearsal::complete_rehearsal(
-            self,
-            rehearsal::CompleteRehearsalInput {
-                plugin_id,
-                version,
-                e2e_task_id,
-                e2e_task_passed,
-                error_count,
-                latency_p95_ms,
-                summary,
-            },
-        )
-        .await
+        rehearsal::complete_rehearsal(self, input).await
     }
 
     /// Risk-tiered promotion followed by graceful drain of the previous active Sidecar slot.

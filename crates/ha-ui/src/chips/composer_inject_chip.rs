@@ -195,87 +195,109 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
     let ak = store.active_agent_key.as_str();
     let session_has_live_task =
         store.session_has_live_execution(ak, &store.active_session_id);
-    let token_speed_label = if store.scene == PrimaryScene::ImplicitReadonlyDrill {
-        store
-            .active_drill_task_id
-            .as_deref()
-            .and_then(|tid| store.task_live_telemetry.get(tid))
-            .and_then(|t| t.token_speed_tps())
-            .map(crate::store::format_token_speed_label)
-            .filter(|s| !s.is_empty())
-    } else if store.session_subview == "workers" && !store.active_worker_focus.is_empty() {
-        store
-            .task_live_telemetry
-            .get(store.active_worker_focus.as_str())
-            .and_then(|t| t.token_speed_tps())
-            .map(crate::store::format_token_speed_label)
-            .filter(|s| !s.is_empty())
-    } else {
-        let pid = store.active_project_id.as_str();
-        let ak_str = store.active_agent_key.as_str();
-        let sid = store.active_session_id.as_str();
-        let is_ceo = store.is_ceo_agent_key(ak_str);
-        let live_in_session: Vec<&ha_types::TaskSnapshot> = store
-            .sse_store
-            .tasks()
-            .values()
-            .filter(|t| {
-                t.status.is_live()
-                    && !t.archived
-                    && mux::mux2(
-                        is_ceo,
-                        t.agent_key.as_deref() == Some(ak_str)
-                            || t.current_owner.as_deref() == Some(ak_str),
-                        store.task_belongs_to_session(t, ak_str, pid, sid),
-                    )
-            })
-            .collect();
-        let live_worker_count = live_in_session
-            .iter()
-            .filter(|t| t.parent_task_id.is_some() || t.subagent_role.is_some())
-            .count();
-        let primary_root = live_in_session
-            .iter()
-            .copied()
-            .filter(|t| {
-                t.parent_task_id.is_none()
-                    && t.subagent_role.is_none()
-                    && (t.agent_key.as_deref() == Some(ak_str)
-                        || t.current_owner.as_deref() == Some(ak_str))
-            })
-            .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
-        let root_tps = |root: &ha_types::TaskSnapshot| {
+    let token_speed_label = mux::mux2_lazy(
+        store.scene == PrimaryScene::ImplicitReadonlyDrill,
+        (),
+        |_| {
             store
-                .task_live_telemetry
-                .get(&root.task_id)
+                .active_drill_task_id
+                .as_deref()
+                .and_then(|tid| store.task_live_telemetry.get(tid))
                 .and_then(|t| t.token_speed_tps())
-        };
-        let resolved_tps = if live_worker_count > 1 {
-            primary_root
-                .filter(|r| store.is_task_actually_working(r))
-                .and_then(root_tps)
-        } else if let Some(tps) = primary_root.and_then(root_tps) {
-            Some(tps)
-        } else {
-            let mut single: Vec<f64> = live_in_session
-                .iter()
-                .filter_map(|t| {
+                .map(crate::store::format_token_speed_label)
+                .filter(|s| !s.is_empty())
+        },
+        |_| {
+            mux::mux2_lazy(
+                store.session_subview == "workers" && !store.active_worker_focus.is_empty(),
+                (),
+                |_| {
                     store
                         .task_live_telemetry
-                        .get(&t.task_id)
-                        .and_then(|tele| tele.token_speed_tps())
-                })
-                .collect();
-            if single.len() == 1 {
-                single.pop()
-            } else {
-                None
-            }
-        };
-        resolved_tps
-            .map(crate::store::format_token_speed_label)
-            .filter(|s| !s.is_empty())
-    };
+                        .get(store.active_worker_focus.as_str())
+                        .and_then(|t| t.token_speed_tps())
+                        .map(crate::store::format_token_speed_label)
+                        .filter(|s| !s.is_empty())
+                },
+                |_| {
+                    let pid = store.active_project_id.as_str();
+                    let ak_str = store.active_agent_key.as_str();
+                    let sid = store.active_session_id.as_str();
+                    let is_ceo = store.is_ceo_agent_key(ak_str);
+                    let live_in_session: Vec<&ha_types::TaskSnapshot> = store
+                        .sse_store
+                        .tasks()
+                        .values()
+                        .filter(|t| {
+                            t.status.is_live()
+                                && !t.archived
+                                && mux::mux2(
+                                    is_ceo,
+                                    t.agent_key.as_deref() == Some(ak_str)
+                                        || t.current_owner.as_deref() == Some(ak_str),
+                                    store.task_belongs_to_session(t, ak_str, pid, sid),
+                                )
+                        })
+                        .collect();
+                    let live_worker_count = live_in_session
+                        .iter()
+                        .filter(|t| t.parent_task_id.is_some() || t.subagent_role.is_some())
+                        .count();
+                    let primary_root = live_in_session
+                        .iter()
+                        .copied()
+                        .filter(|t| {
+                            t.parent_task_id.is_none()
+                                && t.subagent_role.is_none()
+                                && (t.agent_key.as_deref() == Some(ak_str)
+                                    || t.current_owner.as_deref() == Some(ak_str))
+                        })
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
+                    let root_tps = |root: &ha_types::TaskSnapshot| {
+                        store
+                            .task_live_telemetry
+                            .get(&root.task_id)
+                            .and_then(|t| t.token_speed_tps())
+                    };
+                    let resolved_tps = mux::mux2_lazy(
+                        live_worker_count > 1,
+                        (),
+                        |_| {
+                            primary_root
+                                .filter(|r| store.is_task_actually_working(r))
+                                .and_then(root_tps)
+                        },
+                        |_| {
+                            mux::mux_opt_lazy(
+                                primary_root.and_then(root_tps),
+                                Some,
+                                || {
+                                    let mut single: Vec<f64> = live_in_session
+                                        .iter()
+                                        .filter_map(|t| {
+                                            store
+                                                .task_live_telemetry
+                                                .get(&t.task_id)
+                                                .and_then(|tele| tele.token_speed_tps())
+                                        })
+                                        .collect();
+                                    mux::mux2_lazy(
+                                        single.len() == 1,
+                                        (),
+                                        |_| single.pop(),
+                                        |_| None,
+                                    )
+                                },
+                            )
+                        },
+                    );
+                    resolved_tps
+                        .map(crate::store::format_token_speed_label)
+                        .filter(|s| !s.is_empty())
+                },
+            )
+        },
+    );
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_agent_key: ak,

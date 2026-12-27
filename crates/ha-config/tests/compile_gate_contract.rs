@@ -10,7 +10,7 @@ const SINK: &str = concat!("let ", "_ = ");
 
 fn fixture(label: &str, source: &str) -> PathBuf {
     let base = if Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir()
     };

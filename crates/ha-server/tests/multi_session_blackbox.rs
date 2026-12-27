@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::task::JoinHandle<()>) {
     let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };
@@ -217,7 +217,7 @@ async fn explicit_and_tech_master_support_multi_session_retention_and_last_activ
         // Selecting s1 updates default last active back to s1 and preserves old messages
         client
             .post(format!("{base}/api/op/agent/{agent_key}"))
-            .json(&json!({ "op": "session_select", "sessionId": s1 }))
+            .json(&json!({ "op": "session_revive", "sessionId": s1, "confirmTransferIngress": true }))
             .send()
             .await
             .unwrap()

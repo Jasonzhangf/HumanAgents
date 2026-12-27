@@ -1592,13 +1592,7 @@ fn render_live_inline_turn_html(
     let child_cls = mux::mux2(tree_depth > 0, " is-tree-child", "");
     let last_attr = mux::mux2(is_last_child, "true", "false");
     let has_kids_attr = mux::mux2(has_children, "true", "false");
-    let tree_state = if is_abnormal {
-        "alert"
-    } else if is_running {
-        "live"
-    } else {
-        "wait"
-    };
+    let tree_state = mux::mux2(is_abnormal, "alert", mux::mux2(is_running, "live", "wait"));
     let join_node_html = mux::mux2_lazy(
         tree_depth > 0,
         tree_state,
@@ -1651,54 +1645,79 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
         .copied()
         .filter(|task| !task.archived && task.status.is_live())
         .collect();
-    if live.is_empty() {
-        return String::new();
-    }
     let trees = build_session_hierarchy_trees(vm, &live);
-    let mut ordered: Vec<(&TaskSnapshot, usize, Option<&str>, bool, bool)> = Vec::new();
-    for root in &trees {
-        if !root.is_external_anchor {
-            ordered.push((root.task, 0, None, true, !root.children.is_empty()));
-            let c_len = root.children.len();
-            for (i, child) in root.children.iter().enumerate() {
-                let mut stack = vec![(child, 1usize, Some(root.task.title.trim()), i + 1 == c_len)];
-                while let Some((node, depth, ptitle, is_last)) = stack.pop() {
-                    ordered.push((node.task, depth, ptitle, is_last, !node.children.is_empty()));
-                    let sub_len = node.children.len();
-                    for (j, sub) in node.children.iter().enumerate().rev() {
-                        stack.push((sub, depth + 1, Some(node.task.title.trim()), j + 1 == sub_len));
-                    }
-                }
+    mux::mux2_lazy(
+        live.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let mut ordered: Vec<(&TaskSnapshot, usize, Option<&str>, bool, bool)> = Vec::new();
+            for root in &trees {
+                mux::mux2_lazy(
+                    root.is_external_anchor,
+                    &mut ordered,
+                    |out| {
+                        let c_len = root.children.len();
+                        for (i, child) in root.children.iter().enumerate() {
+                            out.push((
+                                child.task,
+                                1,
+                                Some(root.task.title.trim()),
+                                i + 1 == c_len,
+                                !child.children.is_empty(),
+                            ));
+                        }
+                    },
+                    |out| {
+                        out.push((root.task, 0, None, true, !root.children.is_empty()));
+                        let c_len = root.children.len();
+                        for (i, child) in root.children.iter().enumerate() {
+                            let mut stack = vec![(
+                                child,
+                                1usize,
+                                Some(root.task.title.trim()),
+                                i + 1 == c_len,
+                            )];
+                            while let Some((node, depth, ptitle, is_last)) = stack.pop() {
+                                out.push((
+                                    node.task,
+                                    depth,
+                                    ptitle,
+                                    is_last,
+                                    !node.children.is_empty(),
+                                ));
+                                let sub_len = node.children.len();
+                                for (j, sub) in node.children.iter().enumerate().rev() {
+                                    stack.push((
+                                        sub,
+                                        depth + 1,
+                                        Some(node.task.title.trim()),
+                                        j + 1 == sub_len,
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                );
             }
-        } else {
-            let c_len = root.children.len();
-            for (i, child) in root.children.iter().enumerate() {
-                ordered.push((
-                    child.task,
-                    1,
-                    Some(root.task.title.trim()),
-                    i + 1 == c_len,
-                    !child.children.is_empty(),
+            let total_count = ordered.len();
+            let max_inline = 6usize;
+            let mut html = ordered
+                .into_iter()
+                .take(max_inline)
+                .map(|(task, depth, ptitle, is_last, has_kids)| {
+                    render_live_inline_turn_html(vm, task, depth, ptitle, is_last, has_kids)
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            mux::mux2_lazy(total_count > max_inline, (), |_| (), |_| {
+                html.push_str(&format!(
+                    r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="workers">查看全部 {total_count} 个层级任务 ›</button>"#
                 ));
-            }
-        }
-    }
-    let total_count = ordered.len();
-    let max_inline = 6usize;
-    let mut html = ordered
-        .into_iter()
-        .take(max_inline)
-        .map(|(task, depth, ptitle, is_last, has_kids)| {
-            render_live_inline_turn_html(vm, task, depth, ptitle, is_last, has_kids)
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    if total_count > max_inline {
-        html.push_str(&format!(
-            r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="workers">查看全部 {total_count} 个层级任务 ›</button>"#
-        ));
-    }
-    html
+            });
+            html
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3205,25 +3224,40 @@ struct SessionHierarchyNode<'a> {
 }
 
 fn origin_delegate_label(task: &TaskSnapshot) -> Option<String> {
-    if task.parent_task_id.is_some() {
-        return None;
-    }
-    let creator = task.creator_id.as_deref()?.trim();
-    if creator.is_empty() || creator.eq_ignore_ascii_case("user") || creator.eq_ignore_ascii_case("human") {
-        return None;
-    }
-    let row = ha_types::lookup_agent_role_identity_by_key(creator)?;
-    Some(format!("由{}委托", row.display_name))
+    mux::mux2_lazy(
+        task.parent_task_id.is_some(),
+        (),
+        |_| None,
+        |_| {
+            mux::mux_opt_lazy(
+                task.creator_id.as_deref().map(str::trim),
+                |creator| {
+                    mux::mux2_lazy(
+                        creator.is_empty()
+                            || creator.eq_ignore_ascii_case("user")
+                            || creator.eq_ignore_ascii_case("human"),
+                        (),
+                        |_| None,
+                        |_| {
+                            let row = ha_types::lookup_agent_role_identity_by_key(creator)?;
+                            Some(format!("由{}委托", row.display_name))
+                        },
+                    )
+                },
+                || task.creator_id.as_deref().and_then(|_| None),
+            )
+        },
+    )
 }
 
 fn short_task_title(task: &TaskSnapshot, max_chars: usize) -> String {
     let raw = task.title.trim();
     let clipped: String = raw.chars().take(max_chars).collect();
-    if raw.chars().count() > max_chars {
-        format!("{clipped}…")
-    } else {
-        clipped
-    }
+    mux::mux2_owned(
+        raw.chars().count() > max_chars,
+        format!("{clipped}…"),
+        clipped,
+    )
 }
 
 fn task_telemetry_compact_str(tele: Option<&TaskLiveTelemetry>) -> Option<String> {
@@ -3231,21 +3265,19 @@ fn task_telemetry_compact_str(tele: Option<&TaskLiveTelemetry>) -> Option<String
     let mut parts = Vec::with_capacity(2);
     let last_in = t.last_request_input_tokens;
     let last_cached = t.last_request_cached_input_tokens;
-    let cache = if last_in > 0 && last_cached > 0 {
-        fmt_cache_pct_int(last_cached, last_in)
-    } else {
-        fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens)
-    };
-    if let Some(pct) = cache {
-        parts.push(format!("命中 {pct}"));
-    }
-    if let Some(spd) = t
-        .token_speed_tps()
-        .map(crate::store::format_token_speed_label)
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(spd);
-    }
+    let cache = mux::mux2_lazy(
+        last_in > 0 && last_cached > 0,
+        (),
+        |_| fmt_cache_pct_int(last_cached, last_in),
+        |_| fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
+    );
+    ha_types::circuit_ops::on_some(cache, |pct| parts.push(format!("命中 {pct}")));
+    ha_types::circuit_ops::on_some(
+        t.token_speed_tps()
+            .map(crate::store::format_token_speed_label)
+            .filter(|s| !s.is_empty()),
+        |spd| parts.push(spd),
+    );
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -3267,23 +3299,35 @@ fn build_session_hierarchy_trees<'a>(
             .as_deref()
             .map(str::trim)
             .filter(|pid| !pid.is_empty() && *pid != task.task_id.as_str());
-        match parent_id {
-            Some(pid) if id_set.contains(pid) => {
-                children_map.entry(pid).or_default().push(task);
-            }
-            Some(pid) => {
-                if let Some(ext_parent) = vm.sse_store.get_task(pid) {
-                    external_anchors
-                        .entry(ext_parent.task_id.as_str())
-                        .or_insert_with(|| (ext_parent, Vec::new()))
-                        .1
-                        .push(task);
-                } else {
-                    roots.push(task);
-                }
-            }
-            None => roots.push(task),
-        }
+        let is_root = mux::mux_opt_lazy(
+            parent_id,
+            |pid| {
+                mux::mux2_lazy(
+                    id_set.contains(pid),
+                    (),
+                    |_| {
+                        children_map.entry(pid).or_default().push(task);
+                        false
+                    },
+                    |_| {
+                        mux::mux_opt_lazy(
+                            vm.sse_store.get_task(pid),
+                            |ext_parent| {
+                                external_anchors
+                                    .entry(ext_parent.task_id.as_str())
+                                    .or_insert_with(|| (ext_parent, Vec::new()))
+                                    .1
+                                    .push(task);
+                                false
+                            },
+                            || true,
+                        )
+                    },
+                )
+            },
+            || true,
+        );
+        mux::mux2_lazy(is_root, (), |_| roots.push(task), |_| ());
     }
 
     let sort_slice = |list: &mut Vec<&'a TaskSnapshot>| {
@@ -3308,15 +3352,35 @@ fn build_session_hierarchy_trees<'a>(
         depth: usize,
     ) -> SessionHierarchyNode<'a> {
         let mut children = Vec::new();
-        if depth < 8 {
-            if let Some(kids) = children_map.get(task.task_id.as_str()) {
-                for kid in kids.iter().copied() {
-                    if visited.insert(kid.task_id.as_str()) {
-                        children.push(build_node(kid, false, children_map, visited, depth + 1));
-                    }
-                }
-            }
-        }
+        mux::mux2_lazy(
+            depth < 8,
+            (),
+            |_| {
+                mux::mux_opt_lazy(
+                    children_map.get(task.task_id.as_str()),
+                    |kids| {
+                        for kid in kids.iter().copied() {
+                            mux::mux2_lazy(
+                                visited.insert(kid.task_id.as_str()),
+                                (),
+                                |_| {
+                                    children.push(build_node(
+                                        kid,
+                                        false,
+                                        children_map,
+                                        visited,
+                                        depth + 1,
+                                    ));
+                                },
+                                |_| (),
+                            );
+                        }
+                    },
+                    || (),
+                );
+            },
+            |_| (),
+        );
         SessionHierarchyNode {
             task,
             is_external_anchor,
@@ -3329,25 +3393,38 @@ fn build_session_hierarchy_trees<'a>(
 
     sort_slice(&mut roots);
     for root in roots {
-        if visited.insert(root.task_id.as_str()) {
-            forest.push(build_node(root, false, &children_map, &mut visited, 0));
-        }
+        mux::mux2_lazy(
+            visited.insert(root.task_id.as_str()),
+            (),
+            |_| forest.push(build_node(root, false, &children_map, &mut visited, 0)),
+            |_| (),
+        );
     }
     for (_, (ext_parent, mut kids)) in external_anchors {
         sort_slice(&mut kids);
         let mut children = Vec::new();
         for kid in kids {
-            if visited.insert(kid.task_id.as_str()) {
-                children.push(build_node(kid, false, &children_map, &mut visited, 1));
-            }
+            mux::mux2_lazy(
+                visited.insert(kid.task_id.as_str()),
+                (),
+                |_| {
+                    children.push(build_node(kid, false, &children_map, &mut visited, 1));
+                },
+                |_| (),
+            );
         }
-        if !children.is_empty() {
-            forest.push(SessionHierarchyNode {
-                task: ext_parent,
-                is_external_anchor: true,
-                children,
-            });
-        }
+        mux::mux2_lazy(
+            !children.is_empty(),
+            (),
+            |_| {
+                forest.push(SessionHierarchyNode {
+                    task: ext_parent,
+                    is_external_anchor: true,
+                    children,
+                });
+            },
+            |_| (),
+        );
     }
     forest.sort_by(|a, b| {
         let a_has_kids = !a.children.is_empty();
@@ -3367,9 +3444,12 @@ fn build_session_hierarchy_trees<'a>(
 
 fn collect_tree_flat_tasks<'a>(nodes: &[SessionHierarchyNode<'a>], out: &mut Vec<&'a TaskSnapshot>) {
     for node in nodes {
-        if !node.is_external_anchor {
-            out.push(node.task);
-        }
+        mux::mux2_lazy(
+            !node.is_external_anchor,
+            (),
+            |_| out.push(node.task),
+            |_| (),
+        );
         collect_tree_flat_tasks(&node.children, out);
     }
 }
@@ -3379,9 +3459,12 @@ fn count_descendants(node: &SessionHierarchyNode<'_>) -> (usize, usize, bool) {
     let mut running = 0usize;
     for child in &node.children {
         total += 1;
-        if child.task.status == ha_types::TaskStatus::Running {
-            running += 1;
-        }
+        mux::mux2_lazy(
+            child.task.status == ha_types::TaskStatus::Running,
+            (),
+            |_| running += 1,
+            |_| (),
+        );
         let (ct, cr, _) = count_descendants(child);
         total += ct;
         running += cr;
@@ -3398,45 +3481,48 @@ fn render_hierarchy_row_relations(
     let task = node.task;
     let mut chips: Vec<String> = Vec::new();
     let (desc_total, desc_running, has_desc) = count_descendants(node);
-    if has_desc {
+    mux::mux2_lazy(has_desc, (), |_| {
         chips.push(format!(
             r#"<span class="session-tree-rel-chip">管理 {desc_running}/{desc_total} 个子任务</span>"#
         ));
-    }
-    if let Some(origin) = origin_delegate_label(task) {
+    }, |_| ());
+    ha_types::circuit_ops::on_some(origin_delegate_label(task), |origin| {
         chips.push(format!(
             r#"<span class="session-tree-rel-chip">{}</span>"#,
             escape_html(&origin)
         ));
-    }
+    });
     for dep_id in &task.depends_on {
         let dep_task = vm.sse_store.get_task(dep_id);
         let label = dep_task
             .map(|dt| format!("依赖: {}", short_task_title(dt, 16)))
             .unwrap_or_else(|| format!("依赖: {dep_id}"));
-        let attr = if live_ids.contains(dep_id.as_str()) {
-            "data-focus-worker"
-        } else {
-            "data-drill-task"
-        };
+        let attr = mux::mux2(
+            live_ids.contains(dep_id.as_str()),
+            "data-focus-worker",
+            "data-drill-task",
+        );
         chips.push(format!(
             r#"<span class="session-tree-rel-chip" {attr}="{}">{}</span>"#,
             escape_html(dep_id),
             escape_html(&label)
         ));
     }
-    if let Some(&down_cnt) = downstream_counts.get(task.task_id.as_str()) {
-        if down_cnt > 0 {
-            chips.push(format!(
-                r#"<span class="session-tree-rel-chip">被 {down_cnt} 个下游等待</span>"#
-            ));
-        }
-    }
-    if chips.is_empty() {
-        String::new()
-    } else {
-        format!(r#"<span class="session-tree-rel">{}</span>"#, chips.join(""))
-    }
+    ha_types::circuit_ops::on_some(
+        downstream_counts.get(task.task_id.as_str()).copied(),
+        |down_cnt| {
+            mux::mux2_lazy(down_cnt > 0, (), |_| {
+                chips.push(format!(
+                    r#"<span class="session-tree-rel-chip">被 {down_cnt} 个下游等待</span>"#
+                ));
+            }, |_| ());
+        },
+    );
+    mux::mux2_owned(
+        chips.is_empty(),
+        String::new(),
+        format!(r#"<span class="session-tree-rel">{}</span>"#, chips.join("")),
+    )
 }
 
 fn render_hierarchy_tree_row(
@@ -3457,16 +3543,12 @@ fn render_hierarchy_tree_row(
     let tele_html = task_telemetry_compact_str(vm.task_live_telemetry.get(&task.task_id))
         .map(|s| format!(r#"<span class="session-overview-telemetry">{}</span>"#, escape_html(&s)))
         .unwrap_or_default();
-    let row_attr = if node.is_external_anchor {
-        "data-drill-task"
-    } else {
-        click_attr
-    };
-    let row_cls = if node.is_external_anchor {
-        "session-tree-anchor-row"
-    } else {
-        "session-overview-row"
-    };
+    let row_attr = mux::mux2(node.is_external_anchor, "data-drill-task", click_attr);
+    let row_cls = mux::mux2(
+        node.is_external_anchor,
+        "session-tree-anchor-row",
+        "session-overview-row",
+    );
     format!(
         r#"<button type="button" class="{row_cls}" {row_attr}="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span class="session-overview-main"><span class="session-tree-head-line"><span class="session-overview-title">{title}</span><span class="session-overview-role">{role}</span></span>{rel_html}<span class="session-overview-note">{note}</span></span><span class="session-overview-right">{tele_html}<span class="session-overview-status">{status}</span></span></button>"#,
         role = escape_html(role_badge),
@@ -3481,36 +3563,40 @@ fn render_hierarchy_tree_children(
     live_ids: &std::collections::BTreeSet<&str>,
     downstream_counts: &std::collections::BTreeMap<&str, usize>,
 ) -> String {
-    if children.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from(r#"<div class="session-tree-children" role="group">"#);
-    let total = children.len();
-    for (idx, child) in children.iter().enumerate() {
-        let is_last = if idx + 1 == total { "true" } else { "false" };
-        let child_state = session_task_dot(vm, child.task);
-        out.push_str(&format!(
-            r#"<div class="session-tree-branch" data-tree-depth="{depth}" data-last-child="{is_last}" data-tree-state="{child_state}"><span class="tree-join-node is-{child_state}" aria-hidden="true"></span>"#
-        ));
-        out.push_str(&render_hierarchy_tree_row(
-            vm,
-            child,
-            click_attr,
-            live_ids,
-            downstream_counts,
-        ));
-        out.push_str(&render_hierarchy_tree_children(
-            vm,
-            &child.children,
-            depth + 1,
-            click_attr,
-            live_ids,
-            downstream_counts,
-        ));
-        out.push_str("</div>");
-    }
-    out.push_str("</div>");
-    out
+    mux::mux2_lazy(
+        children.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let mut out = String::from(r#"<div class="session-tree-children" role="group">"#);
+            let total = children.len();
+            for (idx, child) in children.iter().enumerate() {
+                let is_last = mux::mux2(idx + 1 == total, "true", "false");
+                let child_state = session_task_dot(vm, child.task);
+                out.push_str(&format!(
+                    r#"<div class="session-tree-branch" data-tree-depth="{depth}" data-last-child="{is_last}" data-tree-state="{child_state}"><span class="tree-join-node is-{child_state}" aria-hidden="true"></span>"#
+                ));
+                out.push_str(&render_hierarchy_tree_row(
+                    vm,
+                    child,
+                    click_attr,
+                    live_ids,
+                    downstream_counts,
+                ));
+                out.push_str(&render_hierarchy_tree_children(
+                    vm,
+                    &child.children,
+                    depth + 1,
+                    click_attr,
+                    live_ids,
+                    downstream_counts,
+                ));
+                out.push_str("</div>");
+            }
+            out.push_str("</div>");
+            out
+        },
+    )
 }
 
 fn render_session_hierarchy_tree_html(
@@ -3520,83 +3606,92 @@ fn render_session_hierarchy_tree_html(
     click_attr: &str,
     empty_label: &str,
 ) -> String {
-    if forest.is_empty() {
-        return format!(r#"<div class="session-empty-overview">{empty_label}</div>"#);
-    }
-    let live_ids: std::collections::BTreeSet<&str> =
-        live_tasks.iter().map(|t| t.task_id.as_str()).collect();
-    let mut downstream_counts: std::collections::BTreeMap<&str, usize> =
-        std::collections::BTreeMap::new();
-    for t in live_tasks {
-        for dep in &t.depends_on {
-            *downstream_counts.entry(dep.as_str()).or_insert(0) += 1;
-        }
-    }
-    let mut out = String::from(r#"<div class="session-tree-list">"#);
-    for root in forest {
-        let root_id = escape_html(&root.task.task_id);
-        let has_kids = if root.children.is_empty() { "false" } else { "true" };
-        out.push_str(&format!(
-            r#"<div class="session-tree-group" data-tree-root="{root_id}" data-has-children="{has_kids}">"#
-        ));
-        out.push_str(&render_hierarchy_tree_row(
-            vm,
-            root,
-            click_attr,
-            &live_ids,
-            &downstream_counts,
-        ));
-        out.push_str(&render_hierarchy_tree_children(
-            vm,
-            &root.children,
-            1,
-            click_attr,
-            &live_ids,
-            &downstream_counts,
-        ));
-        out.push_str("</div>");
-    }
-    out.push_str("</div>");
-    out
+    mux::mux2_lazy(
+        forest.is_empty(),
+        (),
+        |_| format!(r#"<div class="session-empty-overview">{empty_label}</div>"#),
+        |_| {
+            let live_ids: std::collections::BTreeSet<&str> =
+                live_tasks.iter().map(|t| t.task_id.as_str()).collect();
+            let mut downstream_counts: std::collections::BTreeMap<&str, usize> =
+                std::collections::BTreeMap::new();
+            for t in live_tasks {
+                for dep in &t.depends_on {
+                    *downstream_counts.entry(dep.as_str()).or_insert(0) += 1;
+                }
+            }
+            let mut out = String::from(r#"<div class="session-tree-list">"#);
+            for root in forest {
+                let root_id = escape_html(&root.task.task_id);
+                let has_kids = mux::mux2(root.children.is_empty(), "false", "true");
+                out.push_str(&format!(
+                    r#"<div class="session-tree-group" data-tree-root="{root_id}" data-has-children="{has_kids}">"#
+                ));
+                out.push_str(&render_hierarchy_tree_row(
+                    vm,
+                    root,
+                    click_attr,
+                    &live_ids,
+                    &downstream_counts,
+                ));
+                out.push_str(&render_hierarchy_tree_children(
+                    vm,
+                    &root.children,
+                    1,
+                    click_attr,
+                    &live_ids,
+                    &downstream_counts,
+                ));
+                out.push_str("</div>");
+            }
+            out.push_str("</div>");
+            out
+        },
+    )
 }
 
 fn render_worker_focus_telemetry_bar(tele: Option<&TaskLiveTelemetry>) -> String {
-    let Some(t) = tele else {
-        return String::new();
-    };
-    let mut parts: Vec<String> = Vec::new();
-    let last_in = t.last_request_input_tokens;
-    let last_cached = t.last_request_cached_input_tokens;
-    let cache_pct = if last_in > 0 && last_cached > 0 {
-        fmt_cache_pct_int(last_cached, last_in)
-    } else {
-        fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens)
-    };
-    if let Some(pct) = cache_pct {
-        parts.push(format!(r#"<span>缓存命中 <strong>{}</strong></span>"#, escape_html(&pct)));
-    }
-    if let Some(spd) = t
-        .token_speed_tps()
-        .map(crate::store::format_token_speed_label)
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(format!(r#"<span>速度 <strong>{}</strong></span>"#, escape_html(&spd)));
-    }
-    if last_in > 0 {
-        parts.push(format!(
-            r#"<span>上下文 <strong>{}</strong></span>"#,
-            escape_html(&fmt_compact_tokens_int(last_in))
-        ));
-    }
-    if !t.model.trim().is_empty() {
-        let model_short: String = t.model.trim().chars().take(28).collect();
-        parts.push(format!(r#"<span>模型 <strong>{}</strong></span>"#, escape_html(&model_short)));
-    }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!(r#"<div class="session-focus-telemetry">{}</div>"#, parts.join(""))
-    }
+    mux::mux_opt_lazy(
+        tele,
+        |t| {
+            let mut parts: Vec<String> = Vec::new();
+            let last_in = t.last_request_input_tokens;
+            let last_cached = t.last_request_cached_input_tokens;
+            let cache_pct = mux::mux2_lazy(
+                last_in > 0 && last_cached > 0,
+                (),
+                |_| fmt_cache_pct_int(last_cached, last_in),
+                |_| fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
+            );
+            ha_types::circuit_ops::on_some(cache_pct, |pct| {
+                parts.push(format!(r#"<span>缓存命中 <strong>{}</strong></span>"#, escape_html(&pct)));
+            });
+            ha_types::circuit_ops::on_some(
+                t.token_speed_tps()
+                    .map(crate::store::format_token_speed_label)
+                    .filter(|s| !s.is_empty()),
+                |spd| {
+                    parts.push(format!(r#"<span>速度 <strong>{}</strong></span>"#, escape_html(&spd)));
+                },
+            );
+            mux::mux2_lazy(last_in > 0, (), |_| {
+                parts.push(format!(
+                    r#"<span>上下文 <strong>{}</strong></span>"#,
+                    escape_html(&fmt_compact_tokens_int(last_in))
+                ));
+            }, |_| ());
+            mux::mux2_lazy(!t.model.trim().is_empty(), (), |_| {
+                let model_short: String = t.model.trim().chars().take(28).collect();
+                parts.push(format!(r#"<span>模型 <strong>{}</strong></span>"#, escape_html(&model_short)));
+            }, |_| ());
+            mux::mux2_owned(
+                parts.is_empty(),
+                String::new(),
+                format!(r#"<div class="session-focus-telemetry">{}</div>"#, parts.join("")),
+            )
+        },
+        String::new,
+    )
 }
 
 fn render_worker_focus_rel_chip(
@@ -3605,11 +3700,11 @@ fn render_worker_focus_rel_chip(
     prefix: &str,
 ) -> String {
     let (_, role_badge) = resolve_task_role_badge(target);
-    let attr = if live_ids.contains(target.task_id.as_str()) {
-        "data-focus-worker"
-    } else {
-        "data-drill-task"
-    };
+    let attr = mux::mux2(
+        live_ids.contains(target.task_id.as_str()),
+        "data-focus-worker",
+        "data-drill-task",
+    );
     let text = format!("{prefix}{role_badge} · {}", short_task_title(target, 22));
     format!(
         r#"<button type="button" class="session-tree-rel-chip" {attr}="{}">{}</button>"#,
@@ -3646,45 +3741,54 @@ fn render_worker_focus_relations_panel(
     ));
 
     // Siblings
-    if let Some(pid) = task.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let siblings: Vec<&TaskSnapshot> = live_tasks
-            .iter()
-            .copied()
-            .filter(|t| t.task_id != task.task_id && t.parent_task_id.as_deref() == Some(pid))
-            .collect();
-        if !siblings.is_empty() {
-            let chips = siblings
+    mux::mux_opt_lazy(
+        task.parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        |pid| {
+            let siblings: Vec<&TaskSnapshot> = live_tasks
                 .iter()
-                .map(|s| render_worker_focus_rel_chip(s, &live_ids, ""))
-                .collect::<Vec<_>>()
-                .join("");
-            rows.push(format!(
-                r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">同级并行</span>{chips}</div>"#
-            ));
-        }
-    }
+                .copied()
+                .filter(|t| t.task_id != task.task_id && t.parent_task_id.as_deref() == Some(pid))
+                .collect();
+            mux::mux2_lazy(siblings.is_empty(), (), |_| (), |_| {
+                let chips = siblings
+                    .iter()
+                    .map(|s| render_worker_focus_rel_chip(s, &live_ids, ""))
+                    .collect::<Vec<_>>()
+                    .join("");
+                rows.push(format!(
+                    r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">同级并行</span>{chips}</div>"#
+                ));
+            });
+        },
+        || (),
+    );
 
     // Upstream depends_on
-    if !task.depends_on.is_empty() {
+    mux::mux2_lazy(task.depends_on.is_empty(), (), |_| (), |_| {
         let chips = task
             .depends_on
             .iter()
             .map(|dep_id| {
-                if let Some(dt) = vm.sse_store.get_task(dep_id) {
-                    render_worker_focus_rel_chip(dt, &live_ids, "前置 ")
-                } else {
-                    format!(
-                        r#"<span class="session-tree-rel-chip">{}</span>"#,
-                        escape_html(dep_id)
-                    )
-                }
+                mux::mux_opt_lazy(
+                    vm.sse_store.get_task(dep_id),
+                    |dt| render_worker_focus_rel_chip(dt, &live_ids, "前置 "),
+                    || {
+                        format!(
+                            r#"<span class="session-tree-rel-chip">{}</span>"#,
+                            escape_html(dep_id)
+                        )
+                    },
+                )
             })
             .collect::<Vec<_>>()
             .join("");
         rows.push(format!(
             r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">前置依赖</span>{chips}</div>"#
         ));
-    }
+    });
 
     // Downstream tasks depending on this task
     let downstream: Vec<&TaskSnapshot> = live_tasks
@@ -3692,7 +3796,7 @@ fn render_worker_focus_relations_panel(
         .copied()
         .filter(|t| t.depends_on.iter().any(|d| d == &task.task_id))
         .collect();
-    if !downstream.is_empty() {
+    mux::mux2_lazy(downstream.is_empty(), (), |_| (), |_| {
         let chips = downstream
             .iter()
             .map(|d| render_worker_focus_rel_chip(d, &live_ids, "下游 "))
@@ -3701,7 +3805,7 @@ fn render_worker_focus_relations_panel(
         rows.push(format!(
             r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">下游依赖</span>{chips}</div>"#
         ));
-    }
+    });
 
     // Direct children
     let children: Vec<&TaskSnapshot> = live_tasks
@@ -3709,7 +3813,7 @@ fn render_worker_focus_relations_panel(
         .copied()
         .filter(|t| t.parent_task_id.as_deref() == Some(task.task_id.as_str()))
         .collect();
-    if !children.is_empty() {
+    mux::mux2_lazy(children.is_empty(), (), |_| (), |_| {
         let chips = children
             .iter()
             .map(|c| render_worker_focus_rel_chip(c, &live_ids, ""))
@@ -3718,7 +3822,7 @@ fn render_worker_focus_relations_panel(
         rows.push(format!(
             r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">下级子任务</span>{chips}</div>"#
         ));
-    }
+    });
 
     format!(r#"<div class="session-focus-relations">{}</div>"#, rows.join(""))
 }
@@ -3758,22 +3862,27 @@ fn render_worker_focus_card(
 
 fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     let all_tasks = &vm.session_worker_tasks;
-    let tasks: Vec<&TaskSnapshot> = all_tasks
+    let listed_tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| !t.archived)
+        .collect();
+    let live_tasks: Vec<&TaskSnapshot> = listed_tasks
         .iter()
         .copied()
         .filter(|t| session_task_is_overview_live(vm, t))
         .collect();
-    let forest = build_session_hierarchy_trees(vm, &tasks);
-    let mut ordered_tasks: Vec<&TaskSnapshot> = Vec::with_capacity(tasks.len());
+    let forest = build_session_hierarchy_trees(vm, &listed_tasks);
+    let mut ordered_tasks: Vec<&TaskSnapshot> = Vec::with_capacity(listed_tasks.len());
     collect_tree_flat_tasks(&forest, &mut ordered_tasks);
 
-    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
     let done_count = all_tasks
         .iter()
         .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
-    let focus_task = tasks
+    let focus_task = listed_tasks
         .iter()
         .copied()
         .find(|t| t.task_id == vm.active_worker_focus);
@@ -3811,12 +3920,12 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str("</div>");
     let workers_pane_html = mux::mux_opt_lazy(
         focus_task,
-        |task| render_worker_focus_card(vm, task, &tasks),
+        |task| render_worker_focus_card(vm, task, &listed_tasks),
         || {
             render_session_hierarchy_tree_html(
                 vm,
                 &forest,
-                &tasks,
+                &listed_tasks,
                 "data-focus-worker",
                 "当前没有派出的 Worker",
             )
@@ -4648,11 +4757,16 @@ mod tests {
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains("编排总览"), "{html}");
         assert!(html.contains(r#"<span class="session-view-count">2</span>"#), "{html}");
-        assert!(html.contains(r#"data-focus-worker="task-run""#), "{html}");
-        assert!(html.contains(r#"data-focus-worker="task-wait""#), "{html}");
-        assert!(!html.contains(r#"data-focus-worker="task-stopped""#), "{html}");
-        assert!(!html.contains(r#"data-focus-worker="task-succeeded""#), "{html}");
-        assert!(!html.contains(r#"data-focus-worker="task-offline""#), "{html}");
+        // Orchestrator overview only counts/rows genuinely live work; the Workers
+        // pane retains closed tasks for review in its own tab.
+        let orch_start = html.find(r#"data-session-pane="orchestrator""#).expect("orchestrator pane");
+        let orch_end = html.find(r#"data-session-pane="workers""#).unwrap_or(html.len());
+        let orch = &html[orch_start..orch_end];
+        assert!(orch.contains(r#"data-drill-task="task-run""#), "{orch}");
+        assert!(orch.contains(r#"data-drill-task="task-wait""#), "{orch}");
+        assert!(!orch.contains(r#"data-drill-task="task-stopped""#), "{orch}");
+        assert!(!orch.contains(r#"data-drill-task="task-succeeded""#), "{orch}");
+        assert!(!orch.contains(r#"data-drill-task="task-offline""#), "{orch}");
     }
 
     #[test]

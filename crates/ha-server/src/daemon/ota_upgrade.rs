@@ -1715,7 +1715,7 @@ mod gc_tests {
     #[test]
     fn prune_historical_releases_keeps_protected_and_recent() {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };
@@ -1770,7 +1770,7 @@ mod gc_tests {
 
     fn temp_base(tag: &str) -> PathBuf {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };
@@ -1872,7 +1872,7 @@ mod gc_tests {
 
     #[test]
     fn concurrent_stage_pending_release_never_leaves_pending_dir_empty() {
-        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let base = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-ota-concurrent-{}", std::process::id()));
         if base.exists() {
             std::fs::remove_dir_all(&base).unwrap();

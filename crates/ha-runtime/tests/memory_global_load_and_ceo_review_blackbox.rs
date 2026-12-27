@@ -9,13 +9,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn make_temp_dir(prefix: &str) -> PathBuf {
-    let dir = PathBuf::from("/Volumes/extension/tmp/humanagent")
+    let dir = PathBuf::from(ha_types::test_tmp_root())
         .join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn make_fake_runtime(dir: &PathBuf) -> Arc<KernelRuntime> {
+    let node_cfg = dir.join("node.json");
+    if !node_cfg.exists() {
+        fs::write(
+            &node_cfg,
+            r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+        )
+        .unwrap();
+    }
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),

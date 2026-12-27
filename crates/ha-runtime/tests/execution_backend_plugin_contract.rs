@@ -62,7 +62,7 @@ impl ExecutionBackend for MockThirdBackend {
 #[tokio::test]
 async fn third_mock_backend_resolves_and_routes_without_core_changes() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };

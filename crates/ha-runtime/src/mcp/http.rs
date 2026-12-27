@@ -242,7 +242,9 @@ impl HttpMcpTransport {
                                     if classify_mcp_event_notification(method)
                                         == Some(McpEventNotificationKind::ListChanged)
                                     {
-                                        let _ = list_changed_tx.send(());
+                                        if list_changed_tx.send(()).is_err() {
+                                            eprintln!("[mcp] list_changed receiver dropped for server notification");
+                                        }
                                         continue;
                                     }
                                     let params = val.get("params").cloned().unwrap_or(Value::Null);

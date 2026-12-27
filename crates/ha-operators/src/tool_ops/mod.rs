@@ -202,19 +202,19 @@ pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -
 pub fn build_exec_shell_command_with_context(
     command: &str,
     seatbelt_profile: Option<&str>,
-    android_data_root: Option<&Path>,
-    cwd: Option<&Path>,
+    _android_data_root: Option<&Path>,
+    _cwd: Option<&Path>,
 ) -> Command {
     #[cfg(target_os = "android")]
     {
         let _seatbelt_profile = seatbelt_profile;
         let mut sh_cmd = Command::new("/system/bin/sh");
         if let Some(wrapper) = resolve_android_exec_shell_live(
-            android_data_root,
+            _android_data_root,
             std::env::var_os("HA_PROOT_SHELL").as_deref(),
         ) {
             sh_cmd.arg(wrapper).arg("-c").arg(command);
-            if let Some(guest_cwd) = cwd.and_then(|c| translate_android_proot_guest_cwd(c, android_data_root)) {
+            if let Some(guest_cwd) = _cwd.and_then(|c| translate_android_proot_guest_cwd(c, _android_data_root)) {
                 sh_cmd.env("HA_PROOT_GUEST_CWD", guest_cwd);
             }
         } else {
@@ -224,7 +224,6 @@ pub fn build_exec_shell_command_with_context(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (android_data_root, cwd);
         if let Some(profile) = seatbelt_profile {
             let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
             sb_cmd
@@ -1004,7 +1003,7 @@ mod android_storage_enforcement_tests {
     #[tokio::test]
     async fn read_file_and_read_batch_hint_read_image_on_binary_png() {
         let base = if Path::new("/Volumes/extension/tmp").exists() {
-            Path::new("/Volumes/extension/tmp/humanagent").to_path_buf()
+            Path::new(ha_types::test_tmp_root()).to_path_buf()
         } else {
             std::env::temp_dir()
         };
@@ -1059,7 +1058,7 @@ mod android_storage_enforcement_tests {
     #[tokio::test]
     async fn exec_command_apply_patch_exit_127_hints_native_edit_tools() {
         let base = if Path::new("/Volumes/extension/tmp").exists() {
-            Path::new("/Volumes/extension/tmp/humanagent").to_path_buf()
+            Path::new(ha_types::test_tmp_root()).to_path_buf()
         } else {
             std::env::temp_dir()
         };

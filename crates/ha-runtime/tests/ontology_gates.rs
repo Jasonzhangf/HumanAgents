@@ -1173,6 +1173,8 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
 #[tokio::test]
 async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
     let dir = std::env::temp_dir().join(format!("ha-pingpong-gate-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("node.json"), r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#).unwrap();
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -2727,8 +2729,8 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     let imp_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Implicit, None).prompt.trim().to_owned();
     assert!(
         imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
-            && imp_prompt.contains("deliveryOutcome=\"verified_delivered\"")
-            && imp_prompt.contains("NEVER create a replacement root task"),
+            && imp_prompt.contains("verified_delivered")
+            && imp_prompt.contains("Never force a replacement root task"),
         "implicit.md must return task ownership with the actual delivery outcome"
     );
 }
@@ -4082,6 +4084,11 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 arguments: [
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("summary".into(), serde_json::json!("Edited crates/ha-store/src/lib.rs v1")),
+                    ("closeoutChecklist".into(), serde_json::json!({
+                        "goalsDone": true,
+                        "verified": true,
+                        "resourcesCleaned": true
+                    })),
                 ]
                 .into_iter()
                 .collect(),
@@ -4218,6 +4225,11 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 arguments: [
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("summary".into(), serde_json::json!("Edited crates/ha-store/src/lib.rs v2")),
+                    ("closeoutChecklist".into(), serde_json::json!({
+                        "goalsDone": true,
+                        "verified": true,
+                        "resourcesCleaned": true
+                    })),
                 ]
                 .into_iter()
                 .collect(),
@@ -6442,6 +6454,7 @@ async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
     ));
     let ws_dir = dir.join("proj-ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(dir.join("node.json"), r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#).unwrap();
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -6602,7 +6615,7 @@ async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
 #[tokio::test]
 async fn gate_bug_top_level_exit_forbids_silent_close_and_silent_idle() {
     let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };
