@@ -227,6 +227,14 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    use ha_operators::compact_projection_op::{
+        apply_compact_object_rules, lookup_compact_projection_policy, resolve_projection_limit,
+        truncate_field_str,
+    };
+    const BUG_SEARCH_ARRAY_ITEM_MAX_CHARS: usize = 240;
+    const BUG_SEARCH_NOTES_CAP: usize = 3;
+
+    let policy = lookup_compact_projection_policy("bug.search").map_err(|e| e.to_string())?;
     let target_proj = ctx
         .args
         .trimmed("projectId")
@@ -234,13 +242,8 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let query = ctx.args.str_or("query", "");
     let kind = ctx.args.trimmed("kind").map(ha_types::BugKind::parse_loose);
     let include_closed = ctx.args.bool_or("includeClosed", true);
-    let compact = ctx.args.bool_or("compact", true);
-    let limit = ctx
-        .args
-        .raw("limit")
-        .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, 200))
-        .or_else(|| compact.then_some(25));
+    let compact = ctx.args.bool_or("compact", policy.compact_default);
+    let limit = resolve_projection_limit(policy, compact, ctx.args.raw("limit").and_then(|v| v.as_u64()));
     let view = ctx
         .rt
         .project_bug_view(target_proj, kind, include_closed, None, query, None, 0)
@@ -249,71 +252,31 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let projected_bugs: Vec<Value> = view
         .items
         .into_iter()
-        .take(limit.unwrap_or(usize::MAX))
+        .take(limit)
         .map(|item| {
             let mut val = json!(item.bug);
             if let Some(obj) = val.as_object_mut() {
                 if compact {
-                    for (field, max_chars) in [("description", 300usize), ("resolution", 240usize)] {
-                        if let Some(s) = obj.get(field).and_then(Value::as_str) {
-                            if s.chars().count() > max_chars {
-                                let clipped =
-                                    pipeline_runtime::operators::parse_gate::truncate_chars(
-                                        s, max_chars, "...",
-                                    )
-                                    .0;
-                                obj.insert(field.into(), Value::String(clipped));
-                            }
-                        }
-                    }
-                    if let Some(arr) = obj.get_mut("evidence").and_then(Value::as_array_mut) {
-                        let ev_len = arr.len();
-                        if ev_len > 3 {
-                            arr.drain(..ev_len - 3);
-                        }
-                        for entry in arr.iter_mut() {
-                            if let Some(s) = entry.as_str() {
-                                if s.chars().count() > 240 {
-                                    *entry = Value::String(
-                                        pipeline_runtime::operators::parse_gate::truncate_chars(
-                                            s, 240, "...",
-                                        )
-                                        .0,
-                                    );
-                                }
-                            }
-                        }
-                        if ev_len > 3 {
-                            obj.insert("evidenceCount".into(), Value::from(ev_len));
-                        }
-                    }
-                    if let Some(arr) = obj.get_mut("linkedTicketIds").and_then(Value::as_array_mut)
-                    {
-                        let t_len = arr.len();
-                        if t_len > 5 {
-                            arr.drain(..t_len - 5);
-                            obj.insert("linkedTicketCount".into(), Value::from(t_len));
-                        }
-                    }
+                    apply_compact_object_rules(obj, policy);
                     if let Some(arr) = obj.get_mut("notes").and_then(Value::as_array_mut) {
                         let n_len = arr.len();
-                        if n_len > 3 {
-                            arr.drain(..n_len - 3);
+                        if n_len > BUG_SEARCH_NOTES_CAP {
+                            arr.drain(..n_len - BUG_SEARCH_NOTES_CAP);
+                            obj.insert("notesCount".into(), Value::from(n_len));
                         }
-                        for entry in arr.iter_mut() {
-                            if let Some(s) = entry.as_str() {
-                                if s.chars().count() > 240 {
-                                    *entry = Value::String(
-                                        pipeline_runtime::operators::parse_gate::truncate_chars(
-                                            s, 240, "...",
-                                        )
-                                        .0,
-                                    );
+                    }
+                    for field in ["evidence", "notes"] {
+                        if let Some(arr) = obj.get_mut(field).and_then(Value::as_array_mut) {
+                            for entry in arr.iter_mut() {
+                                if let Some(s) = entry.as_str() {
+                                    if s.chars().count() > BUG_SEARCH_ARRAY_ITEM_MAX_CHARS {
+                                        *entry = Value::String(truncate_field_str(
+                                            s,
+                                            BUG_SEARCH_ARRAY_ITEM_MAX_CHARS,
+                                        ));
+                                    }
                                 }
                             }
-                        }
-                        if n_len > 3 {
-                            obj.insert("notesCount".into(), Value::from(n_len));
                         }
                     }
                 } else {
