@@ -72,6 +72,18 @@ fn lower_normalizes_double_underscore_aliases() {
     assert_eq!(rollback.arguments.get("reason"), Some(&json!("wrong path")));
     assert_eq!(rollback.arguments.get("lessonLearned"), Some(&json!("use X")));
     assert_eq!(rollback.arguments.get("reclaimChildren"), Some(&json!(true)));
+
+    let trace = lower_high_density_tool_call(&call(
+        "checkpoint.op",
+        json!({"action": "trace", "checkpointId": "c1", "keyword": "needle", "seq": 42, "full": true}),
+    ))
+    .expect("checkpoint.op trace lowers to checkpoint.read");
+    assert_eq!(trace.name, "checkpoint.read");
+    assert_eq!(trace.arguments.get("includeTrace"), Some(&json!(true)));
+    assert_eq!(trace.arguments.get("checkpointId"), Some(&json!("c1")));
+    assert_eq!(trace.arguments.get("keyword"), Some(&json!("needle")));
+    assert_eq!(trace.arguments.get("seq"), Some(&json!(42)));
+    assert_eq!(trace.arguments.get("full"), Some(&json!(true)));
 }
 
 #[test]

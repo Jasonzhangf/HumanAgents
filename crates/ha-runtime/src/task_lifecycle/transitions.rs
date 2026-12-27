@@ -629,9 +629,53 @@ impl KernelRuntime {
                 continue;
             };
             let stop_summary = format!("任务「{}」已停止：{reason}", snap_b.title);
-            commit_checkpoint(
-                &self.store,
-                tid,
+            let parent_ckpt = snap_b
+                .active_checkpoint_id
+                .as_deref()
+                .and_then(|aid| snap_b.checkpoints.iter().find(|c| c.checkpoint_id == aid))
+                .or(snap_b.checkpoint.as_ref());
+            let entries = self.store.replay(&self.store.journal_path(tid));
+            let prev_seq = parent_ckpt
+                .and_then(|c| c.journal_to_seq)
+                .unwrap_or(0)
+                .max(
+                    entries
+                        .iter()
+                        .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+                        .map(|e| e.seq)
+                        .max()
+                        .unwrap_or(0),
+                );
+            let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
+            let from_seq = prev_seq.saturating_add(1).min(max_seq.max(1));
+            let to_seq = max_seq.max(from_seq);
+            let span_lookups =
+                ha_operators::checkpoint_op::extract_lookup_history_from_journal(
+                    &entries, from_seq, to_seq,
+                );
+            let merged_lookups =
+                ha_operators::checkpoint_op::merge_checkpoint_lookup_history(
+                    parent_ckpt,
+                    &span_lookups,
+                );
+            let (carried_facts, carried_artifacts, carried_changes) = match parent_ckpt
+                .and_then(|c| c.compressed.as_ref())
+            {
+                Some(comp) => (
+                    comp.key_facts.clone(),
+                    comp.artifacts.clone(),
+                    comp.file_changes.clone(),
+                ),
+                None => (Vec::new(), Vec::new(), Vec::new()),
+            };
+            let result_text = match parent_ckpt
+                .map(|c| c.summary.trim())
+                .filter(|s| !s.is_empty() && *s != stop_summary.as_str())
+            {
+                Some(prev_summary) => format!("{stop_summary}\n\n前序有效交接：{prev_summary}"),
+                None => stop_summary.clone(),
+            };
+            let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(
                 CommitCheckpointInput {
                     outcome: "stopped".into(),
                     summary: stop_summary.clone(),
@@ -640,14 +684,23 @@ impl KernelRuntime {
                         summary: stop_summary.clone(),
                         purpose: Some(snap_b.title.clone()),
                         process: Some("停止本轮执行并写入收口 checkpoint".into()),
-                        result: Some(stop_summary.clone()),
-                        key_facts: Vec::new(),
-                        artifacts: Vec::new(),
-                        file_changes: Vec::new(),
+                        result: Some(result_text),
+                        key_facts: carried_facts,
+                        artifacts: carried_artifacts,
+                        file_changes: carried_changes,
                     }),
                     recovery_state: None,
                 },
-            )?;
+            );
+            prepared.set_tree_metadata(
+                snap_b.active_checkpoint_id.clone(),
+                ha_types::CheckpointKind::TurnTerminal,
+                Some(from_seq),
+                Some(to_seq),
+                None,
+            );
+            prepared.set_lookup_history(merged_lookups);
+            prepared.commit(&self.store, tid, None)?;
             if close_tasks {
                 ha_operators::task_ops::task_close_op(
                     &self.store, tid, "admin", &[], "stopped", Some(&stop_summary),

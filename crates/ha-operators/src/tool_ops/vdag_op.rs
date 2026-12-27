@@ -90,6 +90,7 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("checkpoint.op", "rollback", "checkpoint.load"),
     mux("checkpoint.op", "load", "checkpoint.load"),
     mux("checkpoint.op", "read", "checkpoint.read"),
+    mux("checkpoint.op", "trace", "checkpoint.read"),
     mux("checkpoint.op", "tree", "checkpoint.tree"),
     mux("checkpoint.op", "search", "checkpoint.search"),
     mux("checkpoint.op", "edit", "checkpoint.edit"),
@@ -287,6 +288,11 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
     }
     if let Some(sub_action) = merged.remove("subAction") {
         merged.entry("action".to_string()).or_insert(sub_action);
+    }
+    if mux_op == "checkpoint.op" && action == "trace" {
+        merged
+            .entry("includeTrace".to_string())
+            .or_insert(Value::Bool(true));
     }
 
     // `exec.op(action="run", device="<peer>")` routes to `remote.exec` only for remote node IDs;

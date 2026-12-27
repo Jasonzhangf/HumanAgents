@@ -461,6 +461,9 @@ pub struct CheckpointData {
     /// Fault-tolerant pre-closeout boolean confirmation checklist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closeout_checklist: Option<CloseoutChecklist>,
+    /// Auto-extracted file/code/command lookup history with journal `seq` pointers for handoff back-queries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lookup_history: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

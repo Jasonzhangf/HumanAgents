@@ -399,9 +399,25 @@ impl KernelRuntime {
                 let anchor_raw = approval_opt
                     .map(|a| a.created_at.as_str())
                     .unwrap_or(snap.updated_at.as_str());
-                let Ok(anchor) = chrono::DateTime::parse_from_rfc3339(anchor_raw) else {
+                let Ok(mut anchor) = chrono::DateTime::parse_from_rfc3339(anchor_raw) else {
                     continue;
                 };
+                if approval_opt.is_none() {
+                    for child in st
+                        .tasks
+                        .values()
+                        .filter(|c| c.parent_task_id.as_deref() == Some(snap.task_id.as_str()))
+                    {
+                        if let Ok(child_ts) = chrono::DateTime::parse_from_rfc3339(&child.updated_at)
+                        {
+                            if child_ts.with_timezone(&chrono::Utc)
+                                > anchor.with_timezone(&chrono::Utc)
+                            {
+                                anchor = child_ts;
+                            }
+                        }
+                    }
+                }
                 let elapsed = now
                     .signed_duration_since(anchor.with_timezone(&chrono::Utc))
                     .num_seconds()
@@ -425,6 +441,12 @@ impl KernelRuntime {
                     is_human_wait: approval_opt.is_some_and(|a| a.requires_human)
                         || snap.stage == Some(TaskStage::WaitingUser)
                         || snap.pending_ask.is_some(),
+                    is_interactive_user_session: snap.status == TaskStatus::Waiting
+                        && snap.parent_task_id.is_none()
+                        && snap
+                            .agent_key
+                            .as_deref()
+                            .is_some_and(ha_types::is_user_facing_agent_key),
                     has_internal_approval: approval_opt.is_some(),
                     is_user_root: snap.parent_task_id.is_none()
                         && snap.creator_id.as_deref() == Some("user"),

@@ -20,6 +20,7 @@ fn base_wait_facts() -> UnresolvedWaitFacts {
         is_active_or_scheduled: false,
         is_paused_or_closed_or_design: false,
         is_human_wait: false,
+        is_interactive_user_session: false,
         has_internal_approval: false,
         is_user_root: false,
         has_live_descendants: false,
@@ -48,7 +49,7 @@ fn deadline_guard_declares_unresolved_wait_admission_table_and_evaluator() {
         DEADLINE_GUARD_SRC.contains("pub fn evaluate_unresolved_wait_disposition("),
         "deadline_guard_op.rs must expose pub fn evaluate_unresolved_wait_disposition"
     );
-    assert_eq!(UNRESOLVED_WAIT_ADMISSION_TABLE.len(), 12);
+    assert_eq!(UNRESOLVED_WAIT_ADMISSION_TABLE.len(), 13);
     assert_eq!(
         evaluate_deadline_guard(DeadlineGuardFacts {
             kind: DeadlineGuardKind::OrphanedWait,
@@ -130,9 +131,23 @@ fn unresolved_wait_admission_table_covers_every_rule_and_protection() {
         assert_eq!(evaluate_unresolved_wait_guard(f, true), DeadlineGuardAction::KeepWaiting);
     }
 
-    // 10. User root internal approval still escalates even when delegated peer is live
+    // 10. Interactive user root session without internal approval stays Waiting
+    let mut f_interactive = base_wait_facts();
+    f_interactive.is_interactive_user_session = true;
+    f_interactive.has_internal_approval = false;
+    assert_eq!(
+        evaluate_unresolved_wait_disposition(f_interactive),
+        UnresolvedWaitDisposition::SkipNotEligible
+    );
+    assert_eq!(
+        evaluate_unresolved_wait_guard(f_interactive, true),
+        DeadlineGuardAction::KeepWaiting
+    );
+
+    // 11. User root internal approval still escalates even when interactive or delegated peer is live
     let mut f_root = base_wait_facts();
     f_root.has_internal_approval = true;
+    f_root.is_interactive_user_session = true;
     f_root.is_user_root = true;
     f_root.has_live_delegated_peers = true;
     assert_eq!(

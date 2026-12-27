@@ -1279,10 +1279,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("taskId", Str, "Defaults to current task.")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.save", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
-        "Save verified reasoning milestone and compact live context.",
-        &[req("title", Str, "Concise <= 50-char title."), req("conclusion", Str, "Verified conclusion to carry forward."), opt("verifiedFacts", StrArray, "Key evidence/paths/test outputs."), opt("nextGoal", Str, "Immediate next step.")])
+        "Save a structured handoff milestone (verified facts, key outcomes, auto-captured file/code lookup history) and compact live context.",
+        &[
+            req("title", Str, "Concise <= 50-char title."),
+            req("conclusion", Str, "Distilled verified conclusion and key outcomes for handoff."),
+            opt("verifiedFacts", StrArray, "Concrete verified facts: file paths, symbols, commands, test/runtime evidence."),
+            opt("artifacts", StrArray, "Key outcomes, edited files, commits, PRs, or deliverables."),
+            opt("nextGoal", Str, "Immediate concrete next step."),
+        ])
         .with_group(G::Checkpoint).with_hot(R::NONE)
-        .with_l2("Captures workspace fingerprint, commits the live turn under activeCheckpointId, and resets live context cleanly."),
+        .with_l2("Automatically extracts seq-indexed file/code/command lookup history from journal tool calls, embeds query-back trace commands, captures workspace fingerprint, commits under activeCheckpointId, and resets live context cleanly."),
     kr_mut("checkpoint.load", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
         "Rewind reasoning spine to an earlier Active checkpoint.",
         &[req("checkpointId", Str, "Target Active checkpointId."), req("reason", Str, "Why current path is a dead end."), req("lessonLearned", Str, "Conclusion proved by abandoned branch."), opt("reclaimChildren", Bool, "Required true if branch has live child tasks.")])
@@ -1701,23 +1707,29 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Proactive compact & spine: save() when settled or >=45% (retains project goal & recent steps); rollback/load; read/tree/search.",
+        "Structured handoff & trace query: save() writes verified facts, outcomes, auto-captured lookup history & query-back guide; trace/read inspect detail & journal stream; rollback/load/tree/search.",
         &[
-            req("action", StrEnum(&["save", "rollback", "load", "read", "tree", "search", "edit", "prune"]), "save=compact"),
+            req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff compact; trace=journal stream"),
             opt("checkpointId", Str, "Target ID"),
             opt("title", Str, "<=50 chars"),
-            opt("conclusion", Str, "Summary"),
-            opt("verifiedFacts", StrArray, "Evidence"),
+            opt("conclusion", Str, "Distilled summary & outcomes"),
+            opt("verifiedFacts", StrArray, "Concrete verified facts & evidence"),
+            opt("artifacts", StrArray, "Key outcomes/files/commits"),
             opt("nextGoal", Str, "Next step"),
             opt("reason", Str, "Rollback why"),
             opt("lessonLearned", Str, "Lesson"),
             opt("reclaimChildren", Bool, "Stop children"),
             opt("includeTrace", Bool, "Raw trace"),
             opt("keyword", Str, "Search"),
-            opt("params", AnyObj, "Extra (read: full, seq, fromSeq, toSeq, kinds, offset, limit, charOffset, charLimit)"),
+            opt("seq", Int, "Exact journal seq to inspect in full"),
+            opt("fromSeq", Int, "Trace lower seq bound"),
+            opt("toSeq", Int, "Trace upper seq bound"),
+            opt("kinds", StrArray, "Journal kinds filter (e.g. tool.call, tool.result)"),
+            opt("full", Bool, "Return untruncated checkpoint detail or trace entry"),
+            opt("params", AnyObj, "Extra (offset, limit, charOffset, charLimit, compact, taskId)"),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("Proactively compact with action='save' (title, conclusion, optional verifiedFacts/nextGoal) when a work phase settles or footer context >=45%: persists verified findings, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to mark the wrong branch abandoned and branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
+        .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Bug, ticket & memory ledger.",
         &[

@@ -4316,18 +4316,19 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Proactive compact & spine: save() when settled or >=45% (retains project goal & recent steps); rollback/load; read/tree/search.",
+          "description": "Structured handoff & trace query: save() writes verified facts, outcomes, auto-captured lookup history & query-back guide; trace/read inspect detail & journal stream; rollback/load/tree/search.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
-                "description": "save=compact",
+                "description": "save=handoff compact; trace=journal stream",
                 "enum": [
                   "save",
                   "rollback",
                   "load",
                   "read",
+                  "trace",
                   "tree",
                   "search",
                   "edit",
@@ -4335,13 +4336,28 @@
                 ],
                 "type": "string"
               },
+              "artifacts": {
+                "description": "Key outcomes/files/commits",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "checkpointId": {
                 "description": "Target ID",
                 "type": "string"
               },
               "conclusion": {
-                "description": "Summary",
+                "description": "Distilled summary & outcomes",
                 "type": "string"
+              },
+              "fromSeq": {
+                "description": "Trace lower seq bound",
+                "type": "integer"
+              },
+              "full": {
+                "description": "Return untruncated checkpoint detail or trace entry",
+                "type": "boolean"
               },
               "includeTrace": {
                 "description": "Raw trace",
@@ -4350,6 +4366,13 @@
               "keyword": {
                 "description": "Search",
                 "type": "string"
+              },
+              "kinds": {
+                "description": "Journal kinds filter (e.g. tool.call, tool.result)",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "lessonLearned": {
                 "description": "Lesson",
@@ -4360,7 +4383,7 @@
                 "type": "string"
               },
               "params": {
-                "description": "Extra (read: full, seq, fromSeq, toSeq, kinds, offset, limit, charOffset, charLimit)",
+                "description": "Extra (offset, limit, charOffset, charLimit, compact, taskId)",
                 "type": "object"
               },
               "reason": {
@@ -4371,12 +4394,20 @@
                 "description": "Stop children",
                 "type": "boolean"
               },
+              "seq": {
+                "description": "Exact journal seq to inspect in full",
+                "type": "integer"
+              },
               "title": {
                 "description": "<=50 chars",
                 "type": "string"
               },
+              "toSeq": {
+                "description": "Trace upper seq bound",
+                "type": "integer"
+              },
               "verifiedFacts": {
-                "description": "Evidence",
+                "description": "Concrete verified facts & evidence",
                 "items": {
                   "type": "string"
                 },
@@ -4556,17 +4587,24 @@
         "id": "checkpoint.save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Save verified reasoning milestone and compact live context.",
+          "description": "Save a structured handoff milestone (verified facts, key outcomes, auto-captured file/code lookup history) and compact live context.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
+              "artifacts": {
+                "description": "Key outcomes, edited files, commits, PRs, or deliverables.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "conclusion": {
-                "description": "Verified conclusion to carry forward.",
+                "description": "Distilled verified conclusion and key outcomes for handoff.",
                 "type": "string"
               },
               "nextGoal": {
-                "description": "Immediate next step.",
+                "description": "Immediate concrete next step.",
                 "type": "string"
               },
               "title": {
@@ -4574,7 +4612,7 @@
                 "type": "string"
               },
               "verifiedFacts": {
-                "description": "Key evidence/paths/test outputs.",
+                "description": "Concrete verified facts: file paths, symbols, commands, test/runtime evidence.",
                 "items": {
                   "type": "string"
                 },

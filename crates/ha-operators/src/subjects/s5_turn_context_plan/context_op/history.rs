@@ -241,8 +241,8 @@ pub fn render_handoff_parts_with_policy(
         (_, None) => String::new(),
     };
     let mut pointer = format!(
-        "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\"{trace_attr}>\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。如需核对原始工具输出，调用 `checkpoint.op(action=\"read\", checkpointId=\"{}\", includeTrace=true)`。\n{}\n</current-checkpoint-handoff>",
-        current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.detail
+        "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\"{trace_attr}>\n本轮交接，沿已核验事实、重要成果与下一步继续。以最新用户指令为准。重新搜索或重读文件前，先查下方交接与查询历史；如需回查流水或原始工具输出，调用 `checkpoint.op(action=\"trace\", checkpointId=\"{}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{}\", includeTrace=true)`。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.detail
     );
     append_abandoned_branches_tail_with_cap(&mut pointer, &lineage, abandoned_cap);
     pointer.push_str("\n</checkpoint-pointer>");
