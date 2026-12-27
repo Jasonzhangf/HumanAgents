@@ -53,6 +53,16 @@ object PRootSandboxManager {
     const val ANDROID_EXTERNAL_ROOT = "/storage/emulated/0"
     const val ANDROID_APP_DATA_ROOT = "/storage/emulated/0/Android/data"
     const val ANDROID_APP_OBB_ROOT = "/storage/emulated/0/Android/obb"
+    const val ANDROID_DEFAULT_DOCUMENTS_DIR = "/storage/emulated/0/Documents/HumanAgent"
+    const val ANDROID_DEFAULT_DOWNLOADS_DIR = "/storage/emulated/0/Download/HumanAgent"
+    const val ANDROID_DEFAULT_PICTURES_DIR = "/storage/emulated/0/Pictures/HumanAgent"
+    val ANDROID_DEFAULT_WRITABLE_ALLOWLIST: List<String> = listOf(
+        ANDROID_DEFAULT_DOCUMENTS_DIR,
+        ANDROID_DEFAULT_DOWNLOADS_DIR,
+        ANDROID_DEFAULT_PICTURES_DIR,
+    )
+    const val TEMP_MAX_AGE_MS: Long = 24L * 3600L * 1000L
+    const val TEMP_MAX_BYTES: Long = 256L * 1024L * 1024L
     private val EXTERNAL_ALIASES = listOf("/sdcard", "/storage/self/primary")
 
     const val STATE_FILENAME = "proot-sandbox.json"
@@ -95,7 +105,7 @@ object PRootSandboxManager {
     data class StoragePolicySnapshot(
         val externalReadOnlyByDefault: Boolean = true,
         val rootEnabled: Boolean = false,
-        val writableAllowlist: List<String> = emptyList(),
+        val writableAllowlist: List<String> = ANDROID_DEFAULT_WRITABLE_ALLOWLIST,
         val mountedFolders: List<MountedFolderSpec> = emptyList(),
     )
 
@@ -281,6 +291,12 @@ object PRootSandboxManager {
                 reason = "private_workspace_rw",
             ),
             BindMountSpec(
+                hostPath = "$workspaceHost/tmp",
+                guestPath = "/tmp",
+                readOnly = false,
+                reason = "standard_temp_rw",
+            ),
+            BindMountSpec(
                 hostPath = ANDROID_EXTERNAL_ROOT,
                 guestPath = "/mnt/sdcard",
                 readOnly = policy.externalReadOnlyByDefault,
@@ -291,6 +307,23 @@ object PRootSandboxManager {
                 },
             ),
         )
+
+        // Canonical user-visible HumanAgent shortcuts inside PRoot (always bound for Local Edition parity).
+        val canonicalShortcuts = listOf(
+            ANDROID_DEFAULT_DOCUMENTS_DIR to "/mnt/documents",
+            ANDROID_DEFAULT_DOWNLOADS_DIR to "/mnt/downloads",
+            ANDROID_DEFAULT_PICTURES_DIR to "/mnt/pictures",
+        )
+        for ((hostDir, guestDir) in canonicalShortcuts) {
+            mounts.add(
+                BindMountSpec(
+                    hostPath = hostDir,
+                    guestPath = guestDir,
+                    readOnly = false,
+                    reason = "canonical_visible_rw",
+                ),
+            )
+        }
 
         if (policy.externalReadOnlyByDefault) {
             val seen = mutableSetOf<String>()
@@ -1203,7 +1236,9 @@ object PRootSandboxManager {
         val rootfs = computeDirBytes(rootfsDir(context))
         val logs = computeDirBytes(File(root, "logs"), 10_000)
         val inbox = computeDirBytes(File(root, "inbox"), 10_000)
-        val cache = computeDirBytes(File(File(root, PROOT_SUBDIR), "tmp"), 10_000) +
+        val appTmp = computeDirBytes(File(root, "tmp"), 10_000)
+        val cache = appTmp +
+            computeDirBytes(File(File(root, PROOT_SUBDIR), "tmp"), 10_000) +
             computeDirBytes(context.cacheDir, 10_000)
         val workspace = (total - rootfs - logs - inbox).coerceAtLeast(0L)
         return JSONObject().apply {
@@ -1213,12 +1248,78 @@ object PRootSandboxManager {
             put("rootfsBytes", rootfs)
             put("logsBytes", logs)
             put("inboxBytes", inbox)
+            put("tmpBytes", appTmp)
             put("cacheBytes", cache)
+        }
+    }
+
+    fun pruneTempDirs(
+        context: Context,
+        maxAgeMs: Long = TEMP_MAX_AGE_MS,
+        maxBytes: Long = TEMP_MAX_BYTES,
+    ): JSONObject {
+        val now = System.currentTimeMillis()
+        val roots = listOf(
+            File(dataRootDir(context), "tmp"),
+            File(File(dataRootDir(context), PROOT_SUBDIR), "tmp"),
+            File(context.cacheDir, "ha-tmp"),
+        )
+        var removed = 0L
+        var freed = 0L
+        val survivors = mutableListOf<Triple<Long, Long, File>>()
+        for (r in roots) {
+            if (!r.isDirectory) continue
+            val stack = ArrayDeque<File>()
+            stack.addLast(r)
+            while (stack.isNotEmpty()) {
+                val cur = stack.removeLast()
+                cur.listFiles()?.forEach { f ->
+                    val isSym = runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+                    if (isSym) return@forEach
+                    if (f.isDirectory) {
+                        stack.addLast(f)
+                    } else if (f.isFile) {
+                        val age = (now - f.lastModified()).coerceAtLeast(0L)
+                        if (age > maxAgeMs) {
+                            val len = f.length()
+                            if (f.delete()) {
+                                removed += 1
+                                freed += len
+                            }
+                        } else {
+                            survivors.add(Triple(f.lastModified(), f.length(), f))
+                        }
+                    }
+                }
+            }
+        }
+        var total = survivors.sumOf { it.second }
+        if (total > maxBytes) {
+            survivors.sortBy { it.first }
+            for ((_, len, f) in survivors) {
+                if (total <= maxBytes) break
+                if (f.delete()) {
+                    removed += 1
+                    freed += len
+                    total -= len
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("removedFiles", removed)
+            put("freedBytes", freed)
+            put("remainingBytes", total)
         }
     }
 
     fun clearStorageCache(context: Context): JSONObject {
         var freed = 0L
+        val appTmp = File(dataRootDir(context), "tmp")
+        if (appTmp.isDirectory) {
+            freed += computeDirBytes(appTmp, 10_000)
+            appTmp.listFiles()?.forEach { it.deleteRecursively() }
+        }
         val prootTmp = File(File(dataRootDir(context), PROOT_SUBDIR), "tmp")
         if (prootTmp.isDirectory) {
             freed += computeDirBytes(prootTmp, 10_000)

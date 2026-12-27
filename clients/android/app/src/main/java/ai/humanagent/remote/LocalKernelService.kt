@@ -348,6 +348,16 @@ class LocalKernelService : Service() {
                 AndroidLocalBridgeServer.ensureToken(this)
                 PRootSandboxManager.ensureBundledSandboxInstalled(this)
                 PRootSandboxManager.refreshDns(this)
+                // Ensure standardized Android Local Edition directories & prune stale temp files (>24h / >256MB).
+                File(dataRoot, "tmp").mkdirs()
+                File(dataRoot, "memory").mkdirs()
+                File(cacheDir, "ha-tmp").mkdirs()
+                if (StoragePermissionManager.hasAllFilesAccess(this)) {
+                    File(PRootSandboxManager.ANDROID_DEFAULT_DOCUMENTS_DIR).mkdirs()
+                    File(PRootSandboxManager.ANDROID_DEFAULT_DOWNLOADS_DIR).mkdirs()
+                    File(PRootSandboxManager.ANDROID_DEFAULT_PICTURES_DIR).mkdirs()
+                }
+                PRootSandboxManager.pruneTempDirs(this)
                 PRootSandboxManager.regenerateWrapper(this)
                 val prootWrapper = PRootSandboxManager.resolveWrapperIfActive(this)
 
@@ -397,7 +407,13 @@ class LocalKernelService : Service() {
                     environment()["HUMANAGENT_DATA_ROOT"] = dataRoot.absolutePath
                     environment()["HA_LOCAL_API_URL"] = LOCAL_ENDPOINT
                     environment()["HA_ANDROID_BRIDGE_URL"] = "http://127.0.0.1:${AndroidLocalBridgeServer.DEFAULT_PORT}"
-                    environment()["HA_ANDROID_VISIBLE_ROOT"] = VISIBLE_ROOT_PATH
+                    environment()["HA_ANDROID_LOCAL_EDITION"] = "1"
+                    environment()["HA_ANDROID_DOCUMENTS_DIR"] = PRootSandboxManager.ANDROID_DEFAULT_DOCUMENTS_DIR
+                    environment()["HA_ANDROID_DOWNLOADS_DIR"] = PRootSandboxManager.ANDROID_DEFAULT_DOWNLOADS_DIR
+                    environment()["HA_ANDROID_PICTURES_DIR"] = PRootSandboxManager.ANDROID_DEFAULT_PICTURES_DIR
+                    environment()["HA_ANDROID_TMP_DIR"] = File(dataRoot, "tmp").absolutePath
+                    environment()["HA_ANDROID_MEMORY_DIR"] = File(dataRoot, "memory").absolutePath
+                    environment()["HA_ANDROID_VISIBLE_ROOT"] = PRootSandboxManager.ANDROID_DEFAULT_DOWNLOADS_DIR
                     environment()["HA_NODE_ID"] = DeviceNetworkInfo.deviceNodeId()
                     if (localIps.lanIp != null) {
                         environment()["HA_LOCAL_LAN_IP"] = localIps.lanIp

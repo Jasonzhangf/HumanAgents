@@ -424,6 +424,19 @@ pub struct KernelRuntime {
 impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
         sync_local_browser_env_into_web_search_skill(&config.data_root);
+        if cfg!(target_os = "android")
+            || std::env::var("HA_ANDROID_LOCAL_EDITION").as_deref() == Ok("1")
+        {
+            if let Err(err) = crate::proot_sandbox::ensure_android_local_agents_md(&config.data_root)
+            {
+                eprintln!("[ha-runtime][android] seed AGENTS.md failed: {err}");
+            }
+            let _pruned = crate::proot_sandbox::prune_android_temp_dirs(
+                &config.data_root,
+                ha_operators::android_storage_policy_op::ANDROID_TMP_MAX_AGE_SECS,
+                ha_operators::android_storage_policy_op::ANDROID_TMP_MAX_BYTES,
+            );
+        }
         let store = JsonlStore::new(&config.data_root);
         let workspaces = load_or_init_workspaces(&config);
         let (

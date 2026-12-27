@@ -819,6 +819,31 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
+    fn android_local_workspace_prompt_declares_visible_dirs_temp_cleanup_and_memory() {
+        let p = android_local_workspace_prompt();
+        for needle in [
+            "global:ceo",
+            "{documents_dir}",
+            "{downloads_dir}",
+            "{pictures_dir}",
+            "Documents/HumanAgent",
+            "Download/HumanAgent",
+            "android.export_visible",
+            "{tmp_dir}",
+            "24h",
+            "closeoutChecklist.resourcesCleaned",
+            "{memory_dir}/memory.md",
+            "{memory_dir}/USER.md",
+            "{memory_dir}/SOUL.md",
+        ] {
+            assert!(
+                p.contains(needle),
+                "android_local_workspace_prompt missing `{needle}`"
+            );
+        }
+    }
+
+    #[test]
     fn bundled_skills_contain_no_legacy_erp_marker() {
         for (name, body) in builtin_skill_entries() {
             assert!(

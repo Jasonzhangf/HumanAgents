@@ -189,6 +189,14 @@ pub const DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE: &str =
 pub const PROMPT_TECH_MASTER_PERIODIC_RETROSPECTIVE: &str =
     include_str!("../prompts/tech_master_periodic_retrospective.md");
 
+/// Static prompt appendix for Android Local Edition (CEO direct role, visible directories, temp cleanup, memory map).
+pub const ANDROID_LOCAL_WORKSPACE_PROMPT: &str =
+    include_str!("../prompts/android_local_workspace.md");
+
+pub fn android_local_workspace_prompt() -> &'static str {
+    ANDROID_LOCAL_WORKSPACE_PROMPT
+}
+
 const COMPILED_PROMPT_CEO: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/ceo.md"));
 const COMPILED_PROMPT_EXPLICIT: &str =

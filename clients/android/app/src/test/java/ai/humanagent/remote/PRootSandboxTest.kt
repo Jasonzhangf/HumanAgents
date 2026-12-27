@@ -21,14 +21,12 @@ class PRootSandboxTest {
         val policy = PRootSandboxManager.StoragePolicySnapshot()
         val mounts = PRootSandboxManager.buildBindMounts(dataRoot, policy)
 
-        assertEquals(2, mounts.size)
-        assertEquals(dataRoot, mounts[0].hostPath)
-        assertEquals("/workspace", mounts[0].guestPath)
-        assertFalse(mounts[0].readOnly)
-
-        assertEquals("/storage/emulated/0", mounts[1].hostPath)
-        assertEquals("/mnt/sdcard", mounts[1].guestPath)
-        assertTrue(mounts[1].readOnly)
+        assertTrue(mounts.any { it.hostPath == dataRoot && it.guestPath == "/workspace" && !it.readOnly })
+        assertTrue(mounts.any { it.hostPath == "$dataRoot/tmp" && it.guestPath == "/tmp" && !it.readOnly })
+        assertTrue(mounts.any { it.hostPath == "/storage/emulated/0" && it.guestPath == "/mnt/sdcard" && it.readOnly })
+        assertTrue(mounts.any { it.hostPath == "/storage/emulated/0/Documents/HumanAgent" && it.guestPath == "/mnt/documents" && !it.readOnly })
+        assertTrue(mounts.any { it.hostPath == "/storage/emulated/0/Download/HumanAgent" && it.guestPath == "/mnt/downloads" && !it.readOnly })
+        assertTrue(mounts.any { it.hostPath == "/storage/emulated/0/Pictures/HumanAgent" && it.guestPath == "/mnt/pictures" && !it.readOnly })
         assertTrue(mounts.none { it.hostPath.contains("Android/data") || it.hostPath.contains("Android/obb") })
     }
 
@@ -56,11 +54,23 @@ class PRootSandboxTest {
         val mounts = PRootSandboxManager.buildBindMounts(dataRoot, policy)
         val rwExternal = mounts.filter { !it.readOnly && it.hostPath.startsWith("/storage/emulated/0") }
         assertEquals(
-            listOf("/storage/emulated/0/Download", "/storage/emulated/0/DCIM"),
+            listOf(
+                "/storage/emulated/0/Documents/HumanAgent",
+                "/storage/emulated/0/Download/HumanAgent",
+                "/storage/emulated/0/Pictures/HumanAgent",
+                "/storage/emulated/0/Download",
+                "/storage/emulated/0/DCIM",
+            ),
             rwExternal.map { it.hostPath },
         )
         assertEquals(
-            listOf("/mnt/sdcard/Download", "/mnt/sdcard/DCIM"),
+            listOf(
+                "/mnt/documents",
+                "/mnt/downloads",
+                "/mnt/pictures",
+                "/mnt/sdcard/Download",
+                "/mnt/sdcard/DCIM",
+            ),
             rwExternal.map { it.guestPath },
         )
         assertTrue(mounts.none { it.hostPath.contains("Android/data") || it.hostPath.contains("Android/obb") })

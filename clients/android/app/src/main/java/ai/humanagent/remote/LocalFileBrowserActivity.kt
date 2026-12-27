@@ -300,6 +300,47 @@ class LocalFileBrowserActivity : AppCompatActivity() {
                 if (!StoragePermissionManager.hasAllFilesAccess(this)) {
                     addInfoBanner("当前未开启全部文件访问，仅展示可读目录。可通过“已授权”添加文件夹。")
                 }
+                val quickBar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(8) }
+                }
+                val shortcuts = listOf(
+                    "文档" to PRootSandboxManager.ANDROID_DEFAULT_DOCUMENTS_DIR,
+                    "下载" to PRootSandboxManager.ANDROID_DEFAULT_DOWNLOADS_DIR,
+                    "图片" to PRootSandboxManager.ANDROID_DEFAULT_PICTURES_DIR,
+                    "全部存储" to PRootSandboxManager.ANDROID_EXTERNAL_ROOT,
+                )
+                for ((idx, pair) in shortcuts.withIndex()) {
+                    val (label, path) = pair
+                    val target = File(path)
+                    val active = dir.absolutePath == target.absolutePath
+                    val btn = Button(this).apply {
+                        text = label
+                        isAllCaps = false
+                        textSize = 12f
+                        maxLines = 1
+                        setTextColor(Color.parseColor(if (active) "#0D0F11" else "#E5E7EB"))
+                        background = roundedBg(if (active) "#FFFFFF" else "#1D2126", 8)
+                        setPadding(dp(4), 0, dp(4), 0)
+                        minWidth = 0
+                        minimumWidth = 0
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginEnd = if (idx == shortcuts.lastIndex) 0 else dp(6)
+                        }
+                        setOnClickListener {
+                            if (path != PRootSandboxManager.ANDROID_EXTERNAL_ROOT && StoragePermissionManager.hasAllFilesAccess(this@LocalFileBrowserActivity)) {
+                                target.mkdirs()
+                            }
+                            currentDir = target
+                            renderCurrentTab()
+                        }
+                    }
+                    quickBar.addView(btn)
+                }
+                contentContainer.addView(quickBar)
                 val policy = PRootSandboxManager.readStoragePolicy(this)
                 renderDirectoryView(
                     dir = dir,
@@ -610,7 +651,9 @@ class LocalFileBrowserActivity : AppCompatActivity() {
                 addLine("本地运行环境", formatBytes(usage.optLong("rootfsBytes", 0)))
                 addLine("运行日志", formatBytes(usage.optLong("logsBytes", 0)))
                 addLine("接收的分享文件", formatBytes(usage.optLong("inboxBytes", 0)))
-                addLine("可清理缓存", formatBytes(usage.optLong("cacheBytes", 0)))
+                addLine("标准临时目录", formatBytes(usage.optLong("tmpBytes", 0)))
+                addLine("可清理临时与缓存", formatBytes(usage.optLong("cacheBytes", 0)))
+                addLine("自动清理策略", "启动时清理 >24 小时或超出 256 MB 的临时文件（不触碰文档/下载/图片/记忆）")
                 addLine(
                     "环境状态",
                     "${if (sandbox.optBoolean("enabled")) "已就绪" else "未启用"} · 软件源 ${mirrorLabels[curMirror] ?: curMirror}",
@@ -670,12 +713,12 @@ class LocalFileBrowserActivity : AppCompatActivity() {
 
                 val opsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 opsRow.addView(
-                    makeChipButton("清理缓存", "#252930", "#FFFFFF") {
+                    makeChipButton("清理临时文件", "#252930", "#FFFFFF") {
                         thread(name = "ha-clear-cache") {
                             val res = PRootSandboxManager.clearStorageCache(this)
                             val freed = formatBytes(res.optLong("freedBytes", 0))
                             runOnUiThread {
-                                Toast.makeText(this, "已释放 $freed 缓存", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this, "已清理 $freed 临时文件与缓存", Toast.LENGTH_SHORT).show()
                                 renderCurrentTab()
                             }
                         }
