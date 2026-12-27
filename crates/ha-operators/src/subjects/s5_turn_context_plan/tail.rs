@@ -663,15 +663,22 @@ fn compose_tail_layers_and_diagnosis(
                 })
                 .or(c.snap.checkpoint.as_ref());
             active_ckpt.map(|current| {
-                let (_, pointer) =
-                    render_handoff_parts(&c.snap.checkpoints, current, c.journal_entries);
+                let hp = c.policy.history_policy();
+                let (_, pointer) = crate::context_op::render_handoff_parts_with_policy(
+                    &c.snap.checkpoints,
+                    current,
+                    c.journal_entries,
+                    &hp,
+                    c.policy.abandoned_branches_cap,
+                );
                 pointer
             })
         },
         |c| {
-            render_abandoned_branches_for_active(
+            crate::context_op::render_abandoned_branches_for_active_with_cap(
                 &c.snap.checkpoints,
                 c.snap.active_checkpoint_id.as_deref(),
+                c.policy.abandoned_branches_cap,
             )
         },
     );

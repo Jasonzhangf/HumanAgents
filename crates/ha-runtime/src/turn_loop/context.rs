@@ -16,7 +16,7 @@ use ha_operators::subjects::s5_turn_context_plan::{
     CheckpointRotationCommitContext, CheckpointRotationCommitRequest,
     FoldCommitReceipt, PreloadedSwarmInputEntry, PreloadedSwarmPayload, StepContextBudgetContext,
     StepContextBudgetRequest, TurnContextPrefixContext, TurnContextPrefixRequest,
-    TurnContextTailContext, TurnContextTailRequest, DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+    TurnContextTailContext, TurnContextTailRequest, turn_context_policy_from_tunables,
 };
 #[cfg(test)]
 use ha_operators::subjects::s5_turn_context_plan::{
@@ -474,8 +474,6 @@ pub(crate) fn stage_task_directive_images(
     Ok(Some(lines.join("\n")))
 }
 
-const MAX_READ_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-
 pub(crate) fn load_local_image_attachment_with_max_bytes(
     ws_root: &std::path::Path,
     data_root: &std::path::Path,
@@ -560,20 +558,63 @@ pub(crate) fn load_local_image_attachment_with_max_bytes(
     ))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn load_local_image_attachment(
-    ws_root: &std::path::Path,
-    data_root: &std::path::Path,
-    task_id: &str,
-    raw_path: &str,
-) -> Result<(ha_types::ImageAttachment, String, usize), String> {
-    load_local_image_attachment_with_max_bytes(
-        ws_root,
-        data_root,
-        task_id,
-        raw_path,
-        MAX_READ_IMAGE_BYTES,
-    )
+fn is_protected_prompt_section(heading: &str) -> bool {
+    let lower = heading.trim().to_ascii_lowercase();
+    lower.contains("agents.md")
+        || lower.starts_with("available skills")
+        || lower == "workspace skills"
+        || lower == "workspace instructions precedence"
+}
+
+fn apply_prompt_section_overrides(
+    mut prompt: String,
+    overrides: &BTreeMap<String, String>,
+) -> String {
+    if overrides.is_empty() {
+        return prompt;
+    }
+    for (raw_key, raw_body) in overrides {
+        let trimmed = raw_key.trim();
+        let heading = trimmed.strip_prefix("## ").unwrap_or(trimmed).trim();
+        if heading.is_empty() || is_protected_prompt_section(heading) {
+            continue;
+        }
+        let body = raw_body.trim();
+        let lines: Vec<&str> = prompt.lines().collect();
+        let mut start_idx: Option<usize> = None;
+        let mut end_idx: usize = lines.len();
+        for (idx, line) in lines.iter().enumerate() {
+            if let Some(rest) = line.strip_prefix("## ") {
+                if start_idx.is_none() {
+                    if rest.trim().eq_ignore_ascii_case(heading) {
+                        start_idx = Some(idx);
+                    }
+                } else {
+                    end_idx = idx;
+                    break;
+                }
+            }
+        }
+        if let Some(s) = start_idx {
+            let mut next_lines: Vec<String> = lines[..=s].iter().map(|l| (*l).to_string()).collect();
+            if !body.is_empty() {
+                next_lines.push(body.to_string());
+            }
+            if end_idx < lines.len() {
+                if !body.is_empty() {
+                    next_lines.push(String::new());
+                }
+                next_lines.extend(lines[end_idx..].iter().map(|l| (*l).to_string()));
+            }
+            prompt = next_lines.join("\n");
+        } else if !body.is_empty() {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(&format!("## {heading}\n{body}"));
+        }
+    }
+    prompt
 }
 
 #[derive(Debug, Clone)]
@@ -843,6 +884,11 @@ impl KernelRuntime {
             }
         }
 
+        let prompt_overrides = self.bedrock_tunables().context.prompt_section_overrides;
+        if !prompt_overrides.is_empty() {
+            prompt = apply_prompt_section_overrides(prompt, &prompt_overrides);
+        }
+
         // Strict isolation: ONLY TechMaster (standalone or subagent) loads its evolved
         // prompt overlay & exclusive skills; all other roles never read evolution state.
         if crate::tech_master_evolution::is_tech_master_role(role, subagent_role) {
@@ -1086,8 +1132,9 @@ impl KernelRuntime {
         let has_ckpt_version_mismatch = active_ckpt_compat
             .as_ref()
             .is_some_and(|(_, c)| matches!(c, ha_types::CheckpointVersionCompat::Mismatch { .. }));
+        let context_policy = turn_context_policy_from_tunables(&self.bedrock_tunables().context);
         let prefix_ctx = TurnContextPrefixContext {
-                    policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+                    policy: &context_policy,
                     snap: effective_snap,
                     holder,
                     role,
@@ -1161,7 +1208,7 @@ impl KernelRuntime {
 
         let resumed_live = prefix_plan.resumed_live;
         let tail_ctx = TurnContextTailContext {
-                    policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+                    policy: &context_policy,
                     snap,
                     holder,
                     journal_entries: &journal_entries,
@@ -1579,18 +1626,21 @@ impl KernelRuntime {
         prompt: Option<&ModelMessage>,
         budget_request: StepContextBudgetRequest,
     ) -> Result<StepBudgetPlan, RetryError> {
-        let budget = Budget::new_with_threshold(
+        let ctx_tunables = self.bedrock_tunables().context;
+        let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
+        let budget = Budget::new_with_tunables(
             self.config.context_window_tokens,
             self.config.compact_threshold_percent,
             &request.endpoint,
             &request.tools,
+            &ctx_tunables,
         );
         let (preloaded_inputs, tail_last_seq) = self
             .preload_pending_swarm_inputs(task_id, layout)
             .map_err(|err| context_error("context.input_source", err.to_string()))?;
 
         let step_ctx = StepContextBudgetContext {
-                    policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+                    policy: &context_policy,
                     task_id,
                     snap,
                     budget: &budget,
@@ -1648,13 +1698,16 @@ impl KernelRuntime {
             summary_text,
             prompt,
         } = params;
-        let budget = Budget::new_with_threshold(
+        let ctx_tunables = self.bedrock_tunables().context;
+        let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
+        let budget = Budget::new_with_tunables(
             self.config.context_window_tokens,
             self.config.compact_threshold_percent,
             endpoint,
             tools,
+            &ctx_tunables,
         );
-        let recent_quote_max_chars = self.bedrock_tunables().context.recent_quote_max_chars;
+        let recent_quote_max_chars = ctx_tunables.recent_quote_max_chars;
         let composed_summary =
             ha_operators::fsm::compose_checkpoint_result_with_recent_quote(
                 summary_text,
@@ -1670,7 +1723,7 @@ impl KernelRuntime {
             ha_operators::context_op::budget::estimate(trimmed_summary)
         };
         let ckpt_input = prepare_rotated_checkpoint_draft_input_pure(
-            &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            &context_policy,
             summary_tokens,
             budget.trigger,
             snap.turn_count,
@@ -2495,7 +2548,7 @@ mod checkpoint_version_transition_tests {
         assert!(combined.contains(&imp_tid), "got={combined}");
         assert!(combined.contains("<goal-update-check>"), "got={combined}");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }
 

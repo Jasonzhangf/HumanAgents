@@ -97,6 +97,13 @@ pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryD
 pub const FOLD_EVENT: &str = "turn.compacted";
 
 pub fn folded_ids(entries: &[ha_types::JournalEntry]) -> std::collections::HashSet<&str> {
+    folded_ids_with_recent(entries, HISTORY.recent)
+}
+
+pub fn folded_ids_with_recent(
+    entries: &[ha_types::JournalEntry],
+    recent: usize,
+) -> std::collections::HashSet<&str> {
     use std::collections::HashSet;
     let Some(index) = entries.iter().rposition(|e| e.kind == FOLD_EVENT) else {
         return HashSet::new();
@@ -138,7 +145,7 @@ pub fn folded_ids(entries: &[ha_types::JournalEntry]) -> std::collections::HashS
                 _ => None,
             }
         })
-        .skip(HISTORY.recent)
+        .skip(recent)
         .collect()
 }
 

@@ -307,10 +307,16 @@ fn compose_frozen_prefix_and_handoff(
     );
     let spine_owned: Vec<CheckpointData> =
         lineage.active_spine.iter().copied().cloned().collect();
-    // The default expanded window is `HISTORY.recent` rows: older checkpoint detail is indexed only,
+    let history_policy = ctx.policy.history_policy();
+    let abandoned_cap = ctx.policy.abandoned_branches_cap;
+    // The default expanded window is `policy.history_recent` rows: older checkpoint detail is indexed only,
     // which keeps the frozen prefix stable. A pressure fold can still commit a smaller boundary.
-    let history_boundary = committed_boundary(&spine_owned, ctx.journal_entries)
-        .max(spine_owned.len().saturating_sub(HISTORY.recent));
+    let history_boundary = crate::context_op::committed_boundary_with_recent(
+        &spine_owned,
+        ctx.journal_entries,
+        ctx.policy.history_recent,
+    )
+    .max(spine_owned.len().saturating_sub(ctx.policy.history_recent));
     let (history, handoff) = mux::mux2_lazy(
         resolved.has_candidate_tail,
         ctx,
@@ -327,16 +333,23 @@ fn compose_frozen_prefix_and_handoff(
                 })
                 .or(c.snap.checkpoint.as_ref())
                 .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
-            let (hist, _) =
-                render_handoff_parts(&c.snap.checkpoints, current, c.journal_entries);
+            let (hist, _) = crate::context_op::render_handoff_parts_with_policy(
+                &c.snap.checkpoints,
+                current,
+                c.journal_entries,
+                &history_policy,
+                abandoned_cap,
+            );
             Ok((hist, Some(current.clone())))
         },
         |c| {
-            let (h, ck) = render_history_index_only(
+            let (h, ck) = crate::context_op::render_history_index_only_with_policy(
                 &c.snap.checkpoints,
                 c.snap.active_checkpoint_id.as_deref(),
                 history_boundary,
                 c.journal_entries,
+                &history_policy,
+                abandoned_cap,
             );
             Ok((h, ck.cloned()))
         },

@@ -209,7 +209,7 @@ fn evaluate_live_and_folded_inner(
         |(_, prep, msgs)| -> Result<(bool, Option<String>, Option<FoldCommitReceipt>, BudgetStepPlan), BudgetFailure> {
             let folded_through = ctx
                 .initial_layout
-                .fold_history(ctx.snap, msgs)
+                .fold_history_with_policy(ctx.snap, msgs, ctx.policy)
                 .map(str::to_string);
             let next_deferred = mux::mux2_lazy(
                 cmp::gt(deferred, 0),
@@ -470,8 +470,8 @@ fn fit_auxiliary_compaction_inner(
         )?;
 
     // Tier-2 backoff: when excerpts alone still exceed the auxiliary window, omit oldest
-    // tool-call-safe message groups up to `MAX_SUMMARY_OMISSIONS` times.
-    let final_aux_plan = (0..crate::fsm::MAX_SUMMARY_OMISSIONS).try_fold(
+    // tool-call-safe message groups up to `policy.max_summary_omissions` times.
+    let final_aux_plan = (0..ctx.policy.max_summary_omissions).try_fold(
         excerpted_aux_plan,
         |plan, _| -> Result<BudgetStepPlan, BudgetFailure> {
             mux::mux2_lazy(

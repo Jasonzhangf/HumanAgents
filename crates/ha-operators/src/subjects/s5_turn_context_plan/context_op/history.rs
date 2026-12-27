@@ -22,17 +22,36 @@ pub fn build_history_window(
 }
 
 pub fn committed_boundary(checkpoints: &[CheckpointData], entries: &[ha_types::JournalEntry]) -> usize {
-    let ids = layers::folded_ids(entries);
+    committed_boundary_with_recent(checkpoints, entries, layers::HISTORY.recent)
+}
+
+pub fn committed_boundary_with_recent(
+    checkpoints: &[CheckpointData],
+    entries: &[ha_types::JournalEntry],
+    recent: usize,
+) -> usize {
+    let ids = layers::folded_ids_with_recent(entries, recent);
     checkpoints.iter().take_while(|c| ids.contains(c.checkpoint_id.as_str())).count()
 }
 
 /// Called only after the request budget has triggered a new fold.
 pub fn folded_history(checkpoints: &[CheckpointData], previous: usize) -> Option<(&str, String)> {
+    folded_history_with_policy(checkpoints, previous, &layers::HISTORY)
+}
+
+pub fn folded_history_with_policy<'a>(
+    checkpoints: &'a [CheckpointData],
+    previous: usize,
+    hp: &layers::HistoryPolicy,
+) -> Option<(&'a str, String)> {
     // Deleting recent entries must not expand checkpoints that were already folded.
-    let boundary = previous.max(checkpoints.len().saturating_sub(layers::HISTORY.recent));
+    let boundary = previous.max(checkpoints.len().saturating_sub(hp.recent));
     let older = &checkpoints[..boundary];
     let through = older.last()?.checkpoint_id.as_str();
-    Some((through, wrap_history(render_history(checkpoints, boundary))?))
+    Some((
+        through,
+        wrap_history(render_references_with_policy(checkpoints, boundary, false, &[], hp))?,
+    ))
 }
 
 pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String {
@@ -160,6 +179,22 @@ pub fn render_handoff_parts(
     current: &CheckpointData,
     entries: &[ha_types::JournalEntry],
 ) -> (Option<String>, String) {
+    render_handoff_parts_with_policy(
+        checkpoints,
+        current,
+        entries,
+        &layers::HISTORY,
+        MAX_ABANDONED_BRANCHES_IN_PROMPT,
+    )
+}
+
+pub fn render_handoff_parts_with_policy(
+    checkpoints: &[CheckpointData],
+    current: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+    hp: &layers::HistoryPolicy,
+    abandoned_cap: usize,
+) -> (Option<String>, String) {
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         checkpoints,
         Some(current.checkpoint_id.as_str()),
@@ -171,10 +206,16 @@ pub fn render_handoff_parts(
         .filter(|c| c.checkpoint_id != current.checkpoint_id)
         .cloned()
         .collect();
-    let recent_start = ancestors.len().saturating_sub(layers::HISTORY.recent);
+    let recent_start = ancestors.len().saturating_sub(hp.recent);
     let chronological_recent: Vec<CheckpointData> = ancestors[recent_start..].to_vec();
-    let mut history = wrap_history(render_references(&chronological_recent, 0, true, entries))
-        .unwrap_or_default();
+    let mut history = wrap_history(render_references_with_policy(
+        &chronological_recent,
+        0,
+        true,
+        entries,
+        hp,
+    ))
+    .unwrap_or_default();
     let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
     if let Some(&current_seq) = ckpt_seqs.get(current.checkpoint_id.as_str()) {
         let recent_last_seq = chronological_recent
@@ -186,7 +227,7 @@ pub fn render_handoff_parts(
             .iter()
             .filter(|inp| inp.seq > recent_last_seq && inp.seq <= current_seq)
         {
-            write_human_timeline_item(&mut between, input, layers::HISTORY.summary_chars);
+            write_human_timeline_item(&mut between, input, hp.summary_chars);
         }
         if !between.is_empty() {
             if !history.is_empty() {
@@ -203,7 +244,7 @@ pub fn render_handoff_parts(
         "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\"{trace_attr}>\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。如需核对原始工具输出，调用 `checkpoint.op(action=\"read\", checkpointId=\"{}\", includeTrace=true)`。\n{}\n</current-checkpoint-handoff>",
         current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.detail
     );
-    append_abandoned_branches_tail(&mut pointer, &lineage);
+    append_abandoned_branches_tail_with_cap(&mut pointer, &lineage, abandoned_cap);
     pointer.push_str("\n</checkpoint-pointer>");
     let history_opt = if history.is_empty() { None } else { Some(history) };
     (history_opt, pointer)
@@ -215,12 +256,24 @@ pub fn render_abandoned_branches_for_active(
     checkpoints: &[CheckpointData],
     active_checkpoint_id: Option<&str>,
 ) -> Option<String> {
+    render_abandoned_branches_for_active_with_cap(
+        checkpoints,
+        active_checkpoint_id,
+        MAX_ABANDONED_BRANCHES_IN_PROMPT,
+    )
+}
+
+pub fn render_abandoned_branches_for_active_with_cap(
+    checkpoints: &[CheckpointData],
+    active_checkpoint_id: Option<&str>,
+    abandoned_cap: usize,
+) -> Option<String> {
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         checkpoints,
         active_checkpoint_id,
     );
     let mut out = String::new();
-    append_abandoned_branches_tail(&mut out, &lineage);
+    append_abandoned_branches_tail_with_cap(&mut out, &lineage, abandoned_cap);
     if out.is_empty() {
         None
     } else {
@@ -235,6 +288,24 @@ pub fn render_history_index_only<'a>(
     boundary: usize,
     entries: &[ha_types::JournalEntry],
 ) -> (Option<String>, Option<&'a CheckpointData>) {
+    render_history_index_only_with_policy(
+        checkpoints,
+        active_checkpoint_id,
+        boundary,
+        entries,
+        &layers::HISTORY,
+        MAX_ABANDONED_BRANCHES_IN_PROMPT,
+    )
+}
+
+pub fn render_history_index_only_with_policy<'a>(
+    checkpoints: &'a [CheckpointData],
+    active_checkpoint_id: Option<&'a str>,
+    boundary: usize,
+    entries: &[ha_types::JournalEntry],
+    hp: &layers::HistoryPolicy,
+    abandoned_cap: usize,
+) -> (Option<String>, Option<&'a CheckpointData>) {
     let current = layers::active_handoff(entries)
         .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
     let Some(current) = current else {
@@ -242,15 +313,16 @@ pub fn render_history_index_only<'a>(
             checkpoints,
             active_checkpoint_id,
         );
-        let history = wrap_history(render_references(
+        let history = wrap_history(render_references_with_policy(
             lineage.active_spine.iter().copied(),
             boundary,
             false,
             entries,
+            hp,
         ));
         return (history, None);
     };
-    let (history, _) = render_handoff_parts(checkpoints, current, entries);
+    let (history, _) = render_handoff_parts_with_policy(checkpoints, current, entries, hp, abandoned_cap);
     (history, Some(current))
 }
 
@@ -259,6 +331,14 @@ pub const MAX_ABANDONED_BRANCHES_IN_PROMPT: usize = 12;
 pub(crate) fn append_abandoned_branches_tail(
     out: &mut String,
     lineage: &crate::checkpoint_tree_op::CheckpointLineageProjection<'_>,
+) {
+    append_abandoned_branches_tail_with_cap(out, lineage, MAX_ABANDONED_BRANCHES_IN_PROMPT);
+}
+
+pub(crate) fn append_abandoned_branches_tail_with_cap(
+    out: &mut String,
+    lineage: &crate::checkpoint_tree_op::CheckpointLineageProjection<'_>,
+    abandoned_cap: usize,
 ) {
     use std::fmt::Write;
     let mut items: Vec<(Option<&str>, &CheckpointData)> = Vec::new();
@@ -273,7 +353,7 @@ pub(crate) fn append_abandoned_branches_tail(
     if items.is_empty() {
         return;
     }
-    let start = items.len().saturating_sub(MAX_ABANDONED_BRANCHES_IN_PROMPT);
+    let start = items.len().saturating_sub(abandoned_cap);
     let recent_items = &items[start..];
     if !out.is_empty() {
         out.push_str("\n\n");
@@ -308,6 +388,16 @@ pub(crate) fn render_references<'a>(
     index_only: bool,
     entries: &[ha_types::JournalEntry],
 ) -> String {
+    render_references_with_policy(checkpoints, boundary, index_only, entries, &layers::HISTORY)
+}
+
+pub(crate) fn render_references_with_policy<'a>(
+    checkpoints: impl IntoIterator<Item = &'a CheckpointData>,
+    boundary: usize,
+    index_only: bool,
+    entries: &[ha_types::JournalEntry],
+    hp: &layers::HistoryPolicy,
+) -> String {
     use std::fmt::Write;
     let mut iter = checkpoints.into_iter().peekable();
     if iter.peek().is_none() {
@@ -315,7 +405,7 @@ pub(crate) fn render_references<'a>(
     }
     let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
     let mut input_cursor = 0usize;
-    let hp = layers::HISTORY;
+    let hp = *hp;
     let mut out = String::from(
         "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。缺精确行号、报错原文或早期索引详情时，调用 `checkpoint.op(action=\"read\", checkpointId=\"...\", includeTrace=true)` 或 `checkpoint.op(action=\"search\", keyword=\"...\")` 按需回查。",
     );
