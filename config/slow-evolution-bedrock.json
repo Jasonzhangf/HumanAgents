@@ -1,0 +1,61 @@
+{
+  "schema": "humanagent-slow-evolution-bedrock/v1",
+  "marker": "// @evolution:slow-bedrock",
+  "approvalEnv": "BEDROCK_DEFECT_APPROVED",
+  "bugPattern": "\\bBUG-[A-Za-z0-9_-]+\\b",
+  "domains": [
+    {
+      "id": "wal-store-and-lease",
+      "description": "Append-Only WAL, COW snapshots, checkpoints, archive packs, state tables, and documents"
+    },
+    {
+      "id": "turn-loop-and-lifecycle",
+      "description": "Reasoning turn loop, task lifecycle state transitions, boot recovery, and pause control"
+    },
+    {
+      "id": "context-and-tunables",
+      "description": "Compaction, checkpoint management, context operators, and BedrockTunables validation"
+    },
+    {
+      "id": "pdp-fsm-and-plugin-host",
+      "description": "Deterministic FSMs/guards, upgrade inbox, and PluginHost/Cordis composition skeleton"
+    }
+  ],
+  "files": [
+    "crates/ha-store/src/lib.rs",
+    "crates/ha-store/src/journal.rs",
+    "crates/ha-store/src/snapshot.rs",
+    "crates/ha-store/src/checkpoint.rs",
+    "crates/ha-store/src/archive_pack.rs",
+    "crates/ha-store/src/state_table.rs",
+    "crates/ha-store/src/document.rs",
+    "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    "crates/ha-runtime/src/task_lifecycle/create.rs",
+    "crates/ha-runtime/src/task_lifecycle/transitions.rs",
+    "crates/ha-runtime/src/task_lifecycle/queries.rs",
+    "crates/ha-runtime/src/boot_recovery.rs",
+    "crates/ha-runtime/src/pause_control.rs",
+    "crates/ha-runtime/src/compactor.rs",
+    "crates/ha-runtime/src/checkpoint_mgmt.rs",
+    "crates/ha-operators/src/bedrock_tunables_op.rs",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/fsm/turn_fsm_op.rs",
+    "crates/ha-operators/src/fsm/plugin_lifecycle_fsm_op.rs",
+    "crates/ha-operators/src/fsm/upgrade_inbox_fsm_op.rs",
+    "crates/ha-operators/src/fsm/cordis_fiber_fsm_op.rs",
+    "crates/ha-operators/src/fsm/repeat_tool_guard_op.rs",
+    "crates/ha-operators/src/fsm/error_storm_op.rs",
+    "crates/ha-operators/src/fsm/deadline_guard_op.rs",
+    "crates/ha-operators/src/fsm/output_cap_policy_op.rs",
+    "crates/ha-operators/src/fsm/compaction_hygiene_op.rs",
+    "crates/ha-runtime/src/upgrade_inbox.rs",
+    "crates/ha-runtime/src/plugin_host/mod.rs",
+    "crates/ha-runtime/src/plugin_host/registry.rs",
+    "crates/ha-runtime/src/plugin_host/rehearsal.rs",
+    "crates/ha-runtime/src/plugin_host/cordis.rs"
+  ],
+  "globs": [
+    "crates/ha-runtime/src/turn_loop/**/*.rs",
+    "crates/ha-operators/src/context_op*.rs"
+  ]
+}
