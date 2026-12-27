@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Deterministic deadline policy for bounded fail-fast and explicit escalation.
 //!
 //! This module deliberately owns only finite, clock-based decisions. It never

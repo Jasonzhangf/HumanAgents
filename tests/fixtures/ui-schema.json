@@ -975,10 +975,10 @@
     "counts": {
       "acpMethods": 10,
       "events": 81,
-      "httpUiOps": 134,
+      "httpUiOps": 136,
       "modelTools": 138,
-      "operations": 264,
-      "permissions": 218,
+      "operations": 266,
+      "permissions": 219,
       "toolDisplay": 126
     },
     "events": [
@@ -9522,6 +9522,26 @@
           {
             "guard": "human_ui_only",
             "params": {
+              "properties": {},
+              "type": "object"
+            },
+            "route": "runtime.reload_settings",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "runtime.reload_settings",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
               "properties": {
                 "allowInference": {
                   "type": "boolean"
@@ -9554,6 +9574,30 @@
           }
         ],
         "id": "runtime.resume_all",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "tunables": {
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "route": "runtime.set_bedrock_tunables",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "runtime.set_bedrock_tunables",
         "modelTool": null,
         "surfaces": [
           "httpUi"
@@ -14628,6 +14672,13 @@
         "channel": "http_query",
         "effect": "allow",
         "guard": "http_query_readonly_gate",
+        "target": "bedrock.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
         "target": "chat.*"
       },
       {
@@ -16813,6 +16864,18 @@
       "object": "PauseAndGateState",
       "params": [],
       "route": "runtime.startup_gate"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "RuntimeGovernanceState",
+      "params": [],
+      "route": "runtime.bedrock_tunables"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "RuntimeGovernanceState",
+      "params": [],
+      "route": "bedrock.health"
     },
     {
       "guard": "readonly_fs_browse",

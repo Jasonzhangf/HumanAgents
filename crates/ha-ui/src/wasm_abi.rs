@@ -30,6 +30,9 @@ pub struct WasmUiPayload {
     pub pending_approvals: Option<usize>,
     pub active_agent_key: Option<String>,
     pub active_project_id: Option<String>,
+    pub active_session_id: Option<String>,
+    pub active_center_tab: Option<String>,
+    pub active_drill_task_id: Option<String>,
     pub drawer_kind: Option<DrawerKind>,
     pub panel_tab: Option<String>,
     pub settings_layer: Option<SettingsLayer>,
@@ -46,6 +49,16 @@ pub struct WasmUiPayload {
     pub profile: Option<ConnProfileKind>,
     pub label: Option<String>,
     pub svg: Option<String>,
+}
+
+impl WasmUiPayload {
+    /// Attaches the canonical route state consumed by the web shell to sync `project/agent/session/panel/task` URL params.
+    fn with_route_state(mut self, store: &UiV2AppStore) -> Self {
+        self.active_session_id = Some(store.active_session_id.clone());
+        self.active_center_tab = Some(store.active_center_tab.clone());
+        self.active_drill_task_id = store.active_drill_task_id.clone();
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +295,9 @@ impl WasmUiResponse {
         for (k, opt_v) in [
             ("activeAgentKey", p.active_agent_key.as_deref()),
             ("activeProjectId", p.active_project_id.as_deref()),
+            ("activeSessionId", p.active_session_id.as_deref()),
+            ("activeCenterTab", p.active_center_tab.as_deref()),
+            ("activeDrillTaskId", p.active_drill_task_id.as_deref()),
             ("panelTab", p.panel_tab.as_deref()),
             ("sseUrl", p.sse_url.as_deref()),
             ("shellHtml", p.shell_html.as_deref()),
@@ -622,7 +638,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                         shell_html,
                         session_seen_at_json,
                         ..WasmUiPayload::default()
-                    },
+                    }.with_route_state(&rt.store),
                     error: None,
                 }
             }
@@ -656,7 +672,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                                 sse_url,
                                 session_seen_at_json,
                                 ..WasmUiPayload::default()
-                            },
+                            }.with_route_state(&rt.store),
                             error: None,
                         }
                     }
@@ -714,7 +730,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                                 shell_diff_json,
                                 session_seen_at_json,
                                 ..WasmUiPayload::default()
-                            },
+                            }.with_route_state(&rt.store),
                             error: None,
                         }
                     }
@@ -738,7 +754,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                             active_project_id: Some(rt_ref.store.active_project_id.clone()),
                             shell_diff_json: Some(diff_json),
                             ..WasmUiPayload::default()
-                        },
+                        }.with_route_state(&rt_ref.store),
                         error: None,
                     }
                 }

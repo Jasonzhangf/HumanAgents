@@ -513,6 +513,20 @@ pub struct CordisGraphVm {
     pub lkg_retention: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BedrockHealthVm {
+    pub kv_cache_prefix_hit_rate_pct: f64,
+    pub compaction_trigger_count: u64,
+    pub turn_stall_or_timeout_count: u64,
+    pub boot_recovery_quarantine_count: u64,
+    pub lease_epoch_conflict_count: u64,
+    pub observing_plugins_count: usize,
+    pub sealed_bedrock_version: Option<String>,
+    pub healthy: bool,
+    pub anomalies: Vec<String>,
+    pub captured_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultEntryRow {
     pub device_key: String,
@@ -924,6 +938,8 @@ pub struct RemoteServerFlags {
     pub ota_staged_release_id: Option<String>,
     pub lkg_backup_version: String,
     pub status_notice: Option<String>,
+    /// Error-severity notice rendered with an abnormal dot, kept apart from informational notices.
+    pub status_error_notice: Option<String>,
 }
 
 impl Default for RemoteServerFlags {
@@ -938,6 +954,7 @@ impl Default for RemoteServerFlags {
             ota_staged_release_id: None,
             lkg_backup_version: "v0.1.9-lkg".to_string(),
             status_notice: None,
+            status_error_notice: None,
         }
     }
 }
@@ -1691,6 +1708,8 @@ pub struct UiV2AppStore {
     pub upgrade_inbox: Vec<UpgradeInboxItemVm>,
     pub upgrade_auto_promote_draft: BTreeMap<String, bool>,
     pub cordis_graph: Option<CordisGraphVm>,
+    pub bedrock_health: Option<BedrockHealthVm>,
+    pub bedrock_tunables_json: String,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -1865,6 +1884,8 @@ impl UiV2AppStore {
             upgrade_inbox: Vec::new(),
             upgrade_auto_promote_draft: BTreeMap::new(),
             cordis_graph: None,
+            bedrock_health: None,
+            bedrock_tunables_json: String::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2340,6 +2361,8 @@ impl UiV2AppStore {
             upgrade_inbox: Vec::new(),
             upgrade_auto_promote_draft: BTreeMap::new(),
             cordis_graph: None,
+            bedrock_health: None,
+            bedrock_tunables_json: String::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2564,6 +2587,73 @@ impl UiV2AppStore {
         let proj = self.project_display_name(None, Some(clean));
         let role = self.role_display_for_agent(clean);
         format!("{proj} · {role}")
+    }
+
+    /// Keeps the sidebar folder of the currently selected project expanded so the active
+    /// session stays visible after navigation.
+    fn reveal_active_project_fold(&mut self) {
+        if self.scene == PrimaryScene::CeoOriginHome {
+            return;
+        }
+        let pid = self.active_project_id.trim().to_string();
+        if !pid.is_empty() && pid != "global" {
+            self.folds.open(format!("space_proj:{pid}"));
+        }
+    }
+
+    /// Syncs the active project/agent scope with the drilled task so the top bar and sidebar
+    /// reflect the task's real owner instead of whatever scope was active before.
+    pub fn sync_drill_task_scope(&mut self, task_id: &str) {
+        let clean_tid = task_id.trim();
+        if clean_tid.is_empty() {
+            return;
+        }
+        let detail = self.task_details.get(clean_tid);
+        let mut project_id = detail
+            .and_then(|d| d.project_id.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string);
+        let mut agent_key = detail
+            .and_then(|d| d.agent_key.as_deref())
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string);
+        if project_id.is_none() || agent_key.is_none() {
+            if let Some(snap) = self.sse_store.get_task(clean_tid) {
+                let actor_keys = [
+                    snap.agent_key.as_deref(),
+                    snap.current_owner.as_deref(),
+                    snap.creator_id.as_deref(),
+                ];
+                if project_id.is_none() {
+                    project_id = ha_types::evaluate_task_project_scope(
+                        "",
+                        snap.project_id.as_deref(),
+                        &actor_keys,
+                    )
+                    .effective_project_id;
+                }
+                if agent_key.is_none() {
+                    agent_key = actor_keys
+                        .into_iter()
+                        .flatten()
+                        .map(str::trim)
+                        .find(|k| !k.is_empty())
+                        .map(str::to_string);
+                }
+            }
+        }
+        if let Some(ak) = agent_key {
+            self.active_agent_key = ak;
+        }
+        if let Some(pid) = project_id {
+            self.active_project_id = ha_types::canonical_project_id(&pid).to_string();
+        }
+        if self.active_agent_key == self.ceo_agent_key {
+            self.active_project_id = "global".to_string();
+        }
+        self.reveal_active_project_fold();
     }
 
     /// Checks whether `snap` belongs to `project_id` via `ha_types::shared_task_in_project_scope`.
@@ -3357,6 +3447,11 @@ impl UiV2AppStore {
         if target.is_empty() {
             return false;
         }
+        if self.scene != PrimaryScene::CeoOriginHome
+            && self.active_project_id.trim().eq_ignore_ascii_case(target)
+        {
+            return true;
+        }
         if self.project_has_live_execution(target)
             || !self.approvals_for_project(target).is_empty()
             || self.project_has_unreviewed_completion(target)
@@ -3982,6 +4077,7 @@ impl UiV2AppStore {
                     self.scene = PrimaryScene::ProjectExplicitSession;
                 }
                 self.sync_active_provider_model_from_scope();
+                self.reveal_active_project_fold();
                 live_sync::on_session_selected(self, clean_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
@@ -4039,6 +4135,7 @@ impl UiV2AppStore {
                 self.target_task_ref = None;
                 self.pending_submission = None;
                 self.sync_active_provider_model_from_scope();
+                self.reveal_active_project_fold();
                 live_sync::on_chat_session_selected(self, &clean_ak, &sid);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
@@ -4236,6 +4333,7 @@ impl UiV2AppStore {
                 self.collapse_live_folds();
                 self.active_drill_task_id = Some(clean_tid.clone());
                 self.scene = PrimaryScene::ImplicitReadonlyDrill;
+                self.sync_drill_task_scope(&clean_tid);
                 live_sync::on_task_drilled(self, &clean_tid);
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
                     self.drawer.close_overlays();

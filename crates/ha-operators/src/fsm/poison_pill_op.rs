@@ -48,14 +48,17 @@ pub const POISON_PILL_DECISION_POLICY: FlagRowPolicy<'_, PoisonPillAction, 3> = 
     rules: POISON_PILL_DECISION_TABLE,
 };
 
-/// Evaluates whether a task should be quarantined as a poison pill on boot recovery.
-pub fn evaluate_poison_pill_quarantine(
+/// Evaluates whether a task should be quarantined as a poison pill on boot recovery
+/// using explicit runtime thresholds.
+pub fn evaluate_poison_pill_quarantine_with_thresholds(
     already_quarantined: bool,
     consecutive_crash_strikes: usize,
     retry_count: u64,
+    crash_threshold: usize,
+    retry_threshold: u64,
 ) -> PoisonPillDecision {
-    let crash_hit = consecutive_crash_strikes >= ha_types::POISON_PILL_CRASH_THRESHOLD;
-    let retry_hit = retry_count >= ha_types::POISON_PILL_RETRY_THRESHOLD;
+    let crash_hit = consecutive_crash_strikes >= crash_threshold;
+    let retry_hit = retry_count >= retry_threshold;
     let action = POISON_PILL_DECISION_POLICY
         .decide([already_quarantined, crash_hit, retry_hit])
         .expect("POISON_PILL_DECISION_TABLE must be disjoint and exhaustive");
@@ -78,4 +81,20 @@ pub fn evaluate_poison_pill_quarantine(
     ];
     lut::map_key_or(&outcomes, &action, PoisonPillDecision::Healthy)
         .expect("poison pill action mapping table must be disjoint")
+}
+
+/// Evaluates whether a task should be quarantined as a poison pill on boot recovery
+/// using the default poison-pill thresholds.
+pub fn evaluate_poison_pill_quarantine(
+    already_quarantined: bool,
+    consecutive_crash_strikes: usize,
+    retry_count: u64,
+) -> PoisonPillDecision {
+    evaluate_poison_pill_quarantine_with_thresholds(
+        already_quarantined,
+        consecutive_crash_strikes,
+        retry_count,
+        ha_types::POISON_PILL_CRASH_THRESHOLD,
+        ha_types::POISON_PILL_RETRY_THRESHOLD,
+    )
 }

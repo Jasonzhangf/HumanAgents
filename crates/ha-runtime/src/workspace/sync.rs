@@ -1,7 +1,8 @@
 use super::*;
 use registry::{
-    effective_self_source_repo_path, make_project, reconcile_self_source_projects,
-    save_runtime_settings, save_workspaces, try_save_queued_prompts,
+    effective_self_source_repo_path, load_runtime_settings_doc, make_project,
+    read_runtime_settings_doc_strict, reconcile_self_source_projects, save_runtime_settings,
+    save_workspaces, try_save_queued_prompts, update_runtime_settings_doc,
 };
 use std::sync::Arc;
 use pipeline_runtime::operators::parse_gate;
@@ -367,7 +368,8 @@ impl KernelRuntime {
                 &stats_tz,
                 mem_mode,
                 self_repo.as_deref(),
-            );
+            )
+            .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
         }
         self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
         if cwd.is_some() {
@@ -1033,7 +1035,18 @@ impl KernelRuntime {
             st.sandbox_mode = mode;
             (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone(), st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode, self_repo.as_deref());
+        if let Err(err) = save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &overrides,
+            save_logs,
+            busy_input_mode,
+            &stats_tz,
+            mem_mode,
+            self_repo.as_deref(),
+        ) {
+            eprintln!("[ha-runtime] set_sandbox_mode persist failed: {err}");
+        }
         mode
     }
 
@@ -1055,7 +1068,18 @@ impl KernelRuntime {
             st.busy_input_mode = busy_input_mode;
             (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone(), st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode, self_repo.as_deref());
+        if let Err(err) = save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &overrides,
+            save_logs,
+            busy_input_mode,
+            &stats_tz,
+            mem_mode,
+            self_repo.as_deref(),
+        ) {
+            eprintln!("[ha-runtime] set_busy_input_mode persist failed: {err}");
+        }
         busy_input_mode
     }
 
@@ -1080,7 +1104,7 @@ impl KernelRuntime {
                 st.self_source_repo_path.clone(),
             )
         };
-        save_runtime_settings(
+        if let Err(err) = save_runtime_settings(
             &self.config.data_root,
             mode,
             &overrides,
@@ -1089,7 +1113,9 @@ impl KernelRuntime {
             &stats_tz,
             memory_audit_trigger_mode,
             self_repo.as_deref(),
-        );
+        ) {
+            eprintln!("[ha-runtime] set_memory_audit_trigger_mode persist failed: {err}");
+        }
         self.broadcast_update(
             "settings.updated",
             serde_json::json!({ "memoryAuditTriggerMode": memory_audit_trigger_mode }),
@@ -1117,7 +1143,17 @@ impl KernelRuntime {
             st.stats_timezone = target.to_string();
             (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, target, mem_mode, self_repo.as_deref());
+        save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &overrides,
+            save_logs,
+            busy_input_mode,
+            target,
+            mem_mode,
+            self_repo.as_deref(),
+        )
+        .map_err(|e| ha_types::KernelError::Io(std::io::Error::other(e)))?;
         self.broadcast_update("settings.updated", serde_json::json!({ "statsTimezone": target }));
         Ok(target.to_string())
     }
@@ -1183,7 +1219,8 @@ impl KernelRuntime {
             &stats_tz,
             mem_mode,
             cleaned.as_deref(),
-        );
+        )
+        .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
         let effective = effective_self_source_repo_path(cleaned.as_deref());
         let (changed, ws_snap) = {
             let mut st = self.write_workspaces();
@@ -1202,6 +1239,91 @@ impl KernelRuntime {
             serde_json::json!({ "selfSourceRepoPath": effective }),
         );
         Ok(effective)
+    }
+
+    /// Reads `rsiAutoEvolveEnabled` from the unified `RuntimeSettingsDocument` on disk.
+    pub(crate) fn read_rsi_auto_evolve_setting(&self) -> bool {
+        load_runtime_settings_doc(&self.config.data_root).rsi_auto_evolve_enabled
+    }
+
+    /// Atomically updates `rsiAutoEvolveEnabled` via the unified `RuntimeSettingsDocument` helper
+    /// while preserving all other runtime settings including `bedrockTunables`.
+    pub(crate) fn write_rsi_auto_evolve_setting(&self, enabled: bool) -> Result<bool, String> {
+        update_runtime_settings_doc(&self.config.data_root, |doc| {
+            doc.rsi_auto_evolve_enabled = enabled;
+        })?;
+        self.write_config().rsi_auto_evolve_enabled = enabled;
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({ "rsiAutoEvolveEnabled": enabled }),
+        );
+        Ok(enabled)
+    }
+
+    /// Strictly validates, atomically persists, and hot-reloads `BedrockTunables` into L1 config,
+    /// the shared handle, and `PluginHost` without restarting the daemon.
+    pub fn set_bedrock_tunables(
+        &self,
+        next: ha_types::BedrockTunables,
+    ) -> Result<ha_types::BedrockTunables, String> {
+        ha_operators::bedrock_tunables_op::validate_bedrock_tunables_strict(&next).map_err(
+            |errs| format!("invalid bedrockTunables: {}", errs.join("; ")),
+        )?;
+        update_runtime_settings_doc(&self.config.data_root, |doc| {
+            doc.bedrock_tunables = next.clone();
+        })?;
+        {
+            let mut st = self.write_config();
+            st.bedrock_tunables = next.clone();
+        }
+        self.sync_bedrock_tunables_handle(&next);
+        self.plugin_host.set_tunables(&next);
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({ "bedrockTunables": next }),
+        );
+        Ok(next)
+    }
+
+    /// Re-reads `runtime-settings.json`, clamps `BedrockTunables`, and hot-reloads L1 config,
+    /// the shared handle, and `PluginHost` without restarting the daemon.
+    pub fn reload_runtime_settings_from_disk(
+        &self,
+    ) -> Result<ha_types::BedrockTunables, String> {
+        let doc = read_runtime_settings_doc_strict(&self.config.data_root)?;
+        let tunables =
+            ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(doc.bedrock_tunables);
+        {
+            let mut st = self.write_config();
+            if let Some(mode) = doc.sandbox_mode {
+                st.sandbox_mode = mode;
+            }
+            if !doc.project_overrides.is_empty() {
+                st.project_overrides = doc.project_overrides;
+            }
+            st.save_success_logs = doc.save_success_logs;
+            st.busy_input_mode = doc.busy_input_mode;
+            st.stats_timezone = doc.stats_timezone;
+            if let Some(mem_mode) = doc.memory_audit_trigger_mode {
+                st.memory_audit_trigger_mode = mem_mode;
+            }
+            if doc.self_source_repo_path.is_some() {
+                st.self_source_repo_path = doc.self_source_repo_path;
+            }
+            st.rsi_auto_evolve_enabled = doc.rsi_auto_evolve_enabled;
+            st.bedrock_tunables = tunables.clone();
+        }
+        self.sync_bedrock_tunables_handle(&tunables);
+        self.plugin_host.set_tunables(&tunables);
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({
+                "reloaded": true,
+                "rsiAutoEvolveEnabled": doc.rsi_auto_evolve_enabled,
+                "bedrockTunables": tunables,
+            }),
+        );
+        Ok(tunables)
     }
 
     pub fn enqueue_user_prompt_with_session_and_mcp(

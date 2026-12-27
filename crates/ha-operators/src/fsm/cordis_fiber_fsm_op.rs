@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure zero-IO ontology-bound FSM and decision tables for Cordis-inspired plugin fiber
 //! lifecycle, service contract upgrade cascade strategy, and LKG multi-version retention pruning.
 

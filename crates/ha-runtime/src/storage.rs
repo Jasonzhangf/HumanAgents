@@ -4,8 +4,6 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const DAILY_BACKUP_RETENTION_DAYS: usize = 30;
-
 /// Single unique owner for HumanAgent's unified runtime storage layout under `data_root`
 /// (`~/.humanagent`), grouping memory, sessions, management truth, skills, and daily backups.
 pub struct StorageLayout<'a> {
@@ -57,7 +55,7 @@ impl<'a> StorageLayout<'a> {
         self.daily_backups_root().join(date)
     }
 
-    pub fn management_files(&self) -> [&'static str; 11] {
+    pub fn management_files(&self) -> [&'static str; 12] {
         [
             "workspaces.json",
             "tickets.jsonl",
@@ -67,6 +65,7 @@ impl<'a> StorageLayout<'a> {
             "pending-timers.json",
             "cluster-state.json",
             "connection-routes.json",
+            "inference-pause.json",
             "config.toml",
             "runtime-settings.json",
             "AGENTS.md",
@@ -210,13 +209,13 @@ impl KernelRuntime {
         });
         let manifest_str = serde_json::to_string_pretty(&manifest)
             .map_err(|e| format!("failed to serialize backup manifest: {e}"))?;
-        fs::write(target_dir.join("manifest.json"), manifest_str)
+        ha_types::atomic_write_str(&target_dir.join("manifest.json"), &manifest_str)
             .map_err(|e| format!("failed to write backup manifest: {e}"))?;
 
         let retention = self
             .power_tier_profile()
             .daily_backup_retention_days
-            .min(DAILY_BACKUP_RETENTION_DAYS);
+            .min(self.bedrock_tunables().storage_and_boot.daily_backup_retention_days);
         self.prune_old_daily_backups(retention);
         Ok(manifest)
     }

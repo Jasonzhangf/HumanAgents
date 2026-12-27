@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Native Cordis-inspired composition bus attached to `PluginHost`.
 //!
 //! Provides:
@@ -13,6 +14,7 @@ use ha_operators::fsm::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Structural isolation boundary for Cordis plugin fibers and service bindings.
@@ -141,6 +143,7 @@ impl Default for BusState {
 /// Lightweight in-kernel Cordis-inspired composition bus.
 pub struct CordisBus {
     state: Mutex<BusState>,
+    lkg_retention: AtomicUsize,
 }
 
 impl Default for CordisBus {
@@ -153,7 +156,12 @@ impl CordisBus {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(BusState::default()),
+            lkg_retention: AtomicUsize::new(DEFAULT_PLUGIN_HEALTHY_RETENTION),
         }
+    }
+
+    pub fn set_lkg_retention(&self, retention: usize) {
+        self.lkg_retention.store(retention.max(1), Ordering::Release);
     }
 
     /// Forks (registers) an isolated scope and returns it.
@@ -479,7 +487,7 @@ impl CordisBus {
             fibers,
             services,
             scopes,
-            lkg_retention: DEFAULT_PLUGIN_HEALTHY_RETENTION,
+            lkg_retention: self.lkg_retention.load(Ordering::Acquire),
         }
     }
 }

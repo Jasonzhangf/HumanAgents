@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Pure Table-Driven FSM Operator for `Task` lifecycle, recovery, and UI/runtime operation enablement.
 //!
 //! Strict separation:

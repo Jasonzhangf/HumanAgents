@@ -500,6 +500,25 @@ pub fn prune_state_snapshots(data_root: &Path, max_keep: usize) -> usize {
     removed
 }
 
+/// A staged pending release only counts as an update when it is actually a different build
+/// than the one currently active. Leftover pending entries sharing the active version or
+/// release id (e.g. re-staging the same build) must never prompt "restart to update".
+pub(super) fn pending_release_matches_active(
+    pending: &PendingReleaseEntry,
+    current_release_id: Option<&str>,
+    current_version: &str,
+) -> bool {
+    let pending_version = pending.version.trim();
+    let active_version = current_version.trim();
+    let same_version = !pending_version.is_empty() && pending_version == active_version;
+    let pending_release_id = pending.release_id.trim();
+    let same_release = current_release_id
+        .map(str::trim)
+        .filter(|rid| !rid.is_empty())
+        .is_some_and(|rid| rid == pending_release_id);
+    same_version || same_release
+}
+
 pub fn list_state_snapshots(data_root: &Path) -> Vec<Value> {
     let root = state_snapshots_dir(data_root);
     let Ok(entries) = std::fs::read_dir(&root) else {
@@ -592,10 +611,14 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
                     .unwrap_or(false)
         })
         .unwrap_or(false);
+    let current_release_id = manifest.current_release_id.clone();
     let pending_ready = manifest
         .pending_release
         .as_ref()
-        .map(|p| Path::new(&p.binary_path).is_file())
+        .map(|p| {
+            Path::new(&p.binary_path).is_file()
+                && !pending_release_matches_active(p, current_release_id.as_deref(), &current_version)
+        })
         .unwrap_or(false);
     let watchdog = read_post_upgrade_watchdog(data_root);
     let state_snapshots = list_state_snapshots(data_root);

@@ -12,6 +12,7 @@
 
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
+import { validateManifestEntries } from './slow-evolution-gate.mjs';
 
 const ROOT = process.cwd();
 const BASELINE_PATH = 'docs/architecture/quality-baseline.json';
@@ -200,13 +201,21 @@ function main() {
   const failures = [];
   for (const [name, value] of Object.entries(current)) compare(name, value, baseline, failures);
   for (const p of depProblems) failures.push(`gitDeps: ${p}`);
+  try {
+    const bedrockManifest = validateManifestEntries(ROOT);
+    for (const relPath of bedrockManifest.missing) {
+      failures.push(`slowBedrock: missing manifest entry ${relPath}`);
+    }
+  } catch (err) {
+    failures.push(`slowBedrock: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   if (failures.length > 0) {
     console.error(`[quality] FAILED with ${failures.length} violation(s):`);
     for (const f of failures) console.error(`  - ${f}`);
     return 1;
   }
-  console.log('[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency violations');
+  console.log('[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock violations');
   return 0;
 }
 

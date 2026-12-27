@@ -2122,6 +2122,11 @@ flowchart LR
     ACT_human -->|"http_query"| PERM_human_http_query__agent__
     PERM_human_http_query__agent__ -->|"allow"| TGT_agent__
     ACT_human(["human"])
+    PERM_human_http_query__bedrock__{"human:http_query->bedrock.*"}
+    TGT_bedrock__[("bedrock.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__bedrock__
+    PERM_human_http_query__bedrock__ -->|"allow"| TGT_bedrock__
+    ACT_human(["human"])
     PERM_human_http_query__chat__{"human:http_query->chat.*"}
     TGT_chat__[("chat.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__chat__
@@ -2677,6 +2682,11 @@ flowchart LR
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_cleanup
     PERM_http_client_http_gateway___api_android_storage_cleanup -->|"allow"| TGT__api_android_storage_cleanup
     ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_storage_export_plan{"http_client:http_gateway->/api/android/storage/export-plan"}
+    TGT__api_android_storage_export_plan[("/api/android/storage/export-plan")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_storage_export_plan
+    PERM_http_client_http_gateway___api_android_storage_export_plan -->|"allow"| TGT__api_android_storage_export_plan
+    ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_android_device_security{"http_client:http_gateway->/api/android/device-security"}
     TGT__api_android_device_security[("/api/android/device-security")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_device_security
@@ -2686,6 +2696,11 @@ flowchart LR
     TGT__api_android_sandbox_status[("/api/android/sandbox/status")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_status
     PERM_http_client_http_gateway___api_android_sandbox_status -->|"allow"| TGT__api_android_sandbox_status
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_android_sandbox_plan{"http_client:http_gateway->/api/android/sandbox/plan"}
+    TGT__api_android_sandbox_plan[("/api/android/sandbox/plan")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_android_sandbox_plan
+    PERM_http_client_http_gateway___api_android_sandbox_plan -->|"allow"| TGT__api_android_sandbox_plan
     ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_android_sandbox_toggle{"http_client:http_gateway->/api/android/sandbox/toggle"}
     TGT__api_android_sandbox_toggle[("/api/android/sandbox/toggle")]
@@ -3848,11 +3863,13 @@ flowchart LR
     PERM_http_client_http_gateway___api_android_device_security -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_sandbox_exec -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_sandbox_mirror -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_sandbox_plan -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_sandbox_reset -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_sandbox_status -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_sandbox_toggle -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_storage_policy -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_storage_cleanup -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_android_storage_export_plan -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_storage_list -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_storage_read -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_android_storage_usage -->|allows| PCIRC_S5StreamStepRoute
@@ -3957,6 +3974,7 @@ flowchart LR
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__agent__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__bedrock__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S5StreamStepRoute
@@ -4129,11 +4147,13 @@ flowchart LR
     PERM_http_client_http_gateway___api_android_device_security -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_sandbox_exec -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_sandbox_mirror -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_sandbox_plan -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_sandbox_reset -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_sandbox_status -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_sandbox_toggle -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_storage_policy -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_storage_cleanup -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_android_storage_export_plan -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_storage_list -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_storage_read -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_android_storage_usage -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4238,6 +4258,7 @@ flowchart LR
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__agent__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__bedrock__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4360,11 +4381,13 @@ flowchart LR
     PERM_http_client_http_gateway___api_android_device_security -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_sandbox_exec -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_sandbox_mirror -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_sandbox_plan -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_sandbox_reset -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_sandbox_status -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_sandbox_toggle -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_storage_policy -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_storage_cleanup -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_android_storage_export_plan -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_storage_list -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_storage_read -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_android_storage_usage -->|allows| PCIRC_S9ClusterRoute
@@ -4469,6 +4492,7 @@ flowchart LR
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__agent__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__bedrock__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S9ClusterRoute

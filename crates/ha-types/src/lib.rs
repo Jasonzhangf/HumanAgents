@@ -2,6 +2,7 @@
 //! Re-exports cluster, identity, provider, task, and ticket/bug types at the crate root.
 //! This foundation depends on serialization and error support, not runtime or I/O layers.
 pub mod atomic_fs;
+pub mod bedrock_tunables;
 pub mod circuit_ops;
 mod cluster;
 pub mod codec;
@@ -21,6 +22,7 @@ mod task_journal_status;
 mod ticket_bug;
 
 pub use atomic_fs::*;
+pub use bedrock_tunables::*;
 pub use cluster::*;
 pub use codec::*;
 pub use design::*;

@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use crate::JsonlStore;
 use chrono::Utc;
 use ha_types::{JournalEntry, KernelError, TaskSnapshot};
@@ -51,8 +52,8 @@ impl JsonlStore {
         self.path_locks.get(path)
     }
 
-    fn refresh_file_meta(&self, file_path: &Path, file: &fs::File) {
-        if let Ok(meta) = file.metadata() {
+    fn refresh_file_meta_from_path(&self, file_path: &Path) {
+        if let Ok(meta) = fs::metadata(file_path) {
             let fm = crate::FileMeta::from_metadata(&meta);
             let mut meta_map = self.file_meta_cache.lock().unwrap_or_else(|e| e.into_inner());
             meta_map.insert(file_path.to_path_buf(), fm);
@@ -354,7 +355,7 @@ impl JsonlStore {
         Ok(())
     }
 
-    fn append_unlocked(
+    pub(crate) fn append_unlocked(
         &self,
         file_path: &Path,
         kind: impl Into<String>,
@@ -399,6 +400,10 @@ impl JsonlStore {
                 | "task.approval_resolved"
                 | "task.started"
                 | "task.quarantined"
+                | "task.failed"
+                | "task.input"
+                | "task.reopened"
+                | "task.goal_amended"
                 | "tool.side_effect_committed"
         ) {
             file.sync_data()?;
@@ -433,8 +438,9 @@ impl JsonlStore {
         next
     }
 
-    /// Atomically read, transform, and rewrite a JSONL file while holding its per-path lock
-    /// across the entire read-modify-write cycle (eliminating TOCTOU lost-append races).
+    /// Atomically read, transform, and rewrite a JSONL file while holding its journal lock
+    /// (per-path mutex + OS file lock) across the entire read-modify-write cycle and refreshing
+    /// `file_meta_cache` to the newly renamed inode.
     pub fn update_atomic<F>(
         &self,
         file_path: &Path,
@@ -443,20 +449,21 @@ impl JsonlStore {
     where
         F: FnOnce(Vec<JournalEntry>) -> Vec<JournalEntry>,
     {
-        let lock = self.lock_for_path(file_path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = transform(self.replay(file_path));
-        let mut buf = String::new();
-        for e in &kept {
-            buf.push_str(&serde_json::to_string(e)?);
-            buf.push('\n');
-        }
-        ha_types::atomic_write_bytes(file_path, buf.as_bytes())?;
-        let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
-        self.insert_seq_cache(file_path, max_seq);
-        self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
-        self.input_scan_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
-        Ok(kept)
+        self.with_journal_lock(file_path, || -> Result<Vec<JournalEntry>, KernelError> {
+            let kept = transform(self.replay(file_path));
+            let mut buf = String::new();
+            for e in &kept {
+                buf.push_str(&serde_json::to_string(e)?);
+                buf.push('\n');
+            }
+            ha_types::atomic_write_bytes(file_path, buf.as_bytes())?;
+            let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
+            self.insert_seq_cache(file_path, max_seq);
+            self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
+            self.input_scan_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
+            self.refresh_file_meta_from_path(file_path);
+            Ok(kept)
+        })?
     }
 
     pub fn append(
@@ -526,7 +533,7 @@ impl JsonlStore {
             }
 
             let res = operation();
-            self.refresh_file_meta(path, &file);
+            self.refresh_file_meta_from_path(path);
             Ok(res)
         })
     }
@@ -639,21 +646,30 @@ impl JsonlStore {
     }
 
     /// Durably transitions `task_id` into the quarantined dead-letter state by appending
-    /// `"task.quarantined"` (fsynced) and a terminal non-retryable `"task.failed"` event.
+    /// `"task.quarantined"` and a terminal non-retryable `"task.failed"` event (both fsynced)
+    /// inside a single `with_task_journal` lock acquisition.
     pub fn append_task_quarantine(
         &self,
         task_id: &str,
         record: &ha_types::TaskQuarantineRecord,
     ) -> Result<JournalEntry, KernelError> {
         let jpath = self.journal_path(task_id);
-        let q_entry = self.append_serialized(&jpath, "task.quarantined", record)?;
+        let Value::Object(q_map) = serde_json::to_value(record)? else {
+            return Err(KernelError::Invalid(
+                "ledger event payload must serialize to a JSON object".into(),
+            ));
+        };
+        let q_data: BTreeMap<String, Value> = q_map.into_iter().collect();
         let mut fm = BTreeMap::new();
         fm.insert("code".into(), Value::String("poison_pill_quarantined".into()));
         fm.insert("message".into(), Value::String(record.reason.clone()));
         fm.insert("retryable".into(), Value::Bool(false));
         fm.insert("quarantined".into(), Value::Bool(true));
-        self.append(&jpath, "task.failed", fm)?;
-        Ok(q_entry)
+        self.with_task_journal(task_id, |journal| {
+            let q_entry = journal.append(&jpath, "task.quarantined", q_data)?;
+            journal.append(&jpath, "task.failed", fm)?;
+            Ok(q_entry)
+        })?
     }
 
     /// Looks up a previously committed `"tool.side_effect_committed"` WAL marker matching

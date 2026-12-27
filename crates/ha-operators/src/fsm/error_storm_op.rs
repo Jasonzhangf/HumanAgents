@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Unified zero-branch error anti-storm policy tables and bounded streak tracker.
 //! Built exclusively with canonical `pipeline_runtime::operators` row types
 //! (`RangeBucketRow` + `FlagRow`) and zero hand-written discrete control flow.
@@ -87,16 +88,39 @@ pub fn evaluate_error_storm_backoff_ms(_domain: ErrorStormDomain, streak: u32) -
         .expect("exhaustive unique ErrorStormBackoff table")
 }
 
+pub fn evaluate_error_storm_log_throttle_with_heartbeat(
+    streak: u32,
+    elapsed_since_emit_ms: u64,
+    heartbeat_ms: u64,
+) -> ErrorStormLogDisposition {
+    let periodic_after_10 = streak > 10 && (streak.saturating_sub(10) % 25) == 0;
+    let is_milestone_streak = streak == 1 || streak == 3 || streak == 10 || periodic_after_10;
+    let heartbeat_elapsed = elapsed_since_emit_ms >= heartbeat_ms;
+    FlagRowPolicy { rules: ERROR_STORM_LOG_THROTTLE_TABLE }
+        .decide([is_milestone_streak, heartbeat_elapsed])
+        .expect("exhaustive unique ErrorStormLogThrottle table")
+}
+
 pub fn evaluate_error_storm_log_throttle(
     streak: u32,
     elapsed_since_emit_ms: u64,
 ) -> ErrorStormLogDisposition {
-    let periodic_after_10 = streak > 10 && (streak.saturating_sub(10) % 25) == 0;
-    let is_milestone_streak = streak == 1 || streak == 3 || streak == 10 || periodic_after_10;
-    let heartbeat_elapsed = elapsed_since_emit_ms >= ERROR_STORM_LOG_HEARTBEAT_MS;
-    FlagRowPolicy { rules: ERROR_STORM_LOG_THROTTLE_TABLE }
-        .decide([is_milestone_streak, heartbeat_elapsed])
-        .expect("exhaustive unique ErrorStormLogThrottle table")
+    evaluate_error_storm_log_throttle_with_heartbeat(
+        streak,
+        elapsed_since_emit_ms,
+        ERROR_STORM_LOG_HEARTBEAT_MS,
+    )
+}
+
+pub fn evaluate_error_storm_admission_gate_with_streak(
+    streak: u32,
+    breaker_streak: u32,
+) -> ErrorStormAdmissionDisposition {
+    mux2_lazy(
+        streak >= breaker_streak.max(1),
+        || ErrorStormAdmissionDisposition::TripCircuitBreaker,
+        || ErrorStormAdmissionDisposition::AllowWithBackoff,
+    )
 }
 
 pub fn evaluate_error_storm_admission_gate(streak: u32) -> ErrorStormAdmissionDisposition {
@@ -174,12 +198,16 @@ impl ErrorStormTracker {
         self.entries.remove(&(domain, key.to_string()));
     }
 
-    pub fn record_error(
+    pub fn record_error_with_tunables(
         &mut self,
         domain: ErrorStormDomain,
         key: &str,
         now_ms: u64,
+        max_keys: usize,
+        breaker_streak: u32,
+        heartbeat_ms: u64,
     ) -> ErrorStormOutcome {
+        self.max_keys = max_keys.max(1);
         let map_key = (domain, key.to_string());
         let needs_eviction =
             !self.entries.contains_key(&map_key) && self.entries.len() >= self.max_keys;
@@ -197,7 +225,7 @@ impl ErrorStormTracker {
         let elapsed_since_emit_ms =
             prev.map_or(0, |e| now_ms.saturating_sub(e.last_emit_ms));
         let log_disposition =
-            evaluate_error_storm_log_throttle(streak, elapsed_since_emit_ms);
+            evaluate_error_storm_log_throttle_with_heartbeat(streak, elapsed_since_emit_ms, heartbeat_ms);
         let should_emit = log_disposition == ErrorStormLogDisposition::Emit;
         let suppressed_since_last_emit =
             prev.map_or(0, |e| e.suppressed_since_last_emit);
@@ -221,7 +249,8 @@ impl ErrorStormTracker {
             },
         );
         let backoff_ms = evaluate_error_storm_backoff_ms(domain, streak);
-        let admission_disposition = evaluate_error_storm_admission_gate(streak);
+        let admission_disposition =
+            evaluate_error_storm_admission_gate_with_streak(streak, breaker_streak);
         ErrorStormOutcome {
             streak,
             backoff_ms,
@@ -229,5 +258,21 @@ impl ErrorStormTracker {
             suppressed_since_last_emit,
             admission_disposition,
         }
+    }
+
+    pub fn record_error(
+        &mut self,
+        domain: ErrorStormDomain,
+        key: &str,
+        now_ms: u64,
+    ) -> ErrorStormOutcome {
+        self.record_error_with_tunables(
+            domain,
+            key,
+            now_ms,
+            self.max_keys,
+            ERROR_STORM_ADMISSION_BREAKER_STREAK,
+            ERROR_STORM_LOG_HEARTBEAT_MS,
+        )
     }
 }

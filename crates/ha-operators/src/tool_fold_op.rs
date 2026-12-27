@@ -67,12 +67,41 @@ pub const TOOL_FOLD_PREVIEW_LEN_TABLE: &[RangeBucketRow<usize, usize>] = &[Range
     out: FOLD_PREVIEW_MAX_CHARS,
 }];
 
-/// Evaluates whether a single tool output message qualifies for folding via `TOOL_FOLD_ELIGIBILITY_TABLE`.
-pub fn is_tool_message_fold_eligible(facts: ToolFoldEligibilityFacts) -> bool {
-    let exceeds_min_chars = facts.char_len > FOLD_SINGLE_TOOL_MIN_CHARS;
+/// Configurable runtime thresholds for amortized tool output folding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolFoldLimits {
+    pub keep_recent: usize,
+    pub single_min_chars: usize,
+    pub batch_trigger_chars: usize,
+    pub preview_max_chars: usize,
+}
+
+impl Default for ToolFoldLimits {
+    fn default() -> Self {
+        Self {
+            keep_recent: KEEP_RECENT_TOOL_MESSAGES,
+            single_min_chars: FOLD_SINGLE_TOOL_MIN_CHARS,
+            batch_trigger_chars: FOLD_BATCH_TRIGGER_CHARS,
+            preview_max_chars: FOLD_PREVIEW_MAX_CHARS,
+        }
+    }
+}
+
+/// Evaluates whether a single tool output message qualifies for folding via `TOOL_FOLD_ELIGIBILITY_TABLE`
+/// using an explicit minimum character threshold.
+pub fn is_tool_message_fold_eligible_with_min(
+    facts: ToolFoldEligibilityFacts,
+    single_min_chars: usize,
+) -> bool {
+    let exceeds_min_chars = facts.char_len > single_min_chars;
     TOOL_FOLD_ELIGIBILITY_POLICY
         .decide([facts.has_images, facts.already_folded, exceeds_min_chars])
         .unwrap_or(false)
+}
+
+/// Evaluates whether a single tool output message qualifies for folding via `TOOL_FOLD_ELIGIBILITY_TABLE`.
+pub fn is_tool_message_fold_eligible(facts: ToolFoldEligibilityFacts) -> bool {
+    is_tool_message_fold_eligible_with_min(facts, FOLD_SINGLE_TOOL_MIN_CHARS)
 }
 
 /// Evaluates whether total foldable chars meet the amortized batch trigger via `TOOL_FOLD_BATCH_GATE_TABLE`.
@@ -85,35 +114,46 @@ pub fn select_fold_preview_max_chars(content_chars: usize) -> usize {
     range_bucket_lut(TOOL_FOLD_PREVIEW_LEN_TABLE, content_chars).unwrap_or(FOLD_PREVIEW_MAX_CHARS)
 }
 
-/// Computes the cutoff prefix of eligible `(message_index, char_len)` pairs, returning empty
-/// when the recent-tool window or batch high-water mark is not reached.
-pub fn select_foldable_batch(
+/// Computes the cutoff prefix of eligible `(message_index, char_len)` pairs using explicit
+/// runtime limits, returning empty when the recent-tool window or batch high-water mark is not reached.
+pub fn select_foldable_batch_with_limits(
     tool_indices: &[usize],
+    limits: ToolFoldLimits,
     describe: impl Fn(usize) -> ToolFoldEligibilityFacts,
 ) -> Vec<(usize, usize)> {
-    let has_overflow = tool_indices.len() > KEEP_RECENT_TOOL_MESSAGES;
+    let has_overflow = tool_indices.len() > limits.keep_recent;
     mux::mux2_lazy(
         has_overflow,
         tool_indices,
         |indices| {
-            let cutoff = indices.len().saturating_sub(KEEP_RECENT_TOOL_MESSAGES);
+            let cutoff = indices.len().saturating_sub(limits.keep_recent);
             let candidates: Vec<(usize, usize)> = indices[..cutoff]
                 .iter()
                 .copied()
                 .filter_map(|idx| {
                     let facts = describe(idx);
-                    is_tool_message_fold_eligible(facts).then_some((idx, facts.char_len))
+                    is_tool_message_fold_eligible_with_min(facts, limits.single_min_chars)
+                        .then_some((idx, facts.char_len))
                 })
                 .collect();
             let total_chars: usize = candidates.iter().map(|&(_, len)| len).sum();
             mux::mux2_owned(
-                should_trigger_tool_fold_batch(total_chars),
+                total_chars >= limits.batch_trigger_chars,
                 candidates,
                 Vec::new(),
             )
         },
         |_| Vec::new(),
     )
+}
+
+/// Computes the cutoff prefix of eligible `(message_index, char_len)` pairs, returning empty
+/// when the recent-tool window or batch high-water mark is not reached.
+pub fn select_foldable_batch(
+    tool_indices: &[usize],
+    describe: impl Fn(usize) -> ToolFoldEligibilityFacts,
+) -> Vec<(usize, usize)> {
+    select_foldable_batch_with_limits(tool_indices, ToolFoldLimits::default(), describe)
 }
 
 /// Extracts an existing `.ha-tmp/spills/...` path embedded in tool output, if present.
@@ -166,6 +206,21 @@ pub fn safe_spill_segment(raw: &str, fallback_idx: usize) -> String {
     )
 }
 
+/// Formats the folded tool output pointer replacement string with an explicit preview cap.
+pub fn format_folded_tool_message_with_preview_cap(
+    tool_name: &str,
+    call_id: &str,
+    original_chars: usize,
+    spill_path: &str,
+    original_content: &str,
+    preview_cap: usize,
+) -> String {
+    let preview = compact_tool_preview(original_content, preview_cap);
+    format!(
+        "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={original_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
+    )
+}
+
 /// Formats the folded tool output pointer replacement string.
 pub fn format_folded_tool_message(
     tool_name: &str,
@@ -175,8 +230,12 @@ pub fn format_folded_tool_message(
     original_content: &str,
 ) -> String {
     let preview_cap = select_fold_preview_max_chars(original_chars);
-    let preview = compact_tool_preview(original_content, preview_cap);
-    format!(
-        "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={original_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
+    format_folded_tool_message_with_preview_cap(
+        tool_name,
+        call_id,
+        original_chars,
+        spill_path,
+        original_content,
+        preview_cap,
     )
 }

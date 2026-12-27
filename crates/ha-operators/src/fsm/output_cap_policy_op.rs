@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure Table-Driven Output-Cap Fitting & Truncation Recovery Policies
 //! (inspired by DSH `LlmRuntime.fitOutputCap` + `agent/request-finish`).
 //! Zero I/O, zero hand-written `if`/`else`/`match`/`for`/`while`.
@@ -48,20 +49,23 @@ pub const OUTPUT_CAP_FIT_POLICY_TABLE: &[OutputCapFitPolicyRule] = &[
     },
 ];
 
-/// Computes the ephemeral outbound `max_tokens` for a single request without mutating config.
-pub fn evaluate_fitted_output_cap(
+/// Computes the ephemeral outbound `max_tokens` for a single request using explicit
+/// `(min_fitted_output_tokens, safety_margin_tokens)` tunables without mutating config.
+pub fn evaluate_fitted_output_cap_with_tunables(
     window_tokens: usize,
     estimated_input_tokens: usize,
     configured_max_tokens: u64,
+    min_fitted_output_tokens: u64,
+    safety_margin_tokens: usize,
 ) -> OutputCapFitDecision {
     let available = window_tokens
         .saturating_sub(estimated_input_tokens)
-        .saturating_sub(OUTPUT_CAP_SAFETY_MARGIN_TOKENS) as u64;
+        .saturating_sub(safety_margin_tokens) as u64;
     let fits_configured = logic::or(
         cmp::eq(configured_max_tokens, 0),
         cmp::le(configured_max_tokens, available),
     );
-    let remaining_above_floor = cmp::ge(available, MIN_FITTED_OUTPUT_TOKENS);
+    let remaining_above_floor = cmp::ge(available, min_fitted_output_tokens);
 
     let kind = appsdk_table_engine::decide(
         &OUTPUT_CAP_FIT_POLICY_TABLE.iter().collect::<Vec<_>>(),
@@ -82,6 +86,7 @@ pub fn evaluate_fitted_output_cap(
 
     let is_keep = cmp::eq(kind, OutputCapFitKind::KeepConfigured);
     let is_fit = cmp::eq(kind, OutputCapFitKind::FitToRemaining);
+    let floor = min_fitted_output_tokens.min(configured_max_tokens);
     mux::mux2(
         is_keep,
         OutputCapFitDecision {
@@ -95,13 +100,25 @@ pub fn evaluate_fitted_output_cap(
                 was_reduced: cmp::lt(available, configured_max_tokens),
             },
             OutputCapFitDecision {
-                effective_max_tokens: MIN_FITTED_OUTPUT_TOKENS.min(configured_max_tokens),
-                was_reduced: cmp::lt(
-                    MIN_FITTED_OUTPUT_TOKENS.min(configured_max_tokens),
-                    configured_max_tokens,
-                ),
+                effective_max_tokens: floor,
+                was_reduced: cmp::lt(floor, configured_max_tokens),
             },
         ),
+    )
+}
+
+/// Computes the ephemeral outbound `max_tokens` for a single request without mutating config.
+pub fn evaluate_fitted_output_cap(
+    window_tokens: usize,
+    estimated_input_tokens: usize,
+    configured_max_tokens: u64,
+) -> OutputCapFitDecision {
+    evaluate_fitted_output_cap_with_tunables(
+        window_tokens,
+        estimated_input_tokens,
+        configured_max_tokens,
+        MIN_FITTED_OUTPUT_TOKENS,
+        OUTPUT_CAP_SAFETY_MARGIN_TOKENS,
     )
 }
 
@@ -119,19 +136,29 @@ pub fn is_max_tokens_finish_reason(reason: Option<&str>) -> bool {
     })
 }
 
+pub const TRUNCATION_ERROR_PHRASE_TABLE: &[&str] = &[
+    "max_tokens",
+    "max_output_tokens",
+    "finish_reason=length",
+    "finish_reason: length",
+    "truncated",
+    "token limit",
+    "output length",
+];
+
 /// Returns true when a codec error represents a provider token-cap truncation eligible for
 /// automatic checkpoint compaction and retry (strictly scoped to `provider.incomplete`).
 pub fn is_truncation_codec_error(error_code: &str, error_message: &str) -> bool {
-    logic::and(
-        cmp::eq(error_code.trim(), "provider.incomplete"),
-        logic::or(
-            error_message.contains("max_output_tokens"),
-            logic::or(
-                error_message.contains("max_tokens"),
-                error_message.contains("length"),
-            ),
-        ),
+    let lower = error_message.to_ascii_lowercase();
+    let matches_phrase = appsdk_table_engine::decide(
+        &TRUNCATION_ERROR_PHRASE_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |phrase| lower.contains(**phrase),
+        |phrase| Ok(**phrase),
     )
+    .ok()
+    .is_some_and(|hits| !hits.is_empty());
+    logic::and(cmp::eq(error_code.trim(), "provider.incomplete"), matches_phrase)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,4 +233,49 @@ pub fn evaluate_truncation_recovery(facts: TruncationRecoveryFacts) -> Truncatio
     .and_then(|v| v.into_iter().next())
     .map(|r| r.action)
     .expect("TRUNCATION_RECOVERY_POLICY_TABLE has terminal fallback rule")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_codec_error_rejects_content_length_mismatch_and_matches_explicit_phrases() {
+        assert!(!is_truncation_codec_error(
+            "provider.incomplete",
+            "HTTP 502: content length mismatch while reading stream",
+        ));
+        assert!(!is_truncation_codec_error(
+            "provider.network",
+            "response truncated at max_tokens",
+        ));
+        for msg in [
+            "hit max_tokens limit",
+            "exceeded max_output_tokens",
+            "stop with finish_reason=length",
+            "stop with finish_reason: length",
+            "stream output truncated",
+            "reached model token limit",
+            "output length exceeded budget",
+        ] {
+            assert!(
+                is_truncation_codec_error("provider.incomplete", msg),
+                "expected truncation match for: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn fitted_output_cap_respects_custom_tunables() {
+        let decision = evaluate_fitted_output_cap_with_tunables(
+            10_000,
+            6_000,
+            8_000,
+            2_048,
+            2_000,
+        );
+        // available = 10_000 - 6_000 - 2_000 = 2_000 (< floor 2_048) -> ClampToFloor(2_048)
+        assert_eq!(decision.effective_max_tokens, 2_048);
+        assert!(decision.was_reduced);
+    }
 }

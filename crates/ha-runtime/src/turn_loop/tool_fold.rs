@@ -1,9 +1,10 @@
+// @evolution:slow-bedrock
 use ha_operators::tool_fold_op::{
-    extract_existing_spill_path, format_folded_tool_message, safe_spill_segment,
-    select_foldable_batch, ToolFoldEligibilityFacts,
+    extract_existing_spill_path, format_folded_tool_message_with_preview_cap,
+    safe_spill_segment, select_foldable_batch_with_limits, ToolFoldEligibilityFacts,
+    ToolFoldLimits, FOLDED_TOOL_PREFIX,
 };
-#[cfg(test)]
-use ha_operators::tool_fold_op::FOLDED_TOOL_PREFIX;
+pub(super) use ha_operators::tool_fold_op::safe_spill_segment as safe_file_segment;
 use ha_types::{MessageRole, ModelMessage};
 use std::path::Path;
 
@@ -16,24 +17,34 @@ pub(crate) struct ToolOutputFoldReport {
 
 /// Thin IO shell delegating all folding policy decisions (eligibility, batch trigger,
 /// preview cap, spill-path extraction, and formatting) to `ha_operators::tool_fold_op`.
-pub(crate) fn fold_old_tool_outputs_amortized(
+pub(crate) fn fold_old_tool_outputs_amortized_with_tunables(
     task_id: &str,
     spill_dir: &Path,
     frozen_len: usize,
     messages: &mut [ModelMessage],
+    ctx: &ha_types::ContextTunables,
 ) -> ToolOutputFoldReport {
+    let keep_recent = ctx.tool_fold_keep_recent;
+    let single_min_chars = ctx.tool_fold_single_min_chars;
+    let batch_trigger_chars = ctx.tool_fold_batch_trigger_chars;
+    let preview_max_chars = ctx.tool_fold_preview_max_chars;
+
     let start = frozen_len.min(messages.len());
     let tool_indices: Vec<usize> = (start..messages.len())
         .filter(|&idx| messages[idx].role == MessageRole::Tool)
         .collect();
 
-    let eligible = select_foldable_batch(&tool_indices, |idx| {
+    let limits = ToolFoldLimits {
+        keep_recent,
+        single_min_chars,
+        batch_trigger_chars,
+        preview_max_chars,
+    };
+    let eligible = select_foldable_batch_with_limits(&tool_indices, limits, |idx| {
         let msg = &messages[idx];
         ToolFoldEligibilityFacts {
             has_images: !msg.images.is_empty(),
-            already_folded: msg
-                .content
-                .starts_with(ha_operators::tool_fold_op::FOLDED_TOOL_PREFIX),
+            already_folded: msg.content.starts_with(FOLDED_TOOL_PREFIX),
             char_len: msg.content.chars().count(),
         }
     });
@@ -87,12 +98,13 @@ pub(crate) fn fold_old_tool_outputs_amortized(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("tool");
-        let folded = format_folded_tool_message(
+        let folded = format_folded_tool_message_with_preview_cap(
             tool_name,
             call_id,
             orig_chars,
             &spill_path,
             &messages[idx].content,
+            preview_max_chars,
         );
         let folded_chars = folded.chars().count();
         messages[idx].content = folded;
@@ -102,6 +114,23 @@ pub(crate) fn fold_old_tool_outputs_amortized(
     }
 
     report
+}
+
+/// Amortized KV-cache-safe folding using default `ContextTunables`.
+#[cfg(test)]
+pub(crate) fn fold_old_tool_outputs_amortized(
+    task_id: &str,
+    spill_dir: &Path,
+    frozen_len: usize,
+    messages: &mut [ModelMessage],
+) -> ToolOutputFoldReport {
+    fold_old_tool_outputs_amortized_with_tunables(
+        task_id,
+        spill_dir,
+        frozen_len,
+        messages,
+        &ha_types::ContextTunables::default(),
+    )
 }
 
 #[cfg(test)]

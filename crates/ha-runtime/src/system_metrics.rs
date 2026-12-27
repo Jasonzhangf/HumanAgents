@@ -745,6 +745,147 @@ impl KernelRuntime {
         Ok((clean, throttle))
     }
 
+    /// Read-only passive health snapshot of the sealed Bedrock kernel.
+    /// Aggregates telemetry from live memory, bounded usage ledger tail, plugin registry,
+    /// and `<data_root>/releases/bedrock/bedrock.json` with ZERO mutations or restarts.
+    pub fn bedrock_health_snapshot(&self) -> ha_types::BedrockHealthSnapshot {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut kv_cache_prefix_hit_rate_pct = 0.0;
+        let ledger_path = self.usage_ledger_path();
+        if let Ok(mut file) = std::fs::File::open(&ledger_path) {
+            if let Ok(meta) = file.metadata() {
+                const TAIL_BYTES: u64 = 128 * 1024;
+                let len = meta.len();
+                let start = len.saturating_sub(TAIL_BYTES);
+                if file.seek(SeekFrom::Start(start)).is_ok() {
+                    let mut buf = Vec::with_capacity((len - start) as usize);
+                    if file.read_to_end(&mut buf).is_ok() {
+                        let raw = String::from_utf8_lossy(&buf);
+                        let lines: Vec<&str> = raw.lines().collect();
+                        let skip_first = usize::from(start > 0 && !lines.is_empty());
+                        let mut sum_in = 0u64;
+                        let mut sum_cached = 0u64;
+                        for line in &lines[skip_first..] {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Ok(rec) = serde_json::from_str::<
+                                ha_operators::stats_op::UsageLedgerRecord,
+                            >(trimmed)
+                            {
+                                if rec.ok {
+                                    sum_in = sum_in.saturating_add(rec.input_tokens);
+                                    sum_cached = sum_cached.saturating_add(rec.cached_input_tokens);
+                                }
+                            }
+                        }
+                        if sum_in > 0 {
+                            let pct = (sum_cached as f64 / sum_in as f64) * 100.0;
+                            kv_cache_prefix_hit_rate_pct = (pct * 10.0).round() / 10.0;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut compaction_trigger_count = 0u64;
+        let mut turn_stall_or_timeout_count = 0u64;
+        let mut boot_recovery_quarantine_count = 0u64;
+        let mut lease_epoch_conflict_count = 0u64;
+        {
+            let st = self.read_scheduler();
+            for task in st.tasks.values() {
+                if task.checkpoint.is_some() || !task.checkpoints.is_empty() {
+                    compaction_trigger_count = compaction_trigger_count
+                        .saturating_add(task.checkpoints.len().max(1) as u64);
+                }
+                if let Some(ref err) = task.error {
+                    let code_lower = err.code.to_ascii_lowercase();
+                    let msg_lower = err.message.to_ascii_lowercase();
+                    if code_lower.contains("poison_pill_quarantined")
+                        || msg_lower.contains("poison_pill_quarantined")
+                    {
+                        boot_recovery_quarantine_count =
+                            boot_recovery_quarantine_count.saturating_add(1);
+                    }
+                    if code_lower.contains("timeout")
+                        || code_lower.contains("stall")
+                        || msg_lower.contains("timed out")
+                        || msg_lower.contains("stalled")
+                    {
+                        turn_stall_or_timeout_count =
+                            turn_stall_or_timeout_count.saturating_add(1);
+                    }
+                    if code_lower.contains("epoch")
+                        || code_lower.contains("lease_conflict")
+                        || msg_lower.contains("owner_epoch")
+                        || msg_lower.contains("lease conflict")
+                    {
+                        lease_epoch_conflict_count = lease_epoch_conflict_count.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        let observing_plugins_count = self
+            .plugin_host
+            .registry
+            .load_state()
+            .map(|s| {
+                s.plugins
+                    .values()
+                    .filter(|e| e.status == ha_types::PluginLifecycleStatus::Observing)
+                    .count()
+            })
+            .unwrap_or(0);
+
+        let sealed_bedrock_version = [
+            self.config.data_root.join("releases").join("bedrock").join("bedrock.json"),
+            self.config.data_root.join("bedrock").join("bedrock.json"),
+        ]
+        .iter()
+        .find_map(|p| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| {
+                    v.get("version")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+        });
+
+        let mut anomalies = Vec::new();
+        if boot_recovery_quarantine_count > 0 {
+            anomalies.push(format!(
+                "boot_recovery quarantined {boot_recovery_quarantine_count} poison-pill task(s)"
+            ));
+        }
+        if lease_epoch_conflict_count > 0 {
+            anomalies.push(format!(
+                "detected {lease_epoch_conflict_count} lease epoch conflict(s)"
+            ));
+        }
+        let healthy = anomalies.is_empty();
+
+        ha_types::BedrockHealthSnapshot {
+            kv_cache_prefix_hit_rate_pct,
+            compaction_trigger_count,
+            turn_stall_or_timeout_count,
+            boot_recovery_quarantine_count,
+            lease_epoch_conflict_count,
+            observing_plugins_count,
+            sealed_bedrock_version,
+            healthy,
+            anomalies,
+            captured_at_ms: now_epoch_ms(),
+        }
+    }
+
     pub(crate) fn spawn_system_metrics_loop(self: &Arc<Self>) {
         if tokio::runtime::Handle::try_current().is_err() {
             return;

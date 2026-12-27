@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Sole authoritative filesystem owner for `~/.humanagent/plugins/`:
 //! - `state.json`
 //! - `<plugin_id>/versions/<version>/plugin.manifest.json`
@@ -372,6 +373,27 @@ impl PluginRegistry {
         observation_window_ms: u64,
         failure_threshold: u32,
     ) -> Result<(PluginEntryState, PluginObservationVerdict), String> {
+        self.record_observation_outcome_with_retention(
+            plugin_id,
+            ok,
+            now_ms,
+            observation_window_ms,
+            failure_threshold,
+            DEFAULT_PLUGIN_HEALTHY_RETENTION,
+        )
+    }
+
+    /// Records a runtime observation sample during `Observing` using caller-supplied
+    /// `keep_healthy` retention when promoting to `Lkg`.
+    pub fn record_observation_outcome_with_retention(
+        &self,
+        plugin_id: &str,
+        ok: bool,
+        now_ms: u64,
+        observation_window_ms: u64,
+        failure_threshold: u32,
+        keep_healthy: usize,
+    ) -> Result<(PluginEntryState, PluginObservationVerdict), String> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state()?;
         let entry = state
@@ -417,11 +439,7 @@ impl PluginRegistry {
         entry.updated_at_ms = now_ms;
         let out = entry.clone();
         if verdict == PluginObservationVerdict::PromoteToLkg {
-            self.prune_old_versions_locked(
-                &mut state,
-                plugin_id,
-                DEFAULT_PLUGIN_HEALTHY_RETENTION,
-            )?;
+            self.prune_old_versions_locked(&mut state, plugin_id, keep_healthy.max(1))?;
         }
         self.save_state_locked(&mut state)?;
         Ok((out, verdict))

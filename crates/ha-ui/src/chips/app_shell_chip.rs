@@ -293,7 +293,7 @@ fn step_assemble_slots_opts(
             (store.active_center_tab == "board", |(_, p)| p.clone()),
             (store.active_center_tab == "stats", |(_, p)| p.clone()),
             (store.scene == PrimaryScene::ProjectExplicitSession, |(s, _)| {
-                s.session_display_label(&s.active_agent_key)
+                s.role_display_for_agent(&s.active_agent_key)
             }),
         ],
         |_| String::new(),
@@ -698,7 +698,7 @@ pub fn render_app_shell_chip(store: &UiV2AppStore) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::SettingsLayer;
+    use crate::ops::{ClientPlatform, SettingsLayer};
     use crate::store::UiV2Action;
 
     #[test]
@@ -778,9 +778,14 @@ mod tests {
             .unwrap();
         let mexec_html = render_app_shell_chip(&mobile).unwrap();
         assert!(mexec_html.contains("手机执行"));
-        assert!(mexec_html.contains(r#"data-mobile-exec-tab="screen""#));
-        assert!(mexec_html.contains(r#"data-mobile-exec-tab="shell""#));
-        assert!(mexec_html.contains(r#"data-mobile-exec-tab="browser""#));
+        assert!(mexec_html.contains("仅在本机 Android 客户端可用"));
+        assert!(!mexec_html.contains(r#"data-mobile-exec-tab="screen""#));
+        mobile.bootstrap.platform = ClientPlatform::Android;
+        let android_mexec_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(android_mexec_html.contains(r#"data-mobile-exec-tab="screen""#));
+        assert!(android_mexec_html.contains(r#"data-mobile-exec-tab="shell""#));
+        assert!(android_mexec_html.contains(r#"data-mobile-exec-tab="browser""#));
+        mobile.bootstrap.platform = ClientPlatform::Web;
 
         // Foldable (768px): left project sidebar docked, right drawer overlay.
         mobile

@@ -2336,6 +2336,63 @@ pub fn on_generic_backend_op(
             );
         });
     });
+    when(resource == "runtime" && op == "set_bedrock_tunables", || {
+        let raw = arg1.trim();
+        let parsed_obj = serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|v| {
+                let inner = v
+                    .get("tunables")
+                    .filter(|t| t.is_object())
+                    .cloned()
+                    .unwrap_or(v);
+                inner.is_object().then_some(inner)
+            });
+        let has_obj = parsed_obj.is_some();
+        on_some(parsed_obj, |tunables_val| {
+            on_ok(serde_json::to_string_pretty(&tunables_val), |pretty| {
+                store.bedrock_tunables_json = pretty;
+            });
+            on_ok(serde_json::to_string(&tunables_val), |compact| {
+                notify_push_op(
+                    store,
+                    "正在热更新基座参数（免重启生效）...",
+                    "op:runtime.set_bedrock_tunables",
+                    "runtime",
+                    "global",
+                    "set_bedrock_tunables",
+                    &format!("\"tunables\":{compact}"),
+                );
+            });
+        });
+        when(!has_obj, || {
+            store.remote_flags.status_notice =
+                Some("基座参数 JSON 格式无效（需要 JSON 对象）".to_string());
+        });
+    });
+    when(resource == "runtime" && op == "reload_settings", || {
+        notify_push_op(
+            store,
+            "正在从磁盘 runtime-settings.json 热重载配置...",
+            "op:runtime.reload_settings",
+            "runtime",
+            "global",
+            "reload_settings",
+            "",
+        );
+    });
+    when(resource == "runtime" && op == "refresh_bedrock", || {
+        store.remote_flags.status_notice =
+            Some("正在刷新基座健康快照与可配置参数...".to_string());
+        when(store.live_sync_enabled, || {
+            push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
+            push_get_effect(
+                store,
+                "bedrock_tunables",
+                "api/query/runtime/bedrock_tunables",
+            );
+        });
+    });
     when(resource == "upgrade_ui" && op == "toggle_auto_promote", || {
         let req_id = target_id.trim();
         when(!req_id.is_empty(), || {

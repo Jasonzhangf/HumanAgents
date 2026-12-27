@@ -801,11 +801,18 @@ pub fn ingest_http_response(
         when(tag == "android_browser_status", || {
             store.mobile_exec.browser_last_msg = "Android 内置浏览器桥接未就绪".to_string();
         });
+        let background_poll = !(tag.starts_with("op:")
+            || tag.starts_with("put:")
+            || tag.starts_with("chat")
+            || tag.starts_with("sidebar")
+            || tag.starts_with("project:"));
+        let silent_background_404 = background_poll && matches!(status_code, 403 | 404);
         when(
-            !matches!(tag, "a11y_status" | "android_browser_status"),
+            !silent_background_404 && !matches!(tag, "a11y_status" | "android_browser_status"),
             || {
-                store.remote_flags.status_notice = Some(mux_opt_lazy(
-                    detail,
+                store.remote_flags.status_notice = None;
+                store.remote_flags.status_error_notice = Some(mux_opt_lazy(
+                    detail.clone(),
                     |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
                     || format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"),
                 ));
@@ -922,8 +929,18 @@ pub fn ingest_http_response(
     when(tag == "ota_status", || hydrate_ota_status(store, &val));
     when(tag == "plugin_list", || hydrate_plugin_list(store, &val));
     when(tag == "plugin_receipts", || hydrate_plugin_receipts(store, &val));
-    when(tag == "upgrade_inbox", || hydrate_upgrade_inbox(store, &val));
+    when(tag == "upgrade_inbox", || {
+        hydrate_upgrade_inbox(store, &val);
+        push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
+        push_get_effect(
+            store,
+            "bedrock_tunables",
+            "api/query/runtime/bedrock_tunables",
+        );
+    });
     when(tag == "cordis_graph", || hydrate_cordis_graph(store, &val));
+    when(tag == "bedrock_health", || hydrate_bedrock_health(store, &val));
+    when(tag == "bedrock_tunables", || hydrate_bedrock_tunables(store, &val));
     when(tag == "safety_guard", || hydrate_safety_guard(store, &val));
     when(tag == "put:safety_guard", || {
         hydrate_safety_guard(store, &val);
@@ -1065,18 +1082,18 @@ pub fn ingest_http_response(
                 store.rsi_auto_evolve_enabled = enabled;
             },
         );
-        push_get_effect(store, "plugin_list", "api/query/plugin.list");
+        push_get_effect(store, "plugin_list", "api/query/plugin/list");
         push_get_effect(
             store,
             "plugin_receipts",
-            "api/query/plugin.rehearsal_receipts?limit=20",
+            "api/query/plugin/rehearsal_receipts?limit=20",
         );
-        push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+        push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
     });
     when(tag.starts_with("op:upgrade."), || {
-        push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
-        push_get_effect(store, "plugin_list", "api/query/plugin.list");
-        push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+        push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
+        push_get_effect(store, "plugin_list", "api/query/plugin/list");
+        push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
     });
     when(tag == "op:runtime.set_self_source_repo", || {
         on_some(
@@ -1087,7 +1104,29 @@ pub fn ingest_http_response(
         );
         push_get_effect(store, "meta", "api/meta");
         push_get_effect(store, "workspaces", "api/workspaces");
-        push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
+        push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
+    });
+    when(tag == "op:runtime.set_bedrock_tunables", || {
+        hydrate_bedrock_tunables(store, &val);
+        store.remote_flags.status_notice =
+            Some("已热更新基座参数（免重启生效）".to_string());
+        push_get_effect(
+            store,
+            "bedrock_tunables",
+            "api/query/runtime/bedrock_tunables",
+        );
+        push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
+    });
+    when(tag == "op:runtime.reload_settings", || {
+        hydrate_bedrock_tunables(store, &val);
+        store.remote_flags.status_notice =
+            Some("已从磁盘 runtime-settings.json 热重载配置".to_string());
+        push_get_effect(
+            store,
+            "bedrock_tunables",
+            "api/query/runtime/bedrock_tunables",
+        );
+        push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
     });
     when(tag.starts_with("op:memory."), || {
         push_get_effect(store, "memory", "api/memory/pending");

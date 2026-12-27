@@ -1,10 +1,8 @@
+// @evolution:slow-bedrock
 //! Boot recovery, startup restart-storm gate, and ticket-holder wakeup helpers.
 
 use std::sync::Arc;
 use super::*;
-
-pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
-pub(crate) const STARTUP_STORM_THRESHOLD: usize = 10; // >= 10 starts within 5 minutes -> single global gate
 
 /// Returns `true` when a persisted `live-turn-context.json` from a prior daemon run is stale
 /// and safe to sweep on boot (archived task, terminal task, or idle checkpoint-settled task not
@@ -32,9 +30,47 @@ pub fn should_sweep_stale_live_turn_context_on_boot(
     !snap.checkpoints.is_empty()
 }
 
+#[cfg(test)]
+pub(crate) use ha_operators::fsm::poison_pill_op::evaluate_poison_pill_quarantine;
 pub(crate) use ha_operators::fsm::poison_pill_op::{
-    evaluate_poison_pill_quarantine, PoisonPillDecision,
+    evaluate_poison_pill_quarantine_with_thresholds, PoisonPillDecision,
 };
+
+pub(crate) fn format_wakeup_relay_task_id(event_id: &str) -> String {
+    const PREFIX: &str = "task-wakeup-";
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let push_hex = |dst: &mut String, bytes: &[u8]| {
+        for &b in bytes {
+            dst.push(HEX[(b >> 4) as usize] as char);
+            dst.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    };
+    let bytes = event_id.as_bytes();
+    if bytes.len() <= 64 {
+        let mut out = String::with_capacity(PREFIX.len() + bytes.len() * 2);
+        out.push_str(PREFIX);
+        push_hex(&mut out, bytes);
+        return out;
+    }
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
+    for (idx, &b) in bytes.iter().enumerate() {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+        h2 ^= u64::from(b).wrapping_add((idx as u64).wrapping_mul(0x9e37_79b9));
+        h2 = h2.rotate_left(13).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    }
+    let mut out = String::with_capacity(PREFIX.len() + 64 + 1 + 16 + 1 + 16 + 1 + 20);
+    out.push_str(PREFIX);
+    push_hex(&mut out, &bytes[..32]);
+    out.push('-');
+    push_hex(&mut out, &h1.to_be_bytes());
+    out.push('-');
+    push_hex(&mut out, &h2.to_be_bytes());
+    out.push('-');
+    out.push_str(&bytes.len().to_string());
+    out
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -212,14 +248,7 @@ impl KernelRuntime {
             return false;
         }
         if let Some(event_id) = clean_event_id {
-            let relay_id = format!(
-                "task-wakeup-{}",
-                event_id
-                    .as_bytes()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            );
+            let relay_id = format_wakeup_relay_task_id(event_id);
             if let Some(existing) = self.get_task(&relay_id).map(|task| task.snapshot) {
                 if existing.consumed_delivery_ids.iter().any(|id| id == event_id) {
                     return self.enqueue_without_drain(&relay_id).unwrap_or(false);
@@ -386,6 +415,12 @@ impl KernelRuntime {
         } else {
             crate::pause_control::consume_planned_restart_marker(&self.config.data_root, 600)
         };
+        let storage_boot_tunables = self.bedrock_tunables().storage_and_boot;
+        let poison_pill_crash_threshold = storage_boot_tunables.poison_pill_crash_threshold as usize;
+        let poison_pill_retry_threshold = storage_boot_tunables.poison_pill_retry_threshold as u64;
+        let startup_storm_window_secs = storage_boot_tunables.startup_storm_window_secs as i64;
+        let startup_storm_threshold = storage_boot_tunables.startup_storm_threshold;
+
         let mut ckpt_mismatch_count: usize = 0;
         let mut ckpt_mismatch_samples: Vec<String> = Vec::new();
         let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
@@ -423,7 +458,7 @@ impl KernelRuntime {
             let is_session_task = item.snap.session_id.as_deref().is_some_and(|s| !s.trim().is_empty())
                 && item.snap.subagent_role.is_none()
                 && item.snap.parent_task_id.is_none();
-            if !item.snap.archived && is_session_task {
+            if !skip_recovery && !item.snap.archived && is_session_task {
                 if let Some(pid) = item.snap.project_id.clone() {
                     if let Some(current_cwd) = self.find_project_cwd(&pid) {
                         if item.snap.workspace_cwd.as_deref() != Some(current_cwd.as_str()) {
@@ -497,20 +532,20 @@ impl KernelRuntime {
                 {
                     let consecutive_strikes =
                         self.store.count_consecutive_task_crash_strikes(&item.tid);
-                    let decision = evaluate_poison_pill_quarantine(
+                    let decision = evaluate_poison_pill_quarantine_with_thresholds(
                         false,
                         consecutive_strikes,
                         prev_status_snapshot.retry_count,
+                        poison_pill_crash_threshold,
+                        poison_pill_retry_threshold,
                     );
                     if let Some(reason) = match decision {
                         PoisonPillDecision::QuarantineCrashLoop { strikes } => Some(format!(
-                            "poison_pill_crash_loop: {strikes} consecutive crash-interrupted boots (threshold {})",
-                            ha_types::POISON_PILL_CRASH_THRESHOLD
+                            "poison_pill_crash_loop: {strikes} consecutive crash-interrupted boots (threshold {poison_pill_crash_threshold})"
                         )),
                         PoisonPillDecision::QuarantineRetryExhausted { retry_count } => {
                             Some(format!(
-                                "poison_pill_retry_exhausted: retry_count={retry_count} (threshold {})",
-                                ha_types::POISON_PILL_RETRY_THRESHOLD
+                                "poison_pill_retry_exhausted: retry_count={retry_count} (threshold {poison_pill_retry_threshold})"
                             ))
                         }
                         PoisonPillDecision::Healthy | PoisonPillDecision::AlreadyQuarantined => None,
@@ -809,13 +844,13 @@ impl KernelRuntime {
         let recent_restarts = if is_planned_restart {
             0
         } else {
-            self.record_and_count_recent_startups()
+            self.record_and_count_recent_startups(startup_storm_window_secs)
         };
         let has_boot_work = !plan.resume_tasks.is_empty() || !plan.wake_holders.is_empty();
         let storm_gate_decision = ha_operators::fsm::boot_fsm_op::evaluate_startup_storm_gate(
             is_planned_restart,
             recent_restarts,
-            STARTUP_STORM_THRESHOLD,
+            startup_storm_threshold,
             has_boot_work,
         );
         if storm_gate_decision
@@ -828,7 +863,7 @@ impl KernelRuntime {
                 .collect();
             let reason = format!(
                 "检测到 {} 分钟内连续非计划重启 {} 次，为防止崩溃循环造成无效推理，已暂停自动推理（待恢复任务 {} 个，待唤醒持票节点 {} 个）。请确认是否继续推理？",
-                STARTUP_STORM_WINDOW_SECS / 60,
+                startup_storm_window_secs / 60,
                 recent_restarts,
                 pending_ids.len(),
                 plan.wake_holders.len()
@@ -843,7 +878,7 @@ impl KernelRuntime {
                 st.startup_inference_gate = StartupInferenceGateState {
                     paused: true,
                     recent_restarts,
-                    window_minutes: (STARTUP_STORM_WINDOW_SECS / 60) as u64,
+                    window_minutes: (startup_storm_window_secs / 60) as u64,
                     pending_task_ids: pending_ids,
                     pending_wake_holders,
                     reason: Some(reason),
@@ -918,14 +953,14 @@ impl KernelRuntime {
         let _reclaimed = self.reclaim_stale_claimed_inbox_items();
     }
 
-    fn record_and_count_recent_startups(&self) -> usize {
+    fn record_and_count_recent_startups(&self, window_secs: i64) -> usize {
         let path = self.config.data_root.join("startup-history.json");
         let now = chrono::Utc::now().timestamp();
         let mut timestamps: Vec<i64> = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<i64>>(&raw).ok())
             .unwrap_or_default();
-        timestamps.retain(|ts| now - *ts <= STARTUP_STORM_WINDOW_SECS);
+        timestamps.retain(|ts| now - *ts <= window_secs);
         timestamps.push(now);
         if let Err(e) = ha_store::write_json_document(&path, &timestamps) {
             eprintln!("[ha-runtime] persist startup-history.json failed: {e}");
@@ -945,12 +980,9 @@ impl KernelRuntime {
     ) -> bool {
         let mut enqueued_any = false;
         for wh in wake_holders {
-            let mut lines = Vec::with_capacity(wh.items.len() + 2);
-            lines.push(format!(
-                "[重启恢复·未结案交接与待核查任务] 服务已完成重启，你名下仍有 {} 项未结案交接或卡滞事项等待处理：",
-                wh.items.len()
-            ));
-            for (idx, item) in wh.items.iter().enumerate() {
+            let mut active_items: Vec<(&PendingWakeupItem, Option<&str>, Option<&str>)> =
+                Vec::with_capacity(wh.items.len());
+            for item in &wh.items {
                 let (ref_task_id, ref_ticket_id) =
                     ha_operators::fsm::extract_inbox_ref_ids_from_dedupe_key(Some(&item.dedupe_key));
                 if let Some(ref_tid) = ref_task_id {
@@ -958,6 +990,17 @@ impl KernelRuntime {
                         continue;
                     }
                 }
+                active_items.push((item, ref_task_id, ref_ticket_id));
+            }
+            if active_items.is_empty() {
+                continue;
+            }
+            let mut lines = Vec::with_capacity(active_items.len() + 2);
+            lines.push(format!(
+                "[重启恢复·未结案交接与待核查任务] 服务已完成重启，你名下仍有 {} 项未结案交接或卡滞事项等待处理：",
+                active_items.len()
+            ));
+            for (idx, (item, ref_task_id, ref_ticket_id)) in active_items.iter().enumerate() {
                 if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                     target_agent_key: wh.holder.clone(),
                     project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
@@ -979,7 +1022,10 @@ impl KernelRuntime {
             }
             lines.push("请基于当前持久化状态逐项核查后自主决定：继续执行（task.resume）、正式关闭（task.close）或向用户询问（ask.user）。".to_string());
             let wakeup_msg = lines.join("\n");
-            let mut item_keys: Vec<&str> = wh.items.iter().map(|i| i.dedupe_key.as_str()).collect();
+            let mut item_keys: Vec<&str> = active_items
+                .iter()
+                .map(|(i, _, _)| i.dedupe_key.as_str())
+                .collect();
             item_keys.sort_unstable();
             item_keys.dedup();
             let boot_delivery_id = format!("boot-recovery:{}:{}", wh.holder, item_keys.join(","));
@@ -1039,6 +1085,9 @@ impl KernelRuntime {
                     if rt.execute_boot_wake_holders(&pending_wake_holders) {
                         enqueued_any = true;
                     }
+                    if rt.flush_recovered_managed_exec_deliveries(false) {
+                        enqueued_any = true;
+                    }
                     if enqueued_any {
                         rt.drain_queue();
                     }
@@ -1061,6 +1110,9 @@ impl KernelRuntime {
                     }
                 }
                 if self.execute_boot_wake_holders(&pending_wake_holders) {
+                    enqueued_any = true;
+                }
+                if self.flush_recovered_managed_exec_deliveries(false) {
                     enqueued_any = true;
                 }
                 if enqueued_any {
@@ -1096,6 +1148,31 @@ mod tests {
             evaluate_poison_pill_quarantine(true, 5, 12),
             PoisonPillDecision::AlreadyQuarantined
         );
+    }
+
+    #[test]
+    fn wakeup_relay_task_id_is_bounded_under_255_bytes_for_many_dedupe_keys() {
+        let short_id = format_wakeup_relay_task_id("boot-recovery:proj:t1");
+        assert!(short_id.starts_with("task-wakeup-"));
+        assert!(short_id.len() < 255);
+        assert_eq!(short_id, format_wakeup_relay_task_id("boot-recovery:proj:t1"));
+
+        let many_keys = (0..40)
+            .map(|i| format!("boot-item-task-1234567890-{i:02}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let long_event_id_a = format!("boot-recovery:proj:explicit:{many_keys},tail-a");
+        let long_event_id_b = format!("boot-recovery:proj:explicit:{many_keys},tail-b");
+        let id_a = format_wakeup_relay_task_id(&long_event_id_a);
+        let id_b = format_wakeup_relay_task_id(&long_event_id_b);
+
+        assert!(
+            id_a.len() < 255,
+            "wakeup relay id len {} must stay well under 255 bytes",
+            id_a.len()
+        );
+        assert_eq!(id_a, format_wakeup_relay_task_id(&long_event_id_a));
+        assert_ne!(id_a, id_b, "distinct long dedupe sets must not collide");
     }
 }
 

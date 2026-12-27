@@ -180,11 +180,31 @@ impl SidecarPluginDiscovery {
                 continue;
             }
             if running.iter().any(|(rp, rv)| rp == pid && rv == ver) {
+                if let Err(err) = host.mount_or_upgrade_global_fiber(
+                    pid,
+                    ver,
+                    &plugin.manifest.protocol_version.to_string(),
+                ) {
+                    eprintln!(
+                        "[plugin-host][discovery] global fiber mount warning for {pid}@{ver}: {err}"
+                    );
+                }
                 report.skipped.push((pid.clone(), ver.clone()));
                 continue;
             }
             match Self::spawn_discovered(host, plugin).await {
-                Ok(_) => report.spawned.push((pid.clone(), ver.clone())),
+                Ok(_) => {
+                    if let Err(err) = host.mount_or_upgrade_global_fiber(
+                        pid,
+                        ver,
+                        &plugin.manifest.protocol_version.to_string(),
+                    ) {
+                        eprintln!(
+                            "[plugin-host][discovery] global fiber mount warning for {pid}@{ver}: {err}"
+                        );
+                    }
+                    report.spawned.push((pid.clone(), ver.clone()));
+                }
                 Err(err) => report.errors.push(format!("{pid}@{ver}: {err}")),
             }
         }

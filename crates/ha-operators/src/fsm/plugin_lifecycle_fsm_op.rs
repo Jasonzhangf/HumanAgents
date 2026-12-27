@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure zero-IO ontology-bound FSM and decision tables for dynamic plugin lifecycle,
 //! risk-tiered promotion authority, observation verdict, and project-scoped rehearsal routing.
 
@@ -16,7 +17,7 @@ use pipeline_runtime::operators::mux;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PLUGIN_CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
-pub const DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS: u64 = 60_000;
+pub const DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS: u64 = 300_000;
 pub const MAX_PLUGIN_ID_LEN: usize = 64;
 pub const MAX_PLUGIN_VERSION_LEN: usize = 64;
 

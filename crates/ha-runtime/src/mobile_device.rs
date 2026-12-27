@@ -440,6 +440,28 @@ impl KernelRuntime {
             return verdict_to_blocked_response(&sec, None, None, None, None);
         }
 
+        // Desktop hosts have no local vscreen server; probing 127.0.0.1:10087 there only yields a
+        // loopback connection error banner in the UI. Report an unsupported status instead.
+        if !cfg!(target_os = "android")
+            && remote_target.is_none()
+            && loopback_base == VSCREEN_DEFAULT_LOOPBACK_URL
+        {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "supported": false,
+                    "platform": "desktop",
+                    "channel": "inactive",
+                    "displays": [],
+                    "securityMode": cfg.security_mode.as_str(),
+                    "allowRemoteControl": cfg.allow_remote_control,
+                    "preferredChannel": cfg.preferred_channel,
+                    "tokenConfigured": self.read_vscreen_token().is_some(),
+                }),
+            );
+        }
+
         if let Some(target) = remote_target {
             let (status, mut val) = self
                 .forward_vscreen_to_remote_peer(

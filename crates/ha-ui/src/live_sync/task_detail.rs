@@ -181,30 +181,36 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     let is_search = tool.contains("search")
                         || tool.contains("grep")
                         || tool.contains("glob");
-                    let tool_label = mux2_lazy(
-                        is_shell,
-                        || "执行命令",
+                    let tool_label = mux_opt_lazy(
+                        ha_config::tool_display_row(tool).map(|row| row.label),
+                        |label| label.to_string(),
                         || {
                             mux2_lazy(
-                                is_read,
-                                || "读取文件",
+                                is_shell,
+                                || "执行命令".to_string(),
                                 || {
                                     mux2_lazy(
-                                        is_edit,
-                                        || "修改文件",
+                                        is_read,
+                                        || "读取文件".to_string(),
                                         || {
                                             mux2_lazy(
-                                                tool.contains("swarm"),
-                                                || "编排任务",
+                                                is_edit,
+                                                || "修改文件".to_string(),
                                                 || {
                                                     mux2_lazy(
-                                                        tool.contains("bug"),
-                                                        || "查询缺陷",
+                                                        tool.contains("swarm"),
+                                                        || "编排任务".to_string(),
                                                         || {
                                                             mux2_lazy(
-                                                                tool.contains("ticket"),
-                                                                || "协作单",
-                                                                || tool,
+                                                                tool.contains("bug"),
+                                                                || "查询缺陷".to_string(),
+                                                                || {
+                                                                    mux2_lazy(
+                                                                        tool.contains("ticket"),
+                                                                        || "协作单".to_string(),
+                                                                        || tool.to_string(),
+                                                                    )
+                                                                },
                                                             )
                                                         },
                                                     )
@@ -566,6 +572,9 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             loading: false,
         },
     );
+    when(store.active_drill_task_id.as_deref() == Some(task_id), || {
+        store.sync_drill_task_scope(task_id);
+    });
 }
 
 fn ask_user_heading(mode: &str) -> &'static str {

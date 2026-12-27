@@ -58,6 +58,7 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     rp("human", "http_api", "workspace.*", "allow", "http_ui_op_contract_gate"),
     rp("human", "http_api", "zterm.*", "allow", "http_ui_op_contract_gate"),
     rp("human", "http_query", "agent.*", "allow", "http_query_readonly_gate"),
+    rp("human", "http_query", "bedrock.*", "allow", "http_query_readonly_gate"),
     rp("human", "http_query", "chat.*", "allow", "http_query_readonly_gate"),
     rp("human", "http_query", "checkpoint.*", "allow", "http_query_readonly_gate"),
     rp("human", "http_query", "cluster.*", "allow", "http_query_readonly_gate"),

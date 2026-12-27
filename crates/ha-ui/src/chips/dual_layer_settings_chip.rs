@@ -2127,6 +2127,113 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
         || render_empty_group_notice("尚未获取到 Cordis 插件依赖图（将在连接守护进程后自动刷新）"),
     );
     out.push_str(&cordis_html);
+
+    // Section E: Passive Bedrock Health monitoring
+    out.push_str(&render_sec_label_spaced(
+        "E. 基座长期被动监测（Bedrock Health）",
+        "只读观测 · 零自动改码",
+        12,
+    ));
+    let health_html = mux::mux_opt_lazy(
+        store.bedrock_health.as_ref(),
+        |h| {
+            let status_lbl = mux::mux2(h.healthy, "健康", "存在异常");
+            let status_dot = mux::mux2(h.healthy, DotSemantic::Normal, DotSemantic::Abnormal);
+            let version_lbl = h
+                .sealed_bedrock_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未封存 / 未知");
+            let mut rows = vec![
+                PlanarGroupRow::static_kv(
+                    "封存基座版本与健康状态",
+                    format!("{version_lbl} · {status_lbl} · 采样时间戳 {}", h.captured_at_ms),
+                    status_dot,
+                ),
+                PlanarGroupRow::static_kv(
+                    "KV-Cache 前缀命中率",
+                    format!("{:.1}%", h.kv_cache_prefix_hit_rate_pct),
+                    DotSemantic::Normal,
+                ),
+                PlanarGroupRow::static_kv(
+                    "上下文压缩触发次数",
+                    format!("{} 次", h.compaction_trigger_count),
+                    DotSemantic::None,
+                ),
+                PlanarGroupRow::static_kv(
+                    "推理停滞 / 超时次数",
+                    format!("{} 次", h.turn_stall_or_timeout_count),
+                    mux::mux2(
+                        h.turn_stall_or_timeout_count > 0,
+                        DotSemantic::Abnormal,
+                        DotSemantic::Normal,
+                    ),
+                ),
+                PlanarGroupRow::static_kv(
+                    "启动恢复隔离毒丸数",
+                    format!("{} 项", h.boot_recovery_quarantine_count),
+                    mux::mux2(
+                        h.boot_recovery_quarantine_count > 0,
+                        DotSemantic::Abnormal,
+                        DotSemantic::Normal,
+                    ),
+                ),
+                PlanarGroupRow::static_kv(
+                    "租约 Epoch 冲突次数",
+                    format!("{} 次", h.lease_epoch_conflict_count),
+                    mux::mux2(
+                        h.lease_epoch_conflict_count > 0,
+                        DotSemantic::Abnormal,
+                        DotSemantic::Normal,
+                    ),
+                ),
+                PlanarGroupRow::static_kv(
+                    "观察期动态插件数",
+                    format!("{} 个", h.observing_plugins_count),
+                    DotSemantic::None,
+                ),
+            ];
+            let anomaly_summary = mux::mux2_owned(
+                h.anomalies.is_empty(),
+                "无活跃异常".to_string(),
+                h.anomalies.join(" | "),
+            );
+            rows.push(PlanarGroupRow::static_kv(
+                "异常明细",
+                anomaly_summary,
+                mux::mux2(
+                    h.anomalies.is_empty(),
+                    DotSemantic::Normal,
+                    DotSemantic::Abnormal,
+                ),
+            ));
+            let esc_status = escape_html(status_lbl);
+            let status_pill_cls = mux::mux2(h.healthy, "is-ok", "is-warn");
+            format!(
+                r#"<div class="group-box" style="padding:8px 12px;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span class="pill-tag {status_pill_cls}">{esc_status}</span><button type="button" class="text-link-mini" data-bop="runtime:global:refresh_bedrock">刷新健康与参数</button></div>{}"#,
+                render_planar_group_box(&rows)
+            )
+        },
+        || {
+            format!(
+                r#"{}<div class="group-box" style="padding:8px 12px;margin-top:6px;display:flex;justify-content:flex-end;"><button type="button" class="text-link-mini" data-bop="runtime:global:refresh_bedrock">拉取基座健康快照</button></div>"#,
+                render_empty_group_notice("尚未获取到基座健康快照（只读被动监测）")
+            )
+        },
+    );
+    out.push_str(&health_html);
+
+    // Section F: Hot-reloadable BedrockTunables editor
+    out.push_str(&render_sec_label_spaced(
+        "F. 基座可配置参数（BedrockTunables · 免重启热加载）",
+        "runtime-settings.json",
+        12,
+    ));
+    let esc_tunables = escape_html(&store.bedrock_tunables_json);
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-bedrock-tunables">BedrockTunables JSON（context / turnLoop / pluginHost / storageAndBoot）</label><textarea id="input-bedrock-tunables" class="mono-input" rows="8" style="margin-top:4px;font-family:var(--mono);font-size:11.5px;line-height:1.45;resize:vertical;min-height:120px;" placeholder="{{\"context\":{{}},\"turnLoop\":{{}},\"pluginHost\":{{}},\"storageAndBoot\":{{}}}}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">{esc_tunables}</textarea></div><div class="v2-form-hint">修改数值阈值后直接热更新内存态，无需重新编译或重启封存的 Bedrock 二进制。</div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="runtime-set-bedrock-tunables" style="background:var(--text);color:var(--bg);font-weight:650;">热更新基座参数</button><button type="button" class="mini-pill-action" data-bop="runtime:global:reload_settings">从磁盘热重载</button></div></div></div></div>"#
+    ));
     out
 }
 
@@ -2929,32 +3036,43 @@ fn render_mobile_exec_browser_tab(store: &UiV2AppStore) -> String {
 
 /// First-class `手机执行` (Mobile Exec) L3 drawer combining Screen/VScreen/A11y, PRoot Shell, and Browser.
 pub(crate) fn render_mobile_exec_drawer(store: &UiV2AppStore) -> String {
-    let active = store.mobile_exec.active_tab.as_str();
-    let mut tabs_html = String::from(
-        r#"<div class="mobile-exec-tabs" role="tablist" aria-label="手机执行标签页">"#,
-    );
-    for (key, label) in [
-        ("screen", "屏幕与操控"),
-        ("shell", "本机 Shell"),
-        ("browser", "内置浏览器"),
-    ] {
-        let is_act = active == key || (key == "screen" && active != "shell" && active != "browser");
-        let cls = mux::mux2(is_act, "tool-tab active is-active", "tool-tab");
-        tabs_html.push_str(&format!(
-            r#"<button type="button" class="{cls}" role="tab" aria-selected="{is_act}" data-mobile-exec-tab="{key}">{label}</button>"#
-        ));
-    }
-    tabs_html.push_str("</div>");
+    let android_surface =
+        is_storage_bridge_client(&store.bootstrap) || is_android_local_host_mode(&store.bootstrap);
+    mux::mux2_lazy(
+        android_surface,
+        (),
+        |_| {
+            let active = store.mobile_exec.active_tab.as_str();
+            let mut tabs_html = String::from(
+                r#"<div class="mobile-exec-tabs" role="tablist" aria-label="手机执行标签页">"#,
+            );
+            for (key, label) in [
+                ("screen", "屏幕与操控"),
+                ("shell", "本机 Shell"),
+                ("browser", "内置浏览器"),
+            ] {
+                let is_act = active == key || (key == "screen" && active != "shell" && active != "browser");
+                let cls = mux::mux2(is_act, "tool-tab active is-active", "tool-tab");
+                tabs_html.push_str(&format!(
+                    r#"<button type="button" class="{cls}" role="tab" aria-selected="{is_act}" data-mobile-exec-tab="{key}">{label}</button>"#
+                ));
+            }
+            tabs_html.push_str("</div>");
 
-    let body = mux::priority_mux_lazy(
-        store,
-        [
-            (active == "shell", render_proot_sandbox_card),
-            (active == "browser", render_mobile_exec_browser_tab),
-        ],
-        render_mobile_exec_screen_tab,
-    );
-    format!(r#"<div class="mobile-exec-drawer">{tabs_html}{body}</div>"#)
+            let body = mux::priority_mux_lazy(
+                store,
+                [
+                    (active == "shell", render_proot_sandbox_card),
+                    (active == "browser", render_mobile_exec_browser_tab),
+                ],
+                render_mobile_exec_screen_tab,
+            );
+            format!(r#"<div class="mobile-exec-drawer">{tabs_html}{body}</div>"#)
+        },
+        |_| {
+            r#"<div class="mobile-exec-drawer"><div class="group-box"><div class="mono-field-row" style="font-size:12px;color:var(--text-2);">手机执行（虚拟屏、本机 Shell 与内置浏览器）仅在本机 Android 客户端可用；桌面端请直接使用工作区终端。</div></div></div>"#.to_string()
+        },
+    )
 }
 
 fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {
@@ -3554,10 +3672,18 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
             requested,
             "sandbox" | "storage" | "vscreen" | "mobile" | "background"
         ) || (is_harmony && requested == "ota"));
-    let sub = mux::mux2(is_blocked_for_remote, "nodes", requested);
+    let android_surface =
+        is_storage_bridge_client(&store.bootstrap) || is_android_local_host_mode(&store.bootstrap);
+    let is_blocked_for_desktop = !android_surface
+        && matches!(
+            requested,
+            "sandbox" | "storage" | "vscreen" | "mobile" | "background"
+        );
+    let is_blocked = is_blocked_for_remote || is_blocked_for_desktop;
+    let sub = mux::mux2(is_blocked, "nodes", requested);
     let page_title = mux::mux2(
-        is_remote_only && sub == "nodes",
-        "远端节点连接",
+        is_blocked && requested != "nodes" && sub == "nodes",
+        mux::mux2(is_blocked_for_remote, "远端节点连接", "仅 Android 客户端可用"),
         lookup_settings_page_title(sub),
     );
     let renderers: [(&str, fn(&UiV2AppStore) -> String); 15] = [
@@ -4347,6 +4473,13 @@ mod tests {
     #[test]
     fn mobile_exec_drawer_renders_screen_shell_and_browser_tabs() {
         let mut store = UiV2AppStore::new(390);
+        let desktop_html = render_mobile_exec_drawer(&store);
+        assert!(
+            desktop_html.contains("仅在本机 Android 客户端可用"),
+            "desktop hosts must not render Android-only vscreen / PRoot controls: {desktop_html}"
+        );
+        assert!(!desktop_html.contains(r#"data-mobile-exec-tab="screen""#));
+        store.bootstrap.platform = crate::ops::ClientPlatform::Android;
         store.mobile_exec.a11y_connected = true;
         store.mobile_exec.a11y_shizuku_ready = true;
         store.mobile_exec.a11y_foreground_pkg = "com.android.settings".into();
@@ -4581,5 +4714,157 @@ mod tests {
         let toggled_html = render_dual_layer_settings_chip(&store).unwrap();
         assert!(toggled_html.contains(r#"aria-checked="true""#), "{toggled_html}");
         assert!(toggled_html.contains(r#"data-bop-arg1="true""#), "{toggled_html}");
+    }
+
+    #[test]
+    fn plugins_sub_tab_renders_bedrock_health_and_tunables_with_html_escaping() {
+        let mut store = UiV2AppStore::new(1280);
+        store.drawer.settings_layer = SettingsLayer::RemoteServerAndProviders;
+        store.drawer.settings_server_tab = "plugins".to_string();
+        store.bedrock_health = Some(crate::store::BedrockHealthVm {
+            kv_cache_prefix_hit_rate_pct: 94.2,
+            compaction_trigger_count: 7,
+            turn_stall_or_timeout_count: 1,
+            boot_recovery_quarantine_count: 2,
+            lease_epoch_conflict_count: 0,
+            observing_plugins_count: 3,
+            sealed_bedrock_version: Some("v0.9.9-<script>alert(1)</script>".to_string()),
+            healthy: false,
+            anomalies: vec!["<img src=x onerror=alert(2)> high stall".to_string()],
+            captured_at_ms: 1735200000000,
+        });
+        store.bedrock_tunables_json =
+            r#"{"context":{"recentQuoteMaxChars":12000,"note":"</textarea><script>bad()</script>"}}"#
+                .to_string();
+
+        let html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(html.contains("E. 基座长期被动监测（Bedrock Health）"), "{html}");
+        assert!(html.contains("存在异常"), "{html}");
+        assert!(html.contains("94.2%"), "{html}");
+        assert!(html.contains("7 次"), "{html}");
+        assert!(html.contains("1 次"), "{html}");
+        assert!(html.contains("2 项"), "{html}");
+        assert!(html.contains("0 次"), "{html}");
+        assert!(html.contains("3 个"), "{html}");
+        assert!(html.contains("1735200000000"), "{html}");
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "sealed bedrock version must be escaped: {html}"
+        );
+        assert!(
+            html.contains("&lt;img src=x onerror=alert(2)&gt;"),
+            "anomalies must be escaped: {html}"
+        );
+        assert!(!html.contains("<script>alert(1)</script>"), "{html}");
+        assert!(!html.contains("<img src=x onerror=alert(2)>"), "{html}");
+
+        assert!(
+            html.contains("F. 基座可配置参数（BedrockTunables · 免重启热加载）"),
+            "{html}"
+        );
+        assert!(html.contains(r#"id="input-bedrock-tunables""#), "{html}");
+        assert!(
+            html.contains(r#"data-bop-form="runtime-set-bedrock-tunables""#),
+            "{html}"
+        );
+        assert!(html.contains("热更新基座参数"), "{html}");
+        assert!(
+            html.contains(r#"data-bop="runtime:global:reload_settings""#),
+            "{html}"
+        );
+        assert!(html.contains("从磁盘热重载"), "{html}");
+        assert!(
+            html.contains("&lt;/textarea&gt;&lt;script&gt;bad()&lt;/script&gt;"),
+            "tunables JSON inside textarea must be escaped: {html}"
+        );
+        assert!(!html.contains("</textarea><script>bad()</script>"), "{html}");
+    }
+
+    #[test]
+    fn plugins_sub_tab_hydrates_bedrock_health_and_tunables_and_dispatches_ops() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = true;
+
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "bedrock_health",
+            200,
+            "application/json",
+            r#"{"ok":true,"kvCachePrefixHitRatePct":98.5,"compactionTriggerCount":4,"turnStallOrTimeoutCount":0,"bootRecoveryQuarantineCount":0,"leaseEpochConflictCount":0,"observingPluginsCount":1,"sealedBedrockVersion":"bedrock-20261226","healthy":true,"anomalies":[],"capturedAtMs":1735200100000}"#,
+        );
+        let h = store.bedrock_health.as_ref().expect("bedrock_health hydrated");
+        assert!(h.healthy);
+        assert_eq!(h.sealed_bedrock_version.as_deref(), Some("bedrock-20261226"));
+        assert_eq!(h.compaction_trigger_count, 4);
+        assert_eq!(h.observing_plugins_count, 1);
+
+        // Nested { ok, tunables: { ... } }
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "bedrock_tunables",
+            200,
+            "application/json",
+            r#"{"ok":true,"tunables":{"context":{"recentQuoteMaxChars":14000}}}"#,
+        );
+        assert!(store.bedrock_tunables_json.contains("14000"));
+
+        // Raw flattened object fallback
+        crate::live_sync::ingest_http_response(
+            &mut store,
+            "bedrock_tunables",
+            200,
+            "application/json",
+            r#"{"context":{"recentQuoteMaxChars":16000},"turnLoop":{}}"#,
+        );
+        assert!(store.bedrock_tunables_json.contains("16000"));
+
+        // Invalid JSON rejected without enqueueing HTTP op
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "runtime",
+            "global",
+            "set_bedrock_tunables",
+            "{not-json",
+            "",
+            "",
+        );
+        assert!(store.pending_http_effects.is_empty());
+
+        // Valid JSON dispatches runtime.set_bedrock_tunables
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "runtime",
+            "global",
+            "set_bedrock_tunables",
+            r#"{"context":{"recentQuoteMaxChars":15000}}"#,
+            "",
+            "",
+        );
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "op:runtime.set_bedrock_tunables"
+                && e.request
+                    .body_json
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(r#""tunables":{"context":{"recentQuoteMaxChars":15000}}"#)));
+
+        // Reload settings dispatches runtime.reload_settings
+        store.pending_http_effects.clear();
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "runtime",
+            "global",
+            "reload_settings",
+            "",
+            "",
+            "",
+        );
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "op:runtime.reload_settings"));
     }
 }
