@@ -29,6 +29,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.chat_loaded_slots.clear();
     store.chat_error_slots.clear();
     store.sessions_by_agent.clear();
+    store.session_completed_at_ms.clear();
+    store.live_session_slots.clear();
     store.active_session_by_agent.clear();
     store.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
     store.task_details.clear();

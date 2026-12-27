@@ -39,6 +39,7 @@ pub struct WasmUiPayload {
     pub sse_url: Option<String>,
     pub shell_html: Option<String>,
     pub shell_diff_json: Option<String>,
+    pub session_seen_at_json: Option<String>,
     pub surface: Option<String>,
     pub html: Option<String>,
     pub normalized_url: Option<String>,
@@ -302,6 +303,11 @@ impl WasmUiResponse {
             out.push_str("\"shellDiff\":");
             out.push_str(diff_json);
         }
+        if let Some(ref seen_json) = p.session_seen_at_json {
+            comma(&mut out);
+            out.push_str("\"sessionSeenAt\":");
+            out.push_str(seen_json);
+        }
         if !p.patches.is_empty() {
             comma(&mut out);
             out.push_str("\"patches\":[");
@@ -516,6 +522,42 @@ fn drain_effects(
     (http_effects, bridge_commands, sse_url)
 }
 
+fn take_dirty_session_seen_json(store: &mut UiV2AppStore) -> Option<String> {
+    if !store.session_seen_dirty {
+        return None;
+    }
+    store.session_seen_dirty = false;
+    let mut entries: Vec<(&String, &i64)> = store.session_seen_at_ms.iter().collect();
+    if entries.len() > 200 {
+        entries.sort_by(|a, b| b.1.cmp(a.1));
+        entries.truncate(200);
+    }
+    let mut out = String::with_capacity(entries.len() * 48 + 2);
+    out.push('{');
+    for (i, (k, v)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, k);
+        out.push(':');
+        out.push_str(&v.to_string());
+    }
+    out.push('}');
+    Some(out)
+}
+
+fn parse_session_seen_map(val: &Value) -> std::collections::BTreeMap<String, i64> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(obj) = val.get("session_seen_at").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(ts) = v.as_i64().filter(|&n| n > 0) {
+                out.insert(k.clone(), ts);
+            }
+        }
+    }
+    out
+}
+
 /// Pure Rust command dispatcher shared by both native unit tests and the `wasm32` C-ABI entrypoint.
 #[inline(never)]
 pub fn dispatch_ui_command_json(input_json: &str) -> String {
@@ -539,6 +581,9 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     .unwrap_or(392);
                 rt.store = UiV2AppStore::new(width);
                 rt.slot_hashes = SlotHashCache::default();
+                let now_ms = val.get("now_ms").and_then(Value::as_i64);
+                let seen_map = parse_session_seen_map(&val);
+                rt.store.hydrate_session_seen_map(now_ms, seen_map);
                 let live_sync = val
                     .get("live_sync")
                     .and_then(Value::as_bool)
@@ -613,6 +658,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                 }
             }
             "dispatch_action" => {
+                rt.store.update_clock_ms(val.get("now_ms").and_then(Value::as_i64));
                 let Some(act_val) = val.get("action") else {
                     return err_response(&rt.store, "missing `action` object".to_string());
                 };
@@ -643,6 +689,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                             None
                         };
                         let (http_effects, bridge_commands, sse_url) = drain_effects(&mut rt.store);
+                        let session_seen_at_json = take_dirty_session_seen_json(&mut rt.store);
                         WasmUiResponse {
                             ok: true,
                             scene: rt.store.scene,
@@ -659,6 +706,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                                 sse_url,
                                 shell_html,
                                 shell_diff_json,
+                                session_seen_at_json,
                                 ..WasmUiPayload::default()
                             },
                             error: None,
