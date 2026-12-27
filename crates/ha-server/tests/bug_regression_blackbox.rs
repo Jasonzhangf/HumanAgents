@@ -25,6 +25,11 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
     let ui_dir = dir.join("ui");
     fs::create_dir_all(&ui_dir).unwrap();
     fs::write(ui_dir.join("index.html"), "<!doctype html><title>HumanAgent</title>").unwrap();
+    fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .unwrap();
 
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
