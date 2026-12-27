@@ -14,6 +14,8 @@ pub struct MachineVaultEntry {
     pub sudo_password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_secret: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env_secrets: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +43,8 @@ pub struct RedactedMachineVaultEntry {
     pub username: Option<String>,
     pub has_sudo_password: bool,
     pub has_ssh_password: bool,
+    #[serde(default)]
+    pub has_storage_secret: bool,
     pub env_keys: Vec<String>,
     pub updated_at: Option<String>,
 }
@@ -88,6 +92,11 @@ pub fn list_vault_entries_redacted(store: &MachineVaultStore) -> Vec<RedactedMac
                 .unwrap_or(false),
             has_ssh_password: entry
                 .ssh_password
+                .as_deref()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            has_storage_secret: entry
+                .storage_secret
                 .as_deref()
                 .map(|s| !s.is_empty())
                 .unwrap_or(false),

@@ -89,9 +89,30 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
                 peers: BTreeMap::new(),
                 remote_tickets: BTreeMap::new(),
                 pending_outbox: Vec::new(),
+                registry_version: 0,
+                node_overrides: BTreeMap::new(),
+                manual_nodes: BTreeMap::new(),
+                storage_routing: ha_operators::storage_pool_op::StorageRoutingPolicy::default(),
+                observer_node_id: None,
             };
     }
-    ClusterState { local_node_id: "local-node".to_string(), account_id: None, role: ClusterNodeRole::ActiveCeo, lease_epoch: 1, active_ceo_node_id: Some("local-node".to_string()), last_ceo_heartbeat_ms: now, sync_version: 1, peers: BTreeMap::new(), remote_tickets: BTreeMap::new(), pending_outbox: Vec::new(), }
+    ClusterState {
+        local_node_id: "local-node".to_string(),
+        account_id: None,
+        role: ClusterNodeRole::NodeMaster,
+        lease_epoch: 1,
+        active_ceo_node_id: None,
+        last_ceo_heartbeat_ms: now,
+        sync_version: 1,
+        peers: BTreeMap::new(),
+        remote_tickets: BTreeMap::new(),
+        pending_outbox: Vec::new(),
+        registry_version: 0,
+        node_overrides: BTreeMap::new(),
+        manual_nodes: BTreeMap::new(),
+        storage_routing: ha_operators::storage_pool_op::StorageRoutingPolicy::default(),
+        observer_node_id: None,
+    }
 }
 
 impl KernelRuntime {
@@ -247,6 +268,21 @@ impl KernelRuntime {
         let throttle = Some(self.current_power_throttle());
         let msg_id = format!("cmsg-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let (lan_endpoint, tailscale_endpoint, udp_candidates) = self.local_network_endpoints();
+        let capability_manifest = Some(self.local_capability_manifest());
+        let (registry_version, node_overrides, manual_nodes, storage_routing, observer_node_id) = {
+            let cluster = self.read_cluster();
+            if cluster.role == ClusterNodeRole::ActiveCeo {
+                (
+                    cluster.registry_version,
+                    cluster.node_overrides.clone(),
+                    cluster.manual_nodes.clone(),
+                    Some(cluster.storage_routing.clone()),
+                    cluster.observer_node_id.clone(),
+                )
+            } else {
+                (0, BTreeMap::new(), BTreeMap::new(), None, None)
+            }
+        };
         ClusterEnvelope {
             protocol: CLUSTER_PROTOCOL_VERSION.to_string(),
             message_id: msg_id.clone(),
@@ -273,10 +309,231 @@ impl KernelRuntime {
             system_metrics,
             power_mode,
             throttle,
+            capability_manifest,
+            registry_version,
+            node_overrides,
+            manual_nodes,
+            storage_routing,
+            observer_node_id,
         }
     }
 
-    /// Promotes this node (`LocalPresident` -> `ActiveCeo`), bumps `leaseEpoch`,
+    /// Builds this daemon node's self-reported `NodeCapabilityManifest`.
+    pub fn local_capability_manifest(&self) -> ha_operators::node_registry_op::NodeCapabilityManifest {
+        use ha_operators::node_registry_op::*;
+        let platform = infer_node_platform(std::env::consts::OS);
+        let has_dev_workspace = !self.list_workspaces().workspaces.is_empty();
+        let mut services = vec![NodeServiceKind::ZtermExec, NodeServiceKind::FileHub];
+        if has_dev_workspace {
+            services.push(NodeServiceKind::DevWorkspace);
+        }
+        let suggested_node_type = Some(infer_default_node_type(
+            platform,
+            false,
+            true,
+            has_dev_workspace,
+        ));
+        NodeCapabilityManifest {
+            platform,
+            suggested_node_type,
+            services,
+            agent_tier: AgentTier::Tier2FullAgent,
+            storage_spec: None,
+            probe_latency_ms: Some(0),
+            last_probed_at_ms: Some(now_epoch_ms()),
+        }
+    }
+
+    /// Returns `Ok(())` when this node is permitted to mutate account-wide node registry
+    /// or default storage routing state. Enforces read-only NodeMaster caching while an
+    /// Active CEO is designated on another node.
+    pub fn check_global_registry_mutable(&self) -> Result<(), String> {
+        let cluster = self.read_cluster();
+        let is_ceo_self = cluster.role == ClusterNodeRole::ActiveCeo;
+        let has_designated_ceo = cluster
+            .active_ceo_node_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        match ha_operators::node_registry_op::check_global_registry_mutation_gate(
+            is_ceo_self,
+            has_designated_ceo,
+        ) {
+            ha_operators::node_registry_op::GlobalMutationGateDecision::Allow => Ok(()),
+            ha_operators::node_registry_op::GlobalMutationGateDecision::Deny { reason } => {
+                Err(reason.to_string())
+            }
+        }
+    }
+
+    fn broadcast_registry_updated(self: &Arc<Self>) {
+        self.persist_cluster_state();
+        let status = self.cluster_status();
+        self.broadcast_update("cluster.updated", json!({ "cluster": status }));
+        if status.role == ClusterNodeRole::ActiveCeo && tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(self);
+            tokio::spawn(async move {
+                let env = rt.build_local_infra_envelope(ClusterEnvelopeKind::InfraSyncSnapshot, None);
+                rt.relay_cluster_envelope_to_peers(&env).await;
+            });
+        }
+    }
+
+    pub fn update_node_override(
+        self: &Arc<Self>,
+        node_id: &str,
+        mut ov: ha_operators::node_registry_op::NodeAdminOverride,
+    ) -> Result<ha_operators::node_registry_op::NodeAdminOverride, String> {
+        self.check_global_registry_mutable()?;
+        let nid = node_id.trim();
+        if nid.is_empty() {
+            return Err("nodeId is required".into());
+        }
+        ov.updated_at_ms = Some(now_epoch_ms());
+        let saved = self.mutate_cluster(|cluster| {
+            cluster.registry_version = cluster.registry_version.saturating_add(1);
+            cluster.node_overrides.insert(nid.to_string(), ov.clone());
+            ov
+        });
+        self.broadcast_registry_updated();
+        Ok(saved)
+    }
+
+    pub fn register_manual_node(
+        self: &Arc<Self>,
+        entry: ha_operators::node_registry_op::ManualNodeEntry,
+    ) -> Result<ha_operators::node_registry_op::ManualNodeEntry, String> {
+        self.check_global_registry_mutable()?;
+        let nid = entry.node_id.trim().to_string();
+        if nid.is_empty() {
+            return Err("nodeId is required".into());
+        }
+        let saved = self.mutate_cluster(|cluster| {
+            cluster.registry_version = cluster.registry_version.saturating_add(1);
+            cluster.manual_nodes.insert(nid, entry.clone());
+            entry
+        });
+        self.broadcast_registry_updated();
+        Ok(saved)
+    }
+
+    pub fn archive_node(
+        self: &Arc<Self>,
+        node_id: &str,
+        archived: bool,
+    ) -> Result<ha_operators::node_registry_op::NodeAdminOverride, String> {
+        self.check_global_registry_mutable()?;
+        let nid = node_id.trim();
+        if nid.is_empty() {
+            return Err("nodeId is required".into());
+        }
+        let now = now_epoch_ms();
+        let saved = self.mutate_cluster(|cluster| {
+            cluster.registry_version = cluster.registry_version.saturating_add(1);
+            let entry = cluster.node_overrides.entry(nid.to_string()).or_default();
+            entry.archived = archived;
+            entry.updated_at_ms = Some(now);
+            entry.clone()
+        });
+        self.broadcast_registry_updated();
+        Ok(saved)
+    }
+
+    pub fn set_default_storage(
+        self: &Arc<Self>,
+        scope: &str,
+        project_id: Option<&str>,
+        node_id: Option<&str>,
+    ) -> Result<ha_operators::storage_pool_op::StorageRoutingPolicy, String> {
+        self.check_global_registry_mutable()?;
+        let clean_node = node_id.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+        let policy = self.mutate_cluster(|cluster| {
+            cluster.registry_version = cluster.registry_version.saturating_add(1);
+            if scope.eq_ignore_ascii_case("project") {
+                let pid = project_id.map(str::trim).filter(|s| !s.is_empty())
+                    .ok_or_else(|| "projectId is required for project scope".to_string())?;
+                if let Some(nid) = clean_node {
+                    cluster.storage_routing.project_overrides.insert(pid.to_string(), nid);
+                } else {
+                    cluster.storage_routing.project_overrides.remove(pid);
+                }
+            } else {
+                cluster.storage_routing.global_default_node_id = clean_node;
+            }
+            Ok::<_, String>(cluster.storage_routing.clone())
+        })?;
+        self.broadcast_registry_updated();
+        Ok(policy)
+    }
+
+    /// Probes a Tier 0 manual node via TCP connect (3s timeout) and optional local mount check,
+    /// updating only `Detected` telemetry fields (`last_online`, `last_latency_ms`, `last_probed_at_ms`).
+    pub async fn probe_tier0_node(self: &Arc<Self>, node_id: &str) -> Result<Value, String> {
+        let nid = node_id.trim().to_string();
+        let manual = self
+            .read_cluster()
+            .manual_nodes
+            .get(&nid)
+            .cloned()
+            .ok_or_else(|| format!("manual node '{nid}' not found"))?;
+        let started = std::time::Instant::now();
+        let (online, probe_err) = if let (Some(host), Some(port)) =
+            (manual.probe_host.as_deref().filter(|s| !s.trim().is_empty()), manual.probe_port)
+        {
+            let addr = format!("{}:{port}", host.trim());
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                tokio::net::TcpStream::connect(&addr),
+            )
+            .await
+            {
+                Ok(Ok(_stream)) => (true, None),
+                Ok(Err(e)) => (false, Some(e.to_string())),
+                Err(_) => (false, Some("tcp_probe_timeout".to_string())),
+            }
+        } else if let Some(hint) = manual
+            .storage_spec
+            .as_ref()
+            .and_then(|s| s.mount_hint.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let p = Path::new(hint.trim());
+            if p.exists() {
+                (true, None)
+            } else {
+                (false, Some("mount_path_unreachable".to_string()))
+            }
+        } else {
+            (false, Some("missing_probe_endpoint".to_string()))
+        };
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let now = now_epoch_ms();
+        self.mutate_cluster(|cluster| {
+            if let Some(m) = cluster.manual_nodes.get_mut(&nid) {
+                m.last_online = online;
+                m.last_latency_ms = online.then_some(latency_ms);
+                m.last_probed_at_ms = Some(now);
+                m.last_probe_error = probe_err.clone();
+            }
+        });
+        self.persist_cluster_state();
+        Ok(json!({
+            "ok": true,
+            "nodeId": nid,
+            "online": online,
+            "latencyMs": online.then_some(latency_ms),
+            "probedAtMs": now,
+            "error": probe_err,
+        }))
+    }
+
+    pub async fn probe_all_manual_nodes(self: &Arc<Self>) {
+        let ids: Vec<String> = self.read_cluster().manual_nodes.keys().cloned().collect();
+        for id in ids {
+            let _ = self.probe_tier0_node(&id).await;
+        }
+    }
+
+    /// Promotes this node (`NodeMaster` -> `ActiveCeo`), bumps `leaseEpoch`,
     /// persists `cluster-state.json` + `node.json`, and returns the `CeoHandover` envelope.
     pub fn promote_local_to_active_ceo(self: &Arc<Self>) -> ClusterEnvelope {
         let now = now_epoch_ms();
@@ -381,7 +638,7 @@ impl KernelRuntime {
         self.evaluate_local_cluster_lease_tick_with_rules(now_ms, CLUSTER_LEASE_TICK_TABLE)
     }
 
-    /// Dispatches a cross-machine Ticket from `ActiveCeo` to a target `LocalPresident` node.
+    /// Dispatches a cross-machine Ticket from `ActiveCeo` to a target `NodeMaster` node.
     /// If the target peer is offline or ZTerm delivery fails, the envelope is durably queued in
     /// `pending_outbox` and automatically flushed upon peer reconnection.
     pub(crate) fn spawn_cluster_infra_loop(self: &Arc<Self>) {
@@ -390,6 +647,7 @@ impl KernelRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
+            let mut last_tier0_probe_ms: u64 = 0;
             loop {
                 let profile = rt.power_tier_profile();
                 let wait_ms = if profile.tier == ha_operators::system_metrics_op::PowerTier::UltraLowPower {
@@ -410,6 +668,15 @@ impl KernelRuntime {
                     }
                 }
                 let now = now_epoch_ms();
+                let is_observer = {
+                    let c = rt.read_cluster();
+                    c.role == ClusterNodeRole::ActiveCeo
+                        || c.observer_node_id.as_deref() == Some(c.local_node_id.as_str())
+                };
+                if is_observer && now.saturating_sub(last_tier0_probe_ms) >= 60_000 {
+                    last_tier0_probe_ms = now;
+                    rt.probe_all_manual_nodes().await;
+                }
                 let (action, active_ceo) = match rt.evaluate_local_cluster_lease_tick(now) {
                     Ok(decision) => decision,
                     Err(err) => {
@@ -419,7 +686,7 @@ impl KernelRuntime {
                 };
                 match action {
                     ClusterLeaseTickAction::PromoteLocalToActiveCeo => {
-                        let _env = rt.promote_local_to_active_ceo();
+                        // Automatic self-election is disabled; admin must explicitly designate Active CEO.
                     }
                     ClusterLeaseTickAction::BroadcastCeoHeartbeat => {
                         let hb = rt.build_local_infra_envelope(ClusterEnvelopeKind::CeoHeartbeat, None);

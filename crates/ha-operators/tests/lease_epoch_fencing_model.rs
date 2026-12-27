@@ -23,7 +23,7 @@ fn all_events(epoch: u64) -> Vec<ClusterLeaseEvent> {
 
 #[test]
 fn lease_epoch_fencing_preserves_epoch_monotonicity_and_split_brain_safety() {
-    let roles = [ClusterRoleState::ActiveCeo, ClusterRoleState::LocalPresident];
+    let roles = [ClusterRoleState::ActiveCeo, ClusterRoleState::NodeMaster];
     let mut frontier: Vec<(ClusterRoleState, u64)> = roles.iter().map(|r| (*r, 2u64)).collect();
     let mut visited: BTreeSet<(u8, u64)> = BTreeSet::new();
 
@@ -42,7 +42,7 @@ fn lease_epoch_fencing_preserves_epoch_monotonicity_and_split_brain_safety() {
                 );
                 if let ClusterLeaseEvent::RemoteCeoHeartbeat { remote_epoch } = event {
                     if remote_epoch > epoch {
-                        assert_eq!(decision.next_role, ClusterRoleState::LocalPresident,
+                        assert_eq!(decision.next_role, ClusterRoleState::NodeMaster,
                             "higher remote epoch must fence the local active CEO");
                         assert_eq!(decision.next_epoch, remote_epoch,
                             "heartbeat fencing must adopt the newer epoch");
@@ -54,8 +54,15 @@ fn lease_epoch_fencing_preserves_epoch_monotonicity_and_split_brain_safety() {
                         assert!(!decision.changed);
                     }
                 }
+                if matches!(event, ClusterLeaseEvent::LeaseTimeoutCheck { .. }) {
+                    assert_eq!(decision.next_role, role,
+                        "lease timeout must never auto-promote NodeMaster to ActiveCeo");
+                    assert_eq!(decision.next_epoch, epoch,
+                        "lease timeout must never bump epoch");
+                    assert!(!decision.changed);
+                }
                 if matches!(event, ClusterLeaseEvent::ManualDemote) {
-                    assert_eq!(decision.next_role, ClusterRoleState::LocalPresident);
+                    assert_eq!(decision.next_role, ClusterRoleState::NodeMaster);
                 }
                 next.push((decision.next_role, decision.next_epoch));
             }
@@ -65,12 +72,11 @@ fn lease_epoch_fencing_preserves_epoch_monotonicity_and_split_brain_safety() {
 
     // Reachable states stay within the small bounded epoch space (no runaway increments).
     assert!(visited.iter().all(|(_, epoch)| *epoch <= 12), "unexpected epoch blow-up");
-    // An active CEO at the newest observed epoch and a local president can both exist
-    // as abstract local roles, but every transition from a role is deterministic.
-    let active = evaluate_cluster_lease_transition(ClusterRoleState::LocalPresident, 3, ClusterLeaseEvent::ManualPromote);
+    // Explicit admin promotion bumps epoch; higher remote epoch fences local ActiveCeo back to NodeMaster.
+    let active = evaluate_cluster_lease_transition(ClusterRoleState::NodeMaster, 3, ClusterLeaseEvent::ManualPromote);
     assert_eq!(active.next_role, ClusterRoleState::ActiveCeo);
     assert_eq!(active.next_epoch, 4);
     let fenced = evaluate_cluster_lease_transition(ClusterRoleState::ActiveCeo, 4, ClusterLeaseEvent::RemoteCeoHeartbeat { remote_epoch: 5 });
-    assert_eq!(fenced.next_role, ClusterRoleState::LocalPresident);
+    assert_eq!(fenced.next_role, ClusterRoleState::NodeMaster);
     assert_eq!(fenced.next_epoch, 5);
 }

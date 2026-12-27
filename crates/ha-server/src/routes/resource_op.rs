@@ -937,6 +937,7 @@ fn op_vault_save((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             username: opt_str(&body, "username").map(String::from).or(existing.username),
             sudo_password: opt_str(&body, "sudoPassword").map(String::from).or(existing.sudo_password),
             ssh_password: opt_str(&body, "sshPassword").map(String::from).or(existing.ssh_password),
+            storage_secret: opt_str(&body, "storageSecret").map(String::from).or(existing.storage_secret),
             env_secrets: if env_secrets.is_empty() { existing.env_secrets } else { env_secrets },
             updated_at: Some(now_secs),
         },
@@ -1098,6 +1099,195 @@ fn op_daemon_lkg_promote((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
 fn op_cluster_promote((st, _, _): ResourceOpCall) -> ResourceOpOutcome {
     let env = st.runtime.promote_local_to_active_ceo();
     sync_resp(Json(json!({ "ok": true, "cluster": st.runtime.cluster_status(), "handover": env })).into_response())
+}
+
+fn op_cluster_designate_ceo((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let target = opt_str(&body, "targetNodeId")
+        .or_else(|| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty() && trimmed != "global").then_some(trimmed)
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let local_id = st.runtime.local_node_id();
+    if target.is_empty() || target == local_id {
+        let env = st.runtime.promote_local_to_active_ceo();
+        return sync_resp(
+            Json(json!({ "ok": true, "designatedNodeId": local_id, "cluster": st.runtime.cluster_status(), "handover": env }))
+                .into_response(),
+        );
+    }
+    async_op(async move {
+        let direct_base = st
+            .runtime
+            .cluster_status()
+            .peers
+            .get(&target)
+            .and_then(|p| p.tailscale_endpoint.clone().or_else(|| p.lan_endpoint.clone()).or_else(|| p.endpoint_url.clone()));
+        match crate::node_proxy::dispatch_peer_http_or_zterm(
+            &st,
+            &target,
+            crate::node_proxy::PeerDispatchRequest {
+                direct_base: direct_base.as_deref(),
+                method: "POST",
+                path: "/api/op/cluster/global",
+                query: None,
+                headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
+                body: Some(json!({ "op": "promote" }).to_string()),
+                timeout_secs: 10,
+            },
+        )
+        .await
+        {
+            Ok(res) if res.status >= 200 && res.status < 300 => {
+                (StatusCode::OK, Json(json!({ "ok": true, "designatedNodeId": target, "transport": res.transport }))).into_response()
+            }
+            Ok(res) => api_error(
+                StatusCode::BAD_GATEWAY,
+                format!("peer promote failed ({}): {}", res.status, res.body),
+            ),
+            Err(err) => api_error(StatusCode::BAD_GATEWAY, err),
+        }
+    })
+}
+
+fn op_node_update_override((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let node_id = opt_str(&body, "nodeId").unwrap_or(&id).trim().to_string();
+    let mut ov = st
+        .runtime
+        .read_cluster()
+        .node_overrides
+        .get(&node_id)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(v) = body.get("nodeType").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<ha_operators::node_registry_op::NodeType>(v.clone()) {
+            Ok(nt) => ov.node_type = Some(nt),
+            Err(e) => return sync_resp(api_error(StatusCode::BAD_REQUEST, format!("invalid nodeType: {e}"))),
+        }
+    }
+    if let Some(v) = body.get("platform").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<ha_operators::node_registry_op::NodePlatform>(v.clone()) {
+            Ok(p) => ov.platform = Some(p),
+            Err(e) => return sync_resp(api_error(StatusCode::BAD_REQUEST, format!("invalid platform: {e}"))),
+        }
+    }
+    if let Some(s) = body.get("displayName").and_then(Value::as_str) {
+        let trimmed = s.trim();
+        ov.display_name = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(s) = body.get("note").and_then(Value::as_str) {
+        let trimmed = s.trim();
+        ov.note = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(v) = body.get("pinnedServices").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<Vec<ha_operators::node_registry_op::NodeServiceKind>>(v.clone()) {
+            Ok(svcs) => ov.pinned_services = svcs,
+            Err(e) => return sync_resp(api_error(StatusCode::BAD_REQUEST, format!("invalid pinnedServices: {e}"))),
+        }
+    }
+    if let Some(v) = body.get("storageSpec").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<ha_operators::node_registry_op::StorageServiceSpec>(v.clone()) {
+            Ok(spec) => ov.storage_spec = Some(spec),
+            Err(e) => return sync_resp(api_error(StatusCode::BAD_REQUEST, format!("invalid storageSpec: {e}"))),
+        }
+    }
+    if let Some(p) = body.get("storagePriority").and_then(Value::as_u64) {
+        ov.storage_priority = Some(p as u32);
+    }
+    if let Some(a) = body.get("archived").and_then(Value::as_bool) {
+        ov.archived = a;
+    }
+    match st.runtime.update_node_override(&node_id, ov) {
+        Ok(saved) => sync_resp(Json(json!({ "ok": true, "nodeId": node_id, "override": saved })).into_response()),
+        Err(e) => sync_resp(api_error(StatusCode::CONFLICT, e)),
+    }
+}
+
+fn op_node_register_manual((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let node_id = opt_str(&body, "nodeId")
+        .or_else(|| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty() && trimmed != "global").then_some(trimmed)
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let display_name = opt_str(&body, "displayName").unwrap_or(&node_id).trim().to_string();
+    let node_type = body
+        .get("nodeType")
+        .and_then(|v| serde_json::from_value::<ha_operators::node_registry_op::NodeType>(v.clone()).ok())
+        .unwrap_or(ha_operators::node_registry_op::NodeType::Host);
+    let platform = body
+        .get("platform")
+        .and_then(|v| serde_json::from_value::<ha_operators::node_registry_op::NodePlatform>(v.clone()).ok())
+        .unwrap_or(ha_operators::node_registry_op::NodePlatform::Unknown);
+    let services = body
+        .get("services")
+        .and_then(|v| serde_json::from_value::<Vec<ha_operators::node_registry_op::NodeServiceKind>>(v.clone()).ok())
+        .unwrap_or_default();
+    let storage_spec = body
+        .get("storageSpec")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value::<ha_operators::node_registry_op::StorageServiceSpec>(v.clone()).ok());
+    let entry = ha_operators::node_registry_op::ManualNodeEntry {
+        node_id: node_id.clone(),
+        display_name,
+        node_type,
+        platform,
+        probe_host: opt_str(&body, "probeHost").map(String::from),
+        probe_port: body.get("probePort").and_then(Value::as_u64).map(|p| p as u16),
+        services,
+        storage_spec,
+        note: opt_str(&body, "note").map(String::from),
+        last_online: false,
+        last_latency_ms: None,
+        last_probed_at_ms: None,
+        last_probe_error: None,
+    };
+    match st.runtime.register_manual_node(entry) {
+        Ok(saved) => {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let rt = std::sync::Arc::clone(&st.runtime);
+                let nid = node_id.clone();
+                tokio::spawn(async move {
+                    let _ = rt.probe_tier0_node(&nid).await;
+                });
+            }
+            sync_resp(Json(json!({ "ok": true, "node": saved })).into_response())
+        }
+        Err(e) => sync_resp(api_error(StatusCode::CONFLICT, e)),
+    }
+}
+
+fn op_node_archive((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let node_id = opt_str(&body, "nodeId").unwrap_or(&id).trim().to_string();
+    let archived = body.get("archived").and_then(Value::as_bool).unwrap_or(true);
+    match st.runtime.archive_node(&node_id, archived) {
+        Ok(saved) => sync_resp(Json(json!({ "ok": true, "nodeId": node_id, "override": saved })).into_response()),
+        Err(e) => sync_resp(api_error(StatusCode::CONFLICT, e)),
+    }
+}
+
+fn op_storage_set_default((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+    let scope = opt_str(&body, "scope").unwrap_or("global");
+    let project_id = opt_str(&body, "projectId");
+    let node_id = body.get("nodeId").and_then(Value::as_str);
+    match st.runtime.set_default_storage(scope, project_id, node_id) {
+        Ok(policy) => sync_resp(Json(json!({ "ok": true, "policy": policy, "storagePool": st.runtime.storage_pool_snapshot(project_id) })).into_response()),
+        Err(e) => sync_resp(api_error(StatusCode::CONFLICT, e)),
+    }
+}
+
+fn op_storage_probe_node((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let node_id = opt_str(&body, "nodeId").unwrap_or(&id).trim().to_string();
+    async_op(async move {
+        match st.runtime.probe_tier0_node(&node_id).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => api_error(StatusCode::BAD_REQUEST, e),
+        }
+    })
 }
 
 fn op_qqbot_qr_start((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
@@ -2369,6 +2559,11 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("chat_queue.delete", "QueuedPrompt", None, "queued_prompt_only", op_chat_queue_delete),
     op_row("chat_queue.merge", "QueuedPrompt", None, "queued_prompt_only", op_chat_queue_merge),
     op_row("node.update_nickname", "AgentAllowedPathsAndNicknames", None, "human_ui_only", op_node_update_nickname),
+    op_row("node.update_override", "ClusterNodeState", None, "human_ui_only", op_node_update_override),
+    op_row("node.register_manual", "ClusterNodeState", None, "human_ui_only", op_node_register_manual),
+    op_row("node.archive", "ClusterNodeState", None, "human_ui_only", op_node_archive),
+    op_row("storage.set_default", "ClusterNodeState", None, "human_ui_only", op_storage_set_default),
+    op_row("storage.probe_node", "ClusterNodeState", None, "human_ui_only", op_storage_probe_node),
     op_row("vault.save", "MachineVault", None, "human_only_law", op_vault_save),
     op_row("vault.delete", "MachineVault", None, "human_only_law", op_vault_delete),
     op_row("daemon.permission_activate", "RuntimeGovernanceState", None, "human_ui_only", op_daemon_permission_activate),
@@ -2378,6 +2573,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("daemon.reverse_rollback", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_reverse_rollback),
     op_row("daemon.lkg_promote", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_lkg_promote),
     op_row("cluster.promote", "ClusterNodeState", None, "human_ui_only", op_cluster_promote),
+    op_row("cluster.designate_ceo", "ClusterNodeState", None, "human_ui_only", op_cluster_designate_ceo),
     op_row("connection_route.update_policy", "ConnectionRouteState", None, "human_ui_only", op_connection_route_update_policy),
     op_row("connection_route.probe", "ConnectionRouteState", None, "human_ui_only", op_connection_route_probe),
     op_row("hot_override.manage", "HotOverrideAsset", None, "human_ui_only", op_hot_override_manage),

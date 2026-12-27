@@ -2786,13 +2786,13 @@ async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
     assert_eq!(sync_res["accepted"].as_bool(), Some(true));
     let studio_st = rt_studio.cluster_status();
     let air_peer = studio_st.peers.get("macbookair").expect("macbookair peer must be synced");
-    assert_eq!(air_peer.role, ha_operators::cluster_op::ClusterNodeRole::LocalPresident);
+    assert_eq!(air_peer.role, ha_operators::cluster_op::ClusterNodeRole::NodeMaster);
     assert!(
         !air_peer.projects.is_empty(),
         "Active CEO must receive macbookair project registry via Infrastructure sync (zero LLM turns)"
     );
 
-    // 2) Manual handover: macbookair promotes to Active CEO (epoch 2) -> mac-studio MUST demote to LocalPresident
+    // 2) Manual handover: macbookair promotes to Active CEO (epoch 2) -> mac-studio MUST demote to NodeMaster
     let handover_env = rt_air.promote_local_to_active_ceo();
     assert_eq!(handover_env.lease_epoch, 2);
     let demote_res = rt_studio.receive_cluster_envelope(handover_env).unwrap();
@@ -2800,7 +2800,7 @@ async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
     let studio_after = rt_studio.cluster_status();
     assert_eq!(
         studio_after.role,
-        ha_operators::cluster_op::ClusterNodeRole::LocalPresident
+        ha_operators::cluster_op::ClusterNodeRole::NodeMaster
     );
     assert_eq!(studio_after.lease_epoch, 2);
     assert_eq!(studio_after.active_ceo_node_id.as_deref(), Some("macbookair"));
@@ -2832,6 +2832,12 @@ async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     };
     let stale_err = rt_studio.receive_cluster_envelope(stale_hb).unwrap_err();
     assert!(

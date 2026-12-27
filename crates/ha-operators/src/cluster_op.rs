@@ -1,4 +1,6 @@
+use crate::node_registry_op::{ManualNodeEntry, NodeAdminOverride, NodeCapabilityManifest};
 use crate::runtime_policy_tables::{cluster_node_role_from_fsm, cluster_node_role_to_fsm};
+use crate::storage_pool_op::StorageRoutingPolicy;
 use crate::system_metrics_op::{PowerModeConfig, SystemMetricsSnapshot, ThrottleDecision};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,7 +15,8 @@ pub const DEFAULT_CEO_LEASE_TTL_MS: u64 = 45_000;
 #[serde(rename_all = "snake_case")]
 pub enum ClusterNodeRole {
     ActiveCeo,
-    LocalPresident,
+    #[serde(alias = "local_president")]
+    NodeMaster,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,8 @@ pub struct ClusterPeerState {
     pub power_mode: Option<PowerModeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throttle: Option<ThrottleDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_manifest: Option<NodeCapabilityManifest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -186,6 +191,16 @@ pub struct ClusterState {
     pub remote_tickets: BTreeMap<String, CrossMachineTicketRecord>,
     #[serde(default)]
     pub pending_outbox: Vec<PendingClusterOutboxItem>,
+    #[serde(default)]
+    pub registry_version: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_overrides: BTreeMap<String, NodeAdminOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manual_nodes: BTreeMap<String, ManualNodeEntry>,
+    #[serde(default)]
+    pub storage_routing: StorageRoutingPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observer_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +258,18 @@ pub struct ClusterEnvelope {
     pub power_mode: Option<PowerModeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throttle: Option<ThrottleDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_manifest: Option<NodeCapabilityManifest>,
+    #[serde(default)]
+    pub registry_version: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_overrides: BTreeMap<String, NodeAdminOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manual_nodes: BTreeMap<String, ManualNodeEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_routing: Option<StorageRoutingPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observer_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +290,7 @@ pub fn is_valid_epoch(incoming_epoch: u64, local_epoch: u64) -> bool {
     incoming_epoch >= local_epoch
 }
 
-/// Promotes the local node from `LocalPresident` to `ActiveCeo`, monotonically incrementing
+/// Promotes the local node from `NodeMaster` to `ActiveCeo`, monotonically incrementing
 /// `lease_epoch` above any known peer epoch so old Active CEOs immediately fence & demote.
 pub fn promote_to_active_ceo(state: &mut ClusterState, now_ms: u64) -> u64 {
     let max_peer_epoch = state
@@ -286,8 +313,8 @@ pub fn promote_to_active_ceo(state: &mut ClusterState, now_ms: u64) -> u64 {
     decision.next_epoch
 }
 
-/// Evaluates whether a `LocalPresident` node should start an Active CEO election
-/// because the current Active CEO has been silent beyond `ttl_ms` (default 45s).
+/// Evaluates whether the Active CEO lease timed out. Automatic self-election is permanently
+/// disabled: only the account administrator can designate `ActiveCeo`.
 pub fn evaluate_lease_timeout(
     state: &ClusterState,
     now_ms: u64,
@@ -404,7 +431,7 @@ const CLUSTER_LEADERSHIP_DECISION_TABLE: &[ClusterLeadershipDecisionRow] = &[
         is_leadership: true,
         epoch_relation: Some(ClusterEpochRelation::Equal),
         peer_claims_ceo: Some(true),
-        local_role: Some(ClusterNodeRole::LocalPresident),
+        local_role: Some(ClusterNodeRole::NodeMaster),
         incoming_node_higher: None,
         action: ClusterLeadershipApplyAction::AdoptSameEpochCeo,
     },
@@ -468,7 +495,7 @@ fn cluster_fsm_role_to_node(role: crate::fsm::ClusterRoleState) -> ClusterNodeRo
 
 /// Applies an incoming `ha.infra.sync.v1` envelope deterministically:
 /// - Rejects stale-epoch leadership/handover/heartbeat messages from split-brain old CEOs.
-/// - Immediately demotes a local `ActiveCeo` to `LocalPresident` when a higher `lease_epoch`
+/// - Immediately demotes a local `ActiveCeo` to `NodeMaster` when a higher `lease_epoch`
 ///   `ActiveCeo` heartbeat, election, or handover arrives.
 /// - Monotonically reconciles peer project/task/ticket state snapshots at the infrastructure layer
 ///   (zero LLM turns).
@@ -509,7 +536,7 @@ pub fn apply_cluster_envelope(
             );
             if decision.changed {
                 demoted_to_president = state.role == ClusterNodeRole::ActiveCeo
-                    && decision.next_role == crate::fsm::ClusterRoleState::LocalPresident;
+                    && decision.next_role == crate::fsm::ClusterRoleState::NodeMaster;
                 state.role = cluster_fsm_role_to_node(decision.next_role);
                 state.lease_epoch = decision.next_epoch;
                 state.active_ceo_node_id = Some(env.from_node_id.clone());
@@ -549,7 +576,7 @@ pub fn apply_cluster_envelope(
             tailscale_endpoint: env.tailscale_endpoint.clone(),
             udp_candidates: env.udp_candidates.clone(),
             daemon_version: env.daemon_version.clone(),
-            role: env.role.unwrap_or(ClusterNodeRole::LocalPresident),
+            role: env.role.unwrap_or(ClusterNodeRole::NodeMaster),
             lease_epoch: env.lease_epoch,
             sync_version: 0,
             last_seen_ms: now_ms,
@@ -561,6 +588,7 @@ pub fn apply_cluster_envelope(
             system_metrics: None,
             power_mode: None,
             throttle: None,
+            capability_manifest: None,
         });
 
     entry.last_seen_ms = now_ms;
@@ -624,6 +652,25 @@ pub fn apply_cluster_envelope(
         if env.throttle.is_some() {
             entry.throttle = env.throttle.clone();
         }
+        if env.capability_manifest.is_some() {
+            entry.capability_manifest = env.capability_manifest.clone();
+        }
+    }
+
+    // Replicate account-wide registry & default storage policy from the authoritative Active CEO
+    // so every NodeMaster retains a fresh read-only cache for autonomous offline operation.
+    let from_authoritative_ceo = env.role == Some(ClusterNodeRole::ActiveCeo)
+        && state.role != ClusterNodeRole::ActiveCeo
+        && state.active_ceo_node_id.as_deref() == Some(env.from_node_id.as_str())
+        && env.registry_version > state.registry_version;
+    if from_authoritative_ceo {
+        state.registry_version = env.registry_version;
+        state.node_overrides = env.node_overrides.clone();
+        state.manual_nodes = env.manual_nodes.clone();
+        if let Some(ref sr) = env.storage_routing {
+            state.storage_routing = sr.clone();
+        }
+        state.observer_node_id = env.observer_node_id.clone();
     }
 
     EnvelopeApplyOutcome::Accepted {
@@ -638,7 +685,7 @@ pub fn refresh_peer_liveness(state: &mut ClusterState, now_ms: u64, ttl_ms: u64)
     }
 }
 
-/// Records an incoming cross-machine Ticket dispatch on a `LocalPresident` (or target node).
+/// Records an incoming cross-machine Ticket dispatch on a `NodeMaster` (or target node).
 /// Rejects stale `lease_epoch` from partitioned old Active CEOs, and deduplicates by `ticket_id`.
 /// Returns `Ok(true)` if newly accepted, `Ok(false)` if already recorded (idempotent).
 pub fn record_incoming_ticket_dispatch(
@@ -684,7 +731,7 @@ pub fn record_incoming_ticket_dispatch(
     if dispatch.lease_epoch > state.lease_epoch {
         state.lease_epoch = dispatch.lease_epoch;
         if dispatch.issuer_node_id != state.local_node_id {
-            state.role = ClusterNodeRole::LocalPresident;
+            state.role = ClusterNodeRole::NodeMaster;
             state.active_ceo_node_id = Some(dispatch.issuer_node_id.clone());
             state.last_ceo_heartbeat_ms = now_ms;
         }

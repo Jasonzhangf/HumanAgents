@@ -639,6 +639,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "workspaces", "api/workspaces");
     push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
     push_get_effect(store, "providers_config", "api/providers");
+    push_get_effect(store, "nodes", "api/nodes");
     push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
     push_get_effect(
         store,
@@ -811,6 +812,7 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
     let is_memory = panel_tab == "memory";
     let is_browser = panel_tab == "browser";
     let is_stats = panel_tab == "stats";
+    let is_nodes = panel_tab == "nodes";
     let is_workspaces = panel_tab == "workspaces";
     when(is_runtime, || {
         push_get_effect(
@@ -859,8 +861,13 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
         queue_browser_frame_refresh(store);
     });
     when(is_stats, || {
+        push_get_effect(store, "nodes", "api/nodes");
         push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
         queue_usage_stats_refresh(store);
+    });
+    when(is_nodes, || {
+        push_get_effect(store, "nodes", "api/nodes");
+        push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
     });
     when(is_workspaces, || {
         let cur = store.ws_dir_browser.current_path.trim();

@@ -1290,7 +1290,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("vault.request_credential", R::MGR, perm("explicit", "explicit_only", SRC),
         "Prompt UI Password Vault dialog for missing machine credential.",
-        &[req("device", Str, "Target deviceId"), opt("machineName", Str, "Display name"), opt("username", Str, "Username"), opt("credentialKind", StrEnum(&["sudo", "ssh", "login"]), "Default login"), opt("reason", Str, "Why needed"), opt("screenshotPath", Str, "Optional local image path"), opt("screenshotDataUrl", Str, "Optional data:image/... URL")])
+        &[req("device", Str, "Target deviceId"), opt("machineName", Str, "Display name"), opt("username", Str, "Username"), opt("credentialKind", StrEnum(&["sudo", "ssh", "login", "storage"]), "Default login"), opt("reason", Str, "Why needed"), opt("screenshotPath", Str, "Optional local image path"), opt("screenshotDataUrl", Str, "Optional data:image/... URL")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_ro("browser.nodes", R::EDGE_EXEC.or(R::CEO), perm("explicit", "readonly_query", SRC),
         "List machines with browser-bridge capability and sessions.",
@@ -2225,6 +2225,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("username", Str, ""),
             opt("sudoPassword", Str, ""),
             opt("sshPassword", Str, ""),
+            opt("storageSecret", Str, ""),
         ],
     ),
     http_op("vault.delete", "human_only_law", &[]),
@@ -2255,6 +2256,60 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[opt("reason", Str, "")],
     ),
     http_op("cluster.promote", "human_ui_only", &[]),
+    http_op(
+        "cluster.designate_ceo",
+        "human_ui_only",
+        &[opt("targetNodeId", Str, "")],
+    ),
+    http_op(
+        "node.update_override",
+        "human_ui_only",
+        &[
+            opt("nodeId", Str, ""),
+            opt("nodeType", Str, ""),
+            opt("platform", Str, ""),
+            opt("displayName", Str, ""),
+            opt("note", Str, ""),
+            opt("pinnedServices", StrArray, ""),
+            opt("storageSpec", AnyObj, ""),
+            opt("storagePriority", Int, ""),
+            opt("archived", Bool, ""),
+        ],
+    ),
+    http_op(
+        "node.register_manual",
+        "human_ui_only",
+        &[
+            opt("nodeId", Str, ""),
+            opt("displayName", Str, ""),
+            opt("nodeType", Str, ""),
+            opt("platform", Str, ""),
+            opt("probeHost", Str, ""),
+            opt("probePort", Int, ""),
+            opt("services", StrArray, ""),
+            opt("storageSpec", AnyObj, ""),
+            opt("note", Str, ""),
+        ],
+    ),
+    http_op(
+        "node.archive",
+        "human_ui_only",
+        &[opt("nodeId", Str, ""), opt("archived", Bool, "")],
+    ),
+    http_op(
+        "storage.set_default",
+        "human_ui_only",
+        &[
+            opt("scope", Str, ""),
+            opt("projectId", Str, ""),
+            opt("nodeId", Str, ""),
+        ],
+    ),
+    http_op(
+        "storage.probe_node",
+        "human_ui_only",
+        &[opt("nodeId", Str, "")],
+    ),
     http_op(
         "connection_route.update_policy",
         "human_ui_only",

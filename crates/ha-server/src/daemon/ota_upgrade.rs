@@ -135,7 +135,7 @@ pub struct NodeIdentity {
     pub account_id: Option<String>,
     pub os: String,
     pub arch: String,
-    pub role: String, // "active_ceo" | "local_president"
+    pub role: String, // "active_ceo" | "node_master"
     pub lease_epoch: u64,
     pub port: u16,
     pub installed_at: String,
@@ -1622,10 +1622,10 @@ pub fn ensure_node_identity(
     let account_id = z_acct.or_else(|| existing.as_ref().and_then(|e| e.account_id.clone()));
     let role = role_override
         .map(str::trim)
-        .filter(|s| matches!(*s, "active_ceo" | "local_president"))
-        .map(ToString::to_string)
+        .filter(|s| matches!(*s, "active_ceo" | "node_master" | "local_president"))
+        .map(|s| if s == "local_president" { "node_master".to_string() } else { s.to_string() })
         .or_else(|| existing.as_ref().map(|e| e.role.clone()))
-        .unwrap_or_else(|| "active_ceo".to_string());
+        .unwrap_or_else(|| "node_master".to_string());
     let lease_epoch = existing.as_ref().map(|e| e.lease_epoch.max(1)).unwrap_or(1);
     let os = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
