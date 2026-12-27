@@ -61,6 +61,32 @@ pub fn clamp_bedrock_tunables(mut raw: BedrockTunables) -> BedrockTunables {
         .context_watermark_urgent_offset_percent
         .clamp(5, c.context_watermark_suggest_offset_percent.saturating_sub(1).max(5));
     c.output_reserve_tokens = c.output_reserve_tokens.clamp(1_024, 65_536);
+    c.recent_inputs_cap = c.recent_inputs_cap.clamp(2, 64);
+    c.diagnosis_anomaly_cap = c.diagnosis_anomaly_cap.clamp(2, 50);
+    c.diagnosis_runnable_cap = c.diagnosis_runnable_cap.clamp(2, 50);
+    c.rotation_short_summary_chars = c.rotation_short_summary_chars.clamp(80, 1_000);
+    c.history_recent = c.history_recent.clamp(2, 50);
+    c.history_detail_chars = c.history_detail_chars.clamp(256, 8_192);
+    c.history_title_chars = c.history_title_chars.clamp(20, 160);
+    c.history_summary_chars = c.history_summary_chars.clamp(80, 1_024);
+    c.inbox_limit = c.inbox_limit.clamp(2, 64);
+    c.intake_recent = c.intake_recent.clamp(1, 32);
+    c.intake_tasks = c.intake_tasks.clamp(2, 64);
+    c.abandoned_branches_cap = c.abandoned_branches_cap.clamp(2, 50);
+    c.thinking_budget_low = c.thinking_budget_low.clamp(0, 65_536);
+    c.thinking_budget_medium = c.thinking_budget_medium.clamp(0, 65_536);
+    c.thinking_budget_high = c.thinking_budget_high.clamp(0, 131_072);
+    c.thinking_budget_max = c.thinking_budget_max.clamp(0, 131_072);
+    c.prompt_section_overrides.retain(|k, _| !k.trim().is_empty());
+    let mut trimmed_overrides = std::collections::BTreeMap::new();
+    for (k, v) in std::mem::take(&mut c.prompt_section_overrides) {
+        if trimmed_overrides.len() >= 32 {
+            break;
+        }
+        let clipped: String = v.chars().take(16_384).collect();
+        trimmed_overrides.insert(k, clipped);
+    }
+    c.prompt_section_overrides = trimmed_overrides;
 
     let t = &mut raw.turn_loop;
     t.anti_spin_window_ms = t.anti_spin_window_ms.clamp(10_000, 600_000);
@@ -162,6 +188,39 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
         ));
     }
     check_range!(errs, "context.outputReserveTokens", c.output_reserve_tokens, 1_024, 65_536);
+    check_range!(errs, "context.recentInputsCap", c.recent_inputs_cap, 2, 64);
+    check_range!(errs, "context.diagnosisAnomalyCap", c.diagnosis_anomaly_cap, 2, 50);
+    check_range!(errs, "context.diagnosisRunnableCap", c.diagnosis_runnable_cap, 2, 50);
+    check_range!(errs, "context.rotationShortSummaryChars", c.rotation_short_summary_chars, 80, 1_000);
+    check_range!(errs, "context.historyRecent", c.history_recent, 2, 50);
+    check_range!(errs, "context.historyDetailChars", c.history_detail_chars, 256, 8_192);
+    check_range!(errs, "context.historyTitleChars", c.history_title_chars, 20, 160);
+    check_range!(errs, "context.historySummaryChars", c.history_summary_chars, 80, 1_024);
+    check_range!(errs, "context.inboxLimit", c.inbox_limit, 2, 64);
+    check_range!(errs, "context.intakeRecent", c.intake_recent, 1, 32);
+    check_range!(errs, "context.intakeTasks", c.intake_tasks, 2, 64);
+    check_range!(errs, "context.abandonedBranchesCap", c.abandoned_branches_cap, 2, 50);
+    check_max!(errs, "context.thinkingBudgetLow", c.thinking_budget_low, 65_536);
+    check_max!(errs, "context.thinkingBudgetMedium", c.thinking_budget_medium, 65_536);
+    check_max!(errs, "context.thinkingBudgetHigh", c.thinking_budget_high, 131_072);
+    check_max!(errs, "context.thinkingBudgetMax", c.thinking_budget_max, 131_072);
+    if c.prompt_section_overrides.len() > 32 {
+        errs.push(format!(
+            "context.promptSectionOverrides has {} entries; max is 32",
+            c.prompt_section_overrides.len()
+        ));
+    }
+    for (k, v) in &c.prompt_section_overrides {
+        if k.trim().is_empty() {
+            errs.push("context.promptSectionOverrides contains empty section key".into());
+        }
+        if v.chars().count() > 16_384 {
+            errs.push(format!(
+                "context.promptSectionOverrides['{}'] exceeds 16384 chars",
+                k
+            ));
+        }
+    }
 
     let t = &raw.turn_loop;
     check_range!(errs, "turnLoop.antiSpinWindowMs", t.anti_spin_window_ms, 10_000, 600_000);

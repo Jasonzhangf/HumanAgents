@@ -28,6 +28,24 @@ pub struct ContextTunables {
     /// Offset strictly below `compact_threshold_percent` for urgent context pressure warnings.
     pub context_watermark_urgent_offset_percent: u8,
     pub output_reserve_tokens: usize,
+    pub recent_inputs_cap: usize,
+    pub diagnosis_anomaly_cap: usize,
+    pub diagnosis_runnable_cap: usize,
+    pub rotation_short_summary_chars: usize,
+    pub history_recent: usize,
+    pub history_detail_chars: usize,
+    pub history_title_chars: usize,
+    pub history_summary_chars: usize,
+    pub inbox_limit: usize,
+    pub intake_recent: usize,
+    pub intake_tasks: usize,
+    pub abandoned_branches_cap: usize,
+    pub thinking_budget_low: usize,
+    pub thinking_budget_medium: usize,
+    pub thinking_budget_high: usize,
+    pub thinking_budget_max: usize,
+    #[serde(default)]
+    pub prompt_section_overrides: BTreeMap<String, String>,
 }
 
 impl Default for ContextTunables {
@@ -48,6 +66,23 @@ impl Default for ContextTunables {
             context_watermark_suggest_offset_percent: 30,
             context_watermark_urgent_offset_percent: 13,
             output_reserve_tokens: 4_096,
+            recent_inputs_cap: 8,
+            diagnosis_anomaly_cap: 10,
+            diagnosis_runnable_cap: 8,
+            rotation_short_summary_chars: 240,
+            history_recent: 10,
+            history_detail_chars: 1_024,
+            history_title_chars: 50,
+            history_summary_chars: 240,
+            inbox_limit: 12,
+            intake_recent: 6,
+            intake_tasks: 12,
+            abandoned_branches_cap: 12,
+            thinking_budget_low: 2_048,
+            thinking_budget_medium: 8_192,
+            thinking_budget_high: 16_384,
+            thinking_budget_max: 32_768,
+            prompt_section_overrides: BTreeMap::new(),
         }
     }
 }
