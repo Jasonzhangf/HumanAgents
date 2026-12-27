@@ -17,8 +17,9 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let status_label = str_or(snap_val, "status", "status")
         .unwrap_or("queued")
         .to_string();
-    let agent_key = str_or(task_val, "attributedAgentKey", "agentKey")
-        .or_else(|| str_or(snap_val, "agentKey", "currentOwner"))
+    let agent_key = str_or(snap_val, "agentKey", "agent_key")
+        .or_else(|| str_or(task_val, "agentKey", "attributedAgentKey"))
+        .or_else(|| str_or(snap_val, "currentOwner", "current_owner"))
         .map(str::to_string);
     let project_id = str_or(task_val, "attributedProjectId", "projectId")
         .or_else(|| str_or(snap_val, "projectId", "project_id"))

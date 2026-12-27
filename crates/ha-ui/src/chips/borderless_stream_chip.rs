@@ -45,6 +45,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub daemon_base_url: &'a str,
     pub active_agent_key: &'a str,
     pub active_session_id: &'a str,
+    pub active_tech_master_mode: bool,
     pub session_strip_visible: bool,
     pub session_strip_is_ceo: bool,
     pub session_strip_items: Vec<crate::store::ChatSessionSummary>,
@@ -389,6 +390,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         daemon_base_url: &store.conn.active_url,
         active_agent_key: &store.active_agent_key,
         active_session_id: &store.active_session_id,
+        active_tech_master_mode: store.is_tech_master_mode_active(),
         session_strip_visible,
         session_strip_is_ceo,
         session_strip_items,
@@ -3021,8 +3023,14 @@ fn session_subview_counts(vm: &StreamCanvasViewModel<'_>) -> (usize, usize) {
 
 fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     let (orchestrator_count, working_count) = session_subview_counts(vm);
+    let interactive_tab_label = mux::mux2(
+        ha_types::ConsoleAgentRole::from_agent_key(vm.active_agent_key)
+            == ha_types::ConsoleAgentRole::TechMaster,
+        "TechMaster · 升级官",
+        mux::mux2(vm.active_tech_master_mode, "技术大师", "交互 Agent"),
+    );
     let rows = [
-        ("interactive", "交互 Agent", None::<usize>),
+        ("interactive", interactive_tab_label, None::<usize>),
         ("orchestrator", "编排", Some(orchestrator_count)),
         ("workers", "Workers", Some(working_count)),
     ];
@@ -4262,5 +4270,34 @@ mod tests {
             .apply_action(UiV2Action::CancelIngressTransfer)
             .unwrap();
         assert!(store.pending_ingress_transfer.is_none());
+    }
+
+    #[test]
+    fn tech_master_session_and_mode_display_tech_master_labels_not_interactive() {
+        let mut store = UiV2AppStore::new(1280);
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "humanagent".into();
+        store.active_agent_key = "humanagent:tech_master".into();
+        store.tech_master_mode_agents.clear();
+        let shell_tm = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(shell_tm.contains("技术大师"), "{shell_tm}");
+        let stream_tm = render_borderless_stream_chip(&store).unwrap();
+        assert!(
+            stream_tm.contains("TechMaster · 升级官"),
+            "subview tab must show TechMaster · 升级官 for :tech_master: {stream_tm}"
+        );
+
+        store.active_agent_key = "humanagent:explicit".into();
+        store
+            .tech_master_mode_agents
+            .insert("humanagent:explicit".into());
+        let shell_mode = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(shell_mode.contains("· 技术大师"), "{shell_mode}");
+        let stream_mode = render_borderless_stream_chip(&store).unwrap();
+        assert!(
+            stream_mode.contains(r#"data-session-subview="interactive""#)
+                && stream_mode.contains("<span>技术大师</span>"),
+            "subview tab must show 技术大师 when active_tech_master_mode is on: {stream_mode}"
+        );
     }
 }

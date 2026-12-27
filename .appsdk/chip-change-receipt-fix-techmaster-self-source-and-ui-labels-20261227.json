@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/red-repro-tm-labels-20261227",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0005",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-types/src/task_projection_core.rs",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest live_sync::tests::hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit ... FAILED\n\nfailures:\n\n---- live_sync::tests::hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit stdout ----\n\nthread 'live_sync::tests::hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit' (177862912) panicked at crates/ha-ui/src/live_sync/tests.rs:920:9:\nassertion `left == right` failed\n  left: Some(\"proj-787818a8:explicit\")\n right: Some(\"proj-787818a8:tech_master\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    live_sync::tests::hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "psdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\nwarning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1519:4\n     |\n1519 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2301:4\n     |\n2301 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3080:4\n     |\n3080 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.62s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/red-repro-target-labels/debug/deps/ha_ui-b73888d58e25537b)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-27T08:50:21Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test tech_master_interactive_mode_blackbox unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides ... FAILED\n\nfailures:\n\n---- unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides stdout ----\n\nthread 'unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides' (177885181) panicked at crates/ha-runtime/tests/tech_master_interactive_mode_blackbox.rs:811:5:\nassertion `left == right` failed\n  left: None\n right: Some(\"proj-9cea2fbf\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.04s\n\n",
+    "stderr_tail": "l v0.7.20\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling hyper-util v0.1.21\n   Compiling tokio-rustls v0.26.6\n   Compiling icu_provider v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling hyper-rustls v0.27.10\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 21s\n     Running tests/tech_master_interactive_mode_blackbox.rs (/Volumes/extension/tmp/humanagent/red-repro-target-labels/debug/deps/tech_master_interactive_mode_blackbox-9d61a86dfe874cba)\nerror: test failed, to rerun pass `-p ha-runtime --test tech_master_interactive_mode_blackbox`\n",
+    "ran_at": "2026-12-27T08:51:44Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest live_sync::tests::hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "warning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1519:4\n     |\n1519 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2301:4\n     |\n2301 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3080:4\n     |\n3080 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_ui-b73888d58e25537b)\n",
+    "ran_at": "2026-12-27T08:52:01Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test tech_master_interactive_mode_blackbox unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.03s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s\n     Running tests/tech_master_interactive_mode_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/tech_master_interactive_mode_blackbox-9d61a86dfe874cba)\n",
+    "ran_at": "2026-12-27T08:52:01Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 602,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 167,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 494,
+    "permissions": 271,
+    "sealed_refs": 8,
+    "indexed_files": 278,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T08:52:04Z",
+  "bug_bound_at": "2026-12-27T08:52:01Z",
+  "verified_at": "2026-12-27T08:52:04Z"
+}

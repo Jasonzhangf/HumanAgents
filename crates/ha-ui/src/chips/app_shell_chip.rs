@@ -293,7 +293,12 @@ fn step_assemble_slots_opts(
             (store.active_center_tab == "board", |(_, p)| p.clone()),
             (store.active_center_tab == "stats", |(_, p)| p.clone()),
             (store.scene == PrimaryScene::ProjectExplicitSession, |(s, _)| {
-                s.role_display_for_agent(&s.active_agent_key)
+                mux::mux2_lazy(
+                    s.is_tech_master_mode_active(),
+                    (),
+                    |_| "技术大师".to_string(),
+                    |_| s.role_display_for_agent(&s.active_agent_key),
+                )
             }),
         ],
         |_| String::new(),
