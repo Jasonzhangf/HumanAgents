@@ -468,6 +468,7 @@ pub fn evaluate_os_seatbelt_enforcement(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxPathAccessKind {
     ReadOnly,
+    ReadWrite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,12 +478,12 @@ pub struct SandboxExternalPathRule {
     pub access: SandboxPathAccessKind,
 }
 
-// Declarative allowlist for external tool data directories (e.g. nn-code reading `~/.nn-node` index/model).
+// Declarative allowlist for external tool data directories (e.g. nn-code reading/writing `~/.nn-node` telemetry & index).
 // @table:permissions object=CodeIntelSandboxAccess module=s5_tool_sandbox
 pub const CODE_INTEL_SANDBOX_PATH_TABLE: &[SandboxExternalPathRule] = &[SandboxExternalPathRule {
     tool_surface: "code_intel",
     home_relative_path: ".nn-node",
-    access: SandboxPathAccessKind::ReadOnly,
+    access: SandboxPathAccessKind::ReadWrite,
 }];
 
 pub fn evaluate_code_intel_sandbox_path_access(

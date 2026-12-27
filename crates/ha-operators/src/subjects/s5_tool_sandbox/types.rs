@@ -149,6 +149,7 @@ pub enum BoundaryClearedTool {
     },
     ExecCodeIntel {
         cli_args: Vec<String>,
+        seatbelt_profile: Option<String>,
     },
 }
 
@@ -218,6 +219,7 @@ pub enum AdmittedToolAction {
     },
     ExecCodeIntel {
         cli_args: Vec<String>,
+        seatbelt_profile: Option<String>,
     },
 }
 

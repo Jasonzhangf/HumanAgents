@@ -234,8 +234,47 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                 };
                 break 'out Ok(BoundaryClearedTool::ReadFile { resolved_path });
             };
-            let _nn_node_access = evaluate_code_intel_sandbox_path_access(".nn-node")?;
-            break 'out Ok(BoundaryClearedTool::ExecCodeIntel { cli_args });
+            let path_check = cli_args.windows(2).try_for_each(|pair| {
+                let is_path_flag = logic::or(
+                    cmp::eq(pair[0].as_str(), "--scope"),
+                    cmp::eq(pair[0].as_str(), "--anchor-file"),
+                );
+                let Some(()) = is_path_flag.then_some(()) else {
+                    return Ok(());
+                };
+                check_workspace_boundary(&ctx.workspace_root, &pair[1], &ctx.sandbox, false)
+                    .map(|_| ())
+            });
+            let Ok(()) = path_check else {
+                let Err(e) = path_check else {
+                    return Err("code-intel path boundary result missing".into());
+                };
+                break 'out Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Denied(e)));
+            };
+            let nn_node_access = evaluate_code_intel_sandbox_path_access(".nn-node")?;
+            let seatbelt_needed = logic::and(
+                sandbox_mode_policy.dangerous_command_blocked,
+                ctx.is_macos_host,
+            );
+            let deny_seatbelt = logic::and(seatbelt_needed, logic::not(ctx.macos_seatbelt_available));
+            let Some(()) = logic::not(deny_seatbelt).then_some(()) else {
+                break 'out Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Denied(
+                    "sandbox: OS-level write-scope isolation (/usr/bin/sandbox-exec) is unavailable; refusing unsandboxed subprocess execution".to_string(),
+                )));
+            };
+            let built_profile = seatbelt_needed
+                .then(|| build_code_intel_seatbelt_profile(nn_node_access))
+                .transpose();
+            let Ok(seatbelt_profile) = built_profile else {
+                let Err(e) = built_profile else {
+                    return Err("code-intel seatbelt profile result missing".into());
+                };
+                break 'out Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Fail(e)));
+            };
+            break 'out Ok(BoundaryClearedTool::ExecCodeIntel {
+                cli_args,
+                seatbelt_profile,
+            });
         };
         break 'out Ok(BoundaryClearedTool::Rejected(rej));
     }

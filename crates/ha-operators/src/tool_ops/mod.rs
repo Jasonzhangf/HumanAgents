@@ -602,16 +602,20 @@ pub async fn execute_admitted_tool_operator_with_cancel(
                 Err(e) => return io_failure(call, "shell spawn failed", e),
             }
         }
-        AdmittedToolAction::ExecCodeIntel { cli_args } => {
+        AdmittedToolAction::ExecCodeIntel {
+            cli_args,
+            seatbelt_profile,
+        } => {
             let logs_root_owned = ctx.logs_root.map(|p| p.to_path_buf());
             let task_id_owned = ctx.task_id.to_string();
             let agent_key_owned = ctx.agent_key.map(|s| s.to_string());
             let mut handle = tokio::task::spawn_blocking(move || {
-                crate::code_intel::execute_with_logging(
+                crate::code_intel::execute_with_logging_sandboxed(
                     &cli_args,
                     logs_root_owned.as_deref(),
                     Some(&task_id_owned),
                     agent_key_owned.as_deref(),
+                    seatbelt_profile.as_deref(),
                 )
             });
             let timeout = tokio::time::sleep(Duration::from_secs(30));
