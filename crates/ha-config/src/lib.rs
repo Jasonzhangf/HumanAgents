@@ -334,8 +334,9 @@ mod tests {
             );
             assert!(
                 crate::tools::authorized_tools_for_mask(mask).contains(&"plan.update")
+                    && model_exposed_tools(mask).contains(&"plan.update")
                     && model_exposed_tools(mask).contains(&"task.op"),
-                "surface {mask:?} must authorize `plan.update` and expose `task.op` to model"
+                "surface {mask:?} must expose `plan.update` and `task.op` to model"
             );
         }
         // task.set_title must be authorized strictly to user-facing Agents (Ceo | Explicit | TechMaster)

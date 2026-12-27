@@ -129,12 +129,14 @@ fn project_ceo_scene<'a>(
     store: &'a UiV2AppStore,
     all_tasks: &[&'a TaskSnapshot],
 ) -> StreamSceneProjection<'a> {
+    let model_or_provider = mux::mux2(
+        store.provider_model.active_model.trim().is_empty(),
+        store.provider_model.active_provider.as_str(),
+        store.provider_model.active_model.as_str(),
+    );
     StreamSceneProjection {
         header_title: "CEO 全局总控".to_string(),
-        header_subtitle: format!(
-            "CEO 独立会话 · {} · {}",
-            store.provider_model.active_provider, store.provider_model.active_model
-        ),
+        header_subtitle: format!("CEO 独立会话 · {model_or_provider}"),
         ceo_global_active_tasks: all_tasks
             .iter()
             .copied()
@@ -230,12 +232,14 @@ fn project_project_scene<'a>(
         })
         .collect();
 
+    let model_or_provider = mux::mux2(
+        store.provider_model.active_model.trim().is_empty(),
+        store.provider_model.active_provider.as_str(),
+        store.provider_model.active_model.as_str(),
+    );
     StreamSceneProjection {
         header_title: proj_name,
-        header_subtitle: format!(
-            "{role_label} · {} · {}",
-            store.provider_model.active_provider, store.provider_model.active_model
-        ),
+        header_subtitle: format!("{role_label} · {model_or_provider}"),
         ceo_global_active_tasks: Vec::new(),
         project_active_tasks,
         project_history_tasks,
@@ -1080,6 +1084,212 @@ fn latest_thinking_line(thinking: &str) -> String {
     line.chars().take(140).collect()
 }
 
+struct PlanStepVisualMeta {
+    zh_label: &'static str,
+    row_cls: &'static str,
+    dot_cls: &'static str,
+    dot_semantic: DotSemantic,
+    is_done: bool,
+    is_active: bool,
+}
+
+const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
+    (
+        "done",
+        PlanStepVisualMeta {
+            zh_label: "已完成",
+            row_cls: "is-done",
+            dot_cls: "dot ok",
+            dot_semantic: DotSemantic::Normal,
+            is_done: true,
+            is_active: false,
+        },
+    ),
+    (
+        "completed",
+        PlanStepVisualMeta {
+            zh_label: "已完成",
+            row_cls: "is-done",
+            dot_cls: "dot ok",
+            dot_semantic: DotSemantic::Normal,
+            is_done: true,
+            is_active: false,
+        },
+    ),
+    (
+        "in_progress",
+        PlanStepVisualMeta {
+            zh_label: "进行中",
+            row_cls: "is-active",
+            dot_cls: "dot live",
+            dot_semantic: DotSemantic::Normal,
+            is_done: false,
+            is_active: true,
+        },
+    ),
+    (
+        "inprogress",
+        PlanStepVisualMeta {
+            zh_label: "进行中",
+            row_cls: "is-active",
+            dot_cls: "dot live",
+            dot_semantic: DotSemantic::Normal,
+            is_done: false,
+            is_active: true,
+        },
+    ),
+    (
+        "failed",
+        PlanStepVisualMeta {
+            zh_label: "失败",
+            row_cls: "is-fail",
+            dot_cls: "dot alert",
+            dot_semantic: DotSemantic::Abnormal,
+            is_done: false,
+            is_active: false,
+        },
+    ),
+    (
+        "skipped",
+        PlanStepVisualMeta {
+            zh_label: "已跳过",
+            row_cls: "is-muted",
+            dot_cls: "dot idle",
+            dot_semantic: DotSemantic::None,
+            is_done: false,
+            is_active: false,
+        },
+    ),
+    (
+        "removed",
+        PlanStepVisualMeta {
+            zh_label: "已移除",
+            row_cls: "is-muted",
+            dot_cls: "dot idle",
+            dot_semantic: DotSemantic::None,
+            is_done: false,
+            is_active: false,
+        },
+    ),
+    (
+        "edited",
+        PlanStepVisualMeta {
+            zh_label: "已调整",
+            row_cls: "is-pending",
+            dot_cls: "dot idle",
+            dot_semantic: DotSemantic::None,
+            is_done: false,
+            is_active: false,
+        },
+    ),
+];
+
+const DEFAULT_PLAN_STEP_VISUAL: PlanStepVisualMeta = PlanStepVisualMeta {
+    zh_label: "待办",
+    row_cls: "is-pending",
+    dot_cls: "dot idle",
+    dot_semantic: DotSemantic::None,
+    is_done: false,
+    is_active: false,
+};
+
+fn plan_step_visual_meta(status: &str) -> &'static PlanStepVisualMeta {
+    let key = status.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(PLAN_STEP_VISUAL_TABLE, |(k, _)| *k == key.as_str())
+        .expect("unique PLAN_STEP_VISUAL_TABLE rule")
+        .map(|(_, v)| v)
+        .unwrap_or(&DEFAULT_PLAN_STEP_VISUAL)
+}
+
+fn render_live_plan_card_html(
+    task: &TaskSnapshot,
+    detail: Option<&crate::store::TaskDetailView>,
+    folds: &crate::ops::FoldSet,
+) -> String {
+    let task_steps: Vec<(String, String)> = task
+        .plan_steps
+        .iter()
+        .filter(|s| s.status != ha_types::PlanStepStatus::Removed)
+        .map(|s| {
+            (
+                crate::live_sync::plan_step_status_str(s.status).to_string(),
+                s.title.clone(),
+            )
+        })
+        .collect();
+    let steps: Vec<(String, String)> = mux::mux2_lazy(
+        task_steps.is_empty(),
+        (),
+        |_| {
+            detail
+                .map(|d| d.plan_steps.clone())
+                .unwrap_or_default()
+        },
+        |_| task_steps,
+    );
+    mux::mux2_lazy(
+        steps.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let total = steps.len();
+            let done_count = steps
+                .iter()
+                .filter(|(st, _)| plan_step_visual_meta(st).is_done)
+                .count();
+            let active_title = steps
+                .iter()
+                .find(|(st, _)| plan_step_visual_meta(st).is_active)
+                .map(|(_, t)| t.as_str());
+            let tid = escape_html(&task.task_id);
+            let fold_key = format!("live_plan:{}", task.task_id);
+            let esc_fold_key = escape_html(&fold_key);
+            let is_open = folds.is_open_or(&fold_key, true);
+            let (toggle_lbl, chevron) = mux::mux2(is_open, ("收起", "▾"), ("展开", "▸"));
+            let open_cls = mux::mux2(is_open, " is-open", "");
+            let collapsed_hint = mux::mux2_lazy(
+                is_open,
+                (),
+                |_| String::new(),
+                |_| {
+                    mux::mux_opt_lazy(
+                        active_title,
+                        |t| {
+                            format!(
+                                r#"<span class="v2-live-plan-active-hint">{}</span>"#,
+                                escape_html(t)
+                            )
+                        },
+                        String::new,
+                    )
+                },
+            );
+            let list_html = mux::mux2_lazy(
+                is_open,
+                (),
+                |_| {
+                    let mut items = String::with_capacity(steps.len() * 140);
+                    for (st, title) in &steps {
+                        let meta = plan_step_visual_meta(st);
+                        items.push_str(&format!(
+                            r#"<li class="v2-live-plan-item {}"><span class="{}" aria-hidden="true"></span><span class="v2-live-plan-step-title">{}</span><span class="v2-live-plan-step-status">{}</span></li>"#,
+                            meta.row_cls,
+                            meta.dot_cls,
+                            escape_html(title),
+                            meta.zh_label,
+                        ));
+                    }
+                    format!(r#"<ol class="v2-live-plan-list">{items}</ol>"#)
+                },
+                |_| String::new(),
+            );
+            format!(
+                r#"<section class="v2-live-plan-card" data-live-plan-task="{tid}"><button type="button" class="v2-live-plan-head" data-toggle-fold="{esc_fold_key}" aria-expanded="{is_open}"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-title">执行计划</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span>{collapsed_hint}</span><span class="v2-fold-pill{open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{list_html}</section>"#
+            )
+        },
+    )
+}
+
 fn render_live_inline_turn_html(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -1105,6 +1315,7 @@ fn render_live_inline_turn_html(
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
     let waiting_question = detail.and_then(|d| d.waiting_question.as_ref());
     let empty_turn = !task.status.is_live()
+        && task.plan_steps.is_empty()
         && prose.is_empty()
         && thinking.is_empty()
         && steps.is_empty()
@@ -1288,6 +1499,7 @@ fn render_live_inline_turn_html(
         vm.task_live_telemetry.get(&task.task_id),
         detail,
     );
+    let plan_card_html = render_live_plan_card_html(task, detail, vm.folds);
     let fold_key = format!("live_stream:{}", task.task_id);
     let is_open = vm.folds.is_open(&fold_key);
     let (toggle_lbl, chevron) = mux::mux2(is_open, ("收起", "▾"), ("展开", "▸"));
@@ -1328,7 +1540,7 @@ fn render_live_inline_turn_html(
         },
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -1954,12 +2166,8 @@ fn render_drill_detail_sections(
                 .plan_steps
                 .iter()
                 .map(|(st, step)| {
-                    let dot = mux::mux2(
-                        st == "completed" || st == "done",
-                        DotSemantic::Normal,
-                        mux::mux2(st == "failed", DotSemantic::Abnormal, DotSemantic::None),
-                    );
-                    PlanarGroupRow::static_kv(step.clone(), st.clone(), dot)
+                    let meta = plan_step_visual_meta(st);
+                    PlanarGroupRow::static_kv(step.clone(), meta.zh_label.to_string(), meta.dot_semantic)
                 })
                 .collect();
             format!(

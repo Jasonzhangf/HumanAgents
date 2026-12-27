@@ -1,0 +1,78 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/first-class-plan-update-ui-20261226",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0191",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    ".appsdk/chip-change-receipt-plan-update-ui-20261226.json",
+    "crates/ha-config/prompts/items/board_monitor_implicit.md",
+    "crates/ha-config/prompts/items/core_identity.md",
+    "crates/ha-config/skills/internal-tools/SKILL.md",
+    "crates/ha-config/src/lib.rs",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/tests/plan_update_surface_whitebox.rs",
+    "crates/ha-runtime/src/task_archive.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/ops/sse_delta_sync_op.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/tests/live_plan_card_blackbox.rs",
+    "crates/ha-ui/tokens/ui-v2.styles.base.css",
+    "docs/ui/v2/styles.css"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-plan-update cargo test -p ha-config --test plan_update_surface_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "es_with_focus_and_steps_schema ... FAILED\ntest prompts_encourage_live_plan_updates_without_broad_suppression ... FAILED\n\nfailures:\n\n---- plan_update_is_hot_exposed_to_all_roles_with_focus_and_steps_schema stdout ----\n\nthread 'plan_update_is_hot_exposed_to_all_roles_with_focus_and_steps_schema' (177149154) panicked at crates/ha-config/tests/plan_update_surface_whitebox.rs:13:5:\nassertion `left == right` failed: `plan.update` must be model-exposed (hot_roles == ALL) for every agent role\n  left: RoleSurfaceMask(0)\n right: RoleSurfaceMask(8191)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- prompts_encourage_live_plan_updates_without_broad_suppression stdout ----\n\nthread 'prompts_encourage_live_plan_updates_without_broad_suppression' (177149155) panicked at crates/ha-config/tests/plan_update_surface_whitebox.rs:72:5:\ncore_identity.md must positively guide agents to call `plan.update` on multi-step tasks\n\n\nfailures:\n    plan_update_is_hot_exposed_to_all_roles_with_focus_and_steps_schema\n    prompts_encourage_live_plan_updates_without_broad_suppression\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "0.154\n   Compiling memchr v2.8.3\n   Compiling itoa v1.0.19\n   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/first-class-plan-update-ui-20261226/crates/ha-compile-gate)\n   Compiling thiserror v2.0.21\n   Compiling bytes v1.12.2\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/first-class-plan-update-ui-20261226/crates/ha-types)\n   Compiling syn v3.0.10\n   Compiling serde_derive v1.0.229\n   Compiling thiserror-impl v2.0.21\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e9)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/first-class-plan-update-ui-20261226/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.29s\n     Running tests/plan_update_surface_whitebox.rs (/Volumes/extension/tmp/humanagent/target-plan-update/debug/deps/plan_update_surface_whitebox-7e8ab498bf1ff625)\nerror: test failed, to rerun pass `-p ha-config --test plan_update_surface_whitebox`\n",
+    "ran_at": "2026-12-27T07:53:25Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-plan-update cargo test -p ha-ui --test live_plan_card_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "den=\"true\"></span>已完成 <strong>0</strong></span></div><div class=\"session-worker-tabs\" role=\"tablist\" aria-label=\"Worker 切换\"><button type=\"button\" class=\"session-worker-tab is-active\" data-session-subview=\"workers\"><span class=\"dot live\" aria-hidden=\"true\"></span>概览</button><button type=\"button\" class=\"session-worker-tab\" data-focus-worker=\"task-plan-1\"><span class=\"dot live\" aria-hidden=\"true\"></span><span>Build live plan ca</span></button></div><div class=\"session-overview-list\"><button type=\"button\" class=\"session-overview-row\" data-focus-worker=\"task-plan-1\"><span class=\"dot live\" aria-hidden=\"true\"></span><span class=\"session-overview-main\"><span class=\"session-overview-title\">Build live plan card</span><span class=\"session-overview-note\">Build live plan card</span></span><span class=\"session-overview-role\">交互</span><span class=\"session-overview-status\">运行中</span></button></div></div></div></div></div></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    live_plan_card_hydrates_renders_expanded_by_default_toggles_and_updates_via_sse\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "ng: function `render_two_tier_switcher` is never used\n  --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:94:8\n   |\n94 | pub fn render_two_tier_switcher(\n   |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_two_tier_switcher` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:114:4\n    |\n114 | fn emit_two_tier_switcher(\n    |    ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:137:8\n    |\n137 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:152:4\n    |\n152 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 13 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.27s\n     Running tests/live_plan_card_blackbox.rs (/Volumes/extension/tmp/humanagent/target-plan-update/debug/deps/live_plan_card_blackbox-4cab894ad3d9a434)\nerror: test failed, to rerun pass `-p ha-ui --test live_plan_card_blackbox`\n",
+    "ran_at": "2026-12-27T07:53:38Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-plan-update cargo test -p ha-config --test plan_update_surface_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest prompts_encourage_live_plan_updates_without_broad_suppression ... ok\ntest plan_update_is_hot_exposed_to_all_roles_with_focus_and_steps_schema ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running tests/plan_update_surface_whitebox.rs (/Volumes/extension/tmp/humanagent/target-plan-update/debug/deps/plan_update_surface_whitebox-7e8ab498bf1ff625)\n",
+    "ran_at": "2026-12-27T07:55:22Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-plan-update cargo test -p ha-ui --test live_plan_card_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest live_plan_card_hydrates_renders_expanded_by_default_toggles_and_updates_via_sse ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "n ui_v2_pill_tab_strip_chip<'a>(\n   |        ^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_two_tier_switcher` is never used\n  --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:94:8\n   |\n94 | pub fn render_two_tier_switcher(\n   |        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_two_tier_switcher` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:114:4\n    |\n114 | fn emit_two_tier_switcher(\n    |    ^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:137:8\n    |\n137 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:152:4\n    |\n152 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 13 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.33s\n     Running tests/live_plan_card_blackbox.rs (/Volumes/extension/tmp/humanagent/target-plan-update/debug/deps/live_plan_card_blackbox-4cab894ad3d9a434)\n",
+    "ran_at": "2026-12-27T07:55:27Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 601,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 166,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 494,
+    "permissions": 271,
+    "sealed_refs": 8,
+    "indexed_files": 277,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T07:55:31Z",
+  "bug_bound_at": "2026-12-27T07:53:39Z",
+  "verified_at": "2026-12-27T07:55:31Z"
+}

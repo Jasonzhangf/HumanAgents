@@ -7,7 +7,7 @@ user-invocable: true
 
 # HumanAgent Durable Runtime Tools Guide
 
-已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 的 20 个通用直调原语（`read_file`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.close`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`；独立读查直接走原生并行工具调用，不再经 `tool_help` 或 micro-DAG 包装）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
+已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 通用直调原语（含一级工具 `plan.update` 以及 `read_file`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.close`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`；独立读查直接走原生并行工具调用，不再经 `tool_help` 或 micro-DAG 包装）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
 
 ## 1. 文件、代码检索与异步卸载（`Sync-to-Async Job Offloading`）
 - `read_file` / `write_file` / `edit_file` & `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`

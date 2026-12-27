@@ -717,8 +717,8 @@ const CLOSEOUT_CHECKLIST_PARAMS: &[ParamSpec] = &[
     opt("resourcesCleaned", Bool, "Created temp files, processes, worktrees, or ad-hoc resources are cleaned up (or true if none)."),
 ];
 const PLAN_STEP_PARAMS: &[ParamSpec] = &[
-    opt("id", Str, ""),
-    req("title", Str, ""),
+    opt("id", Str, "Optional stable step id (defaults to step-1..N)."),
+    req("title", Str, "Short imperative step title (2-8 words)."),
     req(
         "status",
         StrEnum(&[
@@ -730,7 +730,7 @@ const PLAN_STEP_PARAMS: &[ParamSpec] = &[
             "failed",
             "skipped",
         ]),
-        "",
+        "Step status (keep one in_progress).",
     ),
 ];
 const IMAGE_ATTACHMENT_PARAMS: &[ParamSpec] = &[
@@ -1217,13 +1217,35 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Execute a configured patrol job once on demand.", &[req("jobId", Str, "")])
         .with_group(G::Patrol).with_hot(R::NONE),
     kr_mut("plan.update", R::ALL, perm("all_agents", "live_task_only", SRC),
-        "Update live sub-step checklist and optional UI focus phrase.",
-        &[opt("taskId", Str, ""), opt("focus", Str, "Short plain-language live status phrase."), req("steps", ObjArray(PLAN_STEP_PARAMS), "")])
-        .with_group(G::Task).with_hot(R::NONE)
+        "Publish or update the live execution plan checklist shown directly in the user UI. Call upfront on 3+ step tasks and update as each step advances.",
+        &[
+            opt("taskId", Str, "Optional target taskId (defaults to current task)."),
+            opt("focus", Str, "Short plain-language live status phrase."),
+            req("steps", ObjArray(PLAN_STEP_PARAMS), "Ordered checklist of 3-8 steps; keep one in_progress and mark finished steps done."),
+        ])
+        .with_group(G::Task).expose(R::ALL)
         .with_l2("Example: plan.update(focus=\"Running tests\", steps=[{\"title\":\"Verify\",\"status\":\"in_progress\"}])."),
     kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Read saved checkpoints, abandoned branches, or live-turn traces.",
-        &[opt("taskId", Str, "Defaults to current task."), opt("checkpointId", Str, "Target checkpointId."), opt("indexId", Str, "Optional indexId."), opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."), opt("includeTrace", Bool, "Include paginated trace entries."), opt("offset", Int, "Default 0."), opt("limit", Int, "Default 40, max 100."), opt("traceLimit", Int, "Compact trace cap (default 12, max 20).")])
+        "Read saved checkpoints, abandoned branches, or search/read journal traces in full.",
+        &[
+            opt("taskId", Str, "Defaults to current task."),
+            opt("checkpointId", Str, "Target checkpointId."),
+            opt("indexId", Str, "Optional indexId."),
+            opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."),
+            opt("includeTrace", Bool, "Include paginated trace entries."),
+            opt("keyword", Str, "Case-insensitive substring search in journal trace entries (auto-enables trace search)."),
+            opt("query", Str, "Alias for keyword."),
+            opt("kinds", StrArray, "Optional journal event kind filter (e.g. tool.call, tool.result, checkpoint, task.input)."),
+            opt("seq", Int, "Read one journal entry by exact seq in full (supports charOffset/charLimit)."),
+            opt("fromSeq", Int, "Lower bound journal seq (inclusive)."),
+            opt("toSeq", Int, "Upper bound journal seq (inclusive)."),
+            opt("full", Bool, "Default false: when true, omits 600/240-char field truncation for targeted checkpoint/entry reads."),
+            opt("charOffset", Int, "Character offset for paginating a long single entry or checkpoint full read (default 0)."),
+            opt("charLimit", Int, "Character page size for full single-entry/checkpoint reads (default 8000, max 11000)."),
+            opt("offset", Int, "Default 0."),
+            opt("limit", Int, "Default 40, max 100."),
+            opt("traceLimit", Int, "Compact trace cap (default 12, max 20)."),
+        ])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_ro("checkpoint.tree", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Inspect checkpoint tree: spine, abandoned branches, and load budget.",
@@ -1611,7 +1633,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt_for("userReply", Str, "", R::USER_FACING),
             opt_for("needsUserCorrection", Bool, "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).", R::USER_FACING),
             opt_for("content", Str, "", R::SUB_REVIEWER),
-            opt("steps", ObjArray(PLAN_STEP_PARAMS), ""),
+            opt("focus", Str, "Short plain-language live status phrase."),
+            opt("steps", ObjArray(PLAN_STEP_PARAMS), "Ordered checklist of steps for action=\"plan\"."),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Task).expose(R::ALL),
@@ -1652,7 +1675,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("reclaimChildren", Bool, "Stop children"),
             opt("includeTrace", Bool, "Raw trace"),
             opt("keyword", Str, "Search"),
-            opt("params", AnyObj, "Extra"),
+            opt("params", AnyObj, "Extra (read: full, seq, fromSeq, toSeq, kinds, offset, limit, charOffset, charLimit)"),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
         .with_l2("Proactively compact with action='save' (title, conclusion, optional verifiedFacts/nextGoal) when a work phase settles or footer context >=45%: persists verified findings, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to mark the wrong branch abandoned and branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),

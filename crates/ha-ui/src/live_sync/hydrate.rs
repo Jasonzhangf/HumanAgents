@@ -10,6 +10,72 @@ pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+const PLAN_STEP_STATUS_PARSE_TABLE: &[(&str, ha_types::PlanStepStatus)] = &[
+    ("pending", ha_types::PlanStepStatus::Pending),
+    ("in_progress", ha_types::PlanStepStatus::InProgress),
+    ("inprogress", ha_types::PlanStepStatus::InProgress),
+    ("done", ha_types::PlanStepStatus::Done),
+    ("completed", ha_types::PlanStepStatus::Done),
+    ("edited", ha_types::PlanStepStatus::Edited),
+    ("removed", ha_types::PlanStepStatus::Removed),
+    ("failed", ha_types::PlanStepStatus::Failed),
+    ("skipped", ha_types::PlanStepStatus::Skipped),
+];
+
+pub(crate) fn plan_step_status_str(status: ha_types::PlanStepStatus) -> &'static str {
+    appsdk_table_engine::find_rule(
+        &[
+            (ha_types::PlanStepStatus::Pending, "pending"),
+            (ha_types::PlanStepStatus::InProgress, "in_progress"),
+            (ha_types::PlanStepStatus::Done, "done"),
+            (ha_types::PlanStepStatus::Edited, "edited"),
+            (ha_types::PlanStepStatus::Removed, "removed"),
+            (ha_types::PlanStepStatus::Failed, "failed"),
+            (ha_types::PlanStepStatus::Skipped, "skipped"),
+        ],
+        |(k, _)| *k == status,
+    )
+    .expect("unique plan step status label")
+    .map(|(_, v)| *v)
+    .unwrap_or("pending")
+}
+
+pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<ha_types::PlanStep> {
+    v.get("planSteps")
+        .or_else(|| v.get("plan_steps"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    let title = str_or(item, "title", "step")?.to_string();
+                    let id = str_or(item, "id", "id")
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("step-{}", idx + 1));
+                    let raw_status = str_or(item, "status", "state")
+                        .unwrap_or("pending")
+                        .to_ascii_lowercase();
+                    let status = appsdk_table_engine::find_rule(
+                        PLAN_STEP_STATUS_PARSE_TABLE,
+                        |(k, _)| *k == raw_status.as_str(),
+                    )
+                    .expect("unique PLAN_STEP_STATUS_PARSE_TABLE rule")
+                    .map(|(_, s)| *s)
+                    .unwrap_or(ha_types::PlanStepStatus::Pending);
+                    let previous_title =
+                        str_or(item, "previousTitle", "previous_title").map(str::to_string);
+                    Some(ha_types::PlanStep {
+                        id,
+                        title,
+                        status,
+                        previous_title,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn parse_task_status_str(raw: &str) -> TaskStatus {
     let key = raw.trim().to_ascii_lowercase();
     let keys = [
@@ -336,7 +402,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         pending_ask: parse_pending_ask_value(v),
         pending_approval: parse_pending_approval_value(v),
         archived,
-        plan_steps: Vec::new(),
+        plan_steps: parse_plan_steps_value(v),
         review_receipts,
         approved_extra_paths: Vec::new(),
         last_input_is_human_origin: false,
