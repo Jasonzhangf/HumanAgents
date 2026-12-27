@@ -276,12 +276,6 @@ impl UpgradeInboxStore {
             .iter_mut()
             .find(|r| r.request_id == id)
             .ok_or_else(|| format!("upgrade request not found: `{id}`"))?;
-        if rec.status != UpgradeInboxStatus::PendingApproval {
-            return Err(format!(
-                "upgrade.reject requires status=pendingApproval, got {:?}",
-                rec.status
-            ));
-        }
         let next = evaluate_upgrade_inbox_transition(rec.status, UpgradeInboxOp::Reject)?;
         rec.status = next;
         rec.reject_reason = reason
@@ -466,7 +460,15 @@ mod tests {
 
         let in_prog = store.mark_in_progress(&req.request_id).unwrap();
         assert_eq!(in_prog.status, UpgradeInboxStatus::InProgress);
-        assert!(store.reject_request(&req.request_id, Some("too late"), "human").is_err());
+        // FSM admits InProgress + Reject -> PendingApproval.
+        let sent_back = store.reject_request(&req.request_id, Some("needs rework"), "human").unwrap();
+        assert_eq!(sent_back.status, UpgradeInboxStatus::PendingApproval);
+        // Re-approve and advance to Approved; Approved + Reject is disallowed by FSM.
+        let reapproved = store.approve_request(&req.request_id, true, "human").unwrap();
+        assert_eq!(reapproved.status, UpgradeInboxStatus::Approved);
+        assert!(store.reject_request(&req.request_id, Some("invalid"), "human").is_err());
+        let in_prog = store.mark_in_progress(&req.request_id).unwrap();
+        assert_eq!(in_prog.status, UpgradeInboxStatus::InProgress);
 
         let rehearsed = store
             .mark_rehearsal_passed(&req.request_id, "rcpt-001")

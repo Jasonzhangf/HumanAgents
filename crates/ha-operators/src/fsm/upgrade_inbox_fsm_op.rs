@@ -205,7 +205,6 @@ pub struct UpgradeCategoryRule {
 pub const UPGRADE_TARGET_CATEGORY_TABLE: &[UpgradeCategoryRule] = &[
     UpgradeCategoryRule { kind: TargetMatchKind::Exact, pattern: "kernel", category: UPGRADE_CATEGORY_KERNEL_OTA },
     UpgradeCategoryRule { kind: TargetMatchKind::Exact, pattern: "kernel-ota", category: UPGRADE_CATEGORY_KERNEL_OTA },
-    UpgradeCategoryRule { kind: TargetMatchKind::Exact, pattern: "kernel_ota", category: UPGRADE_CATEGORY_KERNEL_OTA },
     UpgradeCategoryRule { kind: TargetMatchKind::Exact, pattern: "daemon", category: UPGRADE_CATEGORY_KERNEL_OTA },
     UpgradeCategoryRule { kind: TargetMatchKind::Exact, pattern: "humanagent-rs", category: UPGRADE_CATEGORY_KERNEL_OTA },
     UpgradeCategoryRule { kind: TargetMatchKind::Prefix, pattern: "kernel-", category: UPGRADE_CATEGORY_KERNEL_OTA },
@@ -244,6 +243,24 @@ pub fn classify_upgrade_target_category(target_plugin: &str) -> &'static str {
     .into_iter()
     .next()
     .unwrap_or(UPGRADE_CATEGORY_HIGH_RISK)
+}
+
+pub fn classify_upgrade_target_category_with_overrides(
+    target_plugin: &str,
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> &'static str {
+    let default_cat = classify_upgrade_target_category(target_plugin);
+    // Safety invariant: overrides may never downgrade kernel_ota targets.
+    if default_cat == UPGRADE_CATEGORY_KERNEL_OTA {
+        return UPGRADE_CATEGORY_KERNEL_OTA;
+    }
+    let raw_key = target_plugin.trim();
+    let norm_key = raw_key.to_ascii_lowercase().replace('_', "-");
+    overrides
+        .get(raw_key)
+        .or_else(|| overrides.get(&norm_key))
+        .and_then(|cat| normalize_upgrade_category(cat))
+        .unwrap_or(default_cat)
 }
 
 pub fn normalize_upgrade_category(raw: &str) -> Option<&'static str> {
@@ -413,7 +430,20 @@ mod tests {
         assert_eq!(classify_upgrade_target_category("mcp"), UPGRADE_CATEGORY_HIGH_RISK);
         assert_eq!(classify_upgrade_target_category("kernel"), UPGRADE_CATEGORY_KERNEL_OTA);
         assert_eq!(classify_upgrade_target_category("kernel-ota"), UPGRADE_CATEGORY_KERNEL_OTA);
+        assert_eq!(classify_upgrade_target_category("kernel_ota"), UPGRADE_CATEGORY_KERNEL_OTA);
         assert_eq!(classify_upgrade_target_category("unknown-module"), UPGRADE_CATEGORY_HIGH_RISK);
+
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("unknown-module".to_string(), UPGRADE_CATEGORY_LOW_RISK.to_string());
+        overrides.insert("kernel-ota".to_string(), UPGRADE_CATEGORY_LOW_RISK.to_string());
+        assert_eq!(
+            classify_upgrade_target_category_with_overrides("unknown-module", &overrides),
+            UPGRADE_CATEGORY_LOW_RISK
+        );
+        assert_eq!(
+            classify_upgrade_target_category_with_overrides("kernel-ota", &overrides),
+            UPGRADE_CATEGORY_KERNEL_OTA
+        );
 
         let k1 = compute_upgrade_dedup_key("ha-plugin-qqbot", "Reconnect Loop on Timeout!");
         let k2 = compute_upgrade_dedup_key("  HA-PLUGIN-QQBOT ", "reconnect   loop on timeout");

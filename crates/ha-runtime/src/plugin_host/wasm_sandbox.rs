@@ -10,7 +10,9 @@
 //!   where the slice points to UTF-8 JSON bytes inside `memory`.
 
 use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use wasmi::{Config, Engine, Linker, Module, Store};
 
 /// Default deterministic instruction fuel budget per `WasmOperator` invocation.
@@ -18,6 +20,69 @@ pub const DEFAULT_WASM_OPERATOR_FUEL: u64 = 2_000_000;
 
 /// Maximum UTF-8 JSON input or output payload size accepted across the sandbox boundary.
 pub const MAX_WASM_IO_BYTES: usize = 256 * 1024;
+
+/// Maximum number of compiled `(plugin_id, version)` WASM modules cached in memory.
+pub const MAX_WASM_MODULE_CACHE_ENTRIES: usize = 64;
+
+struct WasmModuleCache {
+    engine: Engine,
+    modules: HashMap<(String, String), Module>,
+    order: VecDeque<(String, String)>,
+}
+
+fn shared_wasm_cache() -> &'static Mutex<WasmModuleCache> {
+    static CACHE: OnceLock<Mutex<WasmModuleCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut cfg = Config::default();
+        cfg.consume_fuel(true);
+        Mutex::new(WasmModuleCache {
+            engine: Engine::new(&cfg),
+            modules: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+/// Returns whether a compiled WASM module for `(plugin_id, version)` is currently cached.
+pub fn is_wasm_module_cached(plugin_id: &str, version: &str) -> bool {
+    shared_wasm_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .modules
+        .contains_key(&(plugin_id.to_string(), version.to_string()))
+}
+
+fn get_or_compile_module(
+    wasm_path: &Path,
+    plugin_id: &str,
+    version: &str,
+) -> Result<(Engine, Module), String> {
+    let key = (plugin_id.to_string(), version.to_string());
+    {
+        let cache = shared_wasm_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(module) = cache.modules.get(&key) {
+            return Ok((cache.engine.clone(), module.clone()));
+        }
+    }
+    let bytes = std::fs::read(wasm_path)
+        .map_err(|e| format!("failed to read wasm operator {}: {e}", wasm_path.display()))?;
+    let engine = {
+        let cache = shared_wasm_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.engine.clone()
+    };
+    let module = load_and_validate_module(&engine, &bytes)?;
+    let mut cache = shared_wasm_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.modules.contains_key(&key) {
+        if cache.modules.len() >= MAX_WASM_MODULE_CACHE_ENTRIES {
+            if let Some(evicted) = cache.order.pop_front() {
+                cache.modules.remove(&evicted);
+            }
+        }
+        cache.order.push_back(key.clone());
+        cache.modules.insert(key, module.clone());
+    }
+    Ok((engine, module))
+}
 
 fn sandbox_engine() -> Engine {
     let mut cfg = Config::default();
@@ -71,6 +136,20 @@ pub fn validate_wasm_operator_module(wasm_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Executes a pure `WasmOperator` binary using the bounded `(plugin_id, version)` module cache
+/// and explicit fuel / I/O byte limits.
+pub fn execute_wasm_operator_with_limits(
+    wasm_path: &Path,
+    plugin_id: &str,
+    version: &str,
+    input_json: &Value,
+    fuel_limit: u64,
+    max_io_bytes: usize,
+) -> Result<Value, String> {
+    let (engine, module) = get_or_compile_module(wasm_path, plugin_id, version)?;
+    execute_compiled_module(&engine, &module, input_json, fuel_limit, max_io_bytes)
+}
+
 /// Executes a pure `WasmOperator` binary deterministically with zero host I/O and bounded fuel.
 pub fn execute_wasm_operator(
     wasm_path: &Path,
@@ -88,25 +167,46 @@ pub fn execute_wasm_operator_bytes(
     input_json: &Value,
     fuel_limit: u64,
 ) -> Result<Value, String> {
+    execute_wasm_operator_bytes_with_limit(wasm_bytes, input_json, fuel_limit, MAX_WASM_IO_BYTES)
+}
+
+/// Executes raw WASM bytes with explicit fuel and I/O byte limit.
+pub fn execute_wasm_operator_bytes_with_limit(
+    wasm_bytes: &[u8],
+    input_json: &Value,
+    fuel_limit: u64,
+    max_io_bytes: usize,
+) -> Result<Value, String> {
+    let engine = sandbox_engine();
+    let module = load_and_validate_module(&engine, wasm_bytes)?;
+    execute_compiled_module(&engine, &module, input_json, fuel_limit, max_io_bytes)
+}
+
+fn execute_compiled_module(
+    engine: &Engine,
+    module: &Module,
+    input_json: &Value,
+    fuel_limit: u64,
+    max_io_bytes: usize,
+) -> Result<Value, String> {
+    let limit = max_io_bytes.max(1);
     let input_bytes = serde_json::to_vec(input_json)
         .map_err(|e| format!("failed to serialize wasm operator input: {e}"))?;
-    if input_bytes.len() > MAX_WASM_IO_BYTES {
+    if input_bytes.len() > limit {
         return Err(format!(
-            "wasm operator input exceeds {MAX_WASM_IO_BYTES} bytes ({})",
+            "wasm operator input exceeds {limit} bytes ({})",
             input_bytes.len()
         ));
     }
 
-    let engine = sandbox_engine();
-    let module = load_and_validate_module(&engine, wasm_bytes)?;
-    let mut store = Store::new(&engine, ());
+    let mut store = Store::new(engine, ());
     store
         .set_fuel(fuel_limit.max(1))
         .map_err(|e| format!("failed to configure wasm operator fuel: {e}"))?;
 
-    let linker = <Linker<()>>::new(&engine);
+    let linker = <Linker<()>>::new(engine);
     let instance = linker
-        .instantiate_and_start(&mut store, &module)
+        .instantiate_and_start(&mut store, module)
         .map_err(|e| format!("failed to instantiate wasm operator: {e}"))?;
 
     let memory = instance
@@ -138,9 +238,9 @@ pub fn execute_wasm_operator_bytes(
         .map_err(|e| format!("wasm operator `ha_eval` trapped: {e}"))?;
     let out_ptr = ((packed as u64) >> 32) as usize;
     let out_len = ((packed as u64) & 0xffff_ffff) as usize;
-    if out_len > MAX_WASM_IO_BYTES {
+    if out_len > limit {
         return Err(format!(
-            "wasm operator output exceeds {MAX_WASM_IO_BYTES} bytes ({out_len})"
+            "wasm operator output exceeds {limit} bytes ({out_len})"
         ));
     }
     let mut out_bytes = vec![0u8; out_len];
@@ -210,5 +310,59 @@ mod tests {
         let imp_err = execute_wasm_operator_bytes(FORBIDDEN_IMPORT_WAT.as_bytes(), &input, 10_000)
             .expect_err("host imports must be rejected");
         assert!(imp_err.contains("zero host imports"), "unexpected import error: {imp_err}");
+    }
+
+    #[test]
+    fn wasm_sandbox_caches_compiled_module_and_enforces_custom_io_limit() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-wasm-cache-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let wasm_path = dir.join("echo.wasm");
+        std::fs::write(&wasm_path, ECHO_WAT.as_bytes()).expect("write wasm");
+
+        let plugin_id = format!("cache-echo-{}", uuid::Uuid::new_v4().simple());
+        assert!(!is_wasm_module_cached(&plugin_id, "1.0.0"));
+
+        let input = json!({ "ok": true, "n": 1 });
+        let out1 = execute_wasm_operator_with_limits(
+            &wasm_path,
+            &plugin_id,
+            "1.0.0",
+            &input,
+            DEFAULT_WASM_OPERATOR_FUEL,
+            4_096,
+        )
+        .expect("first cached exec");
+        assert_eq!(out1, input);
+        assert!(is_wasm_module_cached(&plugin_id, "1.0.0"));
+
+        // Remove source file: second invocation must succeed solely from compiled module cache.
+        std::fs::remove_file(&wasm_path).expect("remove wasm file");
+        let input2 = json!({ "ok": true, "n": 2 });
+        let out2 = execute_wasm_operator_with_limits(
+            &wasm_path,
+            &plugin_id,
+            "1.0.0",
+            &input2,
+            DEFAULT_WASM_OPERATOR_FUEL,
+            4_096,
+        )
+        .expect("second cached exec must reuse module");
+        assert_eq!(out2, input2);
+
+        // Enforce custom small max_io_bytes fail-closed.
+        let big = json!({ "blob": "x".repeat(512) });
+        let limit_err = execute_wasm_operator_with_limits(
+            &wasm_path,
+            &plugin_id,
+            "1.0.0",
+            &big,
+            DEFAULT_WASM_OPERATOR_FUEL,
+            64,
+        )
+        .expect_err("oversized payload must be rejected");
+        assert!(limit_err.contains("exceeds 64 bytes"), "unexpected error: {limit_err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -523,10 +523,58 @@ fn workspaces_table(data_root: &std::path::Path) -> ha_store::TypedStateTable<Wo
     ha_store::TypedStateTable::new(data_root.join("workspaces.json"))
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct RuntimeSettingsDocument {
+    pub sandbox_mode: Option<SandboxMode>,
+    pub project_overrides: std::collections::HashMap<String, ProjectConcurrencyConfig>,
+    pub save_success_logs: bool,
+    pub busy_input_mode: ha_types::BusyInputMode,
+    pub stats_timezone: String,
+    pub memory_audit_trigger_mode: Option<ha_types::MemoryAuditTriggerMode>,
+    pub self_source_repo_path: Option<String>,
+    pub rsi_auto_evolve_enabled: bool,
+    pub bedrock_tunables: ha_types::BedrockTunables,
+}
+
+impl Default for RuntimeSettingsDocument {
+    fn default() -> Self {
+        Self {
+            sandbox_mode: None,
+            project_overrides: std::collections::HashMap::new(),
+            save_success_logs: false,
+            busy_input_mode: ha_types::BusyInputMode::Steer,
+            stats_timezone: ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string(),
+            memory_audit_trigger_mode: None,
+            self_source_repo_path: None,
+            rsi_auto_evolve_enabled: false,
+            bedrock_tunables: ha_types::BedrockTunables::default(),
+        }
+    }
+}
+
+static RUNTIME_SETTINGS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn runtime_settings_table(
     data_root: &std::path::Path,
-) -> ha_store::TypedStateTable<serde_json::Value> {
+) -> ha_store::TypedStateTable<RuntimeSettingsDocument> {
     ha_store::TypedStateTable::new(data_root.join("runtime-settings.json"))
+}
+
+fn normalize_runtime_settings_doc(mut doc: RuntimeSettingsDocument) -> RuntimeSettingsDocument {
+    let tz = doc.stats_timezone.trim();
+    doc.stats_timezone = if tz.is_empty() {
+        ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string()
+    } else {
+        tz.to_string()
+    };
+    doc.self_source_repo_path = doc
+        .self_source_repo_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    doc.bedrock_tunables =
+        ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(doc.bedrock_tunables);
+    doc
 }
 
 fn queued_prompts_table(
@@ -615,6 +663,49 @@ pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegist
     }
 }
 
+pub(crate) fn load_runtime_settings_doc(
+    data_root: &std::path::Path,
+) -> RuntimeSettingsDocument {
+    match runtime_settings_table(data_root).read_optional() {
+        Ok(Some(doc)) => normalize_runtime_settings_doc(doc),
+        Ok(None) => RuntimeSettingsDocument::default(),
+        Err(err) => {
+            eprintln!("[ha-runtime] load_runtime_settings_doc failed: {err}");
+            RuntimeSettingsDocument::default()
+        }
+    }
+}
+
+pub(crate) fn read_runtime_settings_doc_strict(
+    data_root: &std::path::Path,
+) -> Result<RuntimeSettingsDocument, String> {
+    let table = runtime_settings_table(data_root);
+    let doc = table
+        .read_optional()
+        .map_err(|e| format!("failed to read {}: {e}", table.path().display()))?
+        .unwrap_or_default();
+    Ok(normalize_runtime_settings_doc(doc))
+}
+
+pub(crate) fn update_runtime_settings_doc(
+    data_root: &std::path::Path,
+    mutate: impl FnOnce(&mut RuntimeSettingsDocument),
+) -> Result<RuntimeSettingsDocument, String> {
+    let _guard = RUNTIME_SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let table = runtime_settings_table(data_root);
+    let mut doc = table
+        .read_optional()
+        .map_err(|e| format!("failed to read {}: {e}", table.path().display()))?
+        .unwrap_or_default();
+    mutate(&mut doc);
+    table
+        .write(&doc)
+        .map_err(|e| format!("failed to persist {}: {e}", table.path().display()))?;
+    Ok(doc)
+}
+
 pub(crate) fn load_runtime_settings(
     data_root: &std::path::Path,
 ) -> (
@@ -626,42 +717,16 @@ pub(crate) fn load_runtime_settings(
     Option<ha_types::MemoryAuditTriggerMode>,
     Option<String>,
 ) {
-    let default_tz = ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string();
-    let Ok(Some(val)) = runtime_settings_table(data_root).read_optional() else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None, None);
-    };
-    let mode = val
-        .get("sandboxMode")
-        .and_then(|v| serde_json::from_value::<SandboxMode>(v.clone()).ok());
-    let overrides = val
-        .get("projectOverrides")
-        .and_then(|v| serde_json::from_value::<std::collections::HashMap<String, ProjectConcurrencyConfig>>(v.clone()).ok())
-        .unwrap_or_default();
-    let save_success_logs = val
-        .get("saveSuccessLogs")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let busy_input_mode = val
-        .get("busyInputMode")
-        .and_then(|v| serde_json::from_value::<ha_types::BusyInputMode>(v.clone()).ok())
-        .unwrap_or(ha_types::BusyInputMode::Steer);
-    let stats_timezone = val
-        .get("statsTimezone")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or(default_tz);
-    let memory_audit_trigger_mode = val
-        .get("memoryAuditTriggerMode")
-        .and_then(|v| serde_json::from_value::<ha_types::MemoryAuditTriggerMode>(v.clone()).ok());
-    let self_source_repo_path = val
-        .get("selfSourceRepoPath")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    (mode, overrides, save_success_logs, busy_input_mode, stats_timezone, memory_audit_trigger_mode, self_source_repo_path)
+    let doc = load_runtime_settings_doc(data_root);
+    (
+        doc.sandbox_mode,
+        doc.project_overrides,
+        doc.save_success_logs,
+        doc.busy_input_mode,
+        doc.stats_timezone,
+        doc.memory_audit_trigger_mode,
+        doc.self_source_repo_path,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -674,19 +739,21 @@ pub(crate) fn save_runtime_settings(
     stats_timezone: &str,
     memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     self_source_repo_path: Option<&str>,
-) {
-    let payload = serde_json::json!({
-        "sandboxMode": mode,
-        "projectOverrides": overrides,
-        "saveSuccessLogs": save_success_logs,
-        "busyInputMode": busy_input_mode,
-        "statsTimezone": stats_timezone,
-        "memoryAuditTriggerMode": memory_audit_trigger_mode,
-        "selfSourceRepoPath": self_source_repo_path,
-    });
-    if let Err(e) = runtime_settings_table(data_root).write(&payload) {
-        eprintln!("[ha-runtime] save_runtime_settings failed: {e}");
-    }
+) -> Result<(), String> {
+    update_runtime_settings_doc(data_root, |doc| {
+        doc.sandbox_mode = Some(mode);
+        doc.project_overrides = overrides.clone();
+        doc.save_success_logs = save_success_logs;
+        doc.busy_input_mode = busy_input_mode;
+        doc.stats_timezone = stats_timezone.to_string();
+        doc.memory_audit_trigger_mode = Some(memory_audit_trigger_mode);
+        doc.self_source_repo_path = self_source_repo_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        // Existing `doc.rsi_auto_evolve_enabled` and `doc.bedrock_tunables` are preserved atomically.
+    })
+    .map(|_| ())
 }
 
 pub(crate) fn load_queued_prompts(data_root: &std::path::Path) -> Vec<ha_types::QueuedPromptItem> {

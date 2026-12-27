@@ -15,7 +15,7 @@ use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PLUGIN_CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
-pub const DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS: u64 = 60_000;
+pub const DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS: u64 = 300_000;
 pub const MAX_PLUGIN_ID_LEN: usize = 64;
 pub const MAX_PLUGIN_VERSION_LEN: usize = 64;
 
