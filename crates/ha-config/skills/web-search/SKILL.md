@@ -59,7 +59,7 @@ curl -fsSL --max-time 15 "https://r.jina.ai/https://example.com/docs"
 )
 ```
 
-- 日常调用省略 `--db-path`，样本默认写入 `~/.nn-node/nn_browser_state.sqlite3`。
+- 日常调用不指定数据库路径，样本默认写入 `~/.nn-node/nn_browser_state.sqlite3`。
 - 常见搜索引擎路由已预置 `~/.nn-node/share/nn-browser/search-routes.mjs`。
 - 禁止传 `Default`、`Profile 1` 或空 `profileId`。如需高阶算子细则，可按需 `read_file` `~/.agents/skills/nn-browser/SKILL.md` 或 `~/.agents/skills/ego-browser/SKILL.md`。
 - 若本机已安装 `crwl`（Crawl4AI），可在动态文档站批量抽取 Markdown。
