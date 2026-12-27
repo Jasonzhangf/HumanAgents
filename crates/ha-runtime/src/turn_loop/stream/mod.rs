@@ -71,38 +71,42 @@ impl KernelRuntime {
         req: &ModelRequest,
         on_text_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
-        let mut raw_text = String::new();
-        let mut streamed_text = String::new();
-        let mut usage: Option<ModelUsage> = None;
-        let mut err_opt: Option<RetryError> = None;
-        invoke_model_codec(client, req, |evt| match evt {
-            ModelEvent::TextDelta { delta } => {
-                streamed_text.push_str(&delta);
-                on_text_delta(&delta);
+        use ha_operators::subjects::s5_stream_step_adjudicator::{
+            s5_stream_attempt_adjudicator, StreamAttemptEventFold, StreamAttemptSettlementContext,
+            StreamAttemptSettlementOutcome, StreamAttemptSettlementRequest,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let started = std::time::Instant::now();
+        let mut fold = StreamAttemptEventFold::default();
+        invoke_model_codec(client, req, |evt| {
+            if let ModelEvent::TextDelta { delta } = &evt {
+                on_text_delta(delta);
             }
-            ModelEvent::Completed { text: t, usage: u, .. } => {
-                raw_text = t;
-                usage = u;
-            }
-            ModelEvent::Error { code, message, retryable } => {
-                err_opt = Some(RetryError {
-                    code,
-                    message,
-                    retryable,
-                });
-            }
-            _ => {}
+            fold.observe(evt, started.elapsed().as_millis() as u64);
         })
         .await;
-        if let Some(e) = err_opt {
-            Err(e)
-        } else {
-            let final_text = if !raw_text.trim().is_empty() {
-                raw_text
-            } else {
-                streamed_text
-            };
-            Ok((final_text, usage))
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let settled = s5_stream_attempt_adjudicator().run(
+            &StreamAttemptSettlementContext { fold: &fold },
+            StreamAttemptSettlementRequest { duration_ms },
+        );
+        match settled {
+            Ok(StreamAttemptSettlementOutcome::Settled { text, usage, .. }) => Ok((text, usage)),
+            Ok(StreamAttemptSettlementOutcome::Failed {
+                code,
+                message,
+                retryable,
+            }) => Err(RetryError {
+                code,
+                message,
+                retryable,
+            }),
+            Err(chip_err) => Err(RetryError {
+                code: "stream.adjudicator".into(),
+                message: chip_err,
+                retryable: false,
+            }),
         }
     }
 

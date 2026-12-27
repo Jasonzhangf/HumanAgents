@@ -142,6 +142,7 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s5_turn_end_journal_mutation_plan", "s5_close_turn_execution_plan"),
     compiled_chip("s5_delegated_outcome_notice_plan", "s5_close_turn_execution_plan"),
     compiled_chip("s5_turn_end_post_commit_plan", "s5_close_turn_execution_plan"),
+    compiled_chip("s5_stream_attempt_adjudicator", "s5_stream_step_adjudicator"),
     compiled_chip("s5_stream_step_output_adjudicator", "s5_stream_step_adjudicator"),
     compiled_chip("s5_stream_step_error_adjudicator", "s5_stream_step_adjudicator"),
     compiled_chip("s5_explicit_session_conclusion_plan", "s5_terminal_review_plan"),
@@ -236,6 +237,7 @@ const _: () = {
     assert!(core::mem::size_of::<s5_terminal_review_plan::ExplicitConclusionPlanRequest>() <= 64, "ExplicitConclusionPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_terminal_review_plan::TicketAcceptancePlanRequest>() <= 64, "TicketAcceptancePlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_terminal_review_plan::CascadeCloseRequest>() <= 64, "CascadeCloseRequest exceeds 64B hot-port ceiling");
+    assert!(core::mem::size_of::<s5_stream_step_adjudicator::StreamAttemptSettlementRequest>() <= 64, "StreamAttemptSettlementRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_stream_step_adjudicator::StreamStepOutputRequest>() <= 64, "StreamStepOutputRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_stream_step_adjudicator::StreamStepErrorRequest>() <= 64, "StreamStepErrorRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_turn_context_plan::TurnContextPrefixRequest>() <= 64, "TurnContextPrefixRequest exceeds 64B hot-port ceiling");
