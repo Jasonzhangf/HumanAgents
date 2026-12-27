@@ -1385,7 +1385,7 @@ max_concurrency = 6
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-cfg-safe-bp-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).expect("mkdir temp config");
         let toml = r#"

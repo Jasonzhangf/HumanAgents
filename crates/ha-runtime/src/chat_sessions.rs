@@ -1329,7 +1329,7 @@ mod tests {
     fn make_test_runtime(name: &str) -> (std::sync::Arc<KernelRuntime>, tempfile::TempDir) {
         let tmp = tempfile::Builder::new()
             .prefix(&format!("ha-chat-search-{name}-"))
-            .tempdir_in("/Volumes/extension/tmp/humanagent")
+            .tempdir_in(ha_types::test_tmp_root())
             .expect("create chat search test tempdir");
         let dir = tmp.path().to_path_buf();
         let cfg = resolve_kernel_config(Some(ConfigOverrides {

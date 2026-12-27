@@ -1465,7 +1465,7 @@ mod tests {
 
     #[tokio::test]
     async fn swarm_send_steer_returns_compact_task_receipt() {
-        let base_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base_tmp = std::path::PathBuf::from(ha_types::test_tmp_root());
         std::fs::create_dir_all(&base_tmp).expect("create temp root");
         let tmp = tempfile::tempdir_in(&base_tmp).expect("create tempdir");
         let ws_dir = tmp.path().join("ws");

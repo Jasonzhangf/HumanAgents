@@ -15,7 +15,7 @@ struct TempExtensionFixture {
 impl TempExtensionFixture {
     fn new(prefix: &str) -> Self {
         let tmp_root = if Path::new("/Volumes/extension/tmp").exists() {
-            PathBuf::from("/Volumes/extension/tmp/humanagent")
+            PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent-tests")
         };

@@ -28,7 +28,7 @@ async fn spawn_test_server(tag: &str) -> TestServer {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if std::path::Path::new("/Volumes/extension/tmp").exists() {
-                PathBuf::from("/Volumes/extension/tmp/humanagent")
+                PathBuf::from(ha_types::test_tmp_root())
             } else {
                 std::env::temp_dir().join("humanagent")
             }

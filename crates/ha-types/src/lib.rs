@@ -46,3 +46,21 @@ pub use task_projection_core::{
     task_has_ancestor, SharedProjectScopeOutcome, SharedTaskLifecycleFlags,
     TaskLifecyclePredicateRow, TASK_LIFECYCLE_PREDICATE_TABLE,
 };
+
+
+/// Portable temp root for tests: prefers the repository temp volume on developer
+/// machines and falls back to the OS temp directory on CI runners.
+pub fn test_tmp_root() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let preferred = "/Volumes/extension/tmp/humanagent";
+        if std::path::Path::new(preferred).is_dir() {
+            return preferred.to_string();
+        }
+        let fallback = std::env::temp_dir().join("humanagent-test");
+        if let Err(err) = std::fs::create_dir_all(&fallback) {
+            eprintln!("test_tmp_root: failed to create {}: {err}", fallback.display());
+        }
+        fallback.to_string_lossy().into_owned()
+    })
+}

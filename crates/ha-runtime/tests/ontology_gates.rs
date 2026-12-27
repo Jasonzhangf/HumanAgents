@@ -6593,7 +6593,7 @@ async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
 #[tokio::test]
 async fn gate_bug_top_level_exit_forbids_silent_close_and_silent_idle() {
     let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };

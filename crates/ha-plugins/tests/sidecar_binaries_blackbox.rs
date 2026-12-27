@@ -21,7 +21,7 @@ struct TempTestDir(PathBuf);
 
 impl TempTestDir {
     fn new(prefix: &str) -> Self {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = PathBuf::from(ha_types::test_tmp_root());
         let short_id = &Uuid::new_v4().simple().to_string()[..8];
         let dir = base.join(format!("{prefix}-{short_id}"));
         fs::create_dir_all(&dir).expect("create test temp dir");

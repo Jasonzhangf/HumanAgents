@@ -418,7 +418,7 @@ async fn blackbox_bug_cli_external_report_dispatch_show_lifecycle() {
     rt.pause_project(project).await;
 
     let tmp_root = if std::path::Path::new("/Volumes/extension").is_dir() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir()
     };
@@ -551,7 +551,7 @@ async fn blackbox_bug_cli_external_report_dispatch_show_lifecycle() {
 async fn blackbox_workspace_cli_create_list_and_bug_dispatch_flow() {
     let (base, rt, dir, handle) = spawn_test_server().await;
     let tmp_root = if std::path::Path::new("/Volumes/extension").is_dir() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir()
     };

@@ -1003,7 +1003,7 @@ mod android_storage_enforcement_tests {
     #[tokio::test]
     async fn read_file_and_read_batch_hint_read_image_on_binary_png() {
         let base = if Path::new("/Volumes/extension/tmp").exists() {
-            Path::new("/Volumes/extension/tmp/humanagent").to_path_buf()
+            Path::new(ha_types::test_tmp_root()).to_path_buf()
         } else {
             std::env::temp_dir()
         };
@@ -1058,7 +1058,7 @@ mod android_storage_enforcement_tests {
     #[tokio::test]
     async fn exec_command_apply_patch_exit_127_hints_native_edit_tools() {
         let base = if Path::new("/Volumes/extension/tmp").exists() {
-            Path::new("/Volumes/extension/tmp/humanagent").to_path_buf()
+            Path::new(ha_types::test_tmp_root()).to_path_buf()
         } else {
             std::env::temp_dir()
         };

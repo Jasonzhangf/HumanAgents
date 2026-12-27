@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 fn temp_root(tag: &str) -> PathBuf {
     let base = std::env::var("HUMANAGENT_TEST_TMP_ROOT")
-        .unwrap_or_else(|_| "/Volumes/extension/tmp/humanagent".to_string());
+        .unwrap_or_else(|_| ha_types::test_tmp_root().to_string());
     let dir = PathBuf::from(base).join(format!("skill-install-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir

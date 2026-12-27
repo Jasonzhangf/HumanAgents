@@ -1047,7 +1047,7 @@ mod android_local_dir_tests {
 
     #[test]
     fn prune_android_temp_dirs_enforces_size_and_preserves_memory() {
-        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let base = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-prune-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("tmp")).unwrap();
@@ -1075,7 +1075,7 @@ mod android_local_dir_tests {
 
     #[test]
     fn ensure_android_local_agents_md_seeds_once_and_preserves_edits() {
-        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let base = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-agents-seed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let seeded = ensure_android_local_agents_md(&base).unwrap();
@@ -1095,7 +1095,7 @@ mod android_local_dir_tests {
 
     #[test]
     fn load_android_storage_policy_merges_canonical_dirs_for_legacy_file() {
-        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let base = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-policy-merge-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();

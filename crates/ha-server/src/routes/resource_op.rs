@@ -2710,7 +2710,7 @@ mod tests {
 
     fn test_temp_dir(tag: &str) -> std::path::PathBuf {
         let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };

@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn crash_strike_counter_resets_on_checkpoint_and_task_handoff() {
         let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };
@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn journal_input_scan_matches_full_replay_across_appends_and_atomic_rewrite() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
             .join(format!("ha-input-scan-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = JsonlStore::new(&dir);

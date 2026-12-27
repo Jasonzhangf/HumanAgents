@@ -35,7 +35,7 @@ async fn spawn_server_at(
 #[tokio::test]
 async fn blackbox_usage_telemetry_hydrates_after_restart_and_serves_multi_window_by_task() {
     let base_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };

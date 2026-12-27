@@ -58,7 +58,7 @@ fn role_tool_surfaces_expose_required_swarm_visibility_tools() {
 #[tokio::test]
 async fn turn_end_rejects_unread_managed_exec_completion_then_allows_after_presented() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        std::path::PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };

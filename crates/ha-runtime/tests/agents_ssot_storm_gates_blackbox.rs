@@ -13,7 +13,7 @@ use std::process::Command;
 
 fn temp_dir(label: &str) -> PathBuf {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent")
     };

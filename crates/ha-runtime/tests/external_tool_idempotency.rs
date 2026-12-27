@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 fn make_store(label: &str) -> (std::path::PathBuf, ha_store::JsonlStore) {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            std::path::PathBuf::from(ha_types::test_tmp_root())
         } else {
             std::env::temp_dir().join("humanagent")
         };

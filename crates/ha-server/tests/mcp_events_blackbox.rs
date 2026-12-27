@@ -24,7 +24,7 @@ use tokio::net::TcpListener;
 
 fn temp_test_dir(tag: &str) -> PathBuf {
     let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent-tests")
     };

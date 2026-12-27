@@ -109,7 +109,7 @@ fn seven_roles_prioritize_nn_skills_without_truncating_available_skills() {
         scan_workspace_instructions_from_disk_with_options, ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
         SKILLS_UNBOUNDED,
     };
-    let root = PathBuf::from("/Volumes/extension/tmp/humanagent")
+    let root = PathBuf::from(ha_types::test_tmp_root())
         .join(format!("nn-route-{}", Uuid::new_v4()));
     let candidates = ha_config::PROMPT_ROLE_COMPOSITION_TABLE.iter()
         .flat_map(|spec| spec.routed_skills.iter().copied())
@@ -196,7 +196,7 @@ async fn real_host_nn_browser_doctor_succeeds_inside_humanagent_tool_operator_sa
     }
 
     let tmp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        PathBuf::from("/Volumes/extension/tmp/humanagent")
+        PathBuf::from(ha_types::test_tmp_root())
     } else {
         std::env::temp_dir().join("humanagent-tests")
     };

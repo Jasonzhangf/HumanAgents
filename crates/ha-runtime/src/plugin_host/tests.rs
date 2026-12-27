@@ -28,7 +28,7 @@ struct TempTestDir(PathBuf);
 
 impl TempTestDir {
     fn new(prefix: &str) -> Self {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let base = PathBuf::from(ha_types::test_tmp_root());
         let dir = base.join(format!("{prefix}-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).expect("create test temp dir under /Volumes/extension/tmp/humanagent");
         Self(dir)
@@ -930,7 +930,7 @@ async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observ
 #[tokio::test]
 async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_grading() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
-        let p = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let p = std::path::PathBuf::from(ha_types::test_tmp_root());
         ha_store::ensure_dir_exists(&p).expect("create test temp dir under /Volumes/extension/tmp/humanagent");
         p
     } else {
