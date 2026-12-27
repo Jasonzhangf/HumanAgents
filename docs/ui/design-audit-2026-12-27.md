@@ -131,3 +131,17 @@
 2. **P0**：移动端抽屉圆角与 Tier 阴影变量归零，清理高特异性冲突。
 3. **P1**：Session 标题恢复 13px；清理 ≤10.5px 小字（先修可见的 7 处）；小图标提升到 ≥14/17px；焦点环改 outline。
 4. **P2**：恢复按钮中性化；清理旧 CSS 中残留的阴影/渐变/强调条规则，并重新跑本审计。
+
+## 修复闭环记录（2026-12-27）
+
+分支 `feat/ui-design-fix-20261227` 已按上述审计结论完成运行时可见问题修复：
+
+- **Plan 卡纯平面化**：去掉 1.5px/3.5px 边框、硬边投影与 active/fail 左侧 inset 强调条，统一为 7px 圆角 + text 4%/5% 中性或语义底；Kicker/Status/Step 字号抬升至 ≥11px，进度条与勾选图标改平面语言。
+- **移动端抽屉与 Tier 阴影**：compact 底部抽屉改回 14px 顶部圆角，Tier 的 `--ha-shadow-sheet` / `--ha-shadow-pop` 归零；左右抽屉与 sheet 在 flat 层统一 `box-shadow:none`。
+- **焦点可见性**：输入框、Composer、mono-input 与 `:focus-visible` 全部由 box-shadow 发光圈改为 `outline`；错误焦点环同样去阴影。
+- **字号与图标**：Session 标题提升至 13px/550（选中 600），Session 副标题/恢复标签/可见小字统一 ≥11px；TechMaster Session 图标改 17px，CEO/双入口加号图标改 15px。
+- **恢复按钮中性化**：搜索命中恢复按钮与 Session 内联恢复按钮去掉 success 描边与彩色底，hover 使用中性叠加底。
+
+复验结果：`@google/design.md lint` 0 errors/0 warnings；`generate-ui-semantic-css.mjs --check` 通过；`test:ui:syntax`、`test:ui:behavior`、`cargo test -p ha-ui` 与 `tests/e2e/v2-ui-empirical.mjs` 通过；Playwright 运行态复扫桌面/移动主界面、Board、Stats、Workspaces、Settings、Search、Context 叠加层命中 0 box-shadow / 0 渐变；390px Context 底部抽屉实测 `border-radius: 14px`、`box-shadow: none`；Session 标题 13px、小图标最小尺寸 15px。
+
+仍未在本轮处理的遗留项：Global Flat 层之前的旧 base CSS 中仍有历史阴影/渐变/左侧强调条规则（运行时已被 flat 层覆盖，但源码级清理需单独收口，避免大范围 CSS 改写风险）。

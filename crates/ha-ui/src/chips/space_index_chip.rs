@@ -531,7 +531,7 @@ fn session_row_html(row: &SessionRowVm) -> String {
         row.is_tech_master,
         (),
         |_| {
-            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 12, DotSemantic::None);
+            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 17, DotSemantic::None);
             format!(r#"<span class="session-ic" aria-hidden="true">{tm_ic}</span>"#)
         },
         |_| String::new(),
@@ -607,7 +607,7 @@ fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
         .unwrap_or("全局总控");
     let esc_preview = escape_html(preview_raw);
     let pending_badge = project_pending_badge_html(ceo);
-    let plus_ic = render_icon_svg(IconId::ActPlus, 13, DotSemantic::None);
+    let plus_ic = render_icon_svg(IconId::ActPlus, 15, DotSemantic::None);
     let ceo_ic = render_icon_svg(IconId::AgentCeo, 15, DotSemantic::None);
     format!(
         r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{pending_badge}<button type="button" class="proj-mini-add" data-create-chat-session="global:ceo" data-create-session-kind="sub" title="新建 CEO 会话" aria-label="新建 CEO 会话">{plus_ic}</button></div>"#
@@ -703,8 +703,8 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                     },
                     |_| String::new(),
                 );
-                let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
-                let plus_ic = render_icon_svg(IconId::ActPlus, 11, DotSemantic::None);
+                let tm_ic = render_icon_svg(IconId::AgentTechMaster, 17, DotSemantic::None);
+                let plus_ic = render_icon_svg(IconId::ActPlus, 15, DotSemantic::None);
                 sessions_html.push_str(&format!(
                     r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="session-title">交互 Agent</span><span class="dot {exp_dot}" aria-hidden="true"></span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span><span class="dot {tm_dot}" aria-hidden="true"></span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
                 ));
