@@ -492,11 +492,9 @@ impl PluginRegistry {
                 return Err(format!("refusing to prune unsafe version name: '{ver}'"));
             }
             let dir = versions_root.join(ver);
-            if dir.exists() {
-                fs::remove_dir_all(&dir).map_err(|e| {
-                    format!("failed to prune old plugin version {}: {e}", dir.display())
-                })?;
-            }
+            ha_store::remove_dir_all_if_exists(&dir).map_err(|e| {
+                format!("failed to prune old plugin version {}: {e}", dir.display())
+            })?;
         }
 
         if let Some(entry) = state.plugins.get_mut(plugin_id) {

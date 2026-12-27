@@ -664,7 +664,6 @@ pub(crate) fn load_runtime_settings(
     (mode, overrides, save_success_logs, busy_input_mode, stats_timezone, memory_audit_trigger_mode, self_source_repo_path)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_runtime_settings(
     data_root: &std::path::Path,
     mode: SandboxMode,

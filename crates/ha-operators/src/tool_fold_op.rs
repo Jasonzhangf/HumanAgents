@@ -61,18 +61,11 @@ pub const TOOL_FOLD_BATCH_GATE_TABLE: &[RangeBucketRow<usize, bool>] = &[
 ];
 
 // @table:decisions id=tool_fold_op.preview_len object=ToolOutputFold hit=unique
-pub const TOOL_FOLD_PREVIEW_LEN_TABLE: &[RangeBucketRow<usize, usize>] = &[
-    RangeBucketRow {
-        min_incl: None,
-        max_excl: Some(FOLD_PREVIEW_MAX_CHARS),
-        out: FOLD_PREVIEW_MAX_CHARS,
-    },
-    RangeBucketRow {
-        min_incl: Some(FOLD_PREVIEW_MAX_CHARS),
-        max_excl: None,
-        out: FOLD_PREVIEW_MAX_CHARS,
-    },
-];
+pub const TOOL_FOLD_PREVIEW_LEN_TABLE: &[RangeBucketRow<usize, usize>] = &[RangeBucketRow {
+    min_incl: None,
+    max_excl: None,
+    out: FOLD_PREVIEW_MAX_CHARS,
+}];
 
 /// Evaluates whether a single tool output message qualifies for folding via `TOOL_FOLD_ELIGIBILITY_TABLE`.
 pub fn is_tool_message_fold_eligible(facts: ToolFoldEligibilityFacts) -> bool {

@@ -1270,11 +1270,11 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         if include_tickets {
             let mut raw_tickets = ctx.rt.list_structured_tickets(pid);
             let raw_tickets_len = raw_tickets.len();
-            let ticket_cap = if compact {
-                limit.min(SWARM_LIST_TICKET_CAP_MAX)
-            } else {
-                limit
-            };
+            let ticket_cap = pipeline_runtime::operators::mux::mux2(
+                compact,
+                limit.min(SWARM_LIST_TICKET_CAP_MAX),
+                limit,
+            );
             raw_tickets.sort_by(|a, b| {
                 b.updated_at
                     .cmp(&a.updated_at)
@@ -1292,11 +1292,11 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 })
                 .collect();
 
-            let bug_cap = if compact {
-                limit.min(SWARM_LIST_BUG_CAP_MAX)
-            } else {
-                limit
-            };
+            let bug_cap = pipeline_runtime::operators::mux::mux2(
+                compact,
+                limit.min(SWARM_LIST_BUG_CAP_MAX),
+                limit,
+            );
             let mut open_bug_total = 0usize;
             let bugs: Vec<Value> = ctx
                 .rt

@@ -234,7 +234,7 @@ fn stage_images_to_dir(
     if images.is_empty() {
         return Ok(None);
     }
-    std::fs::create_dir_all(dir).map_err(|err| {
+    ha_store::ensure_dir_exists(dir).map_err(|err| {
         context_error(err_code, format!("无法创建图片附件目录 {}: {err}", dir.display()))
     })?;
     let decoded = decode_agy_image_attachments_pure(&dir.display().to_string(), msg_idx, images)?;
@@ -245,7 +245,7 @@ fn stage_images_to_dir(
             .map(|m| m.is_file() && m.len() == bytes.len() as u64)
             .unwrap_or(false);
         if !unchanged {
-            std::fs::write(&path, bytes).map_err(|err| {
+            ha_types::atomic_fs::atomic_write_bytes(&path, &bytes).map_err(|err| {
                 context_error(err_code, format!("无法落盘图片附件 {}: {err}", path.display()))
             })?;
         }
@@ -2265,7 +2265,7 @@ mod checkpoint_version_transition_tests {
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(w2_directive.contains("<project-memory-index"), "missing index tag: {w2_directive}");
+        assert!(w2_directive.contains("<project-memory-reference>"), "missing reference tag: {w2_directive}");
         assert!(w2_directive.contains("新增动态规则"), "missing newest approved title: {w2_directive}");
         assert!(!w2_directive.contains("不得影响系统前缀缓存"), "index-only must not embed full body: {w2_directive}");
 
@@ -2357,7 +2357,7 @@ mod checkpoint_version_transition_tests {
             "ha-ctx-inflight-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).expect("create temp root");
+        ha_store::ensure_dir_exists(&dir).expect("create temp root");
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -2476,7 +2476,7 @@ mod checkpoint_version_transition_tests {
         assert!(combined.contains(&imp_tid), "got={combined}");
         assert!(combined.contains("<goal-update-check>"), "got={combined}");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        ha_store::remove_dir_all_if_exists(&dir).expect("clean temp dir");
     }
 }
 

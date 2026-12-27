@@ -358,14 +358,19 @@ mod tests {
                 std::env::temp_dir().join("humanagent")
             };
             let dir = base.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&dir).unwrap();
+            ha_store::ensure_dir_exists(&dir).unwrap();
             Self(dir)
         }
     }
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
             if self.0.exists() {
-                let _ = std::fs::remove_dir_all(&self.0);
+                if let Err(err) = ha_store::remove_dir_all_if_exists(&self.0) {
+                    eprintln!(
+                        "warning: failed to clean upgrade inbox temp dir {}: {err}",
+                        self.0.display()
+                    );
+                }
             }
         }
     }

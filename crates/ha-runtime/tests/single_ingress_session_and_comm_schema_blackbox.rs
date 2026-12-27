@@ -207,7 +207,7 @@ async fn single_external_ingress_transfers_on_new_and_prompts_on_revive() {
         json!(old_main_task.snapshot.task_id)
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    ha_store::remove_dir_all_if_exists(&dir).expect("clean temp dir");
 }
 
 #[tokio::test]
@@ -312,5 +312,5 @@ async fn swarm_send_uses_target_task_id_and_rejects_self_or_missing_target() {
     assert_eq!(parsed["sent"], json!(true));
     assert_eq!(parsed["taskId"], json!(child.snapshot.task_id));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    ha_store::remove_dir_all_if_exists(&dir).expect("clean temp dir");
 }

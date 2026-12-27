@@ -922,7 +922,8 @@ async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observ
 async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_grading() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
         let p = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
-        let _ = std::fs::create_dir_all(&p);
+        std::fs::create_dir_all(&p)
+            .expect("create temp root under /Volumes/extension/tmp/humanagent");
         p
     } else {
         std::env::temp_dir()
@@ -936,7 +937,7 @@ async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_gradin
         provider: Some("fake".into()),
         ..Default::default()
     }));
-    let rt = crate::KernelRuntime::new(cfg, true);
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
 
     // 1. Autonomous daily self-evolution defaults strictly OFF and blocks retrospective spawn.
     assert!(!rt.is_rsi_auto_evolve_enabled());
@@ -996,7 +997,7 @@ async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_gradin
 
 #[test]
 fn cordis_bus_enforces_scopes_upgrades_and_lifo_effect_disposal() {
-    use super::cordis::{CordisScope, FiberSpec, ServiceSpec};
+    use ha_runtime::plugin_host::cordis::{CordisScope, FiberSpec, ServiceSpec};
     use ha_operators::fsm::{
         CordisFiberStatus, CordisUpgradeStrategy, DEFAULT_PLUGIN_HEALTHY_RETENTION,
     };
@@ -1203,7 +1204,7 @@ fn registry_rejects_immutable_overwrite_and_prunes_old_versions_keeping_active_l
 
 #[tokio::test]
 async fn sidecar_discovery_skips_declarative_bundle_without_error_while_strict_load_rejects() {
-    use crate::plugin_host::SidecarPluginDiscovery;
+    use ha_runtime::plugin_host::SidecarPluginDiscovery;
     let tmp = tempfile::tempdir().expect("tempdir");
     let host = PluginHost::new(tmp.path());
 
