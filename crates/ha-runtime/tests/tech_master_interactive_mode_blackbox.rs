@@ -450,3 +450,336 @@ async fn plugin_promote_enforces_matching_gate1_request_and_consumes_it() {
         .expect("request record exists");
     assert_eq!(updated.status, ha_types::UpgradeInboxStatus::Completed);
 }
+
+fn test_pool_entry(id: &str, model: &str) -> ha_config::ProviderPoolEntry {
+    ha_config::ProviderPoolEntry {
+        id: id.into(),
+        kind: "http".into(),
+        label: Some(id.to_uppercase()),
+        enabled: true,
+        protocol: Some("responses".into()),
+        base_url: Some("http://127.0.0.1:4444".into()),
+        api_key: Some("test-key".into()),
+        profile: None,
+        model: Some(model.into()),
+        models: vec![model.into(), format!("{model}-alt")],
+        headers: std::collections::BTreeMap::new(),
+        effort: None,
+        prompt_mode: None,
+        custom_system_prompt: None,
+        timeout_ms: None,
+        first_response_timeout_ms: 60_000,
+        max_tokens: 32_768,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
+    }
+}
+
+#[tokio::test]
+async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
+    let guard = TempDirGuard::new("ha-tm-dispatch-inherit");
+    let repo_dir = guard.0.join("self-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(guard.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = std::sync::Arc::new(ha_runtime::KernelRuntime::new(cfg, true));
+    let ws = rt.create_workspace_with_machine("SelfRepo", &repo_dir.display().to_string(), None, None);
+    let pid = ws.projects[0].id.clone();
+    rt.set_self_source_repo_path(Some(&repo_dir.display().to_string()))
+        .unwrap();
+    let tm_key = format!("{pid}:tech_master");
+
+    for (id, model) in [
+        ("provider-tm", "model-tm"),
+        ("provider-wk", "model-wk"),
+        ("provider-custom", "model-custom"),
+    ] {
+        rt.upsert_provider_pool_entry(test_pool_entry(id, model)).unwrap();
+    }
+    let mut roles = std::collections::BTreeMap::new();
+    roles.insert(
+        "tech_master".into(),
+        ha_config::SubagentDefaultConfig {
+            provider: Some("provider-tm".into()),
+            model: Some("model-tm".into()),
+            ..Default::default()
+        },
+    );
+    roles.insert(
+        "worker".into(),
+        ha_config::SubagentDefaultConfig {
+            provider: Some("provider-wk".into()),
+            model: Some("model-wk".into()),
+            ..Default::default()
+        },
+    );
+    rt.update_provider_defaults(
+        Some("provider-wk".into()),
+        Some("model-wk".into()),
+        None,
+        None,
+        roles,
+    )
+    .unwrap();
+
+    // Case A: direct <self_project>:tech_master spawning worker & lead inherits provider-tm/model-tm.
+    let tm_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TM direct root".into(),
+                directive: "Coordinate workers".into(),
+                project_id: Some(pid.clone()),
+                agent_key: Some(tm_key.clone()),
+                initial_owner: Some(tm_key.clone()),
+                creator_id: Some("user".into()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    for (idx, role_val) in ["worker", "lead"].iter().enumerate() {
+        let call = ha_types::ToolCall {
+            call_id: format!("tm-a-{idx}"),
+            name: "swarm.spawn".into(),
+            arguments: [
+                ("title".into(), serde_json::json!(format!("TM child {role_val}"))),
+                ("directive".into(), serde_json::json!("Run focused slice")),
+                ("role".into(), serde_json::json!(role_val)),
+                ("autoDispatch".into(), serde_json::json!(false)),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let res = rt
+            .handle_kernel_tool(&tm_task.snapshot.task_id, &tm_task.snapshot, &tm_key, &call, &[])
+            .await
+            .expect("swarm.spawn must succeed");
+        assert!(res.ok, "role={role_val} failed: {}", res.output);
+        let body: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+        let child_tid = body["snapshot"]["taskId"].as_str().unwrap();
+        let child = rt.get_task(child_tid).unwrap();
+        assert_eq!(child.snapshot.subagent_role, Some(SubagentRole::Worker));
+        assert_eq!(child.snapshot.provider_id.as_deref(), Some("provider-tm"));
+        assert_eq!(child.snapshot.model_override.as_deref(), Some("model-tm"));
+    }
+
+    // Follow-up root task creation on the same session MUST reuse tm_task, never a spawned worker child.
+    let reused_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TM follow-up".into(),
+                directive: "Continue root session".into(),
+                project_id: Some(pid.clone()),
+                agent_key: Some(tm_key.clone()),
+                initial_owner: Some(tm_key.clone()),
+                creator_id: Some("user".into()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    assert_eq!(reused_root.snapshot.task_id, tm_task.snapshot.task_id);
+    assert_eq!(reused_root.snapshot.subagent_role, None);
+    let tm_canonical = ha_types::parse_canonical_agent_key(&tm_key).unwrap();
+    assert!(ha_operators::subjects::s6_escalation_intake::intake_op::can_steer(
+        &tm_canonical,
+        &tm_task.snapshot
+    ));
+    let spawned_worker_snap = rt
+        .list_tasks_for_agent(Some(&tm_key))
+        .into_iter()
+        .find(|t| t.snapshot.subagent_role == Some(SubagentRole::Worker))
+        .expect("spawned worker under tech_master")
+        .snapshot;
+    assert!(!ha_operators::subjects::s6_escalation_intake::intake_op::can_steer(
+        &tm_canonical,
+        &spawned_worker_snap
+    ));
+
+    // Case B: TechMaster with explicit task override propagates custom model to single + shard workers.
+    let tm_custom = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TM custom model".into(),
+                directive: "Use custom".into(),
+                project_id: Some(pid.clone()),
+                agent_key: Some(tm_key.clone()),
+                initial_owner: Some(tm_key.clone()),
+                creator_id: Some("user".into()),
+                session_id: Some("sess-tm-custom".into()),
+                provider_id: Some("provider-custom".into()),
+                model_override: Some("model-custom".into()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let shard_call = ha_types::ToolCall {
+        call_id: "tm-b-shards".into(),
+        name: "swarm.spawn".into(),
+        arguments: [
+            ("title".into(), serde_json::json!("Sharded TM work")),
+            ("role".into(), serde_json::json!("worker")),
+            ("autoDispatch".into(), serde_json::json!(false)),
+            (
+                "shards".into(),
+                serde_json::json!([
+                    { "title": "Slice 1", "directive": "Work 1" },
+                    { "title": "Slice 2", "directive": "Work 2" }
+                ]),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let shard_res = rt
+        .handle_kernel_tool(
+            &tm_custom.snapshot.task_id,
+            &tm_custom.snapshot,
+            &tm_key,
+            &shard_call,
+            &[],
+        )
+        .await
+        .expect("sharded swarm.spawn must succeed");
+    assert!(shard_res.ok, "sharded spawn failed: {}", shard_res.output);
+    let shard_body: serde_json::Value = serde_json::from_str(&shard_res.output).unwrap();
+    let tasks = shard_body["tasks"].as_array().expect("tasks array");
+    assert_eq!(tasks.len(), 2);
+    for t in tasks {
+        let tid = t["snapshot"]["taskId"].as_str().unwrap();
+        let child = rt.get_task(tid).unwrap();
+        assert_eq!(child.snapshot.provider_id.as_deref(), Some("provider-custom"));
+        assert_eq!(child.snapshot.model_override.as_deref(), Some("model-custom"));
+    }
+
+    // Case C: <project>:explicit in InteractiveMode::TechMaster inherits tech_master routing.
+    let exp_key = format!("{pid}:explicit");
+    let exp_tm = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit TM mode".into(),
+                directive: "Delegate".into(),
+                project_id: Some(pid.clone()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                creator_id: Some("user".into()),
+                interactive_mode: Some(InteractiveMode::TechMaster),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp_call = ha_types::ToolCall {
+        call_id: "tm-c-exp".into(),
+        name: "swarm.spawn".into(),
+        arguments: [
+            ("title".into(), serde_json::json!("Exp TM worker")),
+            ("directive".into(), serde_json::json!("Run")),
+            ("role".into(), serde_json::json!("worker")),
+            ("autoDispatch".into(), serde_json::json!(false)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let exp_res = rt
+        .handle_kernel_tool(&exp_tm.snapshot.task_id, &exp_tm.snapshot, &exp_key, &exp_call, &[])
+        .await
+        .expect("explicit TM mode spawn must succeed");
+    assert!(exp_res.ok, "exp TM spawn failed: {}", exp_res.output);
+    let exp_body: serde_json::Value = serde_json::from_str(&exp_res.output).unwrap();
+    let exp_child = rt.get_task(exp_body["snapshot"]["taskId"].as_str().unwrap()).unwrap();
+    assert_eq!(exp_child.snapshot.provider_id.as_deref(), Some("provider-tm"));
+    assert_eq!(exp_child.snapshot.model_override.as_deref(), Some("model-tm"));
+
+    // Case D: explicit providerId/modelOverride passed in swarm.spawn is preserved.
+    let override_call = ha_types::ToolCall {
+        call_id: "tm-d-override".into(),
+        name: "swarm.spawn".into(),
+        arguments: [
+            ("title".into(), serde_json::json!("Explicit model child")),
+            ("directive".into(), serde_json::json!("Run")),
+            ("role".into(), serde_json::json!("worker")),
+            ("providerId".into(), serde_json::json!("provider-wk")),
+            ("modelOverride".into(), serde_json::json!("model-wk")),
+            ("autoDispatch".into(), serde_json::json!(false)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let ov_res = rt
+        .handle_kernel_tool(&tm_task.snapshot.task_id, &tm_task.snapshot, &tm_key, &override_call, &[])
+        .await
+        .expect("override spawn must succeed");
+    assert!(ov_res.ok, "override spawn failed: {}", ov_res.output);
+    let ov_body: serde_json::Value = serde_json::from_str(&ov_res.output).unwrap();
+    let ov_child = rt.get_task(ov_body["snapshot"]["taskId"].as_str().unwrap()).unwrap();
+    // Explicit modelOverride prevents TechMaster inheritance from overwriting the child's model
+    // (`PROVIDER_SOURCE_TABLE` keeps provider_id=None when role already has a configured default).
+    assert_eq!(ov_child.snapshot.model_override.as_deref(), Some("model-wk"));
+    assert_ne!(ov_child.snapshot.provider_id.as_deref(), Some("provider-tm"));
+}
+
+#[tokio::test]
+async fn list_sessions_scope_keeps_active_self_source_tech_master_and_hides_retired() {
+    let guard = TempDirGuard::new("ha-tm-list-sessions");
+    let repo_a = guard.0.join("repo-a");
+    let repo_b = guard.0.join("repo-b");
+    std::fs::create_dir_all(&repo_a).unwrap();
+    std::fs::create_dir_all(&repo_b).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(guard.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = std::sync::Arc::new(ha_runtime::KernelRuntime::new(cfg, true));
+    let ws_a = rt.create_workspace_with_machine("RepoA", &repo_a.display().to_string(), None, None);
+    let ws_b = rt.create_workspace_with_machine("RepoB", &repo_b.display().to_string(), None, None);
+    let pid_a = ws_a.projects[0].id.clone();
+    let pid_b = ws_b.projects[0].id.clone();
+    rt.set_self_source_repo_path(Some(&repo_a.display().to_string()))
+        .unwrap();
+
+    let tm_a = format!("{pid_a}:tech_master");
+    let tm_b = format!("{pid_b}:tech_master");
+    let created_a = rt
+        .create_chat_session(&tm_a, Some("Remote TM Session"), None)
+        .expect("create self-source tech_master session");
+    let _created_b = rt
+        .create_chat_session(&tm_b, Some("Retired TM Session"), None)
+        .expect("create non-self-source tech_master session");
+
+    let all = rt.list_sessions_json_for_scope(None, None, true, Some(30));
+    let by_agent = all["byAgent"].as_object().expect("byAgent map");
+    assert!(
+        by_agent.contains_key(&tm_a),
+        "active self-source {tm_a} must be returned by bulk session query: {all}"
+    );
+    let a_sessions = by_agent[&tm_a].as_array().expect("tm_a sessions array");
+    assert!(
+        a_sessions
+            .iter()
+            .any(|s| s["sessionId"].as_str() == Some(created_a.session_id.as_str())),
+        "bulk query must contain newly opened TechMaster session: {a_sessions:?}"
+    );
+    assert!(
+        !by_agent.contains_key(&tm_b),
+        "retired non-self-source {tm_b} must remain hidden: {all}"
+    );
+
+    let scoped_a = rt.list_sessions_json_for_scope(None, Some(&pid_a), true, Some(30));
+    assert!(
+        scoped_a["byAgent"].as_object().unwrap().contains_key(&tm_a),
+        "project-scoped query for self-source project must include {tm_a}"
+    );
+}

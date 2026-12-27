@@ -654,6 +654,37 @@
     }
 
     #[test]
+    fn sse_chat_event_for_other_agent_refreshes_its_session_list() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = true;
+        store.active_agent_key = "global:ceo".to_string();
+        store.active_session_id = "main".to_string();
+        store.pending_http_effects.clear();
+
+        ingest_sse_event(
+            &mut store,
+            "chat.message",
+            Some(42),
+            r#"{"agentKey":"humanagent:tech_master","sessionId":"sess-remote-tm","content":"hello"}"#,
+        );
+
+        assert!(
+            store.pending_http_effects.iter().any(|e| {
+                e.tag == "agent_sessions:humanagent:tech_master"
+                    && e.request
+                        .url
+                        .contains("agent/sessions?agentKey=humanagent%3Atech_master")
+            }),
+            "expected agent_sessions refresh for non-active TechMaster agent, got: {:?}",
+            store
+                .pending_http_effects
+                .iter()
+                .map(|e| (&e.tag, &e.request.url))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn tech_master_mode_auto_syncs_and_isolates_provider_model_scopes() {
         use crate::store::{
             ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2Action,

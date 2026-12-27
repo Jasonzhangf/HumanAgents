@@ -301,6 +301,11 @@ pub const ROLE_STEP_REMINDER_POLICY_TABLE: &[(ha_types::ConsoleAgentRole, usize,
         ROLE_STEP_REMINDER_THRESHOLD,
         "你是全局治理总管（CEO）：职责是跨项目协调、路由决策与资源治理；具体项目排查或改造请通过 swarm.spawn 委托给对应项目 explicit，不要原地深挖细节。",
     ),
+    (
+        ha_types::ConsoleAgentRole::TechMaster,
+        ROLE_STEP_REMINDER_THRESHOLD,
+        "你是技术大师（TechMaster）：职责是技术诊断、方案决策与派发推进；多文件修改、编译测试或重型排查请通过 swarm.spawn(role=\"worker\") 派发与你同模型的 worker 执行并 turn.end 让出槽位，不要原地单线程长跑。",
+    ),
 ];
 
 const ROLE_STEP_REMINDER_EXEMPT_TOOLS: &[&str] = &[
@@ -328,13 +333,22 @@ pub fn evaluate_role_step_responsibility_reminder_with_threshold(
     turn_steps_used: usize,
     threshold: usize,
 ) -> Option<String> {
-    let eligible = subagent_role.is_none()
+    let is_interactive_tech_master = matches!(
+        role,
+        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+    ) && subagent_role == Some(ha_types::SubagentRole::TechMaster);
+    let eligible = (subagent_role.is_none() || is_interactive_tech_master)
         && !is_design_agent
         && !ROLE_STEP_REMINDER_EXEMPT_TOOLS.contains(&operation);
+    let effective_role = mux::mux2(
+        is_interactive_tech_master,
+        ha_types::ConsoleAgentRole::TechMaster,
+        role,
+    );
     eligible
         .then(|| {
             appsdk_table_engine::find_rule(ROLE_STEP_REMINDER_POLICY_TABLE, |r| {
-                r.0 == role && turn_steps_used > threshold
+                r.0 == effective_role && turn_steps_used > threshold
             })
             .expect("ROLE_STEP_REMINDER_POLICY_TABLE must stay unique")
             .map(|(_, _, guidance)| {
@@ -995,6 +1009,62 @@ mod tests {
             role_step_reminder_threshold: 3,
         });
         assert!(footer.contains("4/3 步（已超 1 次）"));
+    }
+
+    #[test]
+    fn tech_master_direct_and_interactive_mode_receive_worker_dispatch_reminder() {
+        let direct = evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::TechMaster,
+            None,
+            false,
+            "read_file",
+            4,
+            3,
+        )
+        .expect("direct TechMaster must receive step reminder");
+        assert!(direct.contains("技术大师（TechMaster）"), "{direct}");
+        assert!(direct.contains("与你同模型的 worker"), "{direct}");
+
+        let interactive = evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::Explicit,
+            Some(ha_types::SubagentRole::TechMaster),
+            false,
+            "exec_command",
+            4,
+            3,
+        )
+        .expect("Explicit in TechMaster mode must receive TechMaster step reminder");
+        assert!(interactive.contains("技术大师（TechMaster）"), "{interactive}");
+
+        let ceo_tm = evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::Ceo,
+            Some(ha_types::SubagentRole::TechMaster),
+            false,
+            "exec_command",
+            4,
+            3,
+        )
+        .expect("CEO in TechMaster mode must receive TechMaster step reminder");
+        assert!(ceo_tm.contains("技术大师（TechMaster）"), "{ceo_tm}");
+
+        assert!(evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::Implicit,
+            Some(ha_types::SubagentRole::TechMaster),
+            false,
+            "exec_command",
+            10,
+            3,
+        )
+        .is_none());
+        assert!(evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::Implicit,
+            Some(ha_types::SubagentRole::Worker),
+            false,
+            "exec_command",
+            10,
+            3,
+        )
+        .is_none());
     }
 }
 

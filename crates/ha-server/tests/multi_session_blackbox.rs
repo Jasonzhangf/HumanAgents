@@ -339,3 +339,67 @@ async fn legacy_chat_journal_hydrates_as_main_and_sub_session_conclusion_routes_
     srv.abort();
     std::fs::remove_dir_all(&dir).expect("remove test data dir");
 }
+
+#[tokio::test]
+async fn bulk_agent_sessions_endpoint_returns_self_source_tech_master_and_hides_retired() {
+    let (base, rt, dir, srv) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let repo_a = dir.join("self-repo");
+    let repo_b = dir.join("other-repo");
+    std::fs::create_dir_all(&repo_a).unwrap();
+    std::fs::create_dir_all(&repo_b).unwrap();
+
+    let ws_a = rt.create_workspace_with_machine("SelfRepo", &repo_a.display().to_string(), None, None);
+    let ws_b = rt.create_workspace_with_machine("OtherRepo", &repo_b.display().to_string(), None, None);
+    let pid_a = ws_a.projects[0].id.clone();
+    let pid_b = ws_b.projects[0].id.clone();
+    rt.set_self_source_repo_path(Some(&repo_a.display().to_string()))
+        .unwrap();
+
+    let tm_a = format!("{pid_a}:tech_master");
+    let tm_b = format!("{pid_b}:tech_master");
+    let created: Value = client
+        .post(format!("{base}/api/op/agent/{tm_a}"))
+        .json(&json!({ "op": "session_create", "title": "Cross-machine TM" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid_a = created["sessionId"].as_str().expect("sessionId").to_string();
+    let _retired = rt.create_chat_session(&tm_b, Some("Old retired TM"), None).unwrap();
+
+    let bulk: Value = client
+        .get(format!("{base}/api/query/agent/sessions?limit=30&includeArchived=true"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let by_agent = bulk["byAgent"].as_object().expect("byAgent object");
+    assert!(
+        by_agent.contains_key(&tm_a),
+        "expected {tm_a} in bulk agent/sessions: {bulk}"
+    );
+    assert!(
+        by_agent[&tm_a]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"].as_str() == Some(sid_a.as_str())),
+        "expected {sid_a} in {tm_a} list: {bulk}"
+    );
+    assert!(
+        !by_agent.contains_key(&tm_b),
+        "retired non-self-source {tm_b} must stay filtered out: {bulk}"
+    );
+
+    srv.abort();
+    std::fs::remove_dir_all(&dir).expect("remove test data dir");
+}
