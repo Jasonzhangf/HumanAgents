@@ -1914,8 +1914,8 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, None); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
         ha_types::ConsoleAgentRole::Implicit, None)) };
     for required in [
-        "Default Single Worker",
-        "Net-Positive Parallel Fan-Out",
+        "Parallel Fan-Out When Useful",
+        "disjoint-`writeScope`",
         "swarm.spawn(role=\"worker\"",
         "same Git worktree",
         "Mid-Flight Change Ladder",
@@ -1934,12 +1934,21 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
     for (role, required) in [
         (ha_types::SubagentRole::Worker, "executed_pending_review"),
         (ha_types::SubagentRole::Auditor, "Independent Read-Only Deep Audit Agent"),
-        (ha_types::SubagentRole::Reviewer, "reviewedDeliveryVersion"),
+        (ha_types::SubagentRole::Reviewer, "reportPath"),
     ] {
         let assembled = { let __p = ha_config::prompt_profile(
             ha_types::ConsoleAgentRole::Implicit, Some(role)); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
             ha_types::ConsoleAgentRole::Implicit, Some(role))) };
         assert!(assembled.contains(required), "live role assembly lost {required}");
+    }
+    let worker_assembled = { let __p = ha_config::prompt_profile(
+        ha_types::ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker)); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
+        ha_types::ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker))) };
+    for required in [
+        "Sibling workers may run concurrently in the same Git worktree",
+        "NEVER touch, revert, stash, or stage them",
+    ] {
+        assert!(worker_assembled.contains(required), "Worker role assembly lost {required}");
     }
 
     for ext in [

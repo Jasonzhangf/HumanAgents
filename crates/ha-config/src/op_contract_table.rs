@@ -899,7 +899,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Explicit may spawn 1 cohesive Worker (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Use shards=[...] ONLY when >=2 disjoint, heavy slices bring large net speedup with low duplicate-context/merge waste. Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
+        .with_l2("Alias: task.create. Explicit may spawn Worker(s) (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Use shards=[...] in one turn for >=2 independent read-only tracks or disjoint writeScope edits (same Git worktree is fine; avoid splitting simple/coupled work; use wakePolicy=\"any\" if early results unlock next steps). Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
     kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer task.",
         &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
