@@ -808,7 +808,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("providerId", Str, ""),
     opt("wakePolicy", StrEnum(&["each", "all"]), ""),
     opt_for("forkFromTaskId", Str, "", R::IMPLICIT),
-    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::IMPLICIT),
+    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.", R::IMPLICIT),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
@@ -882,7 +882,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Explicit may spawn Worker/Reviewer directly or omit role to delegate to Implicit Leader. Implicit and direct TechMaster set role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Parallel RE\", directive=\"...\", role=\"worker\", shards=[...])."),
+        .with_l2("Alias: task.create. Explicit may spawn 1 cohesive Worker (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Implicit and direct TechMaster default to 1 worker; use shards=[...] ONLY when >=2 disjoint, heavy slices bring large net speedup with low duplicate-context/merge waste. Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer/message.",
         &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
@@ -1518,7 +1518,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("dependsOn", StrArray, ""),
             opt("writeScope", StrArray, ""),
             opt("workspaceCwd", Str, ""),
-            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::IMPLICIT.or(R::TECH_MASTER)),
+            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.", R::IMPLICIT.or(R::TECH_MASTER)),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Swarm),
