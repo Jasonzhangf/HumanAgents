@@ -475,11 +475,12 @@ pub(crate) fn stage_task_directive_images(
 
 const MAX_READ_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
-pub(crate) fn load_local_image_attachment(
+pub(crate) fn load_local_image_attachment_with_max_bytes(
     ws_root: &std::path::Path,
     data_root: &std::path::Path,
     task_id: &str,
     raw_path: &str,
+    max_read_image_bytes: u64,
 ) -> Result<(ha_types::ImageAttachment, String, usize), String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
@@ -515,11 +516,11 @@ pub(crate) fn load_local_image_attachment(
     if !meta.is_file() {
         return Err(format!("目标路径不是普通文件：{}", canonical.display()));
     }
-    if meta.len() > MAX_READ_IMAGE_BYTES {
+    if meta.len() > max_read_image_bytes {
         return Err(format!(
             "图片文件过大（{} bytes > {} bytes 上限）：{}",
             meta.len(),
-            MAX_READ_IMAGE_BYTES,
+            max_read_image_bytes,
             canonical.display()
         ));
     }
@@ -556,6 +557,22 @@ pub(crate) fn load_local_image_attachment(
         display_path,
         byte_len,
     ))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn load_local_image_attachment(
+    ws_root: &std::path::Path,
+    data_root: &std::path::Path,
+    task_id: &str,
+    raw_path: &str,
+) -> Result<(ha_types::ImageAttachment, String, usize), String> {
+    load_local_image_attachment_with_max_bytes(
+        ws_root,
+        data_root,
+        task_id,
+        raw_path,
+        MAX_READ_IMAGE_BYTES,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1636,11 +1653,12 @@ impl KernelRuntime {
             endpoint,
             tools,
         );
+        let recent_quote_max_chars = self.bedrock_tunables().context.recent_quote_max_chars;
         let composed_summary =
             ha_operators::fsm::compose_checkpoint_result_with_recent_quote(
                 summary_text,
                 &rot.compacted_span,
-                ha_operators::fsm::RECENT_QUOTE_MAX_CHARS,
+                recent_quote_max_chars,
                 budget.trigger,
                 ha_operators::context_op::budget::estimate,
             );
