@@ -3,6 +3,7 @@
 //! Pure zero-IO bounds, clamping, strict validation, and relative watermark math
 //! for `BedrockTunables`.
 
+use ha_types::circuit_ops::{mux2_lazy, when};
 use ha_types::BedrockTunables;
 
 pub const ALLOWED_UPGRADE_OVERRIDE_CATEGORIES: &[&str] = &[
@@ -13,23 +14,23 @@ pub const ALLOWED_UPGRADE_OVERRIDE_CATEGORIES: &[&str] = &[
 
 macro_rules! check_max {
     ($errs:expr, $field:literal, $val:expr, $max:expr) => {
-        if $val > $max {
+        when($val > $max, || {
             $errs.push(format!(
                 "{}={} out of allowed range [0..={}]",
                 $field, $val, $max
             ));
-        }
+        });
     };
 }
 
 macro_rules! check_range {
     ($errs:expr, $field:literal, $val:expr, $min:expr, $max:expr) => {
-        if $val < $min || $val > $max {
+        when($val < $min || $val > $max, || {
             $errs.push(format!(
                 "{}={} out of allowed range [{}..={}]",
                 $field, $val, $min, $max
             ));
-        }
+        });
     };
 }
 
@@ -78,15 +79,11 @@ pub fn clamp_bedrock_tunables(mut raw: BedrockTunables) -> BedrockTunables {
     c.thinking_budget_high = c.thinking_budget_high.clamp(0, 131_072);
     c.thinking_budget_max = c.thinking_budget_max.clamp(0, 131_072);
     c.prompt_section_overrides.retain(|k, _| !k.trim().is_empty());
-    let mut trimmed_overrides = std::collections::BTreeMap::new();
-    for (k, v) in std::mem::take(&mut c.prompt_section_overrides) {
-        if trimmed_overrides.len() >= 32 {
-            break;
-        }
-        let clipped: String = v.chars().take(16_384).collect();
-        trimmed_overrides.insert(k, clipped);
-    }
-    c.prompt_section_overrides = trimmed_overrides;
+    c.prompt_section_overrides = std::mem::take(&mut c.prompt_section_overrides)
+        .into_iter()
+        .take(32)
+        .map(|(k, v)| (k, v.chars().take(16_384).collect()))
+        .collect();
 
     let t = &mut raw.turn_loop;
     t.anti_spin_window_ms = t.anti_spin_window_ms.clamp(10_000, 600_000);
@@ -157,16 +154,18 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "context.summaryToolResultThresholdChars", c.summary_tool_result_threshold_chars, 512, 16_384);
     check_range!(errs, "context.summaryToolResultHeadChars", c.summary_tool_result_head_chars, 256, 12_288);
     check_range!(errs, "context.summaryToolResultTailChars", c.summary_tool_result_tail_chars, 128, 4_096);
-    if c.summary_tool_result_head_chars.saturating_add(c.summary_tool_result_tail_chars)
-        > c.summary_tool_result_threshold_chars
-    {
-        errs.push(format!(
-            "context.summaryToolResultHeadChars({}) + TailChars({}) must be <= ThresholdChars({})",
-            c.summary_tool_result_head_chars,
-            c.summary_tool_result_tail_chars,
-            c.summary_tool_result_threshold_chars
-        ));
-    }
+    when(
+        c.summary_tool_result_head_chars.saturating_add(c.summary_tool_result_tail_chars)
+            > c.summary_tool_result_threshold_chars,
+        || {
+            errs.push(format!(
+                "context.summaryToolResultHeadChars({}) + TailChars({}) must be <= ThresholdChars({})",
+                c.summary_tool_result_head_chars,
+                c.summary_tool_result_tail_chars,
+                c.summary_tool_result_threshold_chars
+            ));
+        },
+    );
     check_range!(errs, "context.maxSummaryOmissions", c.max_summary_omissions, 1, 8);
     check_range!(errs, "context.maxReadImageBytes", c.max_read_image_bytes, 1_048_576, 52_428_800);
     check_range!(errs, "context.toolFoldKeepRecent", c.tool_fold_keep_recent, 1, 20);
@@ -175,18 +174,27 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "context.toolFoldPreviewMaxChars", c.tool_fold_preview_max_chars, 64, 2_000);
     check_range!(errs, "context.toolOutputInlineDefaultChars", c.tool_output_inline_default_chars, 2_000, 64_000);
     check_range!(errs, "context.toolOutputInlineHighNoiseChars", c.tool_output_inline_high_noise_chars, 2_000, 64_000);
-    if c.tool_output_inline_high_noise_chars > c.tool_output_inline_default_chars {
-        errs.push("context.toolOutputInlineHighNoiseChars must be <= toolOutputInlineDefaultChars".into());
-    }
+    when(
+        c.tool_output_inline_high_noise_chars > c.tool_output_inline_default_chars,
+        || {
+            errs.push(
+                "context.toolOutputInlineHighNoiseChars must be <= toolOutputInlineDefaultChars"
+                    .into(),
+            );
+        },
+    );
     check_range!(errs, "context.contextWatermarkSuggestOffsetPercent", c.context_watermark_suggest_offset_percent, 10, 50);
     check_range!(errs, "context.contextWatermarkUrgentOffsetPercent", c.context_watermark_urgent_offset_percent, 5, 45);
-    if c.context_watermark_urgent_offset_percent >= c.context_watermark_suggest_offset_percent {
-        errs.push(format!(
-            "context.contextWatermarkUrgentOffsetPercent({}) must be < SuggestOffsetPercent({})",
-            c.context_watermark_urgent_offset_percent,
-            c.context_watermark_suggest_offset_percent
-        ));
-    }
+    when(
+        c.context_watermark_urgent_offset_percent >= c.context_watermark_suggest_offset_percent,
+        || {
+            errs.push(format!(
+                "context.contextWatermarkUrgentOffsetPercent({}) must be < SuggestOffsetPercent({})",
+                c.context_watermark_urgent_offset_percent,
+                c.context_watermark_suggest_offset_percent
+            ));
+        },
+    );
     check_range!(errs, "context.outputReserveTokens", c.output_reserve_tokens, 1_024, 65_536);
     check_range!(errs, "context.recentInputsCap", c.recent_inputs_cap, 2, 64);
     check_range!(errs, "context.diagnosisAnomalyCap", c.diagnosis_anomaly_cap, 2, 50);
@@ -204,22 +212,22 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_max!(errs, "context.thinkingBudgetMedium", c.thinking_budget_medium, 65_536);
     check_max!(errs, "context.thinkingBudgetHigh", c.thinking_budget_high, 131_072);
     check_max!(errs, "context.thinkingBudgetMax", c.thinking_budget_max, 131_072);
-    if c.prompt_section_overrides.len() > 32 {
+    when(c.prompt_section_overrides.len() > 32, || {
         errs.push(format!(
             "context.promptSectionOverrides has {} entries; max is 32",
             c.prompt_section_overrides.len()
         ));
-    }
+    });
     for (k, v) in &c.prompt_section_overrides {
-        if k.trim().is_empty() {
+        when(k.trim().is_empty(), || {
             errs.push("context.promptSectionOverrides contains empty section key".into());
-        }
-        if v.chars().count() > 16_384 {
+        });
+        when(v.chars().count() > 16_384, || {
             errs.push(format!(
                 "context.promptSectionOverrides['{}'] exceeds 16384 chars",
                 k
             ));
-        }
+        });
     }
 
     let t = &raw.turn_loop;
@@ -228,26 +236,26 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "turnLoop.maxEmptyResponseRetries", t.max_empty_response_retries, 1, 10);
     check_range!(errs, "turnLoop.maxTransientRetries", t.max_transient_retries, 1, 20);
     check_range!(errs, "turnLoop.transientRetriesBeforeFailover", t.transient_retries_before_failover, 1, 20);
-    if t.transient_retries_before_failover > t.max_transient_retries {
+    when(t.transient_retries_before_failover > t.max_transient_retries, || {
         errs.push(format!(
             "turnLoop.transientRetriesBeforeFailover({}) must be <= maxTransientRetries({})",
             t.transient_retries_before_failover, t.max_transient_retries
         ));
-    }
+    });
     check_range!(errs, "turnLoop.maxConsecutiveToolFailures", t.max_consecutive_tool_failures, 2, 10);
     check_range!(errs, "turnLoop.minFittedOutputTokens", t.min_fitted_output_tokens, 256, 8_192);
     check_range!(errs, "turnLoop.outputCapSafetyMarginTokens", t.output_cap_safety_margin_tokens, 256, 16_384);
     check_range!(errs, "turnLoop.roleStepReminderThreshold", t.role_step_reminder_threshold, 3, 50);
     check_range!(errs, "turnLoop.repeatToolGentleThreshold", t.repeat_tool_gentle_threshold, 2, 19);
     check_range!(errs, "turnLoop.repeatToolDetailedThreshold", t.repeat_tool_detailed_threshold, 3, 20);
-    if t.repeat_tool_gentle_threshold >= t.repeat_tool_detailed_threshold {
+    when(t.repeat_tool_gentle_threshold >= t.repeat_tool_detailed_threshold, || {
         errs.push("turnLoop.repeatToolGentleThreshold must be < repeatToolDetailedThreshold".into());
-    }
+    });
     check_range!(errs, "turnLoop.workerReadonlyGentleThreshold", t.worker_readonly_gentle_threshold, 5, 49);
     check_range!(errs, "turnLoop.workerReadonlyDetailedThreshold", t.worker_readonly_detailed_threshold, 6, 50);
-    if t.worker_readonly_gentle_threshold >= t.worker_readonly_detailed_threshold {
+    when(t.worker_readonly_gentle_threshold >= t.worker_readonly_detailed_threshold, || {
         errs.push("turnLoop.workerReadonlyGentleThreshold must be < workerReadonlyDetailedThreshold".into());
-    }
+    });
     check_max!(errs, "turnLoop.notificationCoalesceWindowMs", t.notification_coalesce_window_ms, 600_000);
     check_range!(errs, "turnLoop.maxLiveImplicitSessionsPerProject", t.max_live_implicit_sessions_per_project, 1, 64);
     check_range!(errs, "turnLoop.sseReasoningFlushMs", t.sse_reasoning_flush_ms, 30, 1_000);
@@ -268,15 +276,15 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "pluginHost.wasmMaxIoBytes", p.wasm_max_io_bytes, 4_096, 16_777_216);
     check_range!(errs, "pluginHost.rehearsalLatencySampleCap", p.rehearsal_latency_sample_cap, 32, 10_000);
     for (k, v) in &p.upgrade_target_category_overrides {
-        if k.trim().is_empty() {
+        when(k.trim().is_empty(), || {
             errs.push("pluginHost.upgradeTargetCategoryOverrides contains empty target key".into());
-        }
-        if !ALLOWED_UPGRADE_OVERRIDE_CATEGORIES.contains(&v.trim()) {
+        });
+        when(!ALLOWED_UPGRADE_OVERRIDE_CATEGORIES.contains(&v.trim()), || {
             errs.push(format!(
                 "pluginHost.upgradeTargetCategoryOverrides['{}']='{}' invalid; expected one of {:?}",
                 k, v, ALLOWED_UPGRADE_OVERRIDE_CATEGORIES
             ));
-        }
+        });
     }
 
     let s = &raw.storage_and_boot;
@@ -293,11 +301,7 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "storageAndBoot.poisonPillRetryThreshold", s.poison_pill_retry_threshold, 1, 50);
     check_range!(errs, "storageAndBoot.gracefulRestartMaxWaitMs", s.graceful_restart_max_wait_ms, 100, 60_000);
 
-    if errs.is_empty() {
-        Ok(())
-    } else {
-        Err(errs)
-    }
+    mux2_lazy(errs.is_empty(), || Ok(()), || Err(errs))
 }
 
 /// Computes `(suggest_percent, urgent_percent)` strictly below `auto_rotate_percent`.

@@ -5,7 +5,7 @@
 //! Zero I/O, zero hard-blocking on stale goals, and zero manual table scans: every decision
 //! evaluates an exhaustive `HitMode::Unique` `FlagRowPolicy` table.
 
-use ha_types::circuit_ops::mux2_lazy;
+use ha_types::circuit_ops::{mux2_lazy, on_some, when};
 use ha_types::ConsoleAgentRole;
 use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
 use pipeline_runtime::operators::parse_gate;
@@ -385,9 +385,9 @@ pub fn build_goal_update_receipt(
         },
         "reconcileAdvisoryKind": format!("{advisory_kind:?}"),
     });
-    if let (Some(msg), Some(obj)) = (advisory, out.as_object_mut()) {
+    on_some(advisory.zip(out.as_object_mut()), |(msg, obj)| {
         obj.insert("reconcileAdvisory".into(), Value::String(msg));
-    }
+    });
     out
 }
 
@@ -407,7 +407,7 @@ pub fn format_coordinator_inflight_tail_digest(
     );
 
     let mut sections: Vec<String> = Vec::new();
-    if include_tasks {
+    when(include_tasks, || {
         let mut lines: Vec<String> = tasks
             .iter()
             .take(MAX_TAIL_INFLIGHT_TASKS)
@@ -417,20 +417,20 @@ pub fn format_coordinator_inflight_tail_digest(
             })
             .collect();
         let remaining = tasks.len().saturating_sub(MAX_TAIL_INFLIGHT_TASKS);
-        if remaining > 0 {
+        when(remaining > 0, || {
             lines.push(format!("- ... (+{remaining} more in swarm.list)"));
-        }
+        });
         sections.push(format!(
             "<inflight-project-tasks count=\"{}\">\n当前项目在途任务（真实 taskId）：\n{}\n</inflight-project-tasks>",
             tasks.len(),
             lines.join("\n")
         ));
-    }
-    if include_hint {
+    });
+    when(include_hint, || {
         sections.push(
             "<goal-update-check>\n若用户本条消息补充或改变了目标方向，请先判断是否需要调用 task.op(action=\"update_goal\", mode=\"append\"|\"replace\", goal=\"...\") 更新任务目标；更新后会自动返回当前在途任务与活跃资源，再由你自行判断需要调整、停止或回收哪些工作。\n</goal-update-check>".to_string()
         );
-    }
+    });
     mux2_lazy(
         sections.is_empty(),
         || None,

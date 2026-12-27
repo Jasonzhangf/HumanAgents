@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
+use ha_types::circuit_ops::{mux2_lazy, mux_opt_lazy, on_ok, on_some, when};
 
 pub(crate) fn hydrate_mcp_servers(store: &mut UiV2AppStore, val: &Value) {
     let Some(arr) = val
@@ -304,11 +304,15 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
         let trimmed = raw.trim();
         let mut chars = trimmed.chars();
         let head: String = chars.by_ref().take(max_chars).collect();
-        if chars.next().is_some() {
-            format!("{head}…")
-        } else {
-            head
-        }
+        pipeline_runtime::operators::mux::mux2_lazy(
+            chars.next().is_some(),
+            head,
+            |mut h| {
+                h.push('…');
+                h
+            },
+            |h| h,
+        )
     };
 
     let mut time_series = Vec::new();
@@ -332,11 +336,11 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                 .unwrap_or(0);
             let b_calls = p.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
             let b_errs = p.get("errors").and_then(value_as_u64_rounded).unwrap_or(0);
-            let height_pct = if max_tok == 0 || b_tok == 0 {
-                if b_calls > 0 { 8 } else { 4 }
-            } else {
-                ((b_tok.saturating_mul(100) / max_tok).clamp(4, 100)) as u8
-            };
+            let height_pct = mux2_lazy(
+                max_tok == 0 || b_tok == 0,
+                || pipeline_runtime::operators::mux::mux2(b_calls > 0, 8u8, 4u8),
+                || ((b_tok.saturating_mul(100) / max_tok).clamp(4, 100)) as u8,
+            );
             time_series.push(crate::store::UsageTimeBucket {
                 label,
                 total_tokens: b_tok,
@@ -439,10 +443,10 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
     let mut cache_anomaly_status = "healthy".to_string();
     let mut cache_anomaly_rows = Vec::new();
     on_some(val.get("cacheAnomalies").and_then(Value::as_object), |ca| {
-        if let Some(st) = ca.get("status").and_then(Value::as_str) {
+        on_some(ca.get("status").and_then(Value::as_str), |st| {
             cache_anomaly_status = st.to_string();
-        }
-        if let Some(alerts) = ca.get("activeAlerts").and_then(Value::as_array) {
+        });
+        on_some(ca.get("activeAlerts").and_then(Value::as_array), |alerts| {
             for a in alerts.iter().take(12) {
                 let target = str_or(a, "targetLabel", "targetKey").unwrap_or("目标");
                 let cur_hit = a
@@ -450,12 +454,17 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                     .and_then(value_as_u64_rounded)
                     .unwrap_or(0);
                 let base_opt = a.get("baselineHitRate").and_then(value_as_u64_rounded);
-                let hit_desc = match base_opt {
-                    Some(base) => format!("{cur_hit}% (基线 {base}%)"),
-                    None => format!("{cur_hit}%"),
-                };
+                let hit_desc = mux_opt_lazy(
+                    base_opt,
+                    |base| format!("{cur_hit}% (基线 {base}%)"),
+                    || format!("{cur_hit}%"),
+                );
                 let sev = a.get("severity").and_then(Value::as_str).unwrap_or("warning");
-                let sev_lbl = if sev == "critical" { "严重" } else { "告警" };
+                let sev_lbl = pipeline_runtime::operators::mux::mux2(
+                    sev == "critical",
+                    "严重",
+                    "告警",
+                );
                 let summary = a.get("summary").and_then(Value::as_str).unwrap_or("");
                 cache_anomaly_rows.push(vec![
                     clip_label(target, 18),
@@ -464,7 +473,7 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                     clip_label(summary, 28),
                 ]);
             }
-        }
+        });
     });
 
     store.usage_kpis = Some(UsageStatsSummary {
@@ -664,9 +673,9 @@ pub(crate) fn hydrate_android_storage_policy(store: &mut UiV2AppStore, val: &Val
             .or_else(|| val.get("mountedFolders"))
             .and_then(Value::as_array),
         |arr| {
-            if let Ok(raw) = serde_json::to_string(arr) {
+            on_ok(serde_json::to_string(arr), |raw| {
                 store.android_storage_policy.raw_mounted_folders_json = raw;
-            }
+            });
         },
     );
 }
@@ -1870,33 +1879,41 @@ fn format_cordis_scope_label(val: Option<&Value>) -> String {
     let Some(scope) = val else {
         return "global".to_string();
     };
-    if let Some(s) = scope.as_str() {
-        return s.to_string();
-    }
-    if let Some(obj) = scope.as_object() {
-        if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
-            let pid = obj.get("pluginId").and_then(Value::as_str).unwrap_or("");
-            let ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
-            let proj = obj.get("projectId").and_then(Value::as_str).unwrap_or("");
-            if !pid.is_empty() && !ver.is_empty() {
-                return format!("{kind}:{pid}:{ver}");
-            }
-            if !proj.is_empty() {
-                return format!("{kind}:{proj}");
-            }
-            return kind.to_string();
-        }
-        if let Some(reh) = obj.get("rehearsal").or_else(|| obj.get("Rehearsal")) {
-            let pid = reh.get("pluginId").and_then(Value::as_str).unwrap_or("");
-            let ver = reh.get("version").and_then(Value::as_str).unwrap_or("");
-            return format!("rehearsal:{pid}:{ver}");
-        }
-        if let Some(can) = obj.get("canary").or_else(|| obj.get("Canary")) {
-            let proj = can.get("projectId").and_then(Value::as_str).unwrap_or("");
-            return format!("canary:{proj}");
-        }
-    }
-    "global".to_string()
+    scope
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            let obj = scope.as_object()?;
+            obj.get("kind")
+                .and_then(Value::as_str)
+                .map(|kind| {
+                    let pid = obj.get("pluginId").and_then(Value::as_str).unwrap_or("");
+                    let ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
+                    let proj = obj.get("projectId").and_then(Value::as_str).unwrap_or("");
+                    (!pid.is_empty() && !ver.is_empty())
+                        .then(|| format!("{kind}:{pid}:{ver}"))
+                        .or_else(|| (!proj.is_empty()).then(|| format!("{kind}:{proj}")))
+                        .unwrap_or_else(|| kind.to_string())
+                })
+                .or_else(|| {
+                    obj.get("rehearsal")
+                        .or_else(|| obj.get("Rehearsal"))
+                        .map(|reh| {
+                            let pid = reh.get("pluginId").and_then(Value::as_str).unwrap_or("");
+                            let ver = reh.get("version").and_then(Value::as_str).unwrap_or("");
+                            format!("rehearsal:{pid}:{ver}")
+                        })
+                })
+                .or_else(|| {
+                    obj.get("canary")
+                        .or_else(|| obj.get("Canary"))
+                        .map(|can| {
+                            let proj = can.get("projectId").and_then(Value::as_str).unwrap_or("");
+                            format!("canary:{proj}")
+                        })
+                })
+        })
+        .unwrap_or_else(|| "global".to_string())
 }
 
 fn parse_cordis_service_list(val: Option<&Value>) -> Vec<String> {
@@ -1904,25 +1921,26 @@ fn parse_cordis_service_list(val: Option<&Value>) -> Vec<String> {
         .map(|arr| {
             arr.iter()
                 .filter_map(|item| {
-                    if let Some(s) = item.as_str() {
-                        let clean = s.trim();
-                        return (!clean.is_empty()).then(|| clean.to_string());
-                    }
-                    let name = item.get("name").and_then(Value::as_str)?.trim();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    let ver = item
-                        .get("contractVersion")
-                        .or_else(|| item.get("contract_version"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    Some(mux2_lazy(
-                        ver.is_empty(),
-                        || name.to_string(),
-                        || format!("{name}@{ver}"),
-                    ))
+                    item.as_str()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            let name = item.get("name").and_then(Value::as_str)?.trim();
+                            let ver = item
+                                .get("contractVersion")
+                                .or_else(|| item.get("contract_version"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            (!name.is_empty()).then(|| {
+                                mux2_lazy(
+                                    ver.is_empty(),
+                                    || name.to_string(),
+                                    || format!("{name}@{ver}"),
+                                )
+                            })
+                        })
                 })
                 .collect()
         })
@@ -2121,41 +2139,35 @@ pub(crate) fn hydrate_cordis_graph(store: &mut UiV2AppStore, val: &Value) {
     let mut services = Vec::new();
     on_some(root.get("services").and_then(Value::as_array), |arr| {
         for s in arr {
-            if let Some(name) = s.as_str() {
-                let clean = name.trim();
-                when(!clean.is_empty(), || {
-                    services.push(crate::store::CordisServiceSpecVm {
-                        name: clean.to_string(),
-                        ..crate::store::CordisServiceSpecVm::default()
-                    });
+            let parsed = s
+                .as_str()
+                .map(|name| name.trim())
+                .filter(|clean| !clean.is_empty())
+                .map(|clean| crate::store::CordisServiceSpecVm {
+                    name: clean.to_string(),
+                    ..crate::store::CordisServiceSpecVm::default()
+                })
+                .or_else(|| {
+                    let name = s.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                    (!name.is_empty()).then(|| crate::store::CordisServiceSpecVm {
+                        name: name.to_string(),
+                        contract_version: s
+                            .get("contractVersion")
+                            .or_else(|| s.get("contract_version"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        provider_fiber_id: s
+                            .get("providerFiberId")
+                            .or_else(|| s.get("provider_fiber_id"))
+                            .or_else(|| s.get("provider"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        scope: format_cordis_scope_label(s.get("scope")),
+                    })
                 });
-                continue;
-            }
-            let name = s
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let Some(()) = (!name.is_empty()).then_some(()) else {
-                continue;
-            };
-            services.push(crate::store::CordisServiceSpecVm {
-                name: name.to_string(),
-                contract_version: s
-                    .get("contractVersion")
-                    .or_else(|| s.get("contract_version"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                provider_fiber_id: s
-                    .get("providerFiberId")
-                    .or_else(|| s.get("provider_fiber_id"))
-                    .or_else(|| s.get("provider"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                scope: format_cordis_scope_label(s.get("scope")),
-            });
+            on_some(parsed, |spec| services.push(spec));
         }
     });
     let scopes = root

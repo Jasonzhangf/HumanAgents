@@ -748,11 +748,11 @@ fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         delivery_event_id,
     });
     s.active_goal_patch_seq = s.active_goal_patch_seq.max(patch_seq);
-    let label = if mode == ha_types::GoalPatchMode::Replace {
-        "目标更新"
-    } else {
-        "目标补充"
-    };
+    let label = mux::mux2(
+        mode == ha_types::GoalPatchMode::Replace,
+        "目标更新",
+        "目标补充",
+    );
     s.progress_note = Some(format!(
         "{label} #{patch_seq}：{}",
         text.chars().take(80).collect::<String>()
@@ -1918,9 +1918,9 @@ impl JsonlStore {
         for line in raw.lines() {
             let trimmed = line.trim();
             when(!trimmed.is_empty(), || {
-                if let Err(err) = Self::fold_snapshot_line(&mut acc, trimmed) {
+                on_some(Self::fold_snapshot_line(&mut acc, trimmed).err(), |err| {
                     eprintln!("[ha-store] skipped malformed archived snapshot line for {task_id}: {err}");
-                }
+                });
             });
         }
         acc.into_output()

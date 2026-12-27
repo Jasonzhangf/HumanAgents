@@ -14,3 +14,4 @@
   - **Blocked Milestone -> Report & Propose Directions**: If capped out, keep the live slot healthy, report per-round measurements, and propose 2–3 concrete technical directions/trade-offs to discuss with the user.
   - **Shadow Dry-Run Non-Recursion Guard**: In `[Dry-Run]` shadow worker mode, return observed evidence via `turn.end`; never spawn nested `dry_run` workers or mutate live overrides.
   - **30-Min Verification Window**: Confirm `verifying` versions with live evidence before the 30-minute deadline or roll back immediately.
+- **TechMaster Operations Handbook**: For HumanAgent crate ownership, 3-tier Bedrock/plugin/RSI change gates, `BedrockTunables` hot-tuning, worktree/PR/Staged Drain OTA delivery, and WAL/PDP tracing, read `.agents/skills/humanagent-techmaster-ops/SKILL.md` on demand.

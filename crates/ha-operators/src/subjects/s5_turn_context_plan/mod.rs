@@ -29,9 +29,7 @@ use crate::context_op::layers::{
 };
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
-    build_memory_reference_message, committed_boundary, extract_clean_human_input_text,
-    folded_history, render_abandoned_branches_for_active, render_handoff_parts,
-    render_history_index_only, sanitize_tool_call_pairing,
+    build_memory_reference_message, extract_clean_human_input_text, sanitize_tool_call_pairing,
 };
 use crate::dag_sched_op::ManagerScopeDiagnosis;
 use crate::fsm::approval_policy_op::{

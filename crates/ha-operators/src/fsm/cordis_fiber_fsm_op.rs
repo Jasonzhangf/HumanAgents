@@ -8,6 +8,7 @@ use super::table_engine::{
     ontology_is_op_enabled, TransitionRule,
 };
 use super::EnabledOp;
+use ha_types::circuit_ops::{on_some, when};
 use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -244,28 +245,25 @@ pub fn plan_lkg_retention_pruning(
     keep_healthy: usize,
 ) -> Vec<String> {
     let mut keep = BTreeSet::new();
-    if let Some(a) = active {
+    on_some(active, |a| {
         keep.insert(a);
-    }
-    if let Some(l) = lkg {
+    });
+    on_some(lkg, |l| {
         keep.insert(l);
-    }
+    });
     let mut newest_kept = BTreeSet::new();
     for ver in versions_oldest_first.iter().rev() {
-        if newest_kept.len() >= keep_healthy {
-            break;
-        }
-        if newest_kept.insert(*ver) {
+        when(newest_kept.len() < keep_healthy && newest_kept.insert(*ver), || {
             keep.insert(*ver);
-        }
+        });
     }
 
     let mut seen_pruned = BTreeSet::new();
     let mut pruned = Vec::new();
     for ver in versions_oldest_first {
-        if !keep.contains(*ver) && seen_pruned.insert(*ver) {
+        when(!keep.contains(*ver) && seen_pruned.insert(*ver), || {
             pruned.push((*ver).to_string());
-        }
+        });
     }
     pruned
 }

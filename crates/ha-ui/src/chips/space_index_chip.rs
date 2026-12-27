@@ -16,6 +16,7 @@ use crate::ops::{
 };
 use crate::store::{ChatSessionSummary, SessionSearchHit, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
+use ha_types::circuit_ops::{mux2_lazy, on_some, when};
 use ha_types::TaskSnapshot;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::mux;
@@ -524,7 +525,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         proj.is_expanded,
         (),
         |_| {
-            if proj.is_self_source {
+            when(proj.is_self_source, || {
                 let explicit_ak = project_explicit_agent_key(&proj.id);
                 let tm_ak = format!("{}:tech_master", proj.id);
                 let esc_exp_ak = escape_html(&explicit_ak);
@@ -578,7 +579,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 sessions_html.push_str(&format!(
                     r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="dot {exp_dot}" aria-hidden="true"></span><span class="session-title">交互 Agent</span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="dot {tm_dot}" aria-hidden="true"></span><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
                 ));
-            }
+            });
             let local_q = proj.local_query.trim();
             let local_q_lower = local_q.to_lowercase();
             let esc_q = escape_html(&proj.local_query);
@@ -640,17 +641,25 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                         sessions_html.push_str(&session_row_html(row));
                     }
                     sessions_html.push_str("</div>");
-                    if local_q.is_empty() && history.len() > HISTORY_COLLAPSED_LIMIT {
-                        if hidden_count > 0 {
-                            sessions_html.push_str(&format!(
-                                r#"<button type="button" class="sess-expand-btn" data-ui-act="toggle-project-history" data-project-id="{esc_id}"><span>展开全部历史（还有 {hidden_count} 条）</span><span aria-hidden="true">▾</span></button>"#
-                            ));
-                        } else {
-                            sessions_html.push_str(&format!(
-                                r#"<button type="button" class="sess-expand-btn" data-ui-act="toggle-project-history" data-project-id="{esc_id}"><span>收起历史会话</span><span aria-hidden="true">▴</span></button>"#
-                            ));
-                        }
-                    }
+                    when(
+                        local_q.is_empty() && history.len() > HISTORY_COLLAPSED_LIMIT,
+                        || {
+                            let btn_html = mux2_lazy(
+                                hidden_count > 0,
+                                || {
+                                    format!(
+                                        r#"<button type="button" class="sess-expand-btn" data-ui-act="toggle-project-history" data-project-id="{esc_id}"><span>展开全部历史（还有 {hidden_count} 条）</span><span aria-hidden="true">▾</span></button>"#
+                                    )
+                                },
+                                || {
+                                    format!(
+                                        r#"<button type="button" class="sess-expand-btn" data-ui-act="toggle-project-history" data-project-id="{esc_id}"><span>收起历史会话</span><span aria-hidden="true">▴</span></button>"#
+                                    )
+                                },
+                            );
+                            sessions_html.push_str(&btn_html);
+                        },
+                    );
                     sessions_html.push_str("</div>");
                 },
             );
@@ -719,9 +728,9 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         vm.new_session_kind,
     ));
     out.push_str(r#"<div class="sb-scroll">"#);
-    if let Some(ceo) = &vm.ceo {
+    on_some(vm.ceo.as_ref(), |ceo| {
         out.push_str(&emit_ceo_pin_html(ceo));
-    }
+    });
     out.push_str(&format!(
         r#"<div class="sb-section-label"><span class="sb-section-title"><span>Sessions</span><span class="sb-session-count">{total_sessions}</span></span><button type="button" class="sb-new-ws-btn" data-goto-panel="workspaces" title="添加新工作区 (New Workspace)" aria-label="New Workspace">{plus_ic}<span>New Workspace</span></button></div><div class="proj-list" id="workspace-tree">"#
     ));
@@ -748,13 +757,13 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
 
 fn highlight_query_html(text: &str, query: &str) -> String {
     let q = query.trim();
-    if q.is_empty() {
+    let Some(()) = (!q.is_empty()).then_some(()) else {
         return escape_html(text);
-    }
+    };
     let q_chars: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
-    if q_chars.is_empty() {
+    let Some(()) = (!q_chars.is_empty()).then_some(()) else {
         return escape_html(text);
-    }
+    };
     let mut out = String::with_capacity(text.len() + 16);
     let src_chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut lower_chars: Vec<char> = Vec::with_capacity(src_chars.len());
@@ -768,11 +777,13 @@ fn highlight_query_html(text: &str, query: &str) -> String {
     let mut pos = 0usize;
     let mut emitted_src = 0usize;
     while pos + q_chars.len() <= lower_chars.len() {
-        if lower_chars[pos..pos + q_chars.len()] == q_chars[..] {
+        let matched = lower_chars[pos..pos + q_chars.len()] == q_chars[..];
+        let mut advance = 1usize;
+        when(matched, || {
             let start_src = lower_to_src[pos];
             let end_lower = pos + q_chars.len() - 1;
             let end_src = lower_to_src[end_lower] + 1;
-            if start_src >= emitted_src && end_src > start_src {
+            when(start_src >= emitted_src && end_src > start_src, || {
                 let prefix_byte = src_chars[emitted_src].0;
                 let match_start_byte = src_chars[start_src].0;
                 let match_end_byte = src_chars.get(end_src).map(|p| p.0).unwrap_or(text.len());
@@ -781,16 +792,15 @@ fn highlight_query_html(text: &str, query: &str) -> String {
                 out.push_str(&escape_html(&text[match_start_byte..match_end_byte]));
                 out.push_str("</mark>");
                 emitted_src = end_src;
-                pos += q_chars.len();
-                continue;
-            }
-        }
-        pos += 1;
+                advance = q_chars.len();
+            });
+        });
+        pos += advance;
     }
-    if emitted_src < src_chars.len() {
+    when(emitted_src < src_chars.len(), || {
         let tail_byte = src_chars[emitted_src].0;
         out.push_str(&escape_html(&text[tail_byte..]));
-    }
+    });
     out
 }
 
@@ -805,58 +815,58 @@ fn collect_local_search_hits(store: &UiV2AppStore) -> Vec<SessionSearchHit> {
         "global:ceo".to_string(),
         store.ceo_agent_key.clone(),
     );
-    if !scope_current || active_pid.is_empty() || active_pid == "global" {
-        agent_keys.push(("global".to_string(), ceo_key));
-    }
-    for proj in &store.projects {
-        if scope_current && proj.id != active_pid {
-            continue;
-        }
+    when(
+        !scope_current || active_pid.is_empty() || active_pid == "global",
+        || {
+            agent_keys.push(("global".to_string(), ceo_key));
+        },
+    );
+    for proj in store
+        .projects
+        .iter()
+        .filter(|proj| !scope_current || proj.id == active_pid)
+    {
         agent_keys.push((proj.id.clone(), project_explicit_agent_key(&proj.id)));
     }
     let mut hits = Vec::new();
     for (pid, ak) in agent_keys {
-        let mut sessions = store
+        let sessions = store
             .sessions_by_agent
             .get(&ak)
+            .filter(|v| !v.is_empty())
             .cloned()
-            .unwrap_or_default();
-        if sessions.is_empty() {
-            sessions = store.sessions_for_agent(&ak);
-        }
+            .unwrap_or_else(|| store.sessions_for_agent(&ak));
         for s in sessions {
             let is_active_state = !s.archived && s.has_live_task;
-            let state_ok = match kind {
-                "active" => is_active_state,
-                "history" => !is_active_state,
-                _ => true,
-            };
-            if !state_ok {
-                continue;
-            }
+            let state_ok = mux::priority_mux(
+                [
+                    (kind == "active", is_active_state),
+                    (kind == "history", !is_active_state),
+                ],
+                true,
+            );
             let matched = q.is_empty()
                 || s.title.to_lowercase().contains(&q)
                 || s.last_message_preview.to_lowercase().contains(&q)
                 || pid.to_lowercase().contains(&q)
                 || s.session_id.to_lowercase().contains(&q);
-            if !matched {
-                continue;
-            }
-            hits.push(SessionSearchHit {
-                session_id: s.session_id,
-                agent_key: ak.clone(),
-                project_id: pid.clone(),
-                title: mux::mux2_owned(
-                    s.title.trim().is_empty(),
-                    "主会话".to_string(),
-                    s.title,
-                ),
-                archived: s.archived,
-                has_live_task: s.has_live_task,
-                updated_at: s.updated_at,
-                preview: s.last_message_preview.clone(),
-                snippet: s.last_message_preview,
-                matched_in_body: false,
+            when(state_ok && matched, || {
+                hits.push(SessionSearchHit {
+                    session_id: s.session_id,
+                    agent_key: ak.clone(),
+                    project_id: pid.clone(),
+                    title: mux::mux2_owned(
+                        s.title.trim().is_empty(),
+                        "主会话".to_string(),
+                        s.title,
+                    ),
+                    archived: s.archived,
+                    has_live_task: s.has_live_task,
+                    updated_at: s.updated_at,
+                    preview: s.last_message_preview.clone(),
+                    snippet: s.last_message_preview,
+                    matched_in_body: false,
+                });
             });
         }
     }
@@ -914,9 +924,9 @@ fn render_search_hit_html(hit: &SessionSearchHit, query: &str) -> String {
 /// Global session search modal (`⌘K` / sidebar search button).
 /// Mounted at shell root so it remains accessible even when the mobile sidebar is closed.
 pub fn render_global_search_modal(store: &UiV2AppStore) -> String {
-    if !store.global_search_open {
+    let Some(()) = store.global_search_open.then_some(()) else {
         return String::new();
-    }
+    };
     let query = &store.global_search_query;
     let esc_query = escape_html(query);
     let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);
@@ -932,22 +942,28 @@ pub fn render_global_search_modal(store: &UiV2AppStore) -> String {
     let kind_hist_cls = mux::mux2(store.global_search_kind == "history", "filter-chip is-active", "filter-chip");
     let body_cls = mux::mux2(store.global_search_include_body, "filter-chip is-active", "filter-chip");
 
-    let hits: Vec<SessionSearchHit> = if store.live_sync_enabled {
-        store.global_search_hits.clone()
-    } else {
-        collect_local_search_hits(store)
-    };
-    let results_html = if store.live_sync_enabled && store.global_search_loading && hits.is_empty() {
-        String::from(r#"<div class="search-empty">正在检索全部历史会话…</div>"#)
-    } else if hits.is_empty() {
-        String::from(r#"<div class="search-empty">未找到匹配会话</div>"#)
-    } else {
-        let mut buf = String::with_capacity(hits.len() * 240);
-        for hit in &hits {
-            buf.push_str(&render_search_hit_html(hit, query));
-        }
-        buf
-    };
+    let hits: Vec<SessionSearchHit> = mux2_lazy(
+        store.live_sync_enabled,
+        || store.global_search_hits.clone(),
+        || collect_local_search_hits(store),
+    );
+    let results_html = mux2_lazy(
+        store.live_sync_enabled && store.global_search_loading && hits.is_empty(),
+        || String::from(r#"<div class="search-empty">正在检索全部历史会话…</div>"#),
+        || {
+            mux2_lazy(
+                hits.is_empty(),
+                || String::from(r#"<div class="search-empty">未找到匹配会话</div>"#),
+                || {
+                    let mut buf = String::with_capacity(hits.len() * 240);
+                    for hit in &hits {
+                        buf.push_str(&render_search_hit_html(hit, query));
+                    }
+                    buf
+                },
+            )
+        },
+    );
     let loading_hint = mux::mux2(
         store.live_sync_enabled && store.global_search_loading,
         r#"<span class="search-loading-tag">检索中…</span>"#,

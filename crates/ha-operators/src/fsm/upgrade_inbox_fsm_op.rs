@@ -10,6 +10,7 @@ use super::table_engine::{
 };
 use super::EnabledOp;
 use appsdk_table_engine::{decide, Mode};
+use ha_types::circuit_ops::mux2_lazy;
 use ha_types::UpgradeInboxStatus;
 use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, IS, NOT};
 use serde::{Deserialize, Serialize};
@@ -232,11 +233,11 @@ pub fn classify_upgrade_target_category(target_plugin: &str) -> &'static str {
     decide(
         UPGRADE_TARGET_CATEGORY_TABLE,
         Mode::Ordered,
-        |rule| match rule.kind {
-            TargetMatchKind::Exact => norm == rule.pattern,
-            TargetMatchKind::Prefix => norm.starts_with(rule.pattern),
-            TargetMatchKind::Contains => norm.contains(rule.pattern),
-            TargetMatchKind::Fallback => true,
+        |rule| {
+            (matches!(rule.kind, TargetMatchKind::Exact) && norm == rule.pattern)
+                || (matches!(rule.kind, TargetMatchKind::Prefix) && norm.starts_with(rule.pattern))
+                || (matches!(rule.kind, TargetMatchKind::Contains) && norm.contains(rule.pattern))
+                || matches!(rule.kind, TargetMatchKind::Fallback)
         },
         |rule| Ok(rule.category),
     )
@@ -252,25 +253,33 @@ pub fn classify_upgrade_target_category_with_overrides(
 ) -> &'static str {
     let default_cat = classify_upgrade_target_category(target_plugin);
     // Safety invariant: overrides may never downgrade kernel_ota targets.
-    if default_cat == UPGRADE_CATEGORY_KERNEL_OTA {
-        return UPGRADE_CATEGORY_KERNEL_OTA;
-    }
-    let raw_key = target_plugin.trim();
-    let norm_key = raw_key.to_ascii_lowercase().replace('_', "-");
-    overrides
-        .get(raw_key)
-        .or_else(|| overrides.get(&norm_key))
-        .and_then(|cat| normalize_upgrade_category(cat))
-        .unwrap_or(default_cat)
+    mux2_lazy(
+        default_cat == UPGRADE_CATEGORY_KERNEL_OTA,
+        || UPGRADE_CATEGORY_KERNEL_OTA,
+        || {
+            let raw_key = target_plugin.trim();
+            let norm_key = raw_key.to_ascii_lowercase().replace('_', "-");
+            overrides
+                .get(raw_key)
+                .or_else(|| overrides.get(&norm_key))
+                .and_then(|cat| normalize_upgrade_category(cat))
+                .unwrap_or(default_cat)
+        },
+    )
 }
 
+const VALID_UPGRADE_CATEGORIES: &[&str] = &[
+    UPGRADE_CATEGORY_LOW_RISK,
+    UPGRADE_CATEGORY_HIGH_RISK,
+    UPGRADE_CATEGORY_KERNEL_OTA,
+];
+
 pub fn normalize_upgrade_category(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        UPGRADE_CATEGORY_LOW_RISK => Some(UPGRADE_CATEGORY_LOW_RISK),
-        UPGRADE_CATEGORY_HIGH_RISK => Some(UPGRADE_CATEGORY_HIGH_RISK),
-        UPGRADE_CATEGORY_KERNEL_OTA => Some(UPGRADE_CATEGORY_KERNEL_OTA),
-        _ => None,
-    }
+    let trimmed = raw.trim();
+    VALID_UPGRADE_CATEGORIES
+        .iter()
+        .copied()
+        .find(|c| *c == trimmed)
 }
 
 fn is_dedup_token_char(c: char) -> bool {
@@ -278,23 +287,16 @@ fn is_dedup_token_char(c: char) -> bool {
 }
 
 fn normalize_dedup_segment(raw: &str, max_tokens: usize, max_chars: usize) -> String {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for ch in raw.trim().to_lowercase().chars() {
-        if is_dedup_token_char(ch) {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            tokens.push(std::mem::take(&mut cur));
-            if tokens.len() >= max_tokens {
-                break;
-            }
-        }
-    }
-    if !cur.is_empty() && tokens.len() < max_tokens {
-        tokens.push(cur);
-    }
-    let joined = tokens.join("-");
-    joined.chars().take(max_chars).collect()
+    raw.trim()
+        .to_lowercase()
+        .split(|c: char| !is_dedup_token_char(c))
+        .filter(|tok| !tok.is_empty())
+        .take(max_tokens)
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 /// Deterministic normalized deduplication key `<target_plugin>::<signature>`.

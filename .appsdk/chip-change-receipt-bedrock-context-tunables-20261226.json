@@ -1,19 +1,34 @@
 {
   "schema": "appsdk-chip-change-receipt/v1",
   "repo_root": "/Volumes/extension/playground/humanagent/bc-context-chip-20261226",
-  "phase": "bug_bound",
+  "phase": "verified_green",
   "bug_id": "BUG-proj-787818a8-0189",
   "root_cause_layer": "cold_table",
   "covered_files": [
+    ".agents/skills/humanagent-techmaster-ops/",
+    "crates/ha-config/prompts/items/role_tech_master.md",
+    "crates/ha-operators/src/bedrock_tunables_op.rs",
+    "crates/ha-operators/src/fsm/cordis_fiber_fsm_op.rs",
+    "crates/ha-operators/src/fsm/execution_dag_op.rs",
+    "crates/ha-operators/src/fsm/plugin_lifecycle_fsm_op.rs",
+    "crates/ha-operators/src/fsm/upgrade_inbox_fsm_op.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/history.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/layers.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/mod.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/policy.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/prefix.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/step_budget.rs",
     "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs",
     "crates/ha-operators/src/wasm_chips/budget.rs",
-    "crates/ha-runtime/src/turn_loop/context.rs"
+    "crates/ha-runtime/src/turn_loop/context.rs",
+    "crates/ha-store/src/snapshot.rs",
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/generic_ops.rs",
+    "crates/ha-ui/src/live_sync/hydrate_extras.rs"
   ],
   "whitebox_repro": {
     "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-bc-context cargo test -p ha-operators --test bedrock_context_assembly_whitebox",
@@ -29,9 +44,42 @@
     "stderr_tail": " `Budget` consider using one of the following associated functions:\n      Budget::new\n      Budget::new_with_threshold\n      Budget::for_window_with_threshold\n   --> crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs:130:5\n    |\n130 |       pub fn new(window: usize, endpoint: &ModelEndpointConfig, tools: &[ToolDefinition]) -> Self {\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n134 | /     pub fn new_with_threshold(\n135 | |         window: usize,\n136 | |         threshold_percent: usize,\n137 | |         endpoint: &ModelEndpointConfig,\n138 | |         tools: &[ToolDefinition],\n139 | |     ) -> Self {\n    | |_____________^\n...\n144 | /     pub fn for_window_with_threshold(\n145 | |         window: usize,\n146 | |         threshold_percent: usize,\n147 | |         thinking: usize,\n148 | |         tools: &[ToolDefinition],\n149 | |     ) -> Self {\n    | |_____________^\n\nSome errors have detailed explanations: E0277, E0432, E0560, E0599.\nFor more information about an error, try `rustc --explain E0277`.\nerror: could not compile `ha-runtime` (test \"bedrock_context_assembly_blackbox\") due to 5 previous errors\n",
     "ran_at": "2026-12-27T06:03:08Z"
   },
-  "whitebox_green": null,
-  "blackbox_green": null,
-  "netlist_summary": null,
-  "updated_at": "2026-12-27T06:03:41Z",
-  "bug_bound_at": "2026-12-27T06:03:41Z"
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-zero-branch-tm cargo test -p ha-operators --test bedrock_context_assembly_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest policy_from_tunables_maps_all_context_quotas ... ok\ntest budget_and_thinking_reserve_honor_custom_tunables ... ok\ntest prefix_and_tail_circuits_respect_custom_history_recent_inputs_and_abandoned_caps ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ling chrono v0.4.45\n   Compiling rustls v0.23.47\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e9)\n   Compiling idna_adapter v1.2.2\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/bedrock-zero-branch-tm-skill-20261226/crates/ha-config)\n   Compiling regex v1.13.2\n   Compiling hyper v1.13.0\n   Compiling tower v0.5.3\n   Compiling tokio-util v0.7.20\n   Compiling appsdk-chip-compiler v0.1.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling tower-http v0.6.11\n   Compiling tokio-rustls v0.26.6\n   Compiling hyper-util v0.1.21\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 25s\n     Running tests/bedrock_context_assembly_whitebox.rs (/Volumes/extension/tmp/humanagent/target-zero-branch-tm/debug/deps/bedrock_context_assembly_whitebox-1aaac0a831161944)\n",
+    "ran_at": "2026-12-27T06:33:30Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-zero-branch-tm cargo test -p ha-runtime --test bedrock_context_assembly_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest runtime_bedrock_tunables_drive_prompt_overrides_and_budget_bounds_without_wiping_agents_md ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n",
+    "stderr_tail": "\n   Compiling tower v0.5.3\n   Compiling tokio-rustls v0.26.6\n   Compiling tokio-util v0.7.20\n   Compiling wat v1.264.0\n   Compiling tower-http v0.6.11\n   Compiling hyper-util v0.1.21\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/bedrock-zero-branch-tm-skill-20261226/crates/ha-store)\n   Compiling wasmi_core v2.0.6\n   Compiling flate2 v1.1.11\n   Compiling tempfile v3.27.0\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/bedrock-zero-branch-tm-skill-20261226/crates/ha-operators)\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 43s\n     Running tests/bedrock_context_assembly_blackbox.rs (/Volumes/extension/tmp/humanagent/target-zero-branch-tm/debug/deps/bedrock_context_assembly_blackbox-a6dcd7d122c6fe50)\n",
+    "ran_at": "2026-12-27T06:35:15Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 601,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 166,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 494,
+    "permissions": 271,
+    "sealed_refs": 8,
+    "indexed_files": 277,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T06:35:19Z",
+  "bug_bound_at": "2026-12-27T06:03:41Z",
+  "verified_at": "2026-12-27T06:35:19Z"
 }
