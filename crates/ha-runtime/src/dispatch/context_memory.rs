@@ -144,17 +144,151 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
     }
 }
 
+fn slice_char_window(text: &str, char_offset: usize, char_limit: usize) -> (String, usize, bool, Option<usize>) {
+    let total_chars = text.chars().count();
+    let start = char_offset.min(total_chars);
+    let end = start.saturating_add(char_limit).min(total_chars);
+    let sliced: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+    let has_more = end < total_chars;
+    (sliced, total_chars, has_more, has_more.then_some(end))
+}
+
 pub(super) fn op_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let ids: Vec<String> = ctx
+        .args
+        .str_vec("ids")
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     let category = ctx
         .args
         .str("category")
         .map(ha_types::InboxCategory::from_str_loose);
-    let items = ctx.rt.list_inbox_items(
-        Some(ctx.holder),
-        category,
-        ctx.args.bool_or("includeDone", false),
-    );
-    ok_payload(json!({ "ok": true, "agentKey": ctx.holder, "count": items.len(), "items": items }))
+    let status_filter = ctx
+        .args
+        .trimmed("status")
+        .map(|s| s.to_ascii_lowercase());
+    let priority_filter = ctx
+        .args
+        .trimmed("priority")
+        .map(|s| s.to_ascii_lowercase());
+    let keyword_lower = ctx.args.trimmed("keyword").map(|s| s.to_lowercase());
+    let ref_task_filter = ctx.args.trimmed("refTaskId");
+    let full = ctx.args.bool_or("full", false);
+    let compact = ctx.args.bool_or("compact", !full && ids.is_empty());
+    let offset = ctx.args.u64_or("offset", 0) as usize;
+    let limit = ctx.args.u64_or("limit", 20).clamp(1, 100) as usize;
+    let char_offset = ctx.args.u64_or("charOffset", 0) as usize;
+    let char_limit = ctx.args.u64_or("charLimit", 8_000).clamp(200, 11_000) as usize;
+
+    let include_done = ctx.args.bool_or("includeDone", false)
+        || !ids.is_empty()
+        || matches!(status_filter.as_deref(), Some("done" | "all"));
+
+    let mut items = ctx.rt.list_inbox_items(Some(ctx.holder), category, include_done);
+    let missing_ids: Vec<String> = if !ids.is_empty() {
+        let wanted: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        items.retain(|it| wanted.contains(it.id.as_str()));
+        let found: std::collections::HashSet<&str> = items.iter().map(|it| it.id.as_str()).collect();
+        ids.iter()
+            .filter(|id| !found.contains(id.as_str()))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if let Some(st_f) = status_filter.as_deref() {
+        items.retain(|it| match st_f {
+            "queued" => it.status == ha_types::InboxItemStatus::Queued,
+            "claimed" => it.status == ha_types::InboxItemStatus::Claimed,
+            "done" => ha_operators::fsm::is_inbox_terminal(it.status),
+            "active" => ha_operators::fsm::is_inbox_active(it.status),
+            _ => true,
+        });
+    }
+    if let Some(pr_f) = priority_filter.as_deref() {
+        items.retain(|it| {
+            let p_str = format!("{:?}", it.priority).to_ascii_lowercase();
+            p_str == pr_f
+        });
+    }
+    if let Some(rt_f) = ref_task_filter {
+        items.retain(|it| it.ref_task_id.as_deref() == Some(rt_f));
+    }
+    if let Some(kw) = keyword_lower.as_deref() {
+        items.retain(|it| {
+            it.id.to_lowercase().contains(kw)
+                || it.title.to_lowercase().contains(kw)
+                || it.summary.to_lowercase().contains(kw)
+                || it.source.to_lowercase().contains(kw)
+                || it
+                    .ref_task_id
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(kw))
+                || it
+                    .ref_ticket_id
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(kw))
+        });
+    }
+
+    let total = items.len();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let has_more = end < total;
+    let page: Vec<Value> = items[start..end]
+        .iter()
+        .map(|it| {
+            let mut val = serde_json::to_value(it).unwrap_or(Value::Null);
+            if let Some(obj) = val.as_object_mut() {
+                if let Some(raw_summary) = obj
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                {
+                    if compact {
+                        if raw_summary.chars().count() > 280 {
+                            let (clipped, _) = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                &raw_summary,
+                                280,
+                                "...",
+                            );
+                            obj.insert("summary".into(), Value::String(clipped));
+                            obj.insert("summaryTruncated".into(), Value::Bool(true));
+                        }
+                    } else if raw_summary.chars().count() > char_offset.saturating_add(char_limit)
+                        || char_offset > 0
+                    {
+                        let (sliced, total_chars, s_more, s_next) =
+                            slice_char_window(&raw_summary, char_offset, char_limit);
+                        obj.insert("summary".into(), Value::String(sliced));
+                        obj.insert("summaryTotalChars".into(), Value::from(total_chars as u64));
+                        obj.insert("summaryHasMore".into(), Value::Bool(s_more));
+                        if let Some(nx) = s_next {
+                            obj.insert("summaryNextCharOffset".into(), Value::from(nx as u64));
+                        }
+                    }
+                }
+            }
+            val
+        })
+        .collect();
+
+    ok_payload(json!({
+        "ok": true,
+        "agentKey": ctx.holder,
+        "total": total,
+        "offset": start,
+        "limit": limit,
+        "count": page.len(),
+        "hasMore": has_more,
+        "nextOffset": has_more.then_some(end),
+        "compact": compact,
+        "missingIds": missing_ids,
+        "items": page,
+    }))
 }
 
 pub(super) fn op_inbox_claim(ctx: &KernelToolCtx<'_>) -> Result<String, String> {

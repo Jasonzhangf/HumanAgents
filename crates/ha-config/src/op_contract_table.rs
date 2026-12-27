@@ -947,11 +947,25 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Tier-3 last-resort mid-flight stop: only when steering (swarm.send) or rewiring (swarm.rewire) cannot salvage the branch."),
 
     // 3. Inbox & Task Lifecycle (12)
-    kr_ro("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
-        "Read priority inbox details and item IDs on demand.",
-        &[opt("category", StrEnum(&["resource", "approval", "task", "memory", "watchdog"]), ""), opt("includeDone", Bool, "")])
+    kr_ro_alias("inbox.list", &["inbox.read"], R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
+        "Read or search priority inbox items in batch.",
+        &[
+            opt("ids", StrArray, "Batch read IDs (full)."),
+            opt("category", StrEnum(&["resource", "approval", "task", "memory", "watchdog"]), ""),
+            opt("status", StrEnum(&["active", "queued", "claimed", "done", "all"]), "Default active."),
+            opt("priority", StrEnum(&["p0", "p1", "p2", "p3"]), ""),
+            opt("keyword", Str, "Search text."),
+            opt("refTaskId", Str, "Filter refTaskId."),
+            opt("includeDone", Bool, "Include done."),
+            opt("compact", Bool, "Default true for list."),
+            opt("full", Bool, "Untruncated summaries."),
+            opt("offset", Int, "Default 0."),
+            opt("limit", Int, "Default 20, max 100."),
+            opt("charOffset", Int, "Default 0."),
+            opt("charLimit", Int, "Default 8000, max 11000."),
+        ])
         .with_group(G::Approval).with_hot(R::NONE)
-        .with_l2("Listing does not claim or complete items."),
+        .with_l2("Alias: inbox.read. Listing/reading does not claim or complete items. Batch-read specific items with ids=[\"ibx-...\"] or filter with keyword/status/priority/refTaskId + offset/limit/charOffset/charLimit; never shell-read agent-inbox.json or .ha-tmp/spills/."),
     kr_mut_compat("inbox.claim", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_claim", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
         "Compat: kernel auto-claims presented queued inbox items.",
         &[req("ids", StrArray, "")])
@@ -969,9 +983,22 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("projectId", Str, "")])
         .with_group(G::BugTicket).with_hot(R::NONE),
     kr_ro("comm.inbox", R::CONSOLE_ALL, perm("all_agents", "readonly_query", SRC),
-        "Read messages from other agents.",
-        &[opt("includeRead", Bool, "Include read messages (default false).")])
-        .with_group(G::Approval).with_hot(R::NONE),
+        "Read or search messages from other agents.",
+        &[
+            opt("includeRead", Bool, "Include read."),
+            opt("seqs", IntArray, "Batch read seqs."),
+            opt("sinceSeq", Int, "seq > sinceSeq."),
+            opt("fromAgent", Str, "Sender filter."),
+            opt("keyword", Str, "Search text."),
+            opt("compact", Bool, "Default true for list."),
+            opt("full", Bool, "Untruncated messages."),
+            opt("offset", Int, "Default 0."),
+            opt("limit", Int, "Default 20, max 100."),
+            opt("charOffset", Int, "Default 0."),
+            opt("charLimit", Int, "Default 8000, max 11000."),
+        ])
+        .with_group(G::Approval).with_hot(R::NONE)
+        .with_l2("Targeted queries (seqs/sinceSeq/fromAgent/keyword) include read history and do NOT advance the unread cursor. Use seqs=[...] + full=true + charOffset/charLimit to read full messages without spilling."),
     kr_exit_compat("task.handoff", EndTurnWhenSelfTask, R::MGR.or(R::IMPLICIT), perm("explicit", "owner_epoch_cas", SRC),
         "Compat: CAS ownerEpoch handoff.",
         &[opt("taskId", Str, ""), req("toOwner", Str, ""), req("stage", Str, ""), opt("reason", Str, ""), opt("note", Str, "")])

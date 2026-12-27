@@ -201,6 +201,7 @@ impl KernelRuntime {
                     entry.last_request_input_tokens = rec.input_tokens;
                     entry.last_request_output_tokens = rec.output_tokens;
                     entry.last_request_cached_input_tokens = rec.cached_input_tokens;
+                    entry.last_request_latency_ms = rec.latency_ms;
                 }
                 entry.total_latency_ms = entry.total_latency_ms.saturating_add(rec.latency_ms);
                 entry.recompute_cache_hit_rate();
@@ -503,6 +504,7 @@ impl KernelRuntime {
                 entry.last_request_input_tokens = h.last_request_input_tokens;
                 entry.last_request_output_tokens = h.last_request_output_tokens;
                 entry.last_request_cached_input_tokens = h.last_request_cached_input_tokens;
+                entry.last_request_latency_ms = h.last_request_latency_ms;
                 entry.total_latency_ms = h.total_latency_ms;
                 entry.duration_ms = entry.duration_ms.max(h.duration_ms);
                 entry.cache_hit_rate_tenths = h.cache_hit_rate_tenths;

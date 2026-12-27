@@ -114,10 +114,124 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
 }
 
 pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let msgs = ctx
+    use serde_json::Value;
+    let seqs: Vec<u64> = ctx
+        .args
+        .raw("seqs")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    let since_seq = ctx.args.opt_u64("sinceSeq");
+    let from_agent_lower = ctx.args.trimmed("fromAgent").map(|s| s.to_lowercase());
+    let keyword_lower = ctx.args.trimmed("keyword").map(|s| s.to_lowercase());
+    let full = ctx.args.bool_or("full", false);
+    let compact = ctx.args.bool_or("compact", !full && seqs.is_empty());
+    let offset = ctx.args.u64_or("offset", 0) as usize;
+    let limit = ctx.args.u64_or("limit", 20).clamp(1, 100) as usize;
+    let char_offset = ctx.args.u64_or("charOffset", 0) as usize;
+    let char_limit = ctx.args.u64_or("charLimit", 8_000).clamp(200, 11_000) as usize;
+
+    let is_targeted_query = !seqs.is_empty()
+        || since_seq.is_some()
+        || from_agent_lower.is_some()
+        || keyword_lower.is_some();
+    let include_read = ctx.args.bool_or("includeRead", false) || is_targeted_query;
+    let advance_cursor = !is_targeted_query;
+
+    let mut entries = ctx
         .rt
-        .read_agent_inbox_unread(ctx.holder, ctx.args.bool_or("includeRead", false));
-    ok_payload(json!({ "agentKey": ctx.holder, "count": msgs.len(), "messages": msgs }))
+        .read_agent_inbox_entries(ctx.holder, include_read, advance_cursor);
+    if !seqs.is_empty() {
+        let wanted: std::collections::HashSet<u64> = seqs.iter().copied().collect();
+        entries.retain(|e| wanted.contains(&e.seq));
+    }
+    if let Some(after) = since_seq {
+        entries.retain(|e| e.seq > after);
+    }
+    if let Some(from_q) = from_agent_lower.as_deref() {
+        entries.retain(|e| {
+            let sender = e
+                .data
+                .get("fromAgentKey")
+                .or_else(|| e.data.get("from"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            sender.to_lowercase().contains(from_q)
+        });
+    }
+    if let Some(kw) = keyword_lower.as_deref() {
+        entries.retain(|e| {
+            let subj = e.data.get("subject").and_then(Value::as_str).unwrap_or("");
+            let msg = e.data.get("message").and_then(Value::as_str).unwrap_or("");
+            let sender = e
+                .data
+                .get("fromAgentKey")
+                .or_else(|| e.data.get("from"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            subj.to_lowercase().contains(kw)
+                || msg.to_lowercase().contains(kw)
+                || sender.to_lowercase().contains(kw)
+        });
+    }
+
+    let total = entries.len();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let has_more = end < total;
+    let page: Vec<Value> = entries[start..end]
+        .iter()
+        .filter_map(|e| serde_json::to_value(e).ok())
+        .map(|mut val| {
+            if let Some(data_obj) = val.get_mut("data").and_then(Value::as_object_mut) {
+                if let Some(raw_msg) = data_obj
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                {
+                    if compact {
+                        if raw_msg.chars().count() > 280 {
+                            let (clipped, _) = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                &raw_msg,
+                                280,
+                                "...",
+                            );
+                            data_obj.insert("message".into(), Value::String(clipped));
+                            data_obj.insert("messageTruncated".into(), Value::Bool(true));
+                        }
+                    } else if raw_msg.chars().count() > char_offset.saturating_add(char_limit)
+                        || char_offset > 0
+                    {
+                        let total_chars = raw_msg.chars().count();
+                        let s0 = char_offset.min(total_chars);
+                        let e0 = s0.saturating_add(char_limit).min(total_chars);
+                        let sliced: String =
+                            raw_msg.chars().skip(s0).take(e0.saturating_sub(s0)).collect();
+                        let m_more = e0 < total_chars;
+                        data_obj.insert("message".into(), Value::String(sliced));
+                        data_obj.insert("messageTotalChars".into(), Value::from(total_chars as u64));
+                        data_obj.insert("messageHasMore".into(), Value::Bool(m_more));
+                        if m_more {
+                            data_obj.insert("messageNextCharOffset".into(), Value::from(e0 as u64));
+                        }
+                    }
+                }
+            }
+            val
+        })
+        .collect();
+
+    ok_payload(json!({
+        "agentKey": ctx.holder,
+        "total": total,
+        "offset": start,
+        "limit": limit,
+        "count": page.len(),
+        "hasMore": has_more,
+        "nextOffset": has_more.then_some(end),
+        "compact": compact,
+        "messages": page,
+    }))
 }
 
 pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {

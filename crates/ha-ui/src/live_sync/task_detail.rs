@@ -70,10 +70,30 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let mut latest_reasoning = String::new();
     let mut live_prose_acc = String::new();
     let mut live_thinking_acc = String::new();
+    let mut last_turn_speed_label = String::new();
     on_some(val.get("journal").and_then(Value::as_array), |jarr| { for (idx, entry) in jarr.iter().enumerate() {
             let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
             let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
             let data = entry.get("data").unwrap_or(entry);
+            let turn_out_toks = data
+                .get("usage")
+                .and_then(|u| u.get("outputTokens").or_else(|| u.get("output_tokens")))
+                .or_else(|| data.get("outputTokens").or_else(|| data.get("output_tokens")))
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            let turn_dur_ms = data
+                .get("modelTiming")
+                .and_then(|mt| mt.get("durationMs").or_else(|| mt.get("duration_ms")))
+                .or_else(|| data.get("latencyMs").or_else(|| data.get("durationMs")))
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            when(turn_out_toks > 0 && turn_dur_ms > 0, || {
+                let tps = (turn_out_toks as f64) * 1000.0 / (turn_dur_ms as f64);
+                let lbl = crate::store::format_token_speed_label(tps);
+                when(!lbl.is_empty(), || {
+                    last_turn_speed_label = lbl;
+                });
+            });
             let is_tool_call = kind == "tool.call";
             let is_tool_result = kind == "tool.result";
             let is_model_text = kind == "model.text";
@@ -148,6 +168,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                             mode: mode.to_string(),
                             answer: None,
                         }),
+                        token_speed_label: String::new(),
                     });
                 });
                 when(!is_user_reply_tool && !is_ask_user_tool, || {
@@ -261,6 +282,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         status: "running".to_string(),
                         ts: short_ts(ts).to_string(),
                         ask: None,
+                        token_speed_label: last_turn_speed_label.clone(),
                     });
                 });
             });
@@ -353,6 +375,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         status: "ok".to_string(),
                         ts: short_ts(ts).to_string(),
                         ask: None,
+                        token_speed_label: last_turn_speed_label.clone(),
                     });
                 });
             });
@@ -433,6 +456,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                                     mode: mode.to_string(),
                                     answer: None,
                                 }),
+                                token_speed_label: String::new(),
                             });
                         });
                         journal_events.push((
@@ -450,6 +474,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                             status: step_status.to_string(),
                             ts: short_ts(ts).to_string(),
                             ask: None,
+                            token_speed_label: String::new(),
                         });
                         journal_events.push((
                             format!("{kind} · {}", short_ts(ts)),

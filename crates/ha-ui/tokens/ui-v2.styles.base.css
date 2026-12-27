@@ -335,6 +335,7 @@ button.group-item:hover{background:var(--surface-raised)}
 .v2-live-step-item.is-fail > .v2-live-step-row,.v2-live-step-row.is-fail{color:var(--status-danger)}
 .v2-live-step-glyph{font-family:var(--font-mono);font-size:11px;width:14px;text-align:center;flex-shrink:0;color:color-mix(in srgb, var(--text) 52%, transparent)}
 .v2-live-step-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v2-live-step-speed{font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);opacity:.85;white-space:nowrap;flex-shrink:0}
 .v2-live-step-ts{font-family:var(--font-mono);font-size:10.5px;color:color-mix(in srgb, var(--text) 36%, transparent);flex-shrink:0}
 .v2-live-step-detail{margin:4px 0 6px 21px;padding:7px 9px;border-radius:6px;background:color-mix(in srgb, var(--text) 3%, transparent);border-left:1px solid color-mix(in srgb, var(--text) 12%, transparent);font-family:var(--font-mono);font-size:11px;line-height:1.5;color:color-mix(in srgb, var(--text) 72%, transparent);white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto}
 .v2-live-zone .live-strip{border:none;border-radius:0;background:transparent;padding:4px 0 0}
@@ -3470,6 +3471,7 @@ mark{
 .ha-ui-v2-shell .composer-advanced{gap:5px;padding-top:4px;margin-top:2px;border-top:1px solid color-mix(in srgb,var(--text) 6%,transparent)}
 .ha-ui-v2-shell .composer-advanced > .composer-alt-mode-btn{font-size:12px;padding:2px 7px}
 .ha-ui-v2-shell .composer-ctx-pill{padding:3px 7px;border:none;background:color-mix(in srgb,var(--text) 5%,transparent);font-size:12px;gap:4px}
+.ha-ui-v2-shell .composer-speed-pill{display:inline-flex;align-items:center;padding:3px 7px;border-radius:999px;background:color-mix(in srgb,var(--text) 5%,transparent);font-family:var(--font-mono);font-size:11.5px;color:var(--text-muted);white-space:nowrap;flex-shrink:0}
 .ha-ui-v2-shell .composer-send-btn{width:30px;height:30px;border-radius:999px;background:var(--text);color:var(--bg)}
 .ha-ui-v2-shell .composer-send-btn:hover{background:var(--text);color:var(--bg);opacity:.88}
 .ha-ui-v2-shell .composer-send-btn svg{width:17px;height:17px}
