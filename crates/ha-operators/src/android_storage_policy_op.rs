@@ -13,6 +13,16 @@ pub const ANDROID_STORAGE_POLICY_FILENAME: &str = "android-storage-policy.json";
 pub const ANDROID_EXTERNAL_STORAGE_ROOT: &str = "/storage/emulated/0";
 pub const ANDROID_APP_DATA_ROOT: &str = "/storage/emulated/0/Android/data";
 pub const ANDROID_APP_OBB_ROOT: &str = "/storage/emulated/0/Android/obb";
+pub const ANDROID_DEFAULT_DOCUMENTS_DIR: &str = "/storage/emulated/0/Documents/HumanAgent";
+pub const ANDROID_DEFAULT_DOWNLOADS_DIR: &str = "/storage/emulated/0/Download/HumanAgent";
+pub const ANDROID_DEFAULT_PICTURES_DIR: &str = "/storage/emulated/0/Pictures/HumanAgent";
+pub const ANDROID_DEFAULT_WRITABLE_ALLOWLIST: &[&str] = &[
+    ANDROID_DEFAULT_DOCUMENTS_DIR,
+    ANDROID_DEFAULT_DOWNLOADS_DIR,
+    ANDROID_DEFAULT_PICTURES_DIR,
+];
+pub const ANDROID_TMP_MAX_AGE_SECS: u64 = 24 * 3600;
+pub const ANDROID_TMP_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const PROOT_SANDBOX_STATE_FILENAME: &str = "proot-sandbox.json";
 pub const PROOT_WRAPPER_REL_PATH: &str = "bin/proot-sh";
 pub const PROOT_ROOTFS_REL_PATH: &str = "proot/rootfs";
@@ -79,7 +89,10 @@ impl Default for AndroidStoragePolicyConfig {
         Self {
             external_read_only_by_default: true,
             root_enabled: false,
-            writable_allowlist: Vec::new(),
+            writable_allowlist: ANDROID_DEFAULT_WRITABLE_ALLOWLIST
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             mounted_folders: Vec::new(),
         }
     }
@@ -824,6 +837,32 @@ pub fn build_sandbox_bind_mounts(
                 "external_storage_open_rw".to_string()
             },
         },
+        SandboxBindMount {
+            host_path: normalize_android_alias(&data_root.join("tmp"))
+                .to_string_lossy()
+                .into_owned(),
+            guest_path: "/tmp".to_string(),
+            read_only: false,
+            reason: "standard_temp_rw".to_string(),
+        },
+        SandboxBindMount {
+            host_path: ANDROID_DEFAULT_DOCUMENTS_DIR.to_string(),
+            guest_path: "/mnt/documents".to_string(),
+            read_only: false,
+            reason: "canonical_visible_rw".to_string(),
+        },
+        SandboxBindMount {
+            host_path: ANDROID_DEFAULT_DOWNLOADS_DIR.to_string(),
+            guest_path: "/mnt/downloads".to_string(),
+            read_only: false,
+            reason: "canonical_visible_rw".to_string(),
+        },
+        SandboxBindMount {
+            host_path: ANDROID_DEFAULT_PICTURES_DIR.to_string(),
+            guest_path: "/mnt/pictures".to_string(),
+            read_only: false,
+            reason: "canonical_visible_rw".to_string(),
+        },
     ];
 
     if policy.external_read_only_by_default {
@@ -1057,6 +1096,46 @@ mod tests {
 
     fn data_root() -> &'static Path {
         Path::new("/data/user/0/ai.humanagent.remote/files/humanagent")
+    }
+
+    #[test]
+    fn default_policy_allows_humanagent_visible_dirs_and_keeps_siblings_readonly() {
+        let policy = AndroidStoragePolicyConfig::default();
+        for writable in [
+            "/storage/emulated/0/Documents/HumanAgent/plan.md",
+            "/storage/emulated/0/Download/HumanAgent/archive.zip",
+            "/storage/emulated/0/Pictures/HumanAgent/shot.png",
+        ] {
+            assert_eq!(
+                evaluate_android_storage_access(
+                    data_root(),
+                    &policy,
+                    Path::new(writable),
+                    None,
+                    StorageAccessKind::Write,
+                ),
+                StorageDecision::Allow,
+                "expected default writable: {writable}"
+            );
+        }
+        for readonly in [
+            "/storage/emulated/0/Download/report.pdf",
+            "/storage/emulated/0/Documents/personal.docx",
+        ] {
+            assert_eq!(
+                evaluate_android_storage_access(
+                    data_root(),
+                    &policy,
+                    Path::new(readonly),
+                    None,
+                    StorageAccessKind::Write,
+                ),
+                StorageDecision::Deny {
+                    reason: "external_storage_read_only".to_string()
+                },
+                "expected default readonly: {readonly}"
+            );
+        }
     }
 
     #[test]

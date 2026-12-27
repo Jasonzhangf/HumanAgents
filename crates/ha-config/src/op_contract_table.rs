@@ -1314,6 +1314,26 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Send tap/swipe/text/keyevent action to an Android VirtualDisplay (conflict-guarded & PDP-gated).",
         &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)"), req("displayId", Int, "Target VirtualDisplay ID"), req("action", StrEnum(&["tap", "swipe", "text", "keyevent"]), "Input action kind"), opt("args", AnyObj, "Action arguments ({x,y,x2,y2,durationMs,text,keycode})"), opt("packageName", Str, "Optional target package name for PDP & conflict check"), opt("activity", Str, "Optional target activity name for PDP"), opt("userTakeoverActive", Bool, "Set true if user is actively taking over"), opt("humanConfirmed", Bool, "True only after explicit human confirmation"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' or 'all'."), opt("timeoutSecs", Int, "Timeout seconds (15..3600).")])
         .with_group(G::Edge).with_hot(R::NONE),
+    kr_ro("vscreen.status", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Query local or remote Android VirtualDisplay server health and active displays.",
+        &[opt("targetDevice", Str, "Remote peer HTTP URL or cluster nodeId (omit for local phone)")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_ro("android.list_apps", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "List launchable Android apps installed on the local device bridge (:10088/device/apps).",
+        &[])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("android.a11y", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Execute a PDP-gated Android Accessibility action on Display 0 (:10088/a11y/action).",
+        &[req("action", Str, "A11y action (observe_tree, screenshot, click, swipe, set_text, launch_app, global_action)"), opt("x", Int, "X coordinate"), opt("y", Int, "Y coordinate"), opt("x1", Int, "Swipe start X"), opt("y1", Int, "Swipe start Y"), opt("x2", Int, "Swipe end X"), opt("y2", Int, "Swipe end Y"), opt("durationMs", Int, "Swipe duration ms"), opt("text", Str, "Text input"), opt("packageName", Str, "Target Android package name"), opt("activity", Str, "Optional target activity name"), opt("globalAction", Str, "Global action name"), opt("key", Str, "Key name or keycode"), opt("humanConfirmed", Bool, "True only after explicit human confirmation")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_ro("android.browser_search", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Run JS-rendered web search through Android built-in WebView (:10088/browser/search).",
+        &[req("query", Str, "Search query"), opt("engine", Str, "Search engine (bing, duckduckgo, baidu, google)"), opt("maxResults", Int, "Max results (1..20)")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("android.export_visible", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Export an app-private file to Android visible storage / Gallery (:10088/storage/export-visible).",
+        &[req("path", Str, "Source file path inside app storage"), opt("collection", Str, "Target collection (pictures, downloads, documents)"), opt("mimeType", Str, "Optional MIME type")])
+        .with_group(G::Edge).with_hot(R::NONE),
 
     // 9b. Lazy MCP Client Operations (Layer-2 Cold Only — Zero Dynamic Schema Churn in L1 tools[]) (5)
     kr_ro("mcp.list_servers", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),

@@ -26,6 +26,13 @@ object VScreenPrivilegeManager {
     private const val TAG = "VScreenPrivilege"
     private val SU_PATHS = listOf("/system/xbin/su", "/system/bin/su", "/sbin/su", "/su/bin/su")
     private const val DEFAULT_WIRELESS_ADB_PORT = 5555
+    private const val ROOT_GRANT_CACHE_TTL_MS = 15_000L
+
+    private val rootCacheLock = Any()
+    @Volatile
+    private var cachedRootGranted: Boolean = false
+    @Volatile
+    private var cachedRootCheckedAtMs: Long = 0L
 
     fun dataRootDir(context: Context): File = LocalKernelService.dataRootDir(context)
 
@@ -131,6 +138,23 @@ object VScreenPrivilegeManager {
         }.getOrNull()
     }
 
+    fun hasGrantedRoot(context: Context, forceRefresh: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(rootCacheLock) {
+            if (!forceRefresh && cachedRootCheckedAtMs > 0L && (now - cachedRootCheckedAtMs) < ROOT_GRANT_CACHE_TTL_MS) {
+                return cachedRootGranted
+            }
+        }
+        val granted = runCatching {
+            RootPrivilegeHelper.requestOrCheckRoot(context).rootGranted
+        }.getOrDefault(false)
+        synchronized(rootCacheLock) {
+            cachedRootGranted = granted
+            cachedRootCheckedAtMs = System.currentTimeMillis()
+        }
+        return granted
+    }
+
     fun isShizukuInstalled(context: Context): Boolean = ShizukuPrivilegeBridge.isInstalled(context)
 
     fun isShizukuBinderReady(): Boolean = ShizukuPrivilegeBridge.isBinderAlive()
@@ -146,21 +170,17 @@ object VScreenPrivilegeManager {
 
     fun isAccessibilityEnabled(context: Context): Boolean {
         if (HumanAgentAccessibilityService.isConnected()) return true
-        return runCatching {
-            val expected = "${context.packageName}/${HumanAgentAccessibilityService::class.java.name}"
-            val enabled = Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ).orEmpty()
-            enabled.contains(expected)
-        }.getOrDefault(false)
+        return HumanAgentAccessibilityService.isEnabledInSettings(context)
     }
 
     fun probePrivileges(context: Context): PrivilegeProbeSnapshot {
         val preferred = VScreenContracts.parsePreferredChannel(readSecurityConfigText(context))
+        val suExists = findSuBinary() != null
+        val rootGranted = if (suExists) hasGrantedRoot(context) else false
         return PrivilegeProbeSnapshot(
             preferredChannel = preferred,
-            suAvailable = findSuBinary() != null,
+            suAvailable = suExists,
+            rootGranted = rootGranted,
             shizukuInstalled = isShizukuInstalled(context),
             shizukuBinderReady = isShizukuBinderReady(),
             wirelessAdbReady = isWirelessAdbPortOpen(),
@@ -257,6 +277,20 @@ object VScreenPrivilegeManager {
         }
     }
 
+    fun postShutdown(context: Context, timeoutMs: Int = 2000): Boolean {
+        val res = postLoopback(context, "/vscreen/shutdown", JSONObject(), timeoutMs = timeoutMs)
+        return res?.optBoolean("ok", false) == true
+    }
+
+    fun postTakeover(context: Context, active: Boolean, timeoutMs: Int = 2500): JSONObject? {
+        return postLoopback(
+            context,
+            "/vscreen/takeover",
+            JSONObject().put("active", active),
+            timeoutMs = timeoutMs,
+        )
+    }
+
     fun buildStatusSnapshot(
         context: Context,
         userTakeoverActive: Boolean = VScreenService.isUserTakeoverActive,
@@ -266,6 +300,12 @@ object VScreenPrivilegeManager {
         val probe = probePrivileges(context)
         val health = queryServerHealth()
         val selected = if (health != null) health.channel else VScreenContracts.selectPrivilegeChannel(probe)
+        val d0Pkg = health?.display0Package?.ifEmpty {
+            HumanAgentAccessibilityService.currentPackageName()
+        } ?: HumanAgentAccessibilityService.currentPackageName()
+        val d0Act = health?.display0Activity?.ifEmpty {
+            HumanAgentAccessibilityService.currentActivityClass()
+        } ?: HumanAgentAccessibilityService.currentActivityClass()
         val detail = when {
             overrideDetail.isNotBlank() -> overrideDetail
             health != null -> "VScreen running (${health.channel.id}, pid=${health.serverPid}, displays=${health.displays.size})"
@@ -280,14 +320,16 @@ object VScreenPrivilegeManager {
             serverRunning = health != null,
             serverPid = health?.serverPid ?: -1,
             serverUid = health?.serverUid ?: -1,
-            display0Package = health?.display0Package?.ifEmpty {
-                HumanAgentAccessibilityService.currentPackageName()
-            } ?: HumanAgentAccessibilityService.currentPackageName(),
+            display0Package = d0Pkg,
+            display0Activity = d0Act,
+            foregroundPackage = health?.foregroundPackage?.ifEmpty { d0Pkg } ?: d0Pkg,
+            foregroundActivity = health?.foregroundActivity?.ifEmpty { d0Act } ?: d0Act,
             displays = health?.displays ?: emptyList(),
-            userTakeoverActive = userTakeoverActive,
+            userTakeoverActive = userTakeoverActive || (health?.userTakeoverActive == true),
             conflictPaused = false,
             previewVisible = previewVisible,
             suAvailable = probe.suAvailable,
+            rootGranted = probe.rootGranted ?: false,
             shizukuInstalled = probe.shizukuInstalled,
             shizukuBinderReady = probe.shizukuBinderReady,
             wirelessAdbReady = probe.wirelessAdbReady,

@@ -108,8 +108,23 @@ fn is_process_alive(pid: u32) -> bool {
             return false;
         }
         // SAFETY: kill(pid, 0) probes process existence without delivering any signal.
+        // EPERM indicates a different UID owns the recycled PID, so it cannot be our daemon instance.
         let rc = unsafe { kill(pid_i32, 0) };
-        rc == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+        if rc != 0 {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+                if !cmdline.is_empty() {
+                    let cmd = String::from_utf8_lossy(&cmdline);
+                    if !cmd.contains("humanagent") {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
     #[cfg(not(unix))]
     {

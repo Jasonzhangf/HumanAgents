@@ -32,6 +32,51 @@ pub(crate) use ha_operators::subjects::s5_turn_context_plan::{
     task_input_spec, PendingCheckpointRotation, RotationResult, StepBudgetPlan, TurnLayout,
 };
 
+pub(crate) fn is_android_local_edition() -> bool {
+    cfg!(target_os = "android")
+        || std::env::var("HA_ANDROID_LOCAL_EDITION")
+            .ok()
+            .as_deref()
+            == Some("1")
+}
+
+pub(crate) fn format_android_local_workspace_appendix(data_root: &std::path::Path) -> String {
+    let env_or = |key: &str, fallback: String| -> String {
+        std::env::var(key)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(fallback)
+    };
+    let documents_dir = env_or(
+        "HA_ANDROID_DOCUMENTS_DIR",
+        ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOCUMENTS_DIR.to_string(),
+    );
+    let downloads_dir = env_or(
+        "HA_ANDROID_DOWNLOADS_DIR",
+        ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOWNLOADS_DIR.to_string(),
+    );
+    let pictures_dir = env_or(
+        "HA_ANDROID_PICTURES_DIR",
+        ha_operators::android_storage_policy_op::ANDROID_DEFAULT_PICTURES_DIR.to_string(),
+    );
+    let tmp_dir = env_or(
+        "HA_ANDROID_TMP_DIR",
+        data_root.join("tmp").display().to_string(),
+    );
+    let memory_dir = env_or(
+        "HA_ANDROID_MEMORY_DIR",
+        data_root.join("memory").display().to_string(),
+    );
+    ha_config::android_local_workspace_prompt()
+        .replace("{data_root}", &data_root.display().to_string())
+        .replace("{documents_dir}", &documents_dir)
+        .replace("{downloads_dir}", &downloads_dir)
+        .replace("{pictures_dir}", &pictures_dir)
+        .replace("{tmp_dir}", &tmp_dir)
+        .replace("{memory_dir}", &memory_dir)
+}
+
 pub(in crate::turn_loop) fn context_error(code: &str, message: impl Into<String>) -> RetryError {
     context_retry_error(code, message)
 }
@@ -732,6 +777,21 @@ impl KernelRuntime {
             routed_skills,
         )
         .expect("S5StaticSystemPromptPlan is infallible over static policy rows");
+
+        // On Android Local Edition, pin the direct-CEO role + user-visible directory contract
+        // inside the static BP1 prefix so KV-cache never shifts across turns.
+        if is_android_local_edition()
+            && matches!(
+                role,
+                ConsoleAgentRole::Ceo
+                    | ConsoleAgentRole::Explicit
+                    | ConsoleAgentRole::Implicit
+                    | ConsoleAgentRole::TechMaster
+            )
+        {
+            prompt.push_str("\n\n");
+            prompt.push_str(&format_android_local_workspace_appendix(&self.config.data_root));
+        }
 
         // Layer 3 -> Layer 4: apply global hot-loaded prompt override (or task-scoped dry-run candidate),
         // strictly before Layer 1 TechMaster-exclusive self-evolution overlay.

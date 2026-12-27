@@ -221,7 +221,7 @@ fn render_scope_menu(
         || r#"data-route="nav.ceo_pulse""#.to_string(),
     );
     format!(
-        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button></div></div>"#
+        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button><button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button></div></div>"#
     )
 }
 
@@ -266,6 +266,19 @@ fn step_assemble_slots_opts(
         [
             (store.active_center_tab == "board", |_| "Board".to_string()),
             (store.active_center_tab == "stats", |_| "用量统计".to_string()),
+            (store.active_center_tab == "workspaces", |_| "工作空间".to_string()),
+            (store.active_center_tab == "history", |_| "历史任务".to_string()),
+            (store.active_center_tab == "graph", |_| "任务编排图".to_string()),
+            (store.active_center_tab == "design", |_| "设计讨论".to_string()),
+            (store.active_center_tab == "overview", |_| "项目总览".to_string()),
+            (store.active_center_tab == "bugs", |_| "Bug 清单".to_string()),
+            (store.active_center_tab == "tickets", |_| "工单协作".to_string()),
+            (store.active_center_tab == "members", |_| "成员拓扑".to_string()),
+            (store.active_center_tab == "patrol", |_| "巡检任务".to_string()),
+            (store.active_center_tab == "browser", |_| "浏览器".to_string()),
+            (store.active_center_tab == "inbox", |_| "收件箱".to_string()),
+            (store.active_center_tab == "memory", |_| "记忆管理".to_string()),
+            (store.active_center_tab == "nodes", |_| "节点状态".to_string()),
         ],
         |p| p.clone(),
     );

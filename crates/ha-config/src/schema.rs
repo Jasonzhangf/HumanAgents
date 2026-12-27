@@ -373,6 +373,18 @@ impl KernelRuntimeConfig {
                 return PathBuf::from(trimmed);
             }
         }
+        if cfg!(target_os = "android") {
+            if let Some(root) = std::env::var_os("HA_ANDROID_VISIBLE_ROOT")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            {
+                let candidate = root.join("humanagent-images");
+                if std::fs::create_dir_all(&candidate).is_ok() {
+                    return candidate;
+                }
+            }
+            return self.data_root.join("outputs").join("images");
+        }
         ha_types::home_dir()
             .map(|h| h.join("Downloads").join("humanagent-images"))
             .unwrap_or_else(|| self.data_root.join("downloads").join("humanagent-images"))

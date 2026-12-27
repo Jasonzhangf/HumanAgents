@@ -1948,9 +1948,29 @@ fn render_workspaces_panel(store: &UiV2AppStore) -> String {
     );
     let name_placeholder_esc = escape_html(&name_placeholder);
 
-    let mut out = render_sec_label("选择目录添加工作区 (New Workspace)", "Directory Picker");
+    let is_local_android = crate::ops::is_android_local_host_mode(&store.bootstrap)
+        && (store.conn.profile == crate::ops::ConnProfileKind::Localhost
+            || store
+                .hosts
+                .iter()
+                .find(|h| h.host_id == store.conn.connected_host_id)
+                .is_some_and(|h| h.is_self));
+    let root_shortcut_btn = mux::mux2(
+        is_local_android,
+        r#"<button type="button" class="ws-root-btn" data-browse-dir="">工作区</button><button type="button" class="ws-root-btn" data-browse-dir="/storage/emulated/0">内部存储</button>"#,
+        r#"<button type="button" class="ws-root-btn" data-browse-dir="">~ 主目录</button><button type="button" class="ws-root-btn" data-browse-dir="/Volumes">/Volumes</button>"#,
+    );
+    let cwd_placeholder = mux::mux2(
+        is_local_android,
+        "/storage/emulated/0/Documents/my-project",
+        "/Volumes/extension/code/my-service",
+    );
+    let mut out = String::from(
+        r#"<div class="ws-panel-top-bar"><button type="button" class="v2-settings-back-btn" data-center-tab="session" data-goto-panel="session">← 返回会话</button></div>"#,
+    );
+    out.push_str(&render_sec_label("选择目录添加工作区", "工作区"));
     out.push_str(&format!(
-        r#"<div class="group-box ws-picker-shell"><div class="ws-picker-bar"><div class="ws-picker-roots">{parent_btn}<button type="button" class="ws-root-btn" data-browse-dir="">~ 主目录</button><button type="button" class="ws-root-btn" data-browse-dir="/Volumes">/Volumes</button></div>{cur_action_html}</div><div class="ws-breadcrumbs" aria-label="当前路径">{crumbs_html}</div><input type="search" id="input-ws-dir-filter" class="mono-input ws-dir-filter" data-ws-dir-filter="1" value="{filter_esc}" placeholder="筛选当前目录下的文件夹..." autocomplete="off" /><div class="ws-dir-list">{list_inner_html}</div><div class="ws-picker-footer"><div class="ws-picker-foot-row"><input type="text" id="input-ws-cwd" class="mono-input" data-sync-value="1" value="{cur_esc}" placeholder="/Volumes/extension/code/my-service" autocomplete="off" /><button type="button" class="subtle-btn ws-jump-btn" data-ui-act="browse-workspace-cwd">跳转</button></div><div class="ws-picker-foot-row"><input type="text" id="input-ws-name" class="mono-input" placeholder="{name_placeholder_esc}" autocomplete="off" /><button type="button" class="mini-pill-action ws-submit-btn" data-ui-act="create-workspace">+ 添加工作区</button></div></div></div>"#
+        r#"<div class="group-box ws-picker-shell"><div class="ws-picker-bar"><div class="ws-picker-roots">{parent_btn}{root_shortcut_btn}</div>{cur_action_html}</div><div class="ws-breadcrumbs" aria-label="当前路径">{crumbs_html}</div><input type="search" id="input-ws-dir-filter" class="mono-input ws-dir-filter" data-ws-dir-filter="1" value="{filter_esc}" placeholder="筛选当前目录下的文件夹..." autocomplete="off" /><div class="ws-dir-list">{list_inner_html}</div><div class="ws-picker-footer"><div class="ws-picker-foot-row"><input type="text" id="input-ws-cwd" class="mono-input" data-sync-value="1" value="{cur_esc}" placeholder="{cwd_placeholder}" autocomplete="off" /><button type="button" class="subtle-btn ws-jump-btn" data-ui-act="browse-workspace-cwd">跳转</button></div><div class="ws-picker-foot-row"><input type="text" id="input-ws-name" class="mono-input" placeholder="{name_placeholder_esc}" autocomplete="off" /><button type="button" class="mini-pill-action ws-submit-btn" data-ui-act="create-workspace">+ 添加工作区</button></div></div></div>"#
     ));
     out
 }

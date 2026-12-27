@@ -1,7 +1,9 @@
 package ai.humanagent.remote
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,5 +58,50 @@ class AndroidControlAndBrowserTest {
         assertEquals("AXManager", ShizukuPrivilegeBridge.managerDisplayName("frb.axeron.manager"))
         assertEquals("hello", AndroidBrowserEngine.decodeJsJsonString("\"hello\""))
         assertEquals("", AndroidBrowserEngine.decodeJsJsonString("null"))
+    }
+
+    @Test
+    fun optCleanStringNeverTurnsJsonNullIntoLiteralNull() {
+        val obj = JSONObject("""{"url":null,"empty":"","ok":"https://example.com","selector":null,"ref":"@e3"}""")
+        assertEquals("", obj.optCleanString("url", ""))
+        assertEquals("about:blank", obj.optCleanString("url", "about:blank"))
+        assertEquals("", obj.optCleanString("missing", ""))
+        assertEquals("https://example.com", obj.optCleanString("ok", ""))
+        assertEquals("@e3", obj.optCleanString("selector", "").ifEmpty { obj.optCleanString("ref", "") })
+    }
+
+    @Test
+    fun applicationProcessCheckAndKernelLifecycleHelpers() {
+        assertTrue(HumanAgentApplication.isMainProcess("ai.humanagent.remote", "ai.humanagent.remote"))
+        assertFalse(HumanAgentApplication.isMainProcess("ai.humanagent.remote:kernel", "ai.humanagent.remote"))
+        assertFalse(HumanAgentApplication.isMainProcess("ai.humanagent.remote:other", "ai.humanagent.remote"))
+
+        val staleRunning = LocalKernelService.buildStatusJson(
+            state = LocalKernelService.STATE_RUNNING,
+            detail = "running",
+            pid = 4242,
+        )
+        val reconciledDead = LocalKernelService.reconcilePersistedStatus(staleRunning) { false }
+        assertEquals(LocalKernelService.STATE_STOPPED, reconciledDead.getString("state"))
+        assertFalse(reconciledDead.getBoolean("running"))
+        assertEquals(-1, reconciledDead.getInt("pid"))
+
+        val reconciledAlive = LocalKernelService.reconcilePersistedStatus(staleRunning) { it == 4242 }
+        assertEquals(LocalKernelService.STATE_RUNNING, reconciledAlive.getString("state"))
+        assertTrue(reconciledAlive.getBoolean("running"))
+
+        assertEquals("127.0.0.1", LocalKernelService.resolveBindHost("""{"allowRemoteControl":false}""", true))
+        assertEquals("127.0.0.1", LocalKernelService.resolveBindHost("""{"allowRemoteControl":true}""", false))
+        assertEquals("0.0.0.0", LocalKernelService.resolveBindHost("""{"allowRemoteControl":true}""", true))
+
+        assertEquals(
+            "https://ceo.example.com",
+            LocalKernelService.resolveCeoUrl("""{"ceoUrl":"https://ceo.example.com"}""", null),
+        )
+        assertEquals(
+            "http://100.64.1.2:10086",
+            LocalKernelService.resolveCeoUrl("""{"ceoUrl":null}""", "ceoUrl = \"http://100.64.1.2:10086\"\n"),
+        )
+        assertNull(LocalKernelService.resolveCeoUrl("""{}""", "# ceoUrl = \"http://ignored\"\n"))
     }
 }

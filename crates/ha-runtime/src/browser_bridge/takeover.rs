@@ -131,6 +131,34 @@ impl KernelRuntime {
         let cdp_port = rec.cdp_port.unwrap_or(9222);
         let input_res = if rec.backend == "ego-browser" {
             run_ego_browser_input(&rec.space_name, &req.event).await
+        } else if rec.backend == "android-webview" {
+            use ha_operators::browser_bridge_op::BrowserHumanInputEvent as Ev;
+            let payload_opt = match &req.event {
+                Ev::Click { x, y, .. } => Some(json!({ "action": "click", "x": x, "y": y })),
+                Ev::Move { .. } => None,
+                Ev::Wheel { delta_x, delta_y, .. } => Some(json!({ "action": "scroll", "deltaX": delta_x, "deltaY": delta_y })),
+                Ev::InsertText { text } => Some(json!({ "action": "type", "text": text })),
+                Ev::Key { text: Some(text), .. } => Some(json!({ "action": "type", "text": text })),
+                Ev::Key { key, .. } => Some(json!({ "action": "press_key", "key": key })),
+                Ev::Navigate { url } => Some(json!({ "action": "navigate", "url": url })),
+                Ev::Back => Some(json!({ "action": "back" })),
+                Ev::Forward => Some(json!({ "action": "forward" })),
+                Ev::Reload => Some(json!({ "action": "reload" })),
+            };
+            if let Some(payload) = payload_opt {
+                let (st, val) = self.android_browser_op(&payload).await;
+                if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
+                    Ok(())
+                } else {
+                    Err(val
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("android webview input failed")
+                        .to_string())
+                }
+            } else {
+                Ok(())
+            }
         } else {
             chrome_cdp_dispatch_input_op(
                 &self.client,
@@ -361,6 +389,19 @@ impl KernelRuntime {
             };
             let fresh_res = if session_snap.backend == "ego-browser" {
                 run_ego_browser_op(&session_snap.space_name, &snap_req, None).await
+            } else if session_snap.backend == "android-webview" {
+                let (st, val) = self
+                    .android_browser_op(&json!({ "action": "get_readable" }))
+                    .await;
+                if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
+                    Ok(val)
+                } else {
+                    Err(val
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("android webview snapshot failed")
+                        .to_string())
+                }
             } else {
                 run_chrome_cdp_op(
                     &self.client,

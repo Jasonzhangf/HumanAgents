@@ -633,6 +633,16 @@ pub(crate) fn hydrate_android_storage_policy(store: &mut UiV2AppStore, val: &Val
             store.android_storage_policy.writable_allowlist = dirs;
         },
     );
+    on_some(
+        cfg.get("mountedFolders")
+            .or_else(|| val.get("mountedFolders"))
+            .and_then(Value::as_array),
+        |arr| {
+            if let Ok(raw) = serde_json::to_string(arr) {
+                store.android_storage_policy.raw_mounted_folders_json = raw;
+            }
+        },
+    );
 }
 
 fn infer_zterm_auth_mode(
@@ -1373,6 +1383,15 @@ pub(crate) fn hydrate_sandbox_status(store: &mut UiV2AppStore, val: &Value) {
     on_some(val.get("roEnforcement").and_then(Value::as_str), |v| {
         sb.ro_enforcement = v.trim().to_string();
     });
+    on_some(
+        val.get("mirrorId")
+            .or_else(|| val.get("mirror_id"))
+            .or_else(|| val.get("mirror"))
+            .and_then(Value::as_str),
+        |v| {
+            sb.mirror_id = v.trim().to_string();
+        },
+    );
     on_some(val.get("lastError").and_then(Value::as_str), |v| {
         sb.last_error = v.trim().to_string();
     });

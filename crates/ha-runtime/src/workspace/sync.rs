@@ -835,9 +835,37 @@ impl KernelRuntime {
         for p in &registered_allowed_paths {
             push_unique(&mut effective_sandbox.extra_allowed_paths, p);
         }
+        if let Ok(Some(android_policy)) =
+            ha_operators::tool_ops::load_android_storage_policy_if_active(&self.config.data_root)
+        {
+            for p in &android_policy.writable_allowlist {
+                push_unique(&mut effective_sandbox.extra_allowed_paths, p);
+            }
+            for m in &android_policy.mounted_folders {
+                if !m.read_only {
+                    push_unique(&mut effective_sandbox.extra_allowed_paths, &m.host_path);
+                }
+            }
+        }
         // Runtime state root is owned exclusively by daemon ops; agent shell/file tools must
         // never directly rewrite workspaces.json, journals, or policy/state files.
-        if let Some(root) = self.config.data_root.to_str() {
+        // On Android, `data_root` also hosts user workspace/outputs so protect daemon metadata
+        // subdirectories while allowing user workspace writes under WorkspaceWrite/ReAuto.
+        if cfg!(target_os = "android") {
+            for sub in [
+                "agents",
+                "logs",
+                "checkpoints",
+                "sessions",
+                "evolution",
+                "backups",
+                "proot",
+            ] {
+                if let Some(sub_str) = self.config.data_root.join(sub).to_str() {
+                    push_unique(&mut effective_sandbox.readonly_protected_dirs, sub_str);
+                }
+            }
+        } else if let Some(root) = self.config.data_root.to_str() {
             push_unique(&mut effective_sandbox.readonly_protected_dirs, root);
         }
         // Auto-grant configured Playground directory so agents never hit permission prompts

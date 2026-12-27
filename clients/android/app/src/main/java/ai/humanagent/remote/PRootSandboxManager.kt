@@ -53,6 +53,16 @@ object PRootSandboxManager {
     const val ANDROID_EXTERNAL_ROOT = "/storage/emulated/0"
     const val ANDROID_APP_DATA_ROOT = "/storage/emulated/0/Android/data"
     const val ANDROID_APP_OBB_ROOT = "/storage/emulated/0/Android/obb"
+    const val ANDROID_DEFAULT_DOCUMENTS_DIR = "/storage/emulated/0/Documents/HumanAgent"
+    const val ANDROID_DEFAULT_DOWNLOADS_DIR = "/storage/emulated/0/Download/HumanAgent"
+    const val ANDROID_DEFAULT_PICTURES_DIR = "/storage/emulated/0/Pictures/HumanAgent"
+    val ANDROID_DEFAULT_WRITABLE_ALLOWLIST: List<String> = listOf(
+        ANDROID_DEFAULT_DOCUMENTS_DIR,
+        ANDROID_DEFAULT_DOWNLOADS_DIR,
+        ANDROID_DEFAULT_PICTURES_DIR,
+    )
+    const val TEMP_MAX_AGE_MS: Long = 24L * 3600L * 1000L
+    const val TEMP_MAX_BYTES: Long = 256L * 1024L * 1024L
     private val EXTERNAL_ALIASES = listOf("/sdcard", "/storage/self/primary")
 
     const val STATE_FILENAME = "proot-sandbox.json"
@@ -95,7 +105,7 @@ object PRootSandboxManager {
     data class StoragePolicySnapshot(
         val externalReadOnlyByDefault: Boolean = true,
         val rootEnabled: Boolean = false,
-        val writableAllowlist: List<String> = emptyList(),
+        val writableAllowlist: List<String> = ANDROID_DEFAULT_WRITABLE_ALLOWLIST,
         val mountedFolders: List<MountedFolderSpec> = emptyList(),
     )
 
@@ -281,6 +291,12 @@ object PRootSandboxManager {
                 reason = "private_workspace_rw",
             ),
             BindMountSpec(
+                hostPath = "$workspaceHost/tmp",
+                guestPath = "/tmp",
+                readOnly = false,
+                reason = "standard_temp_rw",
+            ),
+            BindMountSpec(
                 hostPath = ANDROID_EXTERNAL_ROOT,
                 guestPath = "/mnt/sdcard",
                 readOnly = policy.externalReadOnlyByDefault,
@@ -291,6 +307,23 @@ object PRootSandboxManager {
                 },
             ),
         )
+
+        // Canonical user-visible HumanAgent shortcuts inside PRoot (always bound for Local Edition parity).
+        val canonicalShortcuts = listOf(
+            ANDROID_DEFAULT_DOCUMENTS_DIR to "/mnt/documents",
+            ANDROID_DEFAULT_DOWNLOADS_DIR to "/mnt/downloads",
+            ANDROID_DEFAULT_PICTURES_DIR to "/mnt/pictures",
+        )
+        for ((hostDir, guestDir) in canonicalShortcuts) {
+            mounts.add(
+                BindMountSpec(
+                    hostPath = hostDir,
+                    guestPath = guestDir,
+                    readOnly = false,
+                    reason = "canonical_visible_rw",
+                ),
+            )
+        }
 
         if (policy.externalReadOnlyByDefault) {
             val seen = mutableSetOf<String>()
@@ -413,9 +446,10 @@ object PRootSandboxManager {
                 appendLine("export PROOT_NO_SECCOMP=1")
             }
             appendLine("run_proot() {")
+            appendLine("  _ha_cwd=\"\${HA_PROOT_GUEST_CWD:-/workspace}\"")
             appendLine("  if [ \"\${HA_PROOT_DYNAMIC_MOUNTS:-0}\" = \"1\" ] && [ \"\${1:-}\" = \"-c\" ] && [ \"\$#\" -eq 2 ]; then")
             appendLine("    _ha_cmd=\"\$2\"")
-            appendLine("    set -- -r ${shellQuote(rootfsDir)} -0 -w /workspace --kill-on-exit -b /dev -b /proc -b /sys -b ${shellQuote("$dataRootPath:/workspace")} -b ${shellQuote("$ANDROID_EXTERNAL_ROOT:/mnt/sdcard")}")
+            appendLine("    set -- -r ${shellQuote(rootfsDir)} -0 -w \"\$_ha_cwd\" --kill-on-exit -b /dev -b /proc -b /sys -b ${shellQuote("$dataRootPath:/workspace")} -b ${shellQuote("$ANDROID_EXTERNAL_ROOT:/mnt/sdcard")}")
             appendLine("    if [ -n \"\${HA_PROOT_EXTRA_BINDS:-}\" ]; then")
             appendLine("      _ha_old_ifs=\"\$IFS\"")
             appendLine("      IFS='|'")
@@ -430,7 +464,7 @@ object PRootSandboxManager {
             appendLine("  $execPrefix \\")
             appendLine("    -r ${shellQuote(rootfsDir)} \\")
             appendLine("    -0 \\")
-            appendLine("    -w /workspace \\")
+            appendLine("    -w \"\$_ha_cwd\" \\")
             appendLine("    --kill-on-exit \\")
             appendLine("    -b /dev \\")
             appendLine("    -b /proc \\")
@@ -639,6 +673,7 @@ object PRootSandboxManager {
         mirrorUrl: String = DEFAULT_ALPINE_MIRROR,
         seccompDisabled: Boolean = false,
         rootfsSizeBytes: Long = 0L,
+        nativeLibDir: String = "",
     ): JSONObject {
         val mountsArr = JSONArray()
         for (m in bindMounts) mountsArr.put(m.toJson())
@@ -656,10 +691,79 @@ object PRootSandboxManager {
             put("mirrorUrl", mirrorUrl)
             put("seccompDisabled", seccompDisabled)
             put("rootfsSizeBytes", rootfsSizeBytes)
+            put("nativeLibDir", nativeLibDir)
             put("lastError", lastError)
             put("updatedAt", updatedAt)
             put("bindMounts", mountsArr)
         }
+    }
+
+    internal fun needsWrapperRegenerationForNativeLibDir(
+        wrapperScript: String?,
+        currentNativeLibDir: String,
+        recordedNativeLibDir: String,
+    ): Boolean {
+        if (currentNativeLibDir.isBlank()) return false
+        if (recordedNativeLibDir.isNotBlank() && recordedNativeLibDir != currentNativeLibDir) return true
+        if (wrapperScript.isNullOrBlank()) return true
+        val nativeLibMatches = Regex("""'/data/app/[^']*?/lib/[^']+/libproot\.so'""").findAll(wrapperScript)
+        for (m in nativeLibMatches) {
+            if (!m.value.contains(currentNativeLibDir)) return true
+        }
+        if (wrapperScript.contains("libproot.so") && !wrapperScript.contains(currentNativeLibDir)) {
+            return true
+        }
+        return false
+    }
+
+    internal fun buildSystemBridgeScript(): String = """
+        #!/system/bin/sh
+        set -eu
+        unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
+        DATA_ROOT="${'$'}{HUMANAGENT_DATA_ROOT:-$(dirname "$(dirname "$0")")}"
+        METHOD="${'$'}{1:-GET}"
+        ROUTE="${'$'}{2:-/health}"
+        BODY="${'$'}{3:-}"
+        case "${'$'}ROUTE" in
+          /api/*)
+            BASE="${'$'}{HA_LOCAL_API_URL:-http://127.0.0.1:10086}"
+            TOKEN_HEADER=""
+            TOKEN_VAL=""
+            ;;
+          *)
+            BASE="${'$'}{HA_ANDROID_BRIDGE_URL:-http://127.0.0.1:10088}"
+            TOKEN_HEADER="X-HA-Android-Bridge-Token"
+            TOKEN_VAL="$(cat "${'$'}DATA_ROOT/android-bridge-token" 2>/dev/null || true)"
+            ;;
+        esac
+        if command -v curl >/dev/null 2>&1; then
+          if [ -n "${'$'}TOKEN_HEADER" ] && [ -n "${'$'}TOKEN_VAL" ]; then
+            if [ -n "${'$'}BODY" ]; then
+              exec curl -fsS --noproxy '*' -X "${'$'}METHOD" -H "${'$'}TOKEN_HEADER: ${'$'}TOKEN_VAL" -H 'Content-Type: application/json' -d "${'$'}BODY" "${'$'}BASE${'$'}ROUTE"
+            fi
+            exec curl -fsS --noproxy '*' -X "${'$'}METHOD" -H "${'$'}TOKEN_HEADER: ${'$'}TOKEN_VAL" "${'$'}BASE${'$'}ROUTE"
+          fi
+          if [ -n "${'$'}BODY" ]; then
+            exec curl -fsS --noproxy '*' -X "${'$'}METHOD" -H 'Content-Type: application/json' -d "${'$'}BODY" "${'$'}BASE${'$'}ROUTE"
+          fi
+          exec curl -fsS --noproxy '*' -X "${'$'}METHOD" "${'$'}BASE${'$'}ROUTE"
+        fi
+        if command -v toybox >/dev/null 2>&1 && [ "${'$'}METHOD" = "GET" ]; then
+          if [ -n "${'$'}TOKEN_HEADER" ] && [ -n "${'$'}TOKEN_VAL" ]; then
+            exec toybox wget -q -O - --header="${'$'}TOKEN_HEADER: ${'$'}TOKEN_VAL" "${'$'}BASE${'$'}ROUTE"
+          fi
+          exec toybox wget -q -O - "${'$'}BASE${'$'}ROUTE"
+        fi
+        echo "ha-bridge: curl or toybox wget unavailable" >&2
+        exit 127
+    """.trimIndent() + "\n"
+
+    internal fun installSystemBridgeScript(dataRoot: File) {
+        val binFile = File(dataRoot, "bin/ha-bridge")
+        runCatching {
+            writeAtomically(binFile, buildSystemBridgeScript())
+            Os.chmod(binFile.absolutePath, 0b111_101_101)
+        }.onFailure { binFile.setExecutable(true, false) }
     }
 
     private fun parseTarString(buf: ByteArray, offset: Int, len: Int): String {
@@ -750,6 +854,22 @@ object PRootSandboxManager {
         return parseStoragePolicy(raw)
     }
 
+    private fun probeDirectExec(bin: File): Boolean {
+        if (!bin.exists() || !bin.isFile || !bin.canExecute()) return false
+        return runCatching {
+            val proc = ProcessBuilder(bin.absolutePath, "--version")
+                .redirectErrorStream(true)
+                .start()
+            val finished = proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        }.getOrDefault(false)
+    }
+
     fun resolveProotExecution(context: Context, policy: StoragePolicySnapshot): ProotExecutionPlan {
         val nativeLib = nativeProotLibFile(context)
         if (nativeLib.exists() && nativeLib.isFile && nativeLib.canExecute()) {
@@ -762,7 +882,8 @@ object PRootSandboxManager {
         }
         val dataBin = prootBinFile(context)
         if (dataBin.exists() && dataBin.isFile) {
-            if (dataBin.canExecute()) {
+            val allowDirectWithoutProbe = android.os.Build.VERSION.SDK_INT < 29
+            if (dataBin.canExecute() && (allowDirectWithoutProbe || probeDirectExec(dataBin))) {
                 return ProotExecutionPlan(
                     available = true,
                     executablePath = dataBin.absolutePath,
@@ -797,6 +918,7 @@ object PRootSandboxManager {
         val dataRoot = dataRootDir(context)
         val policy = readStoragePolicy(context)
         val execPlan = resolveProotExecution(context, policy)
+        val currentNativeLibDir = context.applicationInfo.nativeLibraryDir.orEmpty()
         val raw = readRawState(context)
         val rootfs = rootfsDir(context)
         val wrapper = wrapperFile(context)
@@ -809,15 +931,19 @@ object PRootSandboxManager {
         val mirrorUrl = raw?.optString("mirrorUrl", DEFAULT_ALPINE_MIRROR)?.ifBlank { DEFAULT_ALPINE_MIRROR } ?: DEFAULT_ALPINE_MIRROR
         val seccompDisabled = raw?.optBoolean("seccompDisabled", false) ?: false
         val rootfsSize = if (installed) computeDirBytes(rootfs, 40_000) else 0L
-        return buildStateJson(
+        val recordedNativeLibDir = raw?.optString("nativeLibDir", "").orEmpty()
+        val wrapperText = if (wrapper.exists()) runCatching { wrapper.readText(Charsets.UTF_8) }.getOrNull() else null
+        val verifiedAvailable = execPlan.available && File(execPlan.executablePath).exists()
+
+        val stateObj = buildStateJson(
             installed = installed,
             enabled = enabled,
             alpineVersion = raw?.optString("alpineVersion", "") ?: "",
             rootfsPath = rootfs.absolutePath,
             wrapperPath = wrapper.absolutePath,
             prootBinPath = execPlan.executablePath,
-            prootAvailable = execPlan.available,
-            executionMode = execPlan.executionMode,
+            prootAvailable = verifiedAvailable,
+            executionMode = if (verifiedAvailable) execPlan.executionMode else "unavailable",
             roEnforcement = roEnforcement,
             lastError = raw?.optString("lastError", "") ?: "",
             bindMounts = bindMounts,
@@ -826,7 +952,14 @@ object PRootSandboxManager {
             mirrorUrl = mirrorUrl,
             seccompDisabled = seccompDisabled,
             rootfsSizeBytes = rootfsSize,
+            nativeLibDir = currentNativeLibDir,
         )
+
+        if (installed && needsWrapperRegenerationForNativeLibDir(wrapperText, currentNativeLibDir, recordedNativeLibDir)) {
+            regenerateWrapper(context)
+            writeAtomically(stateFile(context), stateObj.toString(2))
+        }
+        return stateObj
     }
 
     private fun ensureCompatLibDir(context: Context): String? {
@@ -931,28 +1064,41 @@ object PRootSandboxManager {
     }
 
     fun ensureBundledSandboxInstalled(context: Context): JSONObject {
+        val dataRoot = dataRootDir(context)
+        installSystemBridgeScript(dataRoot)
         val rootfs = rootfsDir(context)
+        val currentNativeLibDir = context.applicationInfo.nativeLibraryDir.orEmpty()
         val hasRootfs = isRootfsShellPresent(rootfs)
         if (hasRootfs) {
             refreshDns(context)
             writeGuestBridgeScript(rootfs)
-            regenerateWrapper(context)
-            val cur = getStatus(context)
-            if (cur.optBoolean("installed", false)) {
-                return cur
+            val raw = readRawState(context)
+            val wrapper = wrapperFile(context)
+            val wrapperText = if (wrapper.exists()) runCatching { wrapper.readText(Charsets.UTF_8) }.getOrNull() else null
+            val needsRegen = needsWrapperRegenerationForNativeLibDir(
+                wrapperText,
+                currentNativeLibDir,
+                raw?.optString("nativeLibDir", "").orEmpty(),
+            )
+            if (needsRegen || !wrapper.exists()) {
+                regenerateWrapper(context)
             }
-            val dataRoot = dataRootDir(context)
             val policy = readStoragePolicy(context)
             val execPlan = resolveProotExecution(context, policy)
+            val verifiedAvailable = execPlan.available && File(execPlan.executablePath).exists()
+            val cur = getStatus(context)
+            if (cur.optBoolean("installed", false) && !needsRegen && raw?.optString("nativeLibDir", "") == currentNativeLibDir) {
+                return cur
+            }
             val updated = buildStateJson(
                 installed = true,
-                enabled = execPlan.available,
-                alpineVersion = DEFAULT_ALPINE_VERSION,
+                enabled = if (raw?.has("enabled") == true) raw.optBoolean("enabled", verifiedAvailable) else verifiedAvailable,
+                alpineVersion = raw?.optString("alpineVersion", DEFAULT_ALPINE_VERSION)?.ifBlank { DEFAULT_ALPINE_VERSION } ?: DEFAULT_ALPINE_VERSION,
                 rootfsPath = rootfs.absolutePath,
                 wrapperPath = wrapperFile(context).absolutePath,
                 prootBinPath = execPlan.executablePath,
-                prootAvailable = execPlan.available,
-                executionMode = execPlan.executionMode,
+                prootAvailable = verifiedAvailable,
+                executionMode = if (verifiedAvailable) execPlan.executionMode else "unavailable",
                 roEnforcement = if (policy.rootEnabled) "kernel_ro_bind_capable" else "pdp_policy_wrapper",
                 lastError = "",
                 bindMounts = buildBindMounts(dataRoot.absolutePath, policy),
@@ -960,6 +1106,7 @@ object PRootSandboxManager {
                 mirrorUrl = cur.optString("mirrorUrl", DEFAULT_ALPINE_MIRROR),
                 seccompDisabled = cur.optBoolean("seccompDisabled", false),
                 rootfsSizeBytes = computeDirBytes(rootfs, 40_000),
+                nativeLibDir = currentNativeLibDir,
             )
             writeAtomically(stateFile(context), updated.toString(2))
             return updated
@@ -970,7 +1117,6 @@ object PRootSandboxManager {
         }.getOrDefault(false)
         if (!hasAsset) return getStatus(context)
 
-        val dataRoot = dataRootDir(context)
         val prootRoot = File(dataRoot, PROOT_SUBDIR).apply { mkdirs() }
         val staging = File(prootRoot, "bundled-staging-${System.currentTimeMillis()}").apply { mkdirs() }
         val policy = readStoragePolicy(context)
@@ -994,28 +1140,31 @@ object PRootSandboxManager {
             writeAlpineRepositories(rootfs, mirrorUrl, DEFAULT_ALPINE_VERSION)
             writeGuestBridgeScript(rootfs)
             val execPlan = resolveProotExecution(context, policy)
+            val verifiedAvailable = execPlan.available && File(execPlan.executablePath).exists()
             val wrapper = regenerateWrapper(context) ?: wrapperFile(context)
             val status = buildStateJson(
                 installed = true,
-                enabled = execPlan.available,
+                enabled = verifiedAvailable,
                 alpineVersion = DEFAULT_ALPINE_VERSION,
                 rootfsPath = rootfs.absolutePath,
                 wrapperPath = wrapper.absolutePath,
                 prootBinPath = execPlan.executablePath,
-                prootAvailable = execPlan.available,
-                executionMode = execPlan.executionMode,
+                prootAvailable = verifiedAvailable,
+                executionMode = if (verifiedAvailable) execPlan.executionMode else "unavailable",
                 roEnforcement = if (policy.rootEnabled) "kernel_ro_bind_capable" else "pdp_policy_wrapper",
-                lastError = if (execPlan.available) "" else "libproot.so missing in nativeLibraryDir",
+                lastError = if (verifiedAvailable) "" else "libproot.so missing in nativeLibraryDir",
                 bindMounts = buildBindMounts(dataRoot.absolutePath, policy),
                 mirrorId = mirrorId,
                 mirrorUrl = mirrorUrl,
                 seccompDisabled = false,
                 rootfsSizeBytes = computeDirBytes(rootfs, 40_000),
+                nativeLibDir = currentNativeLibDir,
             )
             writeAtomically(stateFile(context), status.toString(2))
             status
         } catch (e: Exception) {
             val execPlan = resolveProotExecution(context, policy)
+            val verifiedAvailable = execPlan.available && File(execPlan.executablePath).exists()
             val status = buildStateJson(
                 installed = false,
                 enabled = false,
@@ -1023,13 +1172,14 @@ object PRootSandboxManager {
                 rootfsPath = rootfs.absolutePath,
                 wrapperPath = wrapperFile(context).absolutePath,
                 prootBinPath = execPlan.executablePath,
-                prootAvailable = execPlan.available,
-                executionMode = execPlan.executionMode,
+                prootAvailable = verifiedAvailable,
+                executionMode = if (verifiedAvailable) execPlan.executionMode else "unavailable",
                 roEnforcement = if (policy.rootEnabled) "kernel_ro_bind_capable" else "pdp_policy_wrapper",
                 lastError = e.message ?: e.javaClass.simpleName,
                 bindMounts = buildBindMounts(dataRoot.absolutePath, policy),
                 mirrorId = mirrorId,
                 mirrorUrl = mirrorUrl,
+                nativeLibDir = currentNativeLibDir,
             )
             writeAtomically(stateFile(context), status.toString(2))
             status
@@ -1086,7 +1236,9 @@ object PRootSandboxManager {
         val rootfs = computeDirBytes(rootfsDir(context))
         val logs = computeDirBytes(File(root, "logs"), 10_000)
         val inbox = computeDirBytes(File(root, "inbox"), 10_000)
-        val cache = computeDirBytes(File(File(root, PROOT_SUBDIR), "tmp"), 10_000) +
+        val appTmp = computeDirBytes(File(root, "tmp"), 10_000)
+        val cache = appTmp +
+            computeDirBytes(File(File(root, PROOT_SUBDIR), "tmp"), 10_000) +
             computeDirBytes(context.cacheDir, 10_000)
         val workspace = (total - rootfs - logs - inbox).coerceAtLeast(0L)
         return JSONObject().apply {
@@ -1096,12 +1248,78 @@ object PRootSandboxManager {
             put("rootfsBytes", rootfs)
             put("logsBytes", logs)
             put("inboxBytes", inbox)
+            put("tmpBytes", appTmp)
             put("cacheBytes", cache)
+        }
+    }
+
+    fun pruneTempDirs(
+        context: Context,
+        maxAgeMs: Long = TEMP_MAX_AGE_MS,
+        maxBytes: Long = TEMP_MAX_BYTES,
+    ): JSONObject {
+        val now = System.currentTimeMillis()
+        val roots = listOf(
+            File(dataRootDir(context), "tmp"),
+            File(File(dataRootDir(context), PROOT_SUBDIR), "tmp"),
+            File(context.cacheDir, "ha-tmp"),
+        )
+        var removed = 0L
+        var freed = 0L
+        val survivors = mutableListOf<Triple<Long, Long, File>>()
+        for (r in roots) {
+            if (!r.isDirectory) continue
+            val stack = ArrayDeque<File>()
+            stack.addLast(r)
+            while (stack.isNotEmpty()) {
+                val cur = stack.removeLast()
+                cur.listFiles()?.forEach { f ->
+                    val isSym = runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+                    if (isSym) return@forEach
+                    if (f.isDirectory) {
+                        stack.addLast(f)
+                    } else if (f.isFile) {
+                        val age = (now - f.lastModified()).coerceAtLeast(0L)
+                        if (age > maxAgeMs) {
+                            val len = f.length()
+                            if (f.delete()) {
+                                removed += 1
+                                freed += len
+                            }
+                        } else {
+                            survivors.add(Triple(f.lastModified(), f.length(), f))
+                        }
+                    }
+                }
+            }
+        }
+        var total = survivors.sumOf { it.second }
+        if (total > maxBytes) {
+            survivors.sortBy { it.first }
+            for ((_, len, f) in survivors) {
+                if (total <= maxBytes) break
+                if (f.delete()) {
+                    removed += 1
+                    freed += len
+                    total -= len
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("removedFiles", removed)
+            put("freedBytes", freed)
+            put("remainingBytes", total)
         }
     }
 
     fun clearStorageCache(context: Context): JSONObject {
         var freed = 0L
+        val appTmp = File(dataRootDir(context), "tmp")
+        if (appTmp.isDirectory) {
+            freed += computeDirBytes(appTmp, 10_000)
+            appTmp.listFiles()?.forEach { it.deleteRecursively() }
+        }
         val prootTmp = File(File(dataRootDir(context), PROOT_SUBDIR), "tmp")
         if (prootTmp.isDirectory) {
             freed += computeDirBytes(prootTmp, 10_000)
@@ -1119,6 +1337,7 @@ object PRootSandboxManager {
 
     fun regenerateWrapper(context: Context): File? {
         val dataRoot = dataRootDir(context)
+        installSystemBridgeScript(dataRoot)
         val policy = readStoragePolicy(context)
         val execPlan = resolveProotExecution(context, policy)
         val rootfs = rootfsDir(context)
@@ -1162,10 +1381,17 @@ object PRootSandboxManager {
         val rootfs = rootfsDir(context)
         val wrapper = wrapperFile(context)
         val raw = readRawState(context)
+        val currentNativeLibDir = context.applicationInfo.nativeLibraryDir.orEmpty()
         val installed = (raw?.optBoolean("installed", false) ?: false) &&
             isRootfsShellPresent(rootfs)
         val bindMounts = buildBindMounts(dataRoot.absolutePath, policy)
         val roEnforcement = if (policy.rootEnabled) "kernel_ro_bind_capable" else "pdp_policy_wrapper"
+        val mirrorId = raw?.optString("mirrorId", "official")?.ifBlank { "official" } ?: "official"
+        val mirrorUrl = raw?.optString("mirrorUrl", DEFAULT_ALPINE_MIRROR)?.ifBlank { DEFAULT_ALPINE_MIRROR } ?: DEFAULT_ALPINE_MIRROR
+        val seccompDisabled = raw?.optBoolean("seccompDisabled", false) ?: false
+        val rootfsSizeBytes = raw?.optLong("rootfsSizeBytes", 0L)?.takeIf { it > 0L }
+            ?: if (installed) computeDirBytes(rootfs, 40_000) else 0L
+        val verifiedAvailable = execPlan.available && File(execPlan.executablePath).exists()
 
         if (enabled && !installed) {
             return buildStateJson(
@@ -1175,11 +1401,16 @@ object PRootSandboxManager {
                 rootfsPath = rootfs.absolutePath,
                 wrapperPath = wrapper.absolutePath,
                 prootBinPath = execPlan.executablePath,
-                prootAvailable = execPlan.available,
-                executionMode = execPlan.executionMode,
+                prootAvailable = verifiedAvailable,
+                executionMode = if (verifiedAvailable) execPlan.executionMode else "unavailable",
                 roEnforcement = roEnforcement,
                 lastError = "PRoot Alpine sandbox is not installed yet",
                 bindMounts = bindMounts,
+                mirrorId = mirrorId,
+                mirrorUrl = mirrorUrl,
+                seccompDisabled = seccompDisabled,
+                rootfsSizeBytes = 0L,
+                nativeLibDir = currentNativeLibDir,
             ).also { writeAtomically(stateFile(context), it.toString(2)) }
         }
         if (enabled) {
@@ -1192,11 +1423,16 @@ object PRootSandboxManager {
             rootfsPath = rootfs.absolutePath,
             wrapperPath = wrapper.absolutePath,
             prootBinPath = execPlan.executablePath,
-            prootAvailable = execPlan.available,
-            executionMode = execPlan.executionMode,
+            prootAvailable = verifiedAvailable,
+            executionMode = if (verifiedAvailable) execPlan.executionMode else "unavailable",
             roEnforcement = roEnforcement,
             lastError = if (enabled) "" else (raw?.optString("lastError", "") ?: ""),
             bindMounts = bindMounts,
+            mirrorId = mirrorId,
+            mirrorUrl = mirrorUrl,
+            seccompDisabled = seccompDisabled,
+            rootfsSizeBytes = rootfsSizeBytes,
+            nativeLibDir = currentNativeLibDir,
         ).also { writeAtomically(stateFile(context), it.toString(2)) }
     }
 
@@ -1285,6 +1521,7 @@ object PRootSandboxManager {
                 roEnforcement = roEnforcement,
                 lastError = lastErr,
                 bindMounts = bindMounts,
+                nativeLibDir = context.applicationInfo.nativeLibraryDir.orEmpty(),
             )
             writeAtomically(stateFile(context), status.toString(2))
             return status

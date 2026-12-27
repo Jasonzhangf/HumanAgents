@@ -615,7 +615,7 @@ impl KernelRuntime {
             has_cluster_route,
         )?;
         let route_mode = route_opt.ok_or_else(|| {
-            format!("no executable route for `{dev}` ({route_reason}); log in to ZTerm Relay or ensure peer endpoint is reachable")
+            format!("no executable route for `{dev}` ({route_reason}); start/log in to ZTerm daemon or pass a direct LAN/Tailscale peer URL (e.g. http://<phone-ip>:10086 started with --host 0.0.0.0)")
         })?;
         let shell_kind = matched_machine
             .and_then(|m| m.get("shellKind").and_then(Value::as_str))

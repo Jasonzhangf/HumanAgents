@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var rootView: FrameLayout
     private lateinit var webView: WebView
     private var activeEndpoint: String = EndpointStore.LOCAL_ENDPOINT
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -128,22 +129,14 @@ class MainActivity : AppCompatActivity() {
         // and explicit WindowInsets padding on root so content NEVER collides with status bar,
         // display cutout, navigation gesture bar, or soft keyboard.
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        @Suppress("DEPRECATION")
-        window.statusBarColor = Color.parseColor("#000000")
-        @Suppress("DEPRECATION")
-        window.navigationBarColor = Color.parseColor("#000000")
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#000000"))
+            setBackgroundColor(Color.parseColor("#0D0F11"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
+        rootView = root
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, windowInsets ->
             val sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -164,7 +157,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(Color.parseColor("#000000"))
+            setBackgroundColor(Color.parseColor("#0D0F11"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
@@ -476,6 +469,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             },
+            onSetTheme = { theme ->
+                runOnUiThread { applySystemBarTheme(theme) }
+            },
+            onPickMedia = {
+                runOnUiThread { launchMediaPicker() }
+            },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
 
@@ -510,6 +509,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                val parsed = runCatching { Uri.parse(url) }.getOrNull()
+                if (parsed?.scheme == "http" || parsed?.scheme == "https") {
+                    showingLocalStatusPage = false
+                    localUiLoaded = true
+                }
                 if (activeEndpoint.isNotEmpty()) {
                     view?.evaluateJavascript(bootstrapJsForCurrentState(), null)
                     pushLocalKernelStatusToWebView(currentLocalKernelStatus())
@@ -573,11 +577,19 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(webView)
         setContentView(root)
+        applySystemBarTheme("dark")
         ViewCompat.requestApplyInsets(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+                webView.evaluateJavascript(
+                    "(function(){ return window.__HA_HANDLE_ANDROID_BACK__ ? window.__HA_HANDLE_ANDROID_BACK__() : 'exit'; })()",
+                ) { raw ->
+                    val result = raw?.trim()?.removeSurrounding("\"") ?: "exit"
+                    if (result == "exit") {
+                        finish()
+                    }
+                }
             }
         })
 
@@ -624,23 +636,86 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (showingLocalStatusPage && activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+            thread(name = "ha-resume-health-probe", isDaemon = true) {
+                if (probeLocalHealth(1000)) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && showingLocalStatusPage && activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+                            val running = LocalKernelService.buildStatusJson(
+                                state = LocalKernelService.STATE_RUNNING,
+                                detail = "Local kernel running on ${EndpointStore.LOCAL_ENDPOINT}",
+                                binaryPath = LocalKernelService.kernelBinaryFile(this@MainActivity).absolutePath,
+                            )
+                            localKernelStatus = running
+                            showingLocalStatusPage = false
+                            webView.loadUrl(EndpointStore.LOCAL_ENDPOINT)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applySystemBarTheme(theme: String) {
+        val isLight = theme.equals("light", ignoreCase = true)
+        val colorHex = if (isLight) "#F5F5F2" else "#0D0F11"
+        val bg = Color.parseColor(colorHex)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = bg
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = bg
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = isLight
+            isAppearanceLightNavigationBars = isLight
+        }
+        if (::rootView.isInitialized) {
+            rootView.setBackgroundColor(bg)
+        }
+        if (::webView.isInitialized) {
+            webView.setBackgroundColor(bg)
+        }
+    }
+
+    private fun launchMediaPicker() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*", "application/pdf", "text/*"))
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        runCatching { fileChooserLauncher.launch(intent) }
+            .onFailure {
+                Toast.makeText(this, "无法打开文件选择器：${it.message}", Toast.LENGTH_SHORT).show()
+            }
+    }
+
     private fun flushPendingSharedPayload(targetWebView: WebView?) {
+        if (targetWebView == null) return
+        if (showingLocalStatusPage || !localUiLoaded) return
         if (pendingSharedPaths.isEmpty() && pendingSharedText.isEmpty()) return
+        val isRemote = activeEndpoint != EndpointStore.LOCAL_ENDPOINT
         val payload = JSONObject().apply {
             val arr = org.json.JSONArray()
             pendingSharedPaths.forEach { arr.put(it) }
             put("paths", arr)
             put("text", pendingSharedText)
+            if (isRemote) {
+                put("remoteEndpoint", true)
+            }
         }
-        val count = pendingSharedPaths.size
-        pendingSharedPaths = emptyList()
-        pendingSharedText = ""
-        targetWebView?.evaluateJavascript(
-            "window.__haOnAndroidSharedFiles && window.__haOnAndroidSharedFiles(${payload})",
-            null,
-        )
-        val msg = if (count > 0) "已接收 $count 个分享文件至收件箱" else "已接收分享文本"
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        targetWebView.evaluateJavascript(
+            "(function(){ if (typeof window.__haOnAndroidSharedFiles === 'function') { window.__haOnAndroidSharedFiles(${payload}); return 'ok'; } return 'missing'; })()",
+        ) { raw ->
+            val result = raw?.trim()?.removeSurrounding("\"")
+            if (result == "ok") {
+                pendingSharedPaths = emptyList()
+                pendingSharedText = ""
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -660,7 +735,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun bootstrapJsForCurrentState(): String {
         val entries = EndpointStore.loadBootstrapEndpoints(this)
-        return NativeBridge.bootstrapJs(activeEndpoint, entries)
+        val versionName = runCatching { AppUpdater.currentVersionName(this) }.getOrDefault("")
+        val versionCode = runCatching { AppUpdater.currentVersionCode(this) }.getOrDefault(0L)
+        return NativeBridge.bootstrapJs(
+            activeEndpoint = activeEndpoint,
+            endpoints = entries,
+            appVersionName = versionName,
+            appVersionCode = versionCode,
+            floatingWindowActive = CeoFloatingService.isRunning,
+            vscreenRunning = VScreenService.isRunning,
+            vscreenPreviewActive = VScreenPreviewOverlay.isShowing,
+        )
     }
 
     private fun currentLocalKernelStatus(): JSONObject {
@@ -1070,15 +1155,17 @@ class MainActivity : AppCompatActivity() {
             "外部存储权限：未授权（仅私有工作区可读写）"
         }
         val html = """
-            <html><body style="background:#000000;color:#ffffff;font-family:sans-serif;padding:28px;">
-            <h3 style="margin:0 0 10px;">$heading</h3>
-            <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${EndpointStore.LOCAL_ENDPOINT_LABEL} (${EndpointStore.LOCAL_ENDPOINT})</p>
-            <p style="color:#d4d4d8;font-size:13px;word-break:break-all;">$subtitle</p>
-            <p style="color:#737373;font-size:12px;">$storageNote</p>
-            <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;">
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'restartLocalDaemon'}))" style="padding:9px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#ffffff;color:#000000;font-weight:600;font-size:13px;">重试启动</button>
-              <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:9px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">切换远端节点</button>
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'requestStoragePermission'}))" style="padding:9px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#d4d4d8;font-size:13px;">存储权限</button>
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="margin:0;background:#0D0F11;color:#F4F4F5;font-family:sans-serif;padding:28px 22px;line-height:1.5;">
+            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">$heading</h2>
+            <p style="color:#A1A1AA;font-size:14px;word-break:break-all;margin:0 0 10px;">${EndpointStore.LOCAL_ENDPOINT_LABEL} (${EndpointStore.LOCAL_ENDPOINT})</p>
+            <p style="color:#D4D4D8;font-size:14px;word-break:break-all;margin:0 0 8px;">$subtitle</p>
+            <p style="color:#71717A;font-size:12px;margin:0 0 20px;">$storageNote</p>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;">
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'restartLocalDaemon'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">重试启动</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切换远端节点</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'requestStoragePermission'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#D4D4D8;font-size:14px;">存储权限</button>
             </div>
             </body></html>
         """.trimIndent()
@@ -1096,15 +1183,17 @@ class MainActivity : AppCompatActivity() {
             ""
         }
         val html = """
-            <html><body style="background:#000000;color:#ffffff;font-family:sans-serif;padding:28px;">
-            <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
-            <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${escapeHtml(endpoint)}<br/>${escapeHtml(desc)}</p>
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="margin:0;background:#0D0F11;color:#F4F4F5;font-family:sans-serif;padding:28px 22px;line-height:1.5;">
+            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">无法连接远端节点</h2>
+            <p style="color:#A1A1AA;font-size:14px;word-break:break-all;margin:0 0 10px;">${escapeHtml(endpoint)}<br/>${escapeHtml(desc)}</p>
             $candHtml
-            <p style="color:#a3a3a3;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达，或切换回本机节点。</p>
-            <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;">
-              <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#ffffff;color:#000000;font-weight:600;font-size:13px;">切换节点</button>
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">切回本机</button>
-              <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">重新连接</button>
+            <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达，或切换回本机节点。</p>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;">
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">切换节点</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切回本机</button>
+              <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">重新连接</button>
             </div>
             <script>
               const haTarget = $targetJs;
@@ -1128,12 +1217,15 @@ class MainActivity : AppCompatActivity() {
     private fun connectEndpoint(normalizedUrl: String) {
         activeEndpoint = normalizedUrl
         EndpointStore.saveActive(this, normalizedUrl)
+        floatingSnapshot = floatingSnapshot.copy(endpoint = normalizedUrl)
+        CeoFloatingService.updateSnapshot(floatingSnapshot)
         if (normalizedUrl == EndpointStore.LOCAL_ENDPOINT) {
             localUiLoaded = false
             connectLocalEndpointOrShowStatus()
             return
         }
         showingLocalStatusPage = false
+        localUiLoaded = false
         webView.loadUrl(normalizedUrl)
         AppUpdater.checkForUpdate(this, normalizedUrl, silent = true)
     }

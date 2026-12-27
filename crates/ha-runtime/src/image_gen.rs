@@ -766,6 +766,30 @@ impl KernelRuntime {
         std::fs::write(&saved_path, &img.bytes)
             .map_err(|e| format!("保存生成图片失败 {}: {e}", saved_path.display()))?;
 
+        let android_visible_export = if cfg!(target_os = "android") {
+            let export_payload = json!({
+                "path": saved_path.to_string_lossy(),
+                "mimeType": img.mime,
+                "collection": "pictures",
+            });
+            let (st, val) = self
+                .call_android_bridge(
+                    reqwest::Method::POST,
+                    "/storage/export-visible",
+                    Some(&export_payload),
+                    15_000,
+                )
+                .await;
+            if !(200..300).contains(&st) {
+                eprintln!(
+                    "[ha-runtime][image_gen] android export-visible returned HTTP {st}: {val}"
+                );
+            }
+            Some(val)
+        } else {
+            None
+        };
+
         let workspace_copy_path = if let Some(req_out) = args
             .output_path
             .as_deref()
@@ -837,6 +861,7 @@ impl KernelRuntime {
             "revisedPrompt": img.revised_prompt,
             "generationId": img.generation_id,
             "mobileDelivery": mobile_delivery,
+            "androidVisibleExport": android_visible_export,
         });
 
         self.broadcast_update(

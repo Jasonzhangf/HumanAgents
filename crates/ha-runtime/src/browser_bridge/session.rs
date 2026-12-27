@@ -449,13 +449,17 @@ impl KernelRuntime {
         }
 
         // Prepare screenshot path if requested (stored under playground/.ha-tmp/browser with TTL cleanup)
+        let use_android_webview = !ego_browser_available()
+            && valid_cdp_port.is_none()
+            && (cfg!(target_os = "android") || std::env::var_os("HA_ANDROID_BRIDGE_URL").is_some());
         let shot_path = if req.op == BrowserOpKind::Screenshot {
             let dir = self.playground_dir().join(".ha-tmp").join("browser");
             if let Err(err) = std::fs::create_dir_all(&dir) {
                 eprintln!("[ha-runtime][browser_bridge] create screenshot dir failed: {err}");
             }
+            let ext = if use_android_webview { "jpg" } else { "png" };
             Some(
-                dir.join(format!("{}-{}.png", req.session_id, Uuid::new_v4()))
+                dir.join(format!("{}-{}.{}", req.session_id, Uuid::new_v4(), ext))
                     .to_string_lossy()
                     .to_string(),
             )
@@ -464,9 +468,6 @@ impl KernelRuntime {
         };
 
         // Execute atomic browser operation
-        let use_android_webview = !ego_browser_available()
-            && valid_cdp_port.is_none()
-            && (cfg!(target_os = "android") || std::env::var_os("HA_ANDROID_BRIDGE_URL").is_some());
         let (exec_res, effective_backend) = if use_android_webview {
             let android_action = match req.op {
                 BrowserOpKind::Open | BrowserOpKind::Navigate => "navigate",
@@ -479,17 +480,50 @@ impl KernelRuntime {
                 BrowserOpKind::Close => "close_tab",
                 BrowserOpKind::Status | BrowserOpKind::RequestTakeover => "get_page_info",
             };
-            let payload = json!({
-                "action": android_action,
-                "url": req.url,
-                "selector": req.selector,
-                "text": req.text,
-                "script": req.script,
-                "timeoutMs": req.timeout_ms,
-            });
-            let (st, val) = self.android_browser_op(&payload).await;
+            let mut payload_map = serde_json::Map::new();
+            payload_map.insert("action".to_string(), json!(android_action));
+            if let Some(u) = req.url.as_deref().filter(|s| !s.is_empty()) {
+                payload_map.insert("url".to_string(), json!(u));
+            }
+            if let Some(s) = req.selector.as_deref().filter(|s| !s.is_empty()) {
+                payload_map.insert("selector".to_string(), json!(s));
+            }
+            if let Some(t) = req.text.as_deref() {
+                payload_map.insert("text".to_string(), json!(t));
+            }
+            if let Some(sc) = req.script.as_deref().filter(|s| !s.is_empty()) {
+                payload_map.insert("script".to_string(), json!(sc));
+            }
+            if let Some(ms) = req.timeout_ms {
+                payload_map.insert("timeoutMs".to_string(), json!(ms));
+            }
+            let payload = Value::Object(payload_map);
+            let (st, mut val) = self.android_browser_op(&payload).await;
             let res = if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
-                Ok(val)
+                if req.op == BrowserOpKind::Screenshot {
+                    if let (Some(b64), Some(path)) = (
+                        val.get("screenshotJpegBase64").and_then(Value::as_str),
+                        shot_path.as_deref(),
+                    ) {
+                        match ha_types::base64_decode(b64) {
+                            Ok(bytes) => {
+                                if let Err(e) = std::fs::write(path, &bytes) {
+                                    Err(format!("failed to write android webview screenshot {path}: {e}"))
+                                } else {
+                                    if let Some(obj) = val.as_object_mut() {
+                                        obj.insert("screenshotPath".to_string(), json!(path));
+                                    }
+                                    Ok(val)
+                                }
+                            }
+                            Err(e) => Err(format!("invalid screenshotJpegBase64: {e}")),
+                        }
+                    } else {
+                        Ok(val)
+                    }
+                } else {
+                    Ok(val)
+                }
             } else {
                 Err(val
                     .get("error")

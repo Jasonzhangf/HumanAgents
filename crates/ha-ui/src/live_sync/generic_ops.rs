@@ -122,8 +122,13 @@ fn serialize_android_storage_policy(store: &UiV2AppStore) -> String {
         .map(|d| q(d))
         .collect::<Vec<_>>()
         .join(",");
+    let mounted = mux2_lazy(
+        !p.raw_mounted_folders_json.trim().is_empty(),
+        || p.raw_mounted_folders_json.trim(),
+        || "[]",
+    );
     format!(
-        "{{\"readOnlyByDefault\":{},\"rootEnabled\":{},\"writableAllowlist\":[{dirs_json}]}}",
+        "{{\"readOnlyByDefault\":{},\"rootEnabled\":{},\"writableAllowlist\":[{dirs_json}],\"mountedFolders\":{mounted}}}",
         mux2_lazy(p.read_only_by_default, || "true", || "false"),
         mux2_lazy(p.root_enabled, || "true", || "false"),
     )

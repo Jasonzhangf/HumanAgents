@@ -42,8 +42,17 @@ val buildVScreenServerDex by tasks.registering {
             .sortedBy { it.absolutePath }
         check(javaSources.isNotEmpty()) { "No Java sources found in ${vscreenSrcDir.asFile}" }
 
+        val javaHomeJavac = System.getenv("JAVA_HOME")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { file("$it/bin/javac") }
+        val javacBin = if (javaHomeJavac != null && javaHomeJavac.exists() && javaHomeJavac.canExecute()) {
+            javaHomeJavac.absolutePath
+        } else {
+            "javac"
+        }
+
         val javacCmd = mutableListOf(
-            "javac",
+            javacBin,
             "-source", "17",
             "-target", "17",
             "-encoding", "UTF-8",
@@ -97,8 +106,8 @@ android {
         applicationId = "ai.humanagent.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.4.9"
+        versionCode = 33
+        versionName = "0.5.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

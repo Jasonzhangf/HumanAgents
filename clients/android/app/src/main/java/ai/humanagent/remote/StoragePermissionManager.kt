@@ -35,6 +35,8 @@ object StoragePermissionManager {
     const val EXTERNAL_ROOT_PATH = "/storage/emulated/0"
     const val DOWNLOAD_PATH = "/storage/emulated/0/Download"
 
+    fun hasAllFilesAccess(context: Context): Boolean = hasAllFilesAccess()
+
     fun hasAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)

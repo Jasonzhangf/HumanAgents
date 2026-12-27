@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -38,6 +39,7 @@ public final class VirtualDisplayHost {
 
     // AOSP DisplayManager virtual display flag constants
     private static final int FLAG_PUBLIC = 1 << 0;
+    private static final int FLAG_PRESENTATION = 1 << 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 1 << 3;
     private static final int FLAG_SUPPORTS_TOUCH = 1 << 6;
     private static final int FLAG_ROTATES_WITH_CONTENT = 1 << 7;
@@ -48,6 +50,24 @@ public final class VirtualDisplayHost {
 
     private static final int MAX_DISPLAYS = 4;
 
+    public static final class FrameSnapshot {
+        public final byte[] rgba;
+        public final int width;
+        public final int height;
+        public final int rowStride;
+        public final int pixelStride;
+        public final long timestampMs;
+
+        FrameSnapshot(byte[] rgba, int width, int height, int rowStride, int pixelStride, long timestampMs) {
+            this.rgba = rgba;
+            this.width = width;
+            this.height = height;
+            this.rowStride = rowStride;
+            this.pixelStride = pixelStride;
+            this.timestampMs = timestampMs;
+        }
+    }
+
     public static final class DisplayEntry {
         public final int displayId;
         public final int width;
@@ -56,12 +76,10 @@ public final class VirtualDisplayHost {
         public final String name;
         public final VirtualDisplay virtualDisplay;
         public final ImageReader imageReader;
+        final Object frameLock = new Object();
         public volatile String lastPackageName = "";
-        public volatile byte[] latestFrameRgba = null;
-        public volatile int latestFrameWidth = 0;
-        public volatile int latestFrameHeight = 0;
-        public volatile int latestRowStride = 0;
-        public volatile int latestPixelStride = 0;
+        public volatile String lastActivity = "";
+        public volatile FrameSnapshot latestFrame = null;
 
         DisplayEntry(
             int displayId,
@@ -87,18 +105,37 @@ public final class VirtualDisplayHost {
     private final Map<Integer, DisplayEntry> displays = new ConcurrentHashMap<>();
     private final AtomicInteger nameSeq = new AtomicInteger(1);
     private volatile Context systemContext;
+    private volatile Context displayContext;
     private volatile DisplayManager displayManager;
 
     public VirtualDisplayHost() {
+        exemptHiddenApis();
         this.frameThread = new HandlerThread("ha-vscreen-frames");
         this.frameThread.start();
         this.frameHandler = new Handler(frameThread.getLooper());
+    }
+
+    private static void exemptHiddenApis() {
+        try {
+            Class<?> vmRuntimeClass = Class.forName("dalvik.system.VMRuntime");
+            Object vmRuntime = vmRuntimeClass.getMethod("getRuntime").invoke(null);
+            Method setExemptions = vmRuntimeClass.getMethod("setHiddenApiExemptions", String[].class);
+            setExemptions.invoke(vmRuntime, (Object) new String[] { "L" });
+        } catch (Throwable t) {
+            System.err.println("[vscreen] setHiddenApiExemptions skipped: " + t.getMessage());
+        }
+    }
+
+    public Context getDisplayContext() {
+        ensureContext();
+        return displayContext != null ? displayContext : systemContext;
     }
 
     public synchronized void ensureContext() {
         if (displayManager != null && systemContext != null) {
             return;
         }
+        exemptHiddenApis();
         try {
             if (Looper.getMainLooper() == null) {
                 Looper.prepareMainLooper();
@@ -118,7 +155,27 @@ public final class VirtualDisplayHost {
                 Context ctx = (Context) getSysCtx.invoke(at);
                 if (ctx != null) {
                     this.systemContext = ctx;
-                    Object dm = ctx.getSystemService(Context.DISPLAY_SERVICE);
+                    Context resolvedCtx = ctx;
+                    // UID 2000 (shell) throws SecurityException("Package android does not belong to 2000")
+                    // when using raw systemContext; switch to com.android.shell context.
+                    if (Process.myUid() == 2000) {
+                        try {
+                            Context shellCtx = ctx.createPackageContext(
+                                "com.android.shell",
+                                Context.CONTEXT_IGNORE_SECURITY
+                            );
+                            if (shellCtx != null) {
+                                resolvedCtx = shellCtx;
+                            }
+                        } catch (Throwable t) {
+                            System.err.println("[vscreen] createPackageContext(com.android.shell) warning: " + t);
+                        }
+                    }
+                    this.displayContext = resolvedCtx;
+                    Object dm = resolvedCtx.getSystemService(Context.DISPLAY_SERVICE);
+                    if (!(dm instanceof DisplayManager)) {
+                        dm = ctx.getSystemService(Context.DISPLAY_SERVICE);
+                    }
                     if (dm instanceof DisplayManager) {
                         this.displayManager = (DisplayManager) dm;
                     }
@@ -160,12 +217,18 @@ public final class VirtualDisplayHost {
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT
                     | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL,
+                FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY,
             };
         } else {
+            // Non-FLAG_PUBLIC private/presentation modes avoid CAPTURE_VIDEO_OUTPUT restrictions on Android 14-16.
             flagCandidates = new int[] {
-                FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT
+                FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_ROTATES_WITH_CONTENT
                     | FLAG_DESTROY_CONTENT_ON_REMOVAL | FLAG_TRUSTED,
+                FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL,
+                FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH,
+                FLAG_OWN_CONTENT_ONLY | FLAG_PRESENTATION | FLAG_SUPPORTS_TOUCH,
+                FLAG_OWN_CONTENT_ONLY | FLAG_PRESENTATION,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL,
                 FLAG_PUBLIC | FLAG_OWN_CONTENT_ONLY,
             };
@@ -174,6 +237,14 @@ public final class VirtualDisplayHost {
         VirtualDisplay vd = null;
         Throwable lastErr = null;
         for (int flags : flagCandidates) {
+            try {
+                vd = tryCreateWithDisplayManagerConfig(name, width, height, dpi, surface, flags);
+                if (vd != null && vd.getDisplay() != null) {
+                    break;
+                }
+            } catch (Throwable t) {
+                lastErr = t;
+            }
             try {
                 vd = tryCreateWithDisplayManager(name, width, height, dpi, surface, flags);
                 if (vd != null && vd.getDisplay() != null) {
@@ -207,6 +278,33 @@ public final class VirtualDisplayHost {
         return entry;
     }
 
+    private VirtualDisplay tryCreateWithDisplayManagerConfig(
+        String name,
+        int width,
+        int height,
+        int dpi,
+        Surface surface,
+        int flags
+    ) throws Exception {
+        DisplayManager dm = this.displayManager;
+        if (dm == null) return null;
+        Class<?> vdcClass = Class.forName("android.hardware.display.VirtualDisplayConfig");
+        Class<?> builderClass = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+        Constructor<?> builderCtor = builderClass.getConstructor(String.class, int.class, int.class, int.class);
+        Object builder = builderCtor.newInstance(name, width, height, dpi);
+        builderClass.getMethod("setFlags", int.class).invoke(builder, flags);
+        builderClass.getMethod("setSurface", Surface.class).invoke(builder, surface);
+        Object config = builderClass.getMethod("build").invoke(builder);
+
+        Method m = DisplayManager.class.getMethod(
+            "createVirtualDisplay",
+            vdcClass,
+            Handler.class,
+            VirtualDisplay.Callback.class
+        );
+        return (VirtualDisplay) m.invoke(dm, config, frameHandler, null);
+    }
+
     private VirtualDisplay tryCreateWithDisplayManager(
         String name,
         int width,
@@ -238,43 +336,51 @@ public final class VirtualDisplayHost {
         builderClass.getMethod("setSurface", Surface.class).invoke(builder, surface);
         Object config = builderClass.getMethod("build").invoke(builder);
 
-        Context ctx = this.systemContext;
+        Context ctx = this.displayContext != null ? this.displayContext : this.systemContext;
         for (Method m : dmgClass.getMethods()) {
             if (!"createVirtualDisplay".equals(m.getName())) continue;
             Class<?>[] params = m.getParameterTypes();
             if (params.length == 5
                 && Context.class.isAssignableFrom(params[0])
                 && vdcClass.isAssignableFrom(params[2])) {
-                return (VirtualDisplay) m.invoke(dmg, ctx, null, config, null, null);
+                if (params[4].isAssignableFrom(Executor.class)) {
+                    return (VirtualDisplay) m.invoke(dmg, ctx, null, config, null, null);
+                }
+                return (VirtualDisplay) m.invoke(dmg, ctx, null, config, null, frameHandler);
             }
         }
         return null;
     }
 
     private void cacheLatestImage(DisplayEntry entry, ImageReader reader) {
-        Image image = null;
-        try {
-            image = reader.acquireLatestImage();
-            if (image == null) return;
-            Image.Plane[] planes = image.getPlanes();
-            if (planes == null || planes.length == 0) return;
-            ByteBuffer buffer = planes[0].getBuffer();
-            if (buffer == null) return;
-            int w = image.getWidth();
-            int h = image.getHeight();
-            int rowStride = planes[0].getRowStride();
-            int pixelStride = planes[0].getPixelStride();
-            byte[] copy = new byte[buffer.remaining()];
-            buffer.get(copy);
-            entry.latestFrameRgba = copy;
-            entry.latestFrameWidth = w;
-            entry.latestFrameHeight = h;
-            entry.latestRowStride = rowStride;
-            entry.latestPixelStride = pixelStride;
-        } catch (Throwable ignored) {
-        } finally {
-            if (image != null) {
-                try { image.close(); } catch (Throwable ignored) {}
+        synchronized (entry.frameLock) {
+            Image image = null;
+            try {
+                image = reader.acquireLatestImage();
+                if (image == null) return;
+                Image.Plane[] planes = image.getPlanes();
+                if (planes == null || planes.length == 0) return;
+                ByteBuffer buffer = planes[0].getBuffer();
+                if (buffer == null) return;
+                int w = image.getWidth();
+                int h = image.getHeight();
+                int rowStride = planes[0].getRowStride();
+                int pixelStride = planes[0].getPixelStride();
+                byte[] copy = new byte[buffer.remaining()];
+                buffer.get(copy);
+                entry.latestFrame = new FrameSnapshot(
+                    copy,
+                    w,
+                    h,
+                    rowStride,
+                    pixelStride,
+                    System.currentTimeMillis()
+                );
+            } catch (Throwable ignored) {
+            } finally {
+                if (image != null) {
+                    try { image.close(); } catch (Throwable ignored) {}
+                }
             }
         }
     }
@@ -292,9 +398,11 @@ public final class VirtualDisplayHost {
         if (entry == null) {
             return false;
         }
-        try { entry.virtualDisplay.release(); } catch (Throwable ignored) {}
-        try { entry.imageReader.close(); } catch (Throwable ignored) {}
-        entry.latestFrameRgba = null;
+        synchronized (entry.frameLock) {
+            try { entry.virtualDisplay.release(); } catch (Throwable ignored) {}
+            try { entry.imageReader.close(); } catch (Throwable ignored) {}
+            entry.latestFrame = null;
+        }
         return true;
     }
 
@@ -316,26 +424,22 @@ public final class VirtualDisplayHost {
         // Pull synchronously in case listener hasn't drained the latest image yet
         cacheLatestImage(entry, entry.imageReader);
 
-        byte[] rgba = entry.latestFrameRgba;
-        int w = entry.latestFrameWidth;
-        int h = entry.latestFrameHeight;
-        int rowStride = entry.latestRowStride;
-        int pixelStride = entry.latestPixelStride;
-        if (rgba == null || w <= 0 || h <= 0 || pixelStride <= 0) {
+        FrameSnapshot snap = entry.latestFrame;
+        if (snap == null || snap.rgba == null || snap.width <= 0 || snap.height <= 0 || snap.pixelStride <= 0) {
             return null;
         }
 
-        int rowPadding = rowStride - pixelStride * w;
-        int bmpWidth = w + Math.max(0, rowPadding / pixelStride);
+        int rowPadding = snap.rowStride - snap.pixelStride * snap.width;
+        int bmpWidth = snap.width + Math.max(0, rowPadding / snap.pixelStride);
         Bitmap raw = null;
         Bitmap cropped = null;
         Bitmap scaled = null;
         try {
-            raw = Bitmap.createBitmap(bmpWidth, h, Bitmap.Config.ARGB_8888);
-            raw.copyPixelsFromBuffer(ByteBuffer.wrap(rgba));
+            raw = Bitmap.createBitmap(bmpWidth, snap.height, Bitmap.Config.ARGB_8888);
+            raw.copyPixelsFromBuffer(ByteBuffer.wrap(snap.rgba));
             Bitmap base = raw;
-            if (bmpWidth != w) {
-                cropped = Bitmap.createBitmap(raw, 0, 0, w, h);
+            if (bmpWidth != snap.width) {
+                cropped = Bitmap.createBitmap(raw, 0, 0, snap.width, snap.height);
                 base = cropped;
             }
             int clampedMax = maxWidth > 0 ? Math.min(Math.max(maxWidth, 160), 1440) : 720;

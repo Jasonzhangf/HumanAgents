@@ -38,6 +38,7 @@
     </queries>
 
     <application
+        android:name=".HumanAgentApplication"
         android:allowBackup="true"
         android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
@@ -116,6 +117,15 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="local_humanagent_kernel" />
+        </service>
+
+        <service
+            android:name=".AndroidBridgeForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="android_local_bridge" />
         </service>
 
         <service

@@ -35,7 +35,7 @@ const V2_BUSY_SECONDARY_ACTION_TABLE: &[V2BusySecondaryRule] = &[
     V2BusySecondaryRule {
         is_queue_mode: false,
         act: "submit-prompt-queue",
-        label: "Q",
+        label: "排队 Q",
         title: "当前默认 Steer 转向；点击改为排队 (Queue)",
         send_title: "发送（默认转向 Steer）",
     },
@@ -272,7 +272,6 @@ fn render_context_ring(pct: u64) -> String {
 
 fn emit_composer_quick_toolbar(
     vm: &ComposerDockViewModel<'_>,
-    alt: &V2BusySecondaryRule,
 ) -> String {
     let img_lbl = mux::mux2_lazy(
         vm.pending_image_count > 0,
@@ -280,46 +279,61 @@ fn emit_composer_quick_toolbar(
         |n| format!("+图片 ({n})"),
         |_| "+图片".to_string(),
     );
-    let path_lbl = mux::mux2_lazy(
-        vm.allowed_paths_count > 0,
-        vm.allowed_paths_count,
-        |n| format!("目录 ({n})"),
-        |_| "目录".to_string(),
+    let model_lbl = mux::mux2_owned(
+        vm.active_model.trim().is_empty(),
+        vm.active_provider.to_string(),
+        format!("{} · {}", vm.active_provider, vm.active_model),
     );
-    let model_lbl = format!("{} · {}", vm.active_provider, vm.active_model);
-    let mcp_lbl = mux::mux2_lazy(
-        vm.selected_mcp_servers.is_empty(),
-        vm.selected_mcp_servers.len(),
-        |_| "MCP".to_string(),
-        |n| format!("MCP · {n}"),
-    );
-    let mcp_cls = mux::mux2(vm.selected_mcp_servers.is_empty(), "", " active");
-    let turbo_cls = mux::mux2(vm.turbo_enabled, " active", "");
-    let is_queue = vm.busy_input_mode == "queue";
-    let next_busy = mux::mux2(is_queue, "steer", "queue");
-    let busy_lbl = mux::mux2(is_queue, "忙碌: Queue", "忙碌: Steer");
     let img_label = escape_html(&img_lbl);
-    let path_label = escape_html(&path_lbl);
-    let paths_btn_html = mux::mux2_lazy(
-        vm.turbo_enabled,
-        (),
-        |_| String::new(),
-        |_| {
-            format!(
-                r#"<button type="button" class="composer-ctx-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{path_label}</button>"#
-            )
-        },
-    );
     let model_label = escape_html(&model_lbl);
-    let mcp_label = escape_html(&mcp_lbl);
     let context_ring = render_context_ring(vm.context_pct);
     let more_cls = mux::mux2(vm.composer_more_open, " is-open", "");
     let more_aria = mux::mux2(vm.composer_more_open, "true", "false");
     let more_lbl = mux::mux2(vm.composer_more_open, "收起 ▴", "设置 ▾");
-    let advanced = mux::mux2_lazy(
+    let plus_cls = mux::mux2(vm.composer_plus_open, " is-open", "");
+    let plus_aria = mux::mux2(vm.composer_plus_open, "true", "false");
+    format!(
+        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_label}" aria-label="当前模型：{model_label}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
+    )
+}
+
+fn emit_composer_advanced_row(
+    vm: &ComposerDockViewModel<'_>,
+    alt: &V2BusySecondaryRule,
+) -> String {
+    mux::mux2_lazy(
         vm.composer_more_open,
         (),
         |_| {
+            let path_lbl = mux::mux2_lazy(
+                vm.allowed_paths_count > 0,
+                vm.allowed_paths_count,
+                |n| format!("目录 ({n})"),
+                |_| "目录".to_string(),
+            );
+            let mcp_lbl = mux::mux2_lazy(
+                vm.selected_mcp_servers.is_empty(),
+                vm.selected_mcp_servers.len(),
+                |_| "MCP".to_string(),
+                |n| format!("MCP · {n}"),
+            );
+            let mcp_cls = mux::mux2(vm.selected_mcp_servers.is_empty(), "", " active");
+            let turbo_cls = mux::mux2(vm.turbo_enabled, " active", "");
+            let is_queue = vm.busy_input_mode == "queue";
+            let next_busy = mux::mux2(is_queue, "steer", "queue");
+            let busy_lbl = mux::mux2(is_queue, "忙碌: Queue", "忙碌: Steer");
+            let path_label = escape_html(&path_lbl);
+            let paths_btn_html = mux::mux2_lazy(
+                vm.turbo_enabled,
+                (),
+                |_| String::new(),
+                |_| {
+                    format!(
+                        r#"<button type="button" class="composer-ctx-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{path_label}</button>"#
+                    )
+                },
+            );
+            let mcp_label = escape_html(&mcp_lbl);
             format!(
                 r#"<div class="composer-advanced">{paths_btn_html}<button type="button" class="composer-mcp-picker-btn{mcp_cls}" data-open-drawer="mcp_picker" title="按需启用本轮 MCP 工具">{mcp_label}</button><button type="button" class="turbo-pill{turbo_cls}" data-ui-act="toggle-turbo" title="切换 Turbo 免审批沙箱模式">Turbo</button><button type="button" class="composer-ctx-pill" data-bop="runtime:global:set_busy_input_mode" data-bop-arg1="{next_busy}" title="切换 Agent 忙碌时默认排队 (Queue) 或热转向 (Steer)">{busy_lbl}</button><button type="button" class="subtle-btn composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button></div>"#,
                 alt.act,
@@ -329,11 +343,6 @@ fn emit_composer_quick_toolbar(
             )
         },
         |_| String::new(),
-    );
-    let plus_cls = mux::mux2(vm.composer_plus_open, " is-open", "");
-    let plus_aria = mux::mux2(vm.composer_plus_open, "true", "false");
-    format!(
-        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_label}" aria-label="当前模型：{model_label}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button>{advanced}<span hidden data-composer-img-label="{img_label}"></span>"#,
     )
 }
 
@@ -367,7 +376,8 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
     );
     let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
     let send_title = alt.send_title;
-    let quick_buttons = emit_composer_quick_toolbar(vm, alt);
+    let quick_buttons = emit_composer_quick_toolbar(vm);
+    let advanced_row = emit_composer_advanced_row(vm, alt);
     let stop_btn = mux::mux2_lazy(
         vm.session_has_live_task,
         vm.active_agent_key,
@@ -380,7 +390,7 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
         |_| String::new(),
     );
     format!(
-        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}</div><div class="composer-toolbar-right">{stop_btn}<button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div></form>"#,
+        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}</div><div class="composer-toolbar-right">{stop_btn}<button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div>{advanced_row}</form>"#,
         escape_html(&placeholder),
         escape_html(vm.draft),
         escape_html(send_title),
@@ -665,7 +675,7 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
     out.push_str(&render_bento_grid("data-bridge-pick", &media_tiles));
     out.push_str(&render_planar_group_box(&busy_rows));
     out.push_str(&render_mcp_picker_chip(&store.mcp_servers, &store.mcp_candidates, &store.selected_mcp_servers, false));
-    out.push_str(&render_sec_label_spaced("Provider · 模型", "MC09", 12));
+    out.push_str(&render_sec_label_spaced("Provider · 模型", "Model", 12));
     out.push_str(&render_provider_model_picker_with_pool(
         &store.provider_model,
         &store.provider_pool,

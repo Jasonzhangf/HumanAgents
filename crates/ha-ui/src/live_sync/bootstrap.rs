@@ -168,6 +168,13 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
             });
         }
     });
+    let app_version_name = v
+        .get("appVersionName")
+        .or_else(|| v.get("app_version_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     ClientBootstrap {
         protocol_version: proto,
         platform,
@@ -175,6 +182,7 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
         capabilities,
         active_endpoint,
         endpoints,
+        app_version_name,
     }
 }
 

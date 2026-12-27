@@ -306,6 +306,7 @@ class CeoFloatingService : Service() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun attachPanelView() {
         if (panelView != null) return
         val panel = LinearLayout(this).apply {
@@ -337,7 +338,7 @@ class CeoFloatingService : Service() {
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val homeBtn = makeSmallButton("进主页") {
+        val homeBtn = makeSmallButton("进主页", destructive = false) {
             detachPanelView()
             val intent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -345,21 +346,29 @@ class CeoFloatingService : Service() {
             }
             startActivity(intent)
         }
-        val vscreenBtn = makeSmallButton("副屏") {
+        val vscreenBtn = makeSmallButton("副屏", destructive = false) {
             VScreenPreviewOverlay.toggle(this)
         }
-        val closeOrbBtn = makeSmallButton("关浮窗") {
-            stopSelf()
-        }
-        val collapseBtn = makeSmallButton("收起") {
+        val collapseBtn = makeSmallButton("收起", destructive = false) {
             detachPanelView()
+        }
+        val closeOrbBtn = makeSmallButton("关浮窗", destructive = true) {
+            stopSelf()
         }
         header.addView(dot)
         header.addView(statusTv)
         header.addView(homeBtn)
         header.addView(vscreenBtn)
-        header.addView(closeOrbBtn)
         header.addView(collapseBtn)
+        val divider = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(20)).apply {
+                marginStart = dp(8)
+                marginEnd = dp(4)
+            }
+            setBackgroundColor(Color.parseColor("#3F3F46"))
+        }
+        header.addView(divider)
+        header.addView(closeOrbBtn)
 
         val headlineTv = TextView(this).apply {
             setTextColor(Color.parseColor("#A1A1AA"))
@@ -427,15 +436,27 @@ class CeoFloatingService : Service() {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        val dm = resources.displayMetrics
+        val panelWidth = minOf(dp(340), (dm.widthPixels - dp(24)).coerceAtLeast(dp(240)))
+        val panelHeight = minOf(dp(440), (dm.heightPixels * 0.62).toInt().coerceAtLeast(dp(280)))
         val params = WindowManager.LayoutParams(
-            dp(320),
-            dp(430),
+            panelWidth,
+            panelHeight,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.CENTER
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        panel.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE) {
+                detachPanelView()
+                true
+            } else {
+                false
+            }
         }
 
         panelView = panel
@@ -464,21 +485,23 @@ class CeoFloatingService : Service() {
         panelSendBtn = null
     }
 
-    private fun makeSmallButton(text: String, onClick: () -> Unit): TextView {
+    private fun makeSmallButton(text: String, destructive: Boolean = false, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             this.text = text
-            setTextColor(Color.parseColor("#E4E4E7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setTextColor(Color.parseColor(if (destructive) "#FCA5A5" else "#E4E4E7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            minHeight = dp(36)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
             background = GradientDrawable().apply {
-                cornerRadius = dp(6).toFloat()
-                setColor(Color.parseColor("#27272A"))
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor(if (destructive) "#3B1D20" else "#27272A"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(36),
             ).apply {
-                marginStart = dp(4)
+                marginStart = dp(6)
             }
             setOnClickListener { onClick() }
         }

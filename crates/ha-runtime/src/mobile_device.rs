@@ -147,17 +147,62 @@ fn strip_target_device_field(mut body: Value) -> Value {
     body
 }
 
+fn map_android_keycode_to_global_action(raw: &Value) -> Option<&'static str> {
+    if let Some(code) = raw.as_u64() {
+        return match code {
+            3 => Some("home"),
+            4 => Some("back"),
+            24 => Some("volume_up"),
+            25 => Some("volume_down"),
+            26 => Some("power_dialog"),
+            82 => Some("menu"),
+            187 => Some("recents"),
+            223 => Some("lock_screen"),
+            _ => None,
+        };
+    }
+    let s = raw.as_str()?.trim().to_ascii_uppercase();
+    match s.as_str() {
+        "3" | "KEYCODE_HOME" | "HOME" => Some("home"),
+        "4" | "KEYCODE_BACK" | "BACK" => Some("back"),
+        "24" | "KEYCODE_VOLUME_UP" | "VOLUME_UP" => Some("volume_up"),
+        "25" | "KEYCODE_VOLUME_DOWN" | "VOLUME_DOWN" => Some("volume_down"),
+        "26" | "KEYCODE_POWER" | "POWER" | "POWER_DIALOG" => Some("power_dialog"),
+        "82" | "KEYCODE_MENU" | "MENU" => Some("menu"),
+        "187" | "KEYCODE_APP_SWITCH" | "RECENTS" | "APP_SWITCH" => Some("recents"),
+        "223" | "KEYCODE_SLEEP" | "SLEEP" | "LOCK_SCREEN" => Some("lock_screen"),
+        _ => None,
+    }
+}
+
+fn is_power_or_sleep_key(raw: &Value) -> bool {
+    if let Some(code) = raw.as_u64() {
+        return matches!(code, 26 | 223);
+    }
+    let Some(s) = raw.as_str() else {
+        return false;
+    };
+    matches!(
+        s.trim().to_ascii_uppercase().as_str(),
+        "26" | "KEYCODE_POWER" | "POWER" | "POWER_DIALOG" | "223" | "KEYCODE_SLEEP" | "SLEEP"
+    )
+}
+
 fn extract_display_package_from_health(
     health: &Value,
     display_id: Option<u64>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<String>, bool) {
     let display0 = health
         .get("display0Package")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let target_pkg = display_id.and_then(|id| {
+    let user_takeover = health
+        .get("userTakeoverActive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let display_item = display_id.and_then(|id| {
         health
             .get("displays")
             .and_then(Value::as_array)
@@ -166,12 +211,22 @@ fn extract_display_package_from_health(
                     item.get("displayId").and_then(Value::as_u64) == Some(id)
                 })
             })
-            .and_then(|item| item.get("packageName").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
     });
-    (display0, target_pkg)
+    let target_pkg = display_item
+        .and_then(|item| item.get("packageName").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let target_act = display_item
+        .and_then(|item| {
+            item.get("activity")
+                .or_else(|| item.get("foregroundActivity"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    (display0, target_pkg, target_act, user_takeover)
 }
 
 impl KernelRuntime {
@@ -598,7 +653,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let activity = body
+        let mut activity = body
             .get("activity")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -608,7 +663,7 @@ impl KernelRuntime {
             .get("humanConfirmed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let user_takeover_active = body
+        let mut user_takeover_active = body
             .get("userTakeoverActive")
             .and_then(Value::as_bool)
             .unwrap_or(false);
@@ -619,7 +674,8 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        // Local preflight: fetch live Display 0 & target display package before PDP + conflict checks.
+        // Local preflight: fetch live Display 0, target display package/activity, and authoritative
+        // userTakeoverActive before PDP + conflict checks (never trust caller's false flag).
         if remote_target.is_none()
             && matches!(
                 action,
@@ -628,17 +684,34 @@ impl KernelRuntime {
                     | MobileActionClass::ObserveTree
                     | MobileActionClass::ObserveScreenshot
             )
-            && (display0_package.is_none() || package_name.is_none())
         {
             if let Ok((st, health)) = self.fetch_local_vscreen_health(loopback_base).await {
                 if (200..300).contains(&st) {
-                    let (d0, target_pkg) = extract_display_package_from_health(&health, display_id);
+                    let (d0, target_pkg, target_act, live_takeover) =
+                        extract_display_package_from_health(&health, display_id);
                     if display0_package.is_none() {
                         display0_package = d0;
                     }
                     if package_name.is_none() {
                         package_name = target_pkg;
                     }
+                    if activity.is_none() {
+                        activity = target_act;
+                    }
+                    user_takeover_active = user_takeover_active || live_takeover;
+                }
+            }
+            if !user_takeover_active {
+                let (bst, bhealth) = self
+                    .call_android_bridge(reqwest::Method::GET, "/health", None, 2_000)
+                    .await;
+                if (200..300).contains(&bst)
+                    && bhealth
+                        .get("userTakeoverActive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                {
+                    user_takeover_active = true;
                 }
             }
         }
@@ -695,8 +768,17 @@ impl KernelRuntime {
             return (status, enrich_vscreen_ok_payload(val, &sec, Some(&target)));
         }
 
-        // Step 4: Local loopback call to vscreen-server (127.0.0.1:10087) with X-HA-VScreen-Token.
+        // Step 4: Display 0 routes directly to Accessibility bridge (avoiding invalid_display_id
+        // on VScreenServer); otherwise call local vscreen-server (127.0.0.1:10087) with token.
         let forward_body = strip_target_device_field(body);
+        if display_id == Some(0) {
+            if let Some(fb) = self
+                .try_display0_a11y_fallback(action, &forward_body, is_remote_caller)
+                .await
+            {
+                return fb;
+            }
+        }
         let is_display0 = display_id.is_none() || display_id == Some(0);
         let Some(token) = self.read_vscreen_token() else {
             if is_display0 {
@@ -758,15 +840,89 @@ impl KernelRuntime {
         forward_body: &Value,
         is_remote_caller: bool,
     ) -> Option<(u16, Value)> {
-        let mut a11y_payload = map_vscreen_to_a11y_payload(action, forward_body)?;
-        if let Some(obj) = a11y_payload.as_object_mut() {
+        let copy_common_fields = |dst: &mut serde_json::Map<String, Value>| {
             for key in ["packageName", "activity", "humanConfirmed"] {
-                if !obj.contains_key(key) {
+                if !dst.contains_key(key) {
                     if let Some(val) = forward_body.get(key) {
-                        obj.insert(key.to_string(), val.clone());
+                        let is_empty_str = val.as_str().is_some_and(|s| s.trim().is_empty());
+                        if !val.is_null() && !is_empty_str {
+                            dst.insert(key.to_string(), val.clone());
+                        }
                     }
                 }
             }
+        };
+
+        let want_tree = forward_body
+            .get("includeTree")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let want_shot = forward_body
+            .get("includeScreenshot")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if matches!(
+            action,
+            MobileActionClass::ObserveTree | MobileActionClass::ObserveScreenshot
+        ) && want_tree
+            && want_shot
+        {
+            let mut tree_payload = json!({ "action": "observe_tree" });
+            if let Some(obj) = tree_payload.as_object_mut() {
+                copy_common_fields(obj);
+            }
+            let (t_st, mut t_val) = self
+                .android_a11y_action(tree_payload, is_remote_caller)
+                .await;
+            if t_st >= 500 {
+                return None;
+            }
+            if !(200..300).contains(&t_st) || t_val.get("ok").and_then(Value::as_bool) == Some(false)
+            {
+                if let Some(obj) = t_val.as_object_mut() {
+                    obj.entry("channel".to_string())
+                        .or_insert_with(|| json!("accessibility_fallback"));
+                }
+                return Some((t_st, t_val));
+            }
+            let mut shot_payload = json!({ "action": "screenshot" });
+            if let Some(obj) = shot_payload.as_object_mut() {
+                copy_common_fields(obj);
+                if let Some(mw) = forward_body.get("maxWidth").filter(|v| !v.is_null()) {
+                    obj.insert("maxWidth".to_string(), mw.clone());
+                }
+                if let Some(q) = forward_body.get("quality").filter(|v| !v.is_null()) {
+                    obj.insert("quality".to_string(), q.clone());
+                }
+            }
+            let (s_st, s_val) = self
+                .android_a11y_action(shot_payload, is_remote_caller)
+                .await;
+            if let Some(dst) = t_val.as_object_mut() {
+                dst.entry("channel".to_string())
+                    .or_insert_with(|| json!("accessibility_fallback"));
+                if (200..300).contains(&s_st)
+                    && s_val.get("ok").and_then(Value::as_bool) != Some(false)
+                {
+                    if let Some(src) = s_val.as_object() {
+                        for k in ["screenshotJpegBase64", "dataBase64", "width", "height", "mimeType"]
+                        {
+                            if let Some(v) = src.get(k) {
+                                dst.insert(k.to_string(), v.clone());
+                            }
+                        }
+                    }
+                } else {
+                    dst.insert("screenshotError".to_string(), s_val);
+                }
+            }
+            return Some((t_st, t_val));
+        }
+
+        let mut a11y_payload = map_vscreen_to_a11y_payload(action, forward_body)?;
+        if let Some(obj) = a11y_payload.as_object_mut() {
+            copy_common_fields(obj);
         }
         // Route through `android_a11y_action` so Display 0 foreground-package lookup and
         // `global_action: lock_screen` hard-deny run identically to direct A11y calls.
@@ -881,7 +1037,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let activity = body
+        let mut activity = body
             .get("activity")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -891,15 +1047,16 @@ impl KernelRuntime {
             .get("humanConfirmed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let mut user_takeover_active = body
+            .get("userTakeoverActive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
-        if package_name.is_none()
-            && !matches!(
-                action_class,
-                MobileActionClass::ObserveTree | MobileActionClass::ObserveScreenshot
-            )
-        {
-            let (st, info) = self.android_a11y_status().await;
-            if (200..300).contains(&st) {
+        // Always fetch authoritative foreground package/activity and takeover state from bridge
+        // (including ObserveTree / ObserveScreenshot so banking/payment screens cannot be scraped).
+        let (st, info) = self.android_a11y_status().await;
+        if (200..300).contains(&st) {
+            if package_name.is_none() {
                 package_name = info
                     .get("foregroundPackage")
                     .and_then(Value::as_str)
@@ -907,15 +1064,74 @@ impl KernelRuntime {
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
             }
+            if activity.is_none() {
+                activity = info
+                    .get("foregroundActivity")
+                    .or_else(|| info.get("activity"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+            }
+            if info
+                .get("userTakeoverActive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                user_takeover_active = true;
+            }
+        }
+        if !user_takeover_active {
+            let (hst, hval) = self
+                .call_android_bridge(reqwest::Method::GET, "/health", None, 2_000)
+                .await;
+            if (200..300).contains(&hst)
+                && hval
+                    .get("userTakeoverActive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            {
+                user_takeover_active = true;
+            }
         }
 
-        // Explicitly block global lock_screen via PDP unless device security allows it.
-        let effective_activity = if raw_action.eq_ignore_ascii_case("global_action")
-            && body
-                .get("globalAction")
-                .and_then(Value::as_str)
-                .is_some_and(|g| g.eq_ignore_ascii_case("lock_screen"))
-        {
+        // Check globalAction / key / keycode for lock_screen (always hard-deny) and
+        // KEYCODE_POWER (26) / KEYCODE_SLEEP (223) (require explicit humanConfirmed).
+        let global_key_val = body
+            .get("globalAction")
+            .or_else(|| body.get("key"))
+            .or_else(|| body.get("keycode"));
+        if matches!(
+            raw_action.to_ascii_lowercase().as_str(),
+            "global_action" | "keyevent"
+        ) {
+            if let Some(kv) = global_key_val {
+                if is_power_or_sleep_key(kv) && !human_confirmed {
+                    return (
+                        403,
+                        json!({
+                            "ok": false,
+                            "decision": MobilePolicyDecision::Deny.as_str(),
+                            "reason": "power_or_sleep_requires_confirmation",
+                            "blockedReason": "power_or_sleep_requires_confirmation",
+                            "requiresHuman": true,
+                            "conflictPaused": false,
+                            "error": "KEYCODE_POWER (26) / KEYCODE_SLEEP (223) requires humanConfirmed=true",
+                        }),
+                    );
+                }
+            }
+        }
+        let is_lock_screen = matches!(
+            raw_action.to_ascii_lowercase().as_str(),
+            "global_action" | "keyevent"
+        ) && global_key_val.is_some_and(|kv| {
+            map_android_keycode_to_global_action(kv) == Some("lock_screen")
+                || kv
+                    .as_str()
+                    .is_some_and(|g| g.trim().eq_ignore_ascii_case("lock_screen"))
+        });
+        let effective_activity = if is_lock_screen {
             Some("com.android.lockscreen.GlobalLock".to_string())
         } else {
             activity
@@ -941,7 +1157,25 @@ impl KernelRuntime {
             );
         }
 
-        let (status, val) = self
+        let conflict_state = detect_vscreen_conflict_state(
+            package_name.as_deref(),
+            package_name.as_deref(),
+            user_takeover_active,
+        );
+        if user_takeover_active {
+            let conflict = evaluate_vscreen_conflict(conflict_state, action_class);
+            if !conflict.should_proceed {
+                return verdict_to_blocked_response(
+                    &sec,
+                    Some(&conflict),
+                    Some(0),
+                    package_name.as_deref(),
+                    package_name.as_deref(),
+                );
+            }
+        }
+
+        let (mut status, mut val) = self
             .call_android_bridge(
                 reqwest::Method::POST,
                 "/a11y/action",
@@ -949,7 +1183,42 @@ impl KernelRuntime {
                 15_000,
             )
             .await;
+        // Ensure password-field / FLAG_SECURE protection errors are propagated cleanly as 403.
+        let blocked_reason = val
+            .get("blockedReason")
+            .or_else(|| val.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if blocked_reason.contains("password_field")
+            || blocked_reason.contains("flag_secure")
+            || blocked_reason.contains("secure_window")
+        {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".to_string(), json!(false));
+                obj.entry("decision".to_string())
+                    .or_insert_with(|| json!(MobilePolicyDecision::Deny.as_str()));
+            }
+            if (200..300).contains(&status) {
+                status = 403;
+            }
+        }
         (status, enrich_vscreen_ok_payload(val, &sec, None))
+    }
+
+    pub async fn android_list_apps(&self) -> (u16, Value) {
+        self.call_android_bridge(reqwest::Method::GET, "/device/apps", None, 10_000)
+            .await
+    }
+
+    pub async fn android_export_visible(&self, body: &Value) -> (u16, Value) {
+        self.call_android_bridge(
+            reqwest::Method::POST,
+            "/storage/export-visible",
+            Some(body),
+            20_000,
+        )
+        .await
     }
 
     pub async fn android_browser_status(&self) -> (u16, Value) {
@@ -995,14 +1264,31 @@ impl KernelRuntime {
 fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Option<Value> {
     match action {
         MobileActionClass::ObserveTree => Some(json!({ "action": "observe_tree" })),
-        MobileActionClass::ObserveScreenshot => Some(json!({ "action": "screenshot" })),
+        MobileActionClass::ObserveScreenshot => {
+            let mut m = serde_json::Map::new();
+            m.insert("action".to_string(), json!("screenshot"));
+            if let Some(mw) = body.get("maxWidth").filter(|v| !v.is_null()) {
+                m.insert("maxWidth".to_string(), mw.clone());
+            }
+            if let Some(q) = body.get("quality").filter(|v| !v.is_null()) {
+                m.insert("quality".to_string(), q.clone());
+            }
+            Some(Value::Object(m))
+        }
         MobileActionClass::VScreenLaunch => {
             let pkg = body.get("packageName").and_then(Value::as_str)?;
-            Some(json!({
-                "action": "launch_app",
-                "packageName": pkg,
-                "activity": body.get("activity").cloned().unwrap_or(Value::Null),
-            }))
+            let mut m = serde_json::Map::new();
+            m.insert("action".to_string(), json!("launch_app"));
+            m.insert("packageName".to_string(), json!(pkg));
+            if let Some(act) = body
+                .get("activity")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                m.insert("activity".to_string(), json!(act));
+            }
+            Some(Value::Object(m))
         }
         MobileActionClass::VScreenAct => {
             let sub = body.get("action").and_then(Value::as_str).unwrap_or("");
@@ -1015,8 +1301,8 @@ fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Optio
                 })),
                 "swipe" => Some(json!({
                     "action": "swipe",
-                    "x1": args.get("x1").cloned().unwrap_or(Value::Null),
-                    "y1": args.get("y1").cloned().unwrap_or(Value::Null),
+                    "x1": args.get("x1").or_else(|| args.get("x")).cloned().unwrap_or(Value::Null),
+                    "y1": args.get("y1").or_else(|| args.get("y")).cloned().unwrap_or(Value::Null),
                     "x2": args.get("x2").cloned().unwrap_or(Value::Null),
                     "y2": args.get("y2").cloned().unwrap_or(Value::Null),
                     "durationMs": args.get("durationMs").cloned().unwrap_or(json!(300)),
@@ -1025,10 +1311,25 @@ fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Optio
                     "action": "set_text",
                     "text": args.get("text").cloned().unwrap_or(json!("")),
                 })),
-                "keyevent" | "global_action" => Some(json!({
-                    "action": "global_action",
-                    "globalAction": args.get("globalAction").or_else(|| args.get("key")).cloned().unwrap_or(json!("back")),
-                })),
+                "keyevent" | "global_action" => {
+                    let raw_key = args
+                        .get("globalAction")
+                        .or_else(|| args.get("key"))
+                        .or_else(|| args.get("keycode"))
+                        .or_else(|| body.get("globalAction"))
+                        .or_else(|| body.get("key"))
+                        .or_else(|| body.get("keycode"));
+                    let mapped = raw_key
+                        .and_then(map_android_keycode_to_global_action)
+                        .unwrap_or("back");
+                    let mut m = serde_json::Map::new();
+                    m.insert("action".to_string(), json!("global_action"));
+                    m.insert("globalAction".to_string(), json!(mapped));
+                    if let Some(rk) = raw_key.filter(|v| !v.is_null()) {
+                        m.insert("key".to_string(), rk.clone());
+                    }
+                    Some(Value::Object(m))
+                }
                 _ => None,
             }
         }

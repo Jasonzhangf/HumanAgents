@@ -31,6 +31,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Provides headless JS-rendered browsing & structured search extraction (`bing`, `duckduckgo`,
  * `baidu`, `google`) plus seamless attach/detach into `LocalBrowserActivity` for human takeover.
  */
+fun JSONObject.optCleanString(key: String, default: String = ""): String =
+    if (!has(key) || isNull(key)) default else optString(key, default)
+
 object AndroidBrowserEngine {
     const val MAX_TABS = 8
     const val DEFAULT_MOBILE_UA =
@@ -51,7 +54,9 @@ object AndroidBrowserEngine {
         @Volatile var viewportWidth: Int = 412,
         @Volatile var viewportHeight: Int = 915,
         @Volatile var lastError: String = "",
+        @Volatile var progress: Int = 0,
         @Volatile var pageLatch: CountDownLatch? = null,
+        @Volatile var onPageStateChanged: ((url: String, title: String, progress: Int, loading: Boolean) -> Unit)? = null,
     )
 
     private val tabs = LinkedHashMap<Int, BrowserTab>()
@@ -154,14 +159,18 @@ object AndroidBrowserEngine {
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 tab.loading = true
+                tab.progress = 10
                 tab.lastError = ""
                 if (!url.isNullOrBlank()) tab.url = url
+                tab.onPageStateChanged?.invoke(tab.url, tab.title, tab.progress, true)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 tab.loading = false
+                tab.progress = 100
                 if (!url.isNullOrBlank()) tab.url = url
                 tab.title = view?.title.orEmpty()
+                tab.onPageStateChanged?.invoke(tab.url, tab.title, 100, false)
                 tab.pageLatch?.countDown()
             }
 
@@ -173,13 +182,22 @@ object AndroidBrowserEngine {
                 if (request?.isForMainFrame == true) {
                     tab.loading = false
                     tab.lastError = error?.description?.toString().orEmpty()
+                    tab.onPageStateChanged?.invoke(tab.url, tab.title, tab.progress, false)
                     tab.pageLatch?.countDown()
                 }
             }
         }
         wv.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) tab.title = title
+                if (!title.isNullOrBlank()) {
+                    tab.title = title
+                    tab.onPageStateChanged?.invoke(tab.url, tab.title, tab.progress, tab.loading)
+                }
+            }
+
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                tab.progress = newProgress
+                tab.onPageStateChanged?.invoke(tab.url, tab.title, newProgress, newProgress < 100)
             }
         }
         measureAndLayoutHeadless(tab)
@@ -282,7 +300,6 @@ object AndroidBrowserEngine {
         if (!nav.optBoolean("ok", false)) {
             return nav.put("query", q).put("engine", engine)
         }
-        Thread.sleep(600L)
         val tab = getSelectedTab() ?: return JSONObject().put("ok", false).put("error", "no active tab")
         val extractJs = """
             (function(maxN) {
@@ -298,8 +315,8 @@ object AndroidBrowserEngine {
               const eng = ${JSONObject.quote(engine.lowercase())};
               if (eng === 'bing') {
                 document.querySelectorAll('li.b_algo').forEach((el) => {
-                  const a = el.querySelector('h2 a');
-                  const snip = el.querySelector('.b_caption p, p');
+                  const a = el.querySelector('h2 a, a');
+                  const snip = el.querySelector('.b_caption p, .b_lineclamp2, .b_lineclamp3, p');
                   if (a) add(a.innerText, a.href, snip ? snip.innerText : '');
                 });
               } else if (eng === 'duckduckgo') {
@@ -326,11 +343,20 @@ object AndroidBrowserEngine {
               return JSON.stringify(out.slice(0, maxN));
             })($maxResults)
         """.trimIndent()
-        val raw = evalJsRaw(tab, extractJs, 10_000L)
-        val parsed = runCatching {
-            val decoded = decodeJsJsonString(raw)
-            JSONArray(decoded)
-        }.getOrElse { JSONArray() }
+        var parsed = JSONArray()
+        val pollDeadline = System.currentTimeMillis() + 4_000L
+        while (System.currentTimeMillis() < pollDeadline) {
+            Thread.sleep(500L)
+            val raw = evalJsRaw(tab, extractJs, 10_000L)
+            val attempt = runCatching {
+                val decoded = decodeJsJsonString(raw)
+                JSONArray(decoded)
+            }.getOrElse { JSONArray() }
+            if (attempt.length() > 0) {
+                parsed = attempt
+                break
+            }
+        }
         return JSONObject().apply {
             put("ok", true)
             put("query", q)
@@ -345,7 +371,7 @@ object AndroidBrowserEngine {
 
     fun executeOp(context: Context, req: JSONObject): JSONObject {
         init(context)
-        val action = req.optString("action", "").trim().lowercase()
+        val action = req.optCleanString("action", "").trim().lowercase()
         val timeoutMs = req.optLong("timeoutMs", 20_000L).coerceIn(1_000L, 60_000L)
         val tabIdArg = if (req.has("tabId") && !req.isNull("tabId")) req.optInt("tabId") else null
 
@@ -354,10 +380,10 @@ object AndroidBrowserEngine {
             "new_tab" -> {
                 val created = AtomicReference<BrowserTab?>(null)
                 runOnMainBlocking {
-                    created.set(createTabOnMain(context, req.optString("uaProfile", "mobile_chrome")))
+                    created.set(createTabOnMain(context, req.optCleanString("uaProfile", "mobile_chrome")))
                 }
                 val tab = created.get() ?: return JSONObject().put("ok", false).put("error", "create tab failed")
-                val url = req.optString("url", "").trim()
+                val url = req.optCleanString("url", "").trim()
                 if (url.isNotEmpty()) navigate(context, url, timeoutMs, tab.id)
                 return JSONObject().put("ok", true).put("tabId", tab.id).put("url", tab.url)
             }
@@ -380,21 +406,21 @@ object AndroidBrowserEngine {
             }
             "search" -> return search(
                 context = context,
-                query = req.optString("query", ""),
-                engine = req.optString("engine", "bing"),
-                urlTemplate = req.optString("urlTemplate", "").ifEmpty { null },
+                query = req.optCleanString("query", ""),
+                engine = req.optCleanString("engine", "bing"),
+                urlTemplate = req.optCleanString("urlTemplate", "").ifEmpty { null },
                 maxResults = req.optInt("maxResults", 8).coerceIn(1, 20),
             )
         }
 
         if (action == "navigate" || action == "goto" || action == "open") {
-            val url = req.optString("url", "").trim()
+            val url = req.optCleanString("url", "").trim()
             if (url.isEmpty()) return JSONObject().put("ok", false).put("error", "url is required")
             return navigate(context, url, timeoutMs, tabIdArg)
         }
 
         // Allow optional inline `url` before reading actions like `get_readable` / `find_elements`.
-        val inlineUrl = req.optString("url", "").trim()
+        val inlineUrl = req.optCleanString("url", "").trim()
         if (inlineUrl.isNotEmpty()) {
             val nav = navigate(context, inlineUrl, timeoutMs, tabIdArg)
             if (!nav.optBoolean("ok", false)) return nav
@@ -436,7 +462,7 @@ object AndroidBrowserEngine {
                 val obj = runCatching { JSONObject(decodeJsJsonString(raw)) }.getOrElse {
                     JSONObject().put("url", tab.url).put("title", tab.title).put("text", decodeJsJsonString(raw))
                 }
-                obj.put("ok", true).put("snapshot", obj.optString("text", ""))
+                obj.put("ok", true).put("snapshot", obj.optCleanString("text", ""))
             }
             "find_elements" -> {
                 val js = """
@@ -467,7 +493,9 @@ object AndroidBrowserEngine {
                 JSONObject().put("ok", true).put("url", tab.url).put("elements", arr).put("count", arr.length())
             }
             "click" -> {
-                val selector = req.optString("selector", req.optString("ref", "")).trim()
+                val selector = req.optCleanString("selector", "").trim().ifEmpty {
+                    req.optCleanString("ref", "").trim()
+                }
                 val x = if (req.has("x") && !req.isNull("x")) req.optDouble("x") else null
                 val y = if (req.has("y") && !req.isNull("y")) req.optDouble("y") else null
                 val js = when {
@@ -480,8 +508,10 @@ object AndroidBrowserEngine {
                 runCatching { JSONObject(decodeJsJsonString(raw)) }.getOrElse { JSONObject().put("ok", false).put("raw", raw) }
             }
             "type" -> {
-                val selector = req.optString("selector", req.optString("ref", "")).trim()
-                val value = req.optString("text", "")
+                val selector = req.optCleanString("selector", "").trim().ifEmpty {
+                    req.optCleanString("ref", "").trim()
+                }
+                val value = req.optCleanString("text", "")
                 val submit = req.optBoolean("submit", false)
                 val targetExpr = if (selector.startsWith("@e")) {
                     "document.querySelector('[data-ha-ref=\"$selector\"]')"
@@ -506,7 +536,7 @@ object AndroidBrowserEngine {
                 runCatching { JSONObject(decodeJsJsonString(raw)) }.getOrElse { JSONObject().put("ok", false).put("raw", raw) }
             }
             "scroll" -> {
-                val dir = req.optString("direction", "down").lowercase()
+                val dir = req.optCleanString("direction", "down").lowercase()
                 val delta = req.optInt("amount", (tab.viewportHeight * 0.8).toInt())
                 val dy = if (dir == "up") -delta else delta
                 val raw = evalJsRaw(tab, "(function(){window.scrollBy(0, $dy); return JSON.stringify({ok:true,scrollY:window.scrollY});})()", 6_000L)
@@ -541,20 +571,20 @@ object AndroidBrowserEngine {
                 JSONObject().put("ok", true).put("textLength", prevLen).put("stable", stableCount >= 2)
             }
             "execute_js", "eval" -> {
-                val script = req.optString("script", "")
+                val script = req.optCleanString("script", "")
                 if (script.isEmpty()) return JSONObject().put("ok", false).put("error", "script required")
                 val raw = evalJsRaw(tab, script, timeoutMs)
                 JSONObject().put("ok", true).put("result", decodeJsJsonString(raw)).put("text", decodeJsJsonString(raw))
             }
             "screenshot" -> captureScreenshot(tab, req.optInt("maxWidth", 720).coerceIn(240, 1440), req.optInt("quality", 75).coerceIn(30, 95))
             "get_cookies" -> {
-                val u = req.optString("url", tab.url).ifEmpty { tab.url }
+                val u = req.optCleanString("url", tab.url).ifEmpty { tab.url }
                 val c = runCatching { CookieManager.getInstance().getCookie(u).orEmpty() }.getOrDefault("")
                 JSONObject().put("ok", true).put("url", u).put("cookies", c)
             }
             "set_cookies" -> {
-                val u = req.optString("url", tab.url).ifEmpty { tab.url }
-                val cookie = req.optString("cookie", "")
+                val u = req.optCleanString("url", tab.url).ifEmpty { tab.url }
+                val cookie = req.optCleanString("cookie", "")
                 runOnMainBlocking {
                     CookieManager.getInstance().setCookie(u, cookie)
                     CookieManager.getInstance().flush()
@@ -562,8 +592,8 @@ object AndroidBrowserEngine {
                 JSONObject().put("ok", true).put("url", u)
             }
             "set_user_agent" -> {
-                val prof = req.optString("uaProfile", "mobile_chrome")
-                val (ua, vp) = resolveUserAgent(prof, req.optString("customUa", "").ifBlank { null })
+                val prof = req.optCleanString("uaProfile", "mobile_chrome")
+                val (ua, vp) = resolveUserAgent(prof, req.optCleanString("customUa", "").ifBlank { null })
                 runOnMainBlocking {
                     tab.uaProfile = prof
                     tab.webView.settings.userAgentString = ua

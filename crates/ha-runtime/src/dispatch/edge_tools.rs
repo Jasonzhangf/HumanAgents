@@ -951,3 +951,50 @@ pub(super) fn op_vscreen_act(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         rt.vscreen_act(args, false).await
     })
 }
+
+pub(super) fn op_vscreen_status(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let target = ctx.args.trimmed("targetDevice");
+        let (status, val) = ctx.rt.vscreen_status(target, false).await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_android_list_apps(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx.rt.android_list_apps().await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_android_a11y(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    run_managed_vscreen_op(ctx, "android.a11y", |rt, args| async move {
+        rt.android_a11y_action(args, false).await
+    })
+}
+
+pub(super) fn op_android_browser_search(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let query = ctx.args.req_str_any_with(
+            &["query", "q"],
+            "android.browser_search requires non-empty `query`",
+        )?;
+        let engine = ctx.args.trimmed("engine");
+        let max_results = ctx.args.u64("maxResults").map(|n| n as usize);
+        let (status, val) = ctx
+            .rt
+            .android_browser_search(query, engine, max_results)
+            .await;
+        finish_vscreen_tool_result(status, val)
+    })
+}
+
+pub(super) fn op_android_export_visible(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let (status, val) = ctx
+            .rt
+            .android_export_visible(&call_args_value(&ctx))
+            .await;
+        finish_vscreen_tool_result(status, val)
+    })
+}

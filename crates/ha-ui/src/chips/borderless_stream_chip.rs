@@ -1020,26 +1020,26 @@ fn render_live_inline_telemetry_html(
         );
         items.extend(cache_pct.map(|pct| {
             format!(
-                r#"<span class="v2-live-meta-item">缓存命中 {}</span>"#,
+                r#"<span class="v2-live-meta-item v2-live-meta-detail">缓存命中 {}</span>"#,
                 escape_html(&pct)
             )
         }));
         items.extend((last_input > 0).then(|| {
             format!(
-                r#"<span class="v2-live-meta-item">上下文 {}</span>"#,
+                r#"<span class="v2-live-meta-item v2-live-meta-detail">上下文 {}</span>"#,
                 escape_html(&fmt_compact_tokens_int(last_input))
             )
         }));
         items.extend((last_input > 0).then(|| {
             let single = last_input.saturating_add(last_output);
             format!(
-                r#"<span class="v2-live-meta-item">单次请求 {}</span>"#,
+                r#"<span class="v2-live-meta-item v2-live-meta-detail">单次请求 {}</span>"#,
                 escape_html(&fmt_compact_tokens_int(single))
             )
         }));
         items.extend((!t.model.trim().is_empty()).then(|| {
             format!(
-                r#"<span class="v2-live-meta-item v2-live-model">模型 {}</span>"#,
+                r#"<span class="v2-live-meta-item v2-live-meta-detail v2-live-model">模型 {}</span>"#,
                 escape_html(t.model.trim())
             )
         }));
@@ -2623,14 +2623,14 @@ fn render_turn_block(
                             let meta = conclusion_meta
                                 .unwrap_or(&CONCLUSION_OUTCOME_VISUAL_TABLE[0]);
                             format!(
-                                r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div>{title_html}<div class="md-body">{md}</div>{summary_html}<div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
+                                r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div>{title_html}<div class="md-body" data-select-turn="{tid}">{md}</div>{summary_html}<div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
                                 stamp = meta.stamp,
                                 footer = meta.footer,
                             )
                         },
                         |_| {
                             format!(
-                                r#"<div class="md-body">{md}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#
+                                r#"<div class="md-body" data-select-turn="{tid}">{md}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#
                             )
                         },
                     )
@@ -2828,12 +2828,19 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     out
 }
 
-fn render_session_stat_card(dot_cls: &str, label: &str, value: usize, unit: &str, note: &str) -> String {
+fn worker_full_note(task: &TaskSnapshot) -> String {
+    let raw = task
+        .progress_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task.title.trim());
+    raw.to_string()
+}
+
+fn render_session_stat_summary(working: usize, waiting: usize, done: usize) -> String {
     format!(
-        r#"<div class="session-stat-card"><div class="session-stat-label"><span class="dot {dot_cls}" aria-hidden="true"></span>{label}</div><div class="session-stat-value">{value} <small>{unit}</small></div><div class="session-stat-note">{note}</div></div>"#,
-        label = escape_html(label),
-        unit = escape_html(unit),
-        note = escape_html(note),
+        r#"<div class="session-stat-summary" role="status"><span class="session-stat-pill"><span class="dot live" aria-hidden="true"></span>运行中 <strong>{working}</strong></span><span class="session-stat-sep">·</span><span class="session-stat-pill"><span class="dot wait" aria-hidden="true"></span>等待 <strong>{waiting}</strong></span><span class="session-stat-sep">·</span><span class="session-stat-pill"><span class="dot done" aria-hidden="true"></span>已完成 <strong>{done}</strong></span></div>"#
     )
 }
 
@@ -2850,15 +2857,42 @@ fn render_worker_overview_row(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapsho
     )
 }
 
-fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+fn render_orchestrator_overview_row(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+    let tid = escape_html(&task.task_id);
     let title = escape_html(task.title.trim());
     let note = escape_html(&worker_overview_note(task));
     let (_, role_badge) = resolve_task_role_badge(task);
     let dot = session_task_dot(vm, task);
     let status = escape_html(session_task_status(vm, task));
-    let back = render_chip_btn(&ChipBtn::attr("← 返回 Workers 概览", "data-session-subview", "workers", false));
     format!(
-        r#"<div class="session-focus-card"><div class="session-focus-head"><div class="session-focus-main"><div class="session-focus-title"><span class="dot {dot}" aria-hidden="true"></span>{title}</div><div class="session-focus-meta">{role} · {status}</div></div>{back}</div><div class="session-focus-note">{note}</div></div>"#,
+        r#"<button type="button" class="session-overview-row" data-drill-task="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span class="session-overview-main"><span class="session-overview-title">{title}</span><span class="session-overview-note">{note}</span></span><span class="session-overview-role">{role}</span><span class="session-overview-status">{status}</span></button>"#,
+        role = escape_html(role_badge),
+    )
+}
+
+fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+    let tid = escape_html(&task.task_id);
+    let title = escape_html(task.title.trim());
+    let full_note = escape_html(&worker_full_note(task));
+    let (_, role_badge) = resolve_task_role_badge(task);
+    let dot = session_task_dot(vm, task);
+    let status = escape_html(session_task_status(vm, task));
+    let back = render_chip_btn(&ChipBtn::attr("← 返回 Workers 概览", "data-session-subview", "workers", false));
+    let stop_btn = mux::mux2_lazy(
+        session_task_is_overview_live(vm, task),
+        &tid,
+        |tid| {
+            format!(
+                r#"<button type="button" class="mini-pill-action is-danger" data-task-act="stop" data-tid="{tid}" aria-label="停止该 Worker">停止</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let drill_btn = format!(
+        r#"<button type="button" class="mini-pill-action is-primary" data-drill-task="{tid}">查看轨迹 ›</button>"#
+    );
+    format!(
+        r#"<div class="session-focus-card"><div class="session-focus-head"><div class="session-focus-main"><div class="session-focus-title"><span class="dot {dot}" aria-hidden="true"></span>{title}</div><div class="session-focus-meta">{role} · {status}</div></div>{back}</div><div class="session-focus-note">{full_note}</div><div class="session-focus-actions">{drill_btn}{stop_btn}</div></div>"#,
         role = escape_html(role_badge),
     )
 }
@@ -2885,12 +2919,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&format!(
         r#"<span class="session-subview-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个 Worker 正在工作</span></div>"#
     ));
-    body.push_str(r#"<div class="session-stat-grid">"#);
-    body.push_str(&render_session_stat_card("live", "运行中", working_count, "workers", &format!("共 {} 个任务", tasks.len())));
-    body.push_str(&render_session_stat_card("done", "已完成", done_count, "workers", "最近完成任务"));
-    body.push_str(&render_session_stat_card("wait", "等待中", waiting_count, "workers", "等待处理"));
-    body.push_str(&render_session_stat_card("idle", "正在执行", working_count, "tasks", "当前活跃任务"));
-    body.push_str("</div>");
+    body.push_str(&render_session_stat_summary(working_count, waiting_count, done_count));
     body.push_str(r#"<div class="session-worker-tabs" role="tablist" aria-label="Worker 切换">"#);
     let overview_cls = mux::mux2(
         focus_task.is_none(),
@@ -2969,12 +2998,7 @@ fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&format!(
         r#"<span class="session-subview-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个任务正在执行</span></div>"#
     ));
-    body.push_str(r#"<div class="session-stat-grid">"#);
-    body.push_str(&render_session_stat_card("live", "运行中", working_count, "tasks", "当前活跃任务"));
-    body.push_str(&render_session_stat_card("done", "已完成", done_count, "tasks", "最近完成任务"));
-    body.push_str(&render_session_stat_card("wait", "等待中", waiting_count, "tasks", "等待处理"));
-    body.push_str(&render_session_stat_card("idle", "编排", root_list.len(), "tasks", "根任务数量"));
-    body.push_str("</div>");
+    body.push_str(&render_session_stat_summary(working_count, waiting_count, done_count));
     let orchestrator_pane_html = mux::mux2_lazy(
         root_list.is_empty(),
         root_list,
@@ -2982,7 +3006,7 @@ fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
         |root_list| {
             let mut rendered = String::from(r#"<div class="session-overview-list">"#);
             for task in root_list {
-                rendered.push_str(&render_worker_overview_row(vm, task));
+                rendered.push_str(&render_orchestrator_overview_row(vm, task));
             }
             rendered.push_str("</div>");
             rendered

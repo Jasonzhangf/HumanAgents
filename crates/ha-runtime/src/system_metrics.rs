@@ -1,25 +1,30 @@
 use crate::cluster::now_epoch_ms;
 use ha_store::write_file_atomic;
 use crate::KernelRuntime;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use ha_operators::system_metrics_op::{compute_cpu_pct_from_totals, parse_proc_stat_totals};
 #[cfg(target_os = "macos")]
 use ha_operators::system_metrics_op::parse_macos_ioreg_gpu;
+#[cfg(not(target_os = "android"))]
+use ha_operators::system_metrics_op::parse_nvidia_smi_csv;
 use ha_operators::system_metrics_op::{
     evaluate_power_throttle, format_resource_impact_summary_zh, is_peripheral_plugin_allowed,
-    parse_df_posix_kb, parse_nvidia_smi_csv, resolve_power_tier_profile,
+    resolve_power_tier_profile,
     summarize_agent_resource_impact, DiskMetric, GpuMetric, PowerModeConfig, PowerTier,
     PowerTierProfile, ResourceImpactSummary, SystemMetricsSnapshot, ThrottleDecision,
 };
+#[cfg(not(unix))]
+use ha_operators::system_metrics_op::parse_df_posix_kb;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 use std::sync::Arc;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 static PREV_LINUX_CPU: OnceLock<Mutex<Option<(u64, u64)>>> = OnceLock::new();
 
 pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
@@ -99,6 +104,7 @@ pub(crate) fn load_initial_power_mode(
     cfg.sanitized()
 }
 
+#[cfg(not(target_os = "android"))]
 fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).output().ok()?;
     if !out.status.success() {
@@ -114,7 +120,7 @@ fn sample_cpu_cores() -> usize {
 }
 
 fn sample_load_avg_1m() -> Option<f64> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if let Ok(raw) = std::fs::read_to_string("/proc/loadavg") {
             return raw
@@ -139,7 +145,7 @@ fn sample_load_avg_1m() -> Option<f64> {
 }
 
 fn sample_cpu_usage_pct(cores: usize) -> f64 {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let _ignored = cores;
         if let Ok(raw) = std::fs::read_to_string("/proc/stat") {
@@ -172,7 +178,7 @@ fn sample_cpu_usage_pct(cores: usize) -> f64 {
         }
         0.0
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
         let _ignored = cores;
         0.0
@@ -180,7 +186,7 @@ fn sample_cpu_usage_pct(cores: usize) -> f64 {
 }
 
 fn sample_process_rss_mb() -> f64 {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if let Ok(raw) = std::fs::read_to_string("/proc/self/status") {
             for line in raw.lines() {
@@ -205,14 +211,14 @@ fn sample_process_rss_mb() -> f64 {
         }
         0.0
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
         0.0
     }
 }
 
 fn sample_host_memory_mb() -> (u64, u64, f64) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
             let mut total_kb = 0u64;
@@ -291,7 +297,7 @@ fn sample_host_memory_mb() -> (u64, u64, f64) {
         }
         (0, total_mb, 0.0)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
         (0, 0, 0.0)
     }
@@ -305,17 +311,18 @@ fn sample_disk_metric(data_root: &Path) -> DiskMetric {
     };
     #[cfg(unix)]
     {
-        if let Some(m) = sample_disk_metric_statvfs(target) {
-            return m;
-        }
+        return sample_disk_metric_statvfs(target).unwrap_or_default();
     }
-    let target_str = target.to_string_lossy().to_string();
-    if let Some(out) = run_cmd_stdout("df", &["-kP", &target_str]) {
-        if let Some(m) = parse_df_posix_kb(&out, &target_str) {
-            return m;
+    #[cfg(not(unix))]
+    {
+        let target_str = target.to_string_lossy().to_string();
+        if let Some(out) = run_cmd_stdout("df", &["-kP", &target_str]) {
+            if let Some(m) = parse_df_posix_kb(&out, &target_str) {
+                return m;
+            }
         }
+        DiskMetric::default()
     }
-    DiskMetric::default()
 }
 
 #[cfg(unix)]
@@ -340,7 +347,7 @@ fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
     }
 
     #[repr(C)]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     struct Statvfs {
         f_bsize: std::ffi::c_ulong,
         f_frsize: std::ffi::c_ulong,
@@ -351,14 +358,14 @@ fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
         f_ffree: u64,
         f_favail: u64,
         f_fsid: std::ffi::c_ulong,
-        #[cfg(target_pointer_width = "32")]
+        #[cfg(all(target_os = "linux", target_pointer_width = "32"))]
         __f_unused: std::ffi::c_int,
         f_flag: std::ffi::c_ulong,
         f_namemax: std::ffi::c_ulong,
-        __f_spare: [std::ffi::c_int; 6],
+        __f_spare: [u64; 8],
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
     {
         extern "C" {
             fn statvfs(path: *const std::ffi::c_char, buf: *mut Statvfs) -> std::ffi::c_int;
@@ -391,7 +398,7 @@ fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
             used_pct,
         })
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
     {
         let _ignored = target;
         None
@@ -399,6 +406,12 @@ fn sample_disk_metric_statvfs(target: &Path) -> Option<DiskMetric> {
 }
 
 fn sample_gpus() -> Vec<GpuMetric> {
+    #[cfg(target_os = "android")]
+    {
+        return Vec::new();
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     use std::sync::OnceLock;
     static NVIDIA_SMI_AVAILABLE: OnceLock<bool> = OnceLock::new();
     let has_nvidia = *NVIDIA_SMI_AVAILABLE.get_or_init(|| {
@@ -433,6 +446,7 @@ fn sample_gpus() -> Vec<GpuMetric> {
     }
 
     Vec::new()
+    }
 }
 
 pub fn collect_system_metrics_blocking(

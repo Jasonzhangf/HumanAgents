@@ -11,9 +11,9 @@ use ha_operators::android_storage_policy_op::{
     project_sandbox_status, resolve_alpine_mirror, should_retry_proot_without_seccomp,
     validate_android_storage_policy_config, AndroidStoragePolicyConfig, PRootSandboxStateFile,
     PRootSandboxStatus, SandboxExecDecision, SandboxExecPolicyInput, SandboxShellMode,
-    StorageAccessKind, StorageDecision, ALPINE_MIRROR_PRESETS_TABLE, ANDROID_STORAGE_POLICY_FILENAME,
-    DEFAULT_ALPINE_BRANCH, PROOT_ROOTFS_REL_PATH, PROOT_SANDBOX_STATE_FILENAME,
-    PROOT_WRAPPER_REL_PATH,
+    StorageAccessKind, StorageDecision, ALPINE_MIRROR_PRESETS_TABLE,
+    ANDROID_DEFAULT_WRITABLE_ALLOWLIST, ANDROID_STORAGE_POLICY_FILENAME, DEFAULT_ALPINE_BRANCH,
+    PROOT_ROOTFS_REL_PATH, PROOT_SANDBOX_STATE_FILENAME, PROOT_WRAPPER_REL_PATH,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -41,7 +41,19 @@ fn load_android_storage_policy(data_root: &Path) -> Result<AndroidStoragePolicyC
         Ok(raw) => {
             let parsed = serde_json::from_str::<AndroidStoragePolicyConfig>(&raw)
                 .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
-            validate_android_storage_policy_config(&parsed)
+            let mut validated = validate_android_storage_policy_config(&parsed)?;
+            for default_dir in ANDROID_DEFAULT_WRITABLE_ALLOWLIST {
+                if !validated
+                    .writable_allowlist
+                    .iter()
+                    .any(|p| p == default_dir)
+                {
+                    validated
+                        .writable_allowlist
+                        .push((*default_dir).to_string());
+                }
+            }
+            Ok(validated)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Ok(AndroidStoragePolicyConfig::default())
@@ -652,10 +664,12 @@ impl KernelRuntime {
 
     pub fn android_storage_cleanup(&self) -> Result<Value, String> {
         let data_root = self.data_root();
+        let app_tmp = data_root.join("tmp");
         let proot_tmp = data_root.join("proot/tmp");
         let cache_dir = data_root.join("cache");
         let logs_dir = data_root.join("logs");
 
+        let (app_tmp_count, app_tmp_bytes) = clear_dir_contents(&app_tmp);
         let (tmp_count, tmp_bytes) = clear_dir_contents(&proot_tmp);
         let (cache_count, cache_bytes) = clear_dir_contents(&cache_dir);
         let mut rotated_logs_removed: u64 = 0;
@@ -675,8 +689,9 @@ impl KernelRuntime {
         }
         Ok(json!({
             "ok": true,
-            "removedFiles": tmp_count + cache_count + rotated_logs_removed,
-            "freedBytes": tmp_bytes + cache_bytes + rotated_logs_bytes,
+            "removedFiles": app_tmp_count + tmp_count + cache_count + rotated_logs_removed,
+            "freedBytes": app_tmp_bytes + tmp_bytes + cache_bytes + rotated_logs_bytes,
+            "appTmpFreedBytes": app_tmp_bytes,
             "tmpFreedBytes": tmp_bytes,
             "cacheFreedBytes": cache_bytes,
             "logsFreedBytes": rotated_logs_bytes,
@@ -896,5 +911,208 @@ impl KernelRuntime {
                 "stderrTruncated": stderr_truncated,
             }),
         )
+    }
+}
+
+/// Removes temp files older than `max_age_secs` across `<data_root>/tmp` and `<data_root>/proot/tmp`,
+/// and evicts oldest remaining files if total bytes exceed `max_bytes`.
+/// Never touches `Documents/HumanAgent`, `Download/HumanAgent`, `Pictures/HumanAgent`, or `memory/`.
+pub(crate) fn prune_android_temp_dirs(
+    data_root: &Path,
+    max_age_secs: u64,
+    max_bytes: u64,
+) -> Value {
+    use std::time::{Duration, SystemTime};
+    let now = SystemTime::now();
+    let max_age = Duration::from_secs(max_age_secs);
+    let dirs = [data_root.join("tmp"), data_root.join("proot/tmp")];
+    let mut removed_files: u64 = 0;
+    let mut freed_bytes: u64 = 0;
+    let mut survivors: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+
+    for dir in &dirs {
+        let mut stack = vec![dir.clone()];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+                if age > max_age {
+                    if ha_store::remove_file_if_exists(&p).is_ok() {
+                        removed_files += 1;
+                        freed_bytes = freed_bytes.saturating_add(meta.len());
+                    }
+                } else {
+                    survivors.push((modified, meta.len(), p));
+                }
+            }
+        }
+    }
+
+    let mut total_bytes: u64 = survivors.iter().map(|(_, len, _)| *len).sum();
+    if total_bytes > max_bytes {
+        survivors.sort_by_key(|(mtime, _, _)| *mtime);
+        for (_, len, p) in survivors {
+            if total_bytes <= max_bytes {
+                break;
+            }
+            if ha_store::remove_file_if_exists(&p).is_ok() {
+                removed_files += 1;
+                freed_bytes = freed_bytes.saturating_add(len);
+                total_bytes = total_bytes.saturating_sub(len);
+            }
+        }
+    }
+
+    json!({
+        "removedFiles": removed_files,
+        "freedBytes": freed_bytes,
+        "remainingBytes": total_bytes,
+    })
+}
+
+/// Seeds `<data_root>/AGENTS.md` on Android Local Edition only when missing (never overwrites user edits).
+pub(crate) fn ensure_android_local_agents_md(data_root: &Path) -> Result<PathBuf, String> {
+    let target = data_root.join("AGENTS.md");
+    if target.exists() {
+        return Ok(target);
+    }
+    let tmp_dir = data_root.join("tmp");
+    let mem_dir = data_root.join("memory");
+    std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("create tmp dir {} failed: {e}", tmp_dir.display()))?;
+    std::fs::create_dir_all(&mem_dir)
+        .map_err(|e| format!("create memory dir {} failed: {e}", mem_dir.display()))?;
+    let docs = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOCUMENTS_DIR;
+    let downloads = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOWNLOADS_DIR;
+    let pictures = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_PICTURES_DIR;
+    let body = format!(
+        "# HumanAgent 手机本地版项目规划与标准目录规范\n\n\
+本机模式下，`global:ceo` 直接作为主交互 Agent 服务用户（通常无独立项目 `:explicit` Agent），负责日常问答、文档、下载、联网检索、手机 App 控制与个人规划；仅复杂多步后台任务才委托 `global:implicit`。\n\n\
+## 标准目录（用户可直接操作优先）\n\n\
+| 用途 | 手机路径 | PRoot 路径 | 规则 |\n\
+| --- | --- | --- | --- |\n\
+| 文档（默认产物） | `{docs}` | `/mnt/documents` | 报告、笔记、计划、PDF/Office 等用户可操作文档默认写入此目录；无全文件权限时走 `android.export_visible(category=\"document\")` |\n\
+| 下载 | `{downloads}` | `/mnt/downloads` | 抓取/下载文件、归档与导出包默认写入此目录；无全文件权限时走 `android.export_visible(category=\"download\")` |\n\
+| 图片 | `{pictures}` | `/mnt/pictures` | 生成图片与用户截图默认写入此目录并索引到相册；无全文件权限时走 `android.export_visible(category=\"picture\")` |\n\
+| 临时目录 | `{}` | `/workspace/tmp`、`/tmp` | 一切中间文件、解压缓存与草稿脚本仅写此处，禁污染文档/下载目录 |\n\
+| 内部记忆 | `{}` | `/workspace/memory` | `memory.md`（全局语义记忆）、`USER.md`（用户习惯与审批规则）、`SOUL.md`（人格原则）、`projects/<id>.md`（项目记忆） |\n\n\
+## 临时文件清理规则\n\n\
+1. 任务结案前主动删除本任务创建的临时文件，再设置 `closeoutChecklist.resourcesCleaned=true`。\n\
+2. 运行时启动时自动清理 `{}` 与 `proot/tmp` 中超过 24 小时或超出 256 MB 的最旧文件，绝不触碰文档、下载、图片与 `memory/`。\n\
+3. 用户可在「文件与存储 → 空间管理 → 清理临时文件」或 `POST /api/android/storage/cleanup` 手动清理。\n",
+        tmp_dir.display(),
+        mem_dir.display(),
+        tmp_dir.display(),
+    );
+    ha_store::write_file_atomic(&target, &body)
+        .map_err(|e| format!("write {} failed: {e}", target.display()))?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod android_local_dir_tests {
+    use super::*;
+
+    #[test]
+    fn prune_android_temp_dirs_enforces_size_and_preserves_memory() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-prune-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("tmp")).unwrap();
+        std::fs::create_dir_all(base.join("proot/tmp")).unwrap();
+        std::fs::create_dir_all(base.join("memory")).unwrap();
+
+        let mem_file = base.join("memory/USER.md");
+        std::fs::write(&mem_file, "keep me").unwrap();
+
+        let old_file = base.join("tmp/a-old.bin");
+        let new_file = base.join("proot/tmp/b-new.bin");
+        std::fs::write(&old_file, vec![1u8; 64]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&new_file, vec![2u8; 64]).unwrap();
+
+        // Cap at 80 bytes -> evicts older 64-byte file, keeps newer 64-byte file and memory/
+        let res = prune_android_temp_dirs(&base, 24 * 3600, 80);
+        assert_eq!(res["removedFiles"], 1);
+        assert!(!old_file.exists());
+        assert!(new_file.exists());
+        assert_eq!(std::fs::read_to_string(&mem_file).unwrap(), "keep me");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_android_local_agents_md_seeds_once_and_preserves_edits() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-agents-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let seeded = ensure_android_local_agents_md(&base).unwrap();
+        let text = std::fs::read_to_string(&seeded).unwrap();
+        assert!(text.contains("/storage/emulated/0/Documents/HumanAgent"));
+        assert!(text.contains("/storage/emulated/0/Download/HumanAgent"));
+        assert!(text.contains("/storage/emulated/0/Pictures/HumanAgent"));
+        assert!(text.contains("memory.md") && text.contains("USER.md") && text.contains("SOUL.md"));
+        assert!(text.contains("24 小时") && text.contains("256 MB"));
+
+        std::fs::write(&seeded, "user custom plan").unwrap();
+        let second = ensure_android_local_agents_md(&base).unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "user custom plan");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn load_android_storage_policy_merges_canonical_dirs_for_legacy_file() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-policy-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let legacy = json!({
+            "externalReadOnlyByDefault": true,
+            "rootEnabled": false,
+            "writableAllowlist": ["/storage/emulated/0/Download/ha-pr1-e2e"]
+        });
+        std::fs::write(
+            base.join(ANDROID_STORAGE_POLICY_FILENAME),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let effective = load_android_storage_policy(&base).unwrap();
+        assert!(effective.external_read_only_by_default);
+        assert!(effective
+            .writable_allowlist
+            .iter()
+            .any(|p| p == "/storage/emulated/0/Download/ha-pr1-e2e"));
+        for canonical in ANDROID_DEFAULT_WRITABLE_ALLOWLIST {
+            assert!(
+                effective.writable_allowlist.iter().any(|p| p == canonical),
+                "missing canonical dir {canonical} in {:?}",
+                effective.writable_allowlist
+            );
+        }
+        assert!(!effective
+            .writable_allowlist
+            .iter()
+            .any(|p| p == "/storage/emulated/0"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

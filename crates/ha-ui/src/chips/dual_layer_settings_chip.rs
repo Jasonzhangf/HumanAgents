@@ -1555,7 +1555,7 @@ fn render_channels_sub_tab(store: &UiV2AppStore) -> String {
                 ),
             )),
             title: "QQ Bot 双向指令网关".into(),
-            subtitle: Some("凭据权限 0600 落盘隔离 · 零明文回显".into()),
+            subtitle: Some("凭据私有隔离落盘 · 零明文回显".into()),
             trailing_text: Some(
                 mux::mux2(
                     store.remote_flags.qq_gateway_on,
@@ -1710,14 +1710,10 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
         highlighted: false,
     });
     let mut out = String::new();
-    out.extend(
-        is_storage_bridge_client(&store.bootstrap)
-            .then(|| render_android_storage_policy_section(store)),
-    );
     out.push_str(&render_planar_group_box(&safety_rows));
     out.push_str(&render_sec_label(
         &format!(
-            "本地机器密码保险箱（0600 隔离 · 已存 {} 台）",
+            "本地机器密码保险箱（私有隔离 · 已存 {} 台）",
             store.vault_entries.len()
         ),
         "Vault",
@@ -1782,7 +1778,7 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
             highlighted: has_staged,
         },
         PlanarGroupRow::static_kv(
-            format!("LKG 双备份灾备 ({})", store.remote_flags.lkg_backup_version),
+            format!("双备份灾备 ({})", store.remote_flags.lkg_backup_version),
             "CLI: humanagent-rs daemon rollback",
             DotSemantic::Normal,
         ),
@@ -2059,20 +2055,26 @@ fn render_proot_sandbox_card(store: &UiV2AppStore) -> String {
     });
 
     let mut mirror_pills = String::new();
+    let active_mirror = sb.mirror_id.trim();
     for (mirror_key, mirror_label) in [
         ("official", "官方"),
         ("tsinghua", "清华"),
         ("ustc", "中科大"),
         ("aliyun", "阿里云"),
     ] {
+        let is_act = active_mirror == mirror_key || (active_mirror.is_empty() && mirror_key == "official");
+        let act_cls = mux::mux2(is_act, " is-active", "");
+        let act_aria = mux::mux2(is_act, "true", "false");
         mirror_pills.push_str(&format!(
-            r#"<button type="button" class="mini-pill-action ha-mirror-pill" data-android-cmd="setSandboxMirror" data-android-mirror="{mirror_key}">{mirror_label}</button>"#
+            r#"<button type="button" class="mini-pill-action ha-mirror-pill{act_cls}" aria-pressed="{act_aria}" data-android-cmd="setSandboxMirror" data-android-mirror="{mirror_key}">{mirror_label}</button>"#
         ));
     }
 
+    let exec_zh = mux::mux2(sb.installed, "独立沙箱环境", "系统默认终端");
+    let ro_zh = mux::mux2(sb.ro_enforcement.contains("policy"), "受写入策略保护", "标准目录权限");
     let mut out = render_sec_label("本地 Linux 环境", badge.label);
     out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">{alpine_lbl}</span></span><button type="button" class="text-link-mini" data-bop="sandbox:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-family:var(--mono);font-size:10.5px;color:var(--text-3);">shellMode={shell_mode_esc} · exec={exec_mode_esc} · ro={ro_esc}</div>{mounts_summary}{err_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="sandbox:local:install">{install_lbl}</button>{toggle_btn}<button type="button" class="mini-pill-action" data-android-cmd="resetSandbox">重置沙箱</button></div><div class="ha-mirror-row"><span class="ha-mirror-label">软件源镜像</span><div class="ha-mirror-pills">{mirror_pills}</div></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">{alpine_lbl}</span></span><button type="button" class="text-link-mini" data-bop="sandbox:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-size:11px;color:var(--text-3);">运行方式：{exec_zh} · {ro_zh}</div>{mounts_summary}{err_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="sandbox:local:install">{install_lbl}</button>{toggle_btn}<button type="button" class="mini-pill-action" data-android-cmd="resetSandbox">重置沙箱</button></div><div class="ha-mirror-row"><span class="ha-mirror-label">软件源镜像</span><div class="ha-mirror-pills">{mirror_pills}</div></div><details class="v2-diag-details"><summary>技术诊断</summary><div class="v2-diag-line">shellMode={shell_mode_esc} · exec={exec_mode_esc} · ro={ro_esc}</div></details></div></div>"#,
         badge.dot_cls,
         badge.label,
     ));
@@ -2330,9 +2332,10 @@ fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
     out.push_str(&render_planar_group_box(&rows));
 
     let status_header = format!(
-        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);font-family:var(--mono);">displays={} · active={active_did_txt}</span></span><button type="button" class="text-link-mini" data-bop="vscreen:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-size:11px;color:var(--text-3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">前台应用: {d0_lbl}</div></div></div>"#,
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="{}"></span><strong style="font-size:12px;">{}</strong><span style="color:var(--text-3);">虚拟屏 {} 个 · 当前 {active_did_txt}</span></span><button type="button" class="text-link-mini" data-bop="vscreen:local:refresh_status">刷新</button></div><div style="margin-top:4px;font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">前台应用：{d0_lbl}</div><details class="v2-diag-details"><summary>技术诊断</summary><div class="v2-diag-line">displays={} · active={active_did_txt}</div></details></div></div>"#,
         badge.css_cls,
         badge.label,
+        vs.active_displays.len(),
         vs.active_displays.len(),
     );
     out.push_str(&status_header);
@@ -2415,7 +2418,7 @@ fn render_vscreen_security_card(store: &UiV2AppStore) -> String {
     let takeover_lbl = mux::mux2(vs.takeover_active, "恢复托管", "接管");
     let busy_lbl = mux::mux2(vs.in_flight, " · 执行中...", "");
     out.push_str(&format!(
-        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:6px;">后台虚拟屏预览{busy_lbl}</div>{preview_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop="vscreen:local:create">创建</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:observe">观察</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:destroy">销毁</button><button type="button" class="mini-pill-action" data-bop="vscreen:local:toggle_takeover">{takeover_lbl}</button></div></div></div>"#
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div style="font-size:11px;color:var(--text-3);margin-bottom:6px;">后台虚拟屏预览{busy_lbl}</div>{preview_html}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-android-cmd="startVScreen">开启副屏</button><button type="button" class="mini-pill-action" data-android-cmd="stopVScreen">停止副屏</button><button type="button" class="mini-pill-action" data-android-cmd="toggleVScreenPreview">副屏悬浮预览</button><button type="button" class="mini-pill-action" data-bop="vscreen:local:create">创建</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:observe">观察</button><button type="button" class="mini-pill-action" data-bop="vscreen:{active_id_arg}:destroy">销毁</button><button type="button" class="mini-pill-action" data-bop="vscreen:local:toggle_takeover">{takeover_lbl}</button></div></div></div>"#
     ));
     out
 }
@@ -2722,7 +2725,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             DotSemantic::None,
         ),
         "QQ Bot 与通道",
-        "配置 0600 凭据、配对码与跨端消息通道",
+        "配置私有隔离凭据、配对码与跨端消息通道",
         qq_meta,
         "data-server-tab",
         "channels",
@@ -2832,7 +2835,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             DotSemantic::Abnormal,
         ),
         "安全守卫与密码保险箱",
-        "破坏性命令拦截守卫与 0600 机器凭证保险箱",
+        "破坏性命令拦截守卫与私有隔离凭证保险箱",
         &vault_meta,
         "data-server-tab",
         "safety",
@@ -2865,7 +2868,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             DotSemantic::None,
         ),
         "无感 OTA 与回滚",
-        "查看守护进程版本、待切换更新包与 LKG 灾备",
+        "查看守护进程版本、待切换更新包与双备份灾备",
         &ota_meta,
         "data-server-tab",
         "ota",
@@ -2898,6 +2901,10 @@ fn render_background_tools_sub_tab() -> String {
     let mut out = render_sec_label("本机内核控制", "Android");
     out.push_str(
         r#"<div class="group-box"><div class="mono-field-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:12px;color:var(--text-2);">本地运行内核</span><div style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-bop="android:local:get_kernel_status">内核状态</button><button type="button" class="mini-pill-action" data-bop="android:local:restart_daemon">重启内核</button></div></div></div>"#,
+    );
+    out.push_str(&render_sec_label("悬浮窗口与副屏", "Android"));
+    out.push_str(
+        r#"<div class="group-box ha-mobile-toolbox"><button type="button" class="group-item" data-android-cmd="toggleGlobalFloatingWindow"><div style="min-width:0;"><div style="font-weight:550;font-size:13px;">CEO 全局悬浮球</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">在其他应用上方快速唤起 CEO 总控与查看审批</div></div><span style="font-size:12px;color:var(--text-2);flex-shrink:0;">切换 ›</span></button><button type="button" class="group-item" data-android-cmd="toggleVScreenPreview"><div style="min-width:0;"><div style="font-weight:550;font-size:13px;">副屏悬浮预览</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">在桌面悬浮小窗中实时查看后台虚拟屏画面</div></div><span style="font-size:12px;color:var(--text-2);flex-shrink:0;">切换 ›</span></button></div>"#,
     );
     out.push_str(&render_sec_label("快捷工具", "Android"));
     out.push_str(
@@ -2935,7 +2942,7 @@ fn render_providers_pool_page(store: &UiV2AppStore) -> String {
     );
     let enabled_cnt = store.provider_pool.iter().filter(|p| p.enabled).count();
     let mut out = format!(
-        r#"<div class="context-notice-pill" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:11.5px;color:var(--text-2);"><span>当前配置：<strong style="color:var(--text);">{target_lbl}</strong> · 已启用 {enabled_cnt} 个 Provider</span><span style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-server-tab="routing">角色路由 ›</button><button type="button" class="mini-pill-action" data-bop="provider_ui:pool_add:open_cell" style="background:var(--text);color:var(--bg);font-weight:650;">+ 添加</button></span></div>"#
+        r#"<div class="context-notice-pill" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:11.5px;color:var(--text-2);"><span>当前配置：<strong style="color:var(--text);">{target_lbl}</strong> · 已启用 {enabled_cnt} 个 Provider</span><span style="display:inline-flex;gap:6px;flex-shrink:0;"><button type="button" class="mini-pill-action" data-server-tab="routing">角色路由 ›</button></span></div>"#
     );
     out.push_str(&render_pool_tab(store));
     out
@@ -3156,6 +3163,7 @@ mod tests {
             },
             active_endpoint: "http://127.0.0.1:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         store.conn.profile = ConnProfileKind::Localhost;
         store.android_storage_policy.permission_granted = true;
@@ -3173,8 +3181,16 @@ mod tests {
                 tab: "safety".into(),
             })
             .unwrap();
+        let safety_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(safety_html.contains("Android 系统权限向导"));
+        assert!(!safety_html.contains("外部存储与写入目录白名单"));
+
+        store
+            .apply_action(UiV2Action::SetServerSettingsTab {
+                tab: "storage".into(),
+            })
+            .unwrap();
         let android_html = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(android_html.contains("Android 系统权限向导"));
         assert!(android_html.contains("外部存储与写入目录白名单"));
         assert!(android_html.contains("已授权所有文件访问"));
         assert!(android_html.contains("/storage/emulated/0/Download"));
@@ -3427,6 +3443,7 @@ mod tests {
             },
             active_endpoint: "http://127.0.0.1:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         store.conn.profile = ConnProfileKind::Localhost;
         store
@@ -3620,6 +3637,7 @@ mod tests {
             },
             active_endpoint: "http://127.0.0.1:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         store.conn.profile = ConnProfileKind::Localhost;
         store.live_sync_enabled = true;
@@ -3720,6 +3738,7 @@ mod tests {
             },
             active_endpoint: "http://127.0.0.1:10086".to_string(),
             endpoints: Vec::new(),
+            app_version_name: None,
         };
         store.pending_http_effects.clear();
         store
