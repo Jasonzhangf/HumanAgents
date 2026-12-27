@@ -621,15 +621,23 @@ async fn rehearsal_orchestrator_routes_vnext_promotes_medium_and_gates_high_risk
         .promote_plugin("calc-tool", "2.0.0", true)
         .await
         .expect("promote medium plugin with human confirmation");
-    match promoted {
+    let (entry, previous_active) = match promoted {
         PromotePluginOutcome::PromotedToDraining { entry, previous_active } => {
-            assert_eq!(previous_active.as_deref(), Some("1.0.0"));
-            assert_eq!(entry.status, PluginLifecycleStatus::Observing);
-            assert_eq!(entry.active_version.as_deref(), Some("2.0.0"));
-            assert!(entry.draining_version.is_none());
+            (Some(entry), previous_active)
         }
-        other => panic!("expected promotion for confirmed Medium plugin, got {other:?}"),
-    }
+        other => {
+            assert!(
+                matches!(other, PromotePluginOutcome::PromotedToDraining { .. }),
+                "expected promotion for confirmed Medium plugin, got {other:?}"
+            );
+            (None, None)
+        }
+    };
+    let entry = entry.expect("entry present when PromotedToDraining");
+    assert_eq!(previous_active.as_deref(), Some("1.0.0"));
+    assert_eq!(entry.status, PluginLifecycleStatus::Observing);
+    assert_eq!(entry.active_version.as_deref(), Some("2.0.0"));
+    assert!(entry.draining_version.is_none());
     assert_eq!(
         host.sidecar.running_slots(),
         vec![("calc-tool".to_string(), "2.0.0".to_string())]
@@ -922,7 +930,7 @@ async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observ
 async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_grading() {
     let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
         let p = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
-        let _ = std::fs::create_dir_all(&p);
+        ha_store::ensure_dir_exists(&p).expect("create test temp dir under /Volumes/extension/tmp/humanagent");
         p
     } else {
         std::env::temp_dir()

@@ -52,10 +52,12 @@
     "crates/ha-runtime/src/plugin_host/mod.rs",
     "crates/ha-runtime/src/plugin_host/registry.rs",
     "crates/ha-runtime/src/plugin_host/rehearsal.rs",
-    "crates/ha-runtime/src/plugin_host/cordis.rs"
+    "crates/ha-runtime/src/plugin_host/cordis.rs",
+    "crates/ha-operators/src/context_op/mod.rs",
+    "crates/ha-operators/src/context_op_workspace_instruction_policy.rs",
+    "crates/ha-operators/src/context_op_workspace_instructions.rs"
   ],
   "globs": [
-    "crates/ha-runtime/src/turn_loop/**/*.rs",
-    "crates/ha-operators/src/context_op*.rs"
+    "crates/ha-runtime/src/turn_loop/**/*.rs"
   ]
 }

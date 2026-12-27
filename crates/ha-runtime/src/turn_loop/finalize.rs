@@ -170,14 +170,7 @@ impl KernelRuntime {
                 Self::refresh_agent_idle_since_in_state(&mut st, &exec, &ak, None);
             }
         }
-        let is_patrol_job_task = final_snap_for_notify
-            .as_ref()
-            .is_some_and(|snap| self.on_patrol_task_turn_finalized(snap));
-        if !is_patrol_job_task {
-            // Memory Agent post-task scan: record Layer 1 stream memory for normal tasks
-            // (patrol job tasks commit memory strictly on delta/change via on_patrol_task_turn_finalized).
-            drop(self.scan_completed_task_for_memory(task_id));
-        }
+        self.dispatch_post_turn_extension_hooks(task_id, final_snap_for_notify.as_ref());
         if let Some(snap) = final_snap_for_notify {
             if ha_operators::fsm::should_complete_claimed_inbox_on_turn_finalize(
                 snap.status,
@@ -194,11 +187,6 @@ impl KernelRuntime {
                 dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamAudit
             }) {
                 self.maybe_handoff_dead_upstream_audit_cleanup(&snap);
-            }
-            if snap.task_category == ha_types::TaskCategory::MemoryAudit
-                && snap.status == ha_types::TaskStatus::Succeeded
-            {
-                self.record_completed_memory_audit_watermarks(&snap);
             }
             let ended_dead = snap.stage == Some(ha_types::TaskStage::Closed)
                 || snap.status.is_terminal();
@@ -911,6 +899,26 @@ impl KernelRuntime {
                     &snap.task_id,
                     Some(&meta),
                 );
+            }
+        }
+    }
+
+    /// Dispatches optional runtime extension hooks (patrol job finalization, Layer-1 memory
+    /// scan, and memory-audit watermark updates) after core turn finalization completes.
+    /// Kept isolated from core WAL/snapshot settlement so extension subsystems remain separable.
+    fn dispatch_post_turn_extension_hooks(&self, task_id: &str, final_snap: Option<&TaskSnapshot>) {
+        let is_patrol_job_task =
+            final_snap.is_some_and(|snap| self.on_patrol_task_turn_finalized(snap));
+        if !is_patrol_job_task {
+            // Memory Agent post-task scan: record Layer 1 stream memory for normal tasks
+            // (patrol job tasks commit memory strictly on delta/change via on_patrol_task_turn_finalized).
+            drop(self.scan_completed_task_for_memory(task_id));
+        }
+        if let Some(snap) = final_snap {
+            if snap.task_category == ha_types::TaskCategory::MemoryAudit
+                && snap.status == ha_types::TaskStatus::Succeeded
+            {
+                self.record_completed_memory_audit_watermarks(snap);
             }
         }
     }

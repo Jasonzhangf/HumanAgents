@@ -1918,7 +1918,9 @@ impl JsonlStore {
         for line in raw.lines() {
             let trimmed = line.trim();
             when(!trimmed.is_empty(), || {
-                let _ = Self::fold_snapshot_line(&mut acc, trimmed);
+                if let Err(err) = Self::fold_snapshot_line(&mut acc, trimmed) {
+                    eprintln!("[ha-store] skipped malformed archived snapshot line for {task_id}: {err}");
+                }
             });
         }
         acc.into_output()

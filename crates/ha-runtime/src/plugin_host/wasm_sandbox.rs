@@ -316,9 +316,9 @@ mod tests {
     fn wasm_sandbox_caches_compiled_module_and_enforces_custom_io_limit() {
         let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
             .join(format!("ha-wasm-cache-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
+        ha_store::ensure_dir_exists(&dir).expect("create temp dir");
         let wasm_path = dir.join("echo.wasm");
-        std::fs::write(&wasm_path, ECHO_WAT.as_bytes()).expect("write wasm");
+        ha_store::write_file_atomic(&wasm_path, ECHO_WAT).expect("write wasm");
 
         let plugin_id = format!("cache-echo-{}", uuid::Uuid::new_v4().simple());
         assert!(!is_wasm_module_cached(&plugin_id, "1.0.0"));
@@ -337,7 +337,7 @@ mod tests {
         assert!(is_wasm_module_cached(&plugin_id, "1.0.0"));
 
         // Remove source file: second invocation must succeed solely from compiled module cache.
-        std::fs::remove_file(&wasm_path).expect("remove wasm file");
+        ha_store::remove_file_if_exists(&wasm_path).expect("remove wasm file");
         let input2 = json!({ "ok": true, "n": 2 });
         let out2 = execute_wasm_operator_with_limits(
             &wasm_path,
@@ -363,6 +363,8 @@ mod tests {
         .expect_err("oversized payload must be rejected");
         assert!(limit_err.contains("exceeds 64 bytes"), "unexpected error: {limit_err}");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 }
