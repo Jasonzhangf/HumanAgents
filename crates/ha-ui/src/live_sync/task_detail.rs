@@ -826,6 +826,9 @@ pub(crate) fn hydrate_agent_sessions_map(store: &mut UiV2AppStore, val: &Value) 
             });
         }
     });
+    when(has_by_agent, || {
+        store.sync_session_completion_watermarks();
+    });
     let Some(()) = (!has_by_agent).then_some(()) else { return; };
     on_some(
         str_or(val, "agentKey", "agent_key")
@@ -834,6 +837,7 @@ pub(crate) fn hydrate_agent_sessions_map(store: &mut UiV2AppStore, val: &Value) 
             store
                 .sessions_by_agent
                 .insert(ak.to_string(), parse_session_summary_list(arr));
+            store.sync_session_completion_watermarks();
         },
     );
 }
@@ -954,6 +958,7 @@ pub(crate) fn hydrate_chat_history(
         store
             .sessions_by_agent
             .insert(agent_key.to_string(), merged);
+        store.sync_session_completion_watermarks();
     });
     when(agent_key == store.active_agent_key, || {
         let should_sync_sid = store.active_session_id.trim().is_empty()

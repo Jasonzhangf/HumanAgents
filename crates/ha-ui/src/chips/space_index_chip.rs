@@ -31,6 +31,7 @@ pub struct SessionRowVm {
     pub is_active: bool,
     pub is_search_highlight: bool,
     pub dot_cls: &'static str,
+    pub has_unreviewed: bool,
     pub worker_count: usize,
     pub pending_count: usize,
     pub is_history: bool,
@@ -48,6 +49,7 @@ pub struct ProjectSessionsVm {
     pub worker_count: usize,
     pub has_live_execution: bool,
     pub pending_count: usize,
+    pub unreviewed_count: usize,
     pub local_query: String,
     pub history_expanded: bool,
     pub sessions: Vec<SessionRowVm>,
@@ -125,7 +127,7 @@ fn session_rows_for_agent(
         .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
     let is_global_scope = project_id == "global";
     let highlight_sid = store.search_highlight_session_id.as_deref();
-    sessions
+    let mut rows: Vec<SessionRowVm> = sessions
         .into_iter()
         .map(|s| {
             let is_main = s.is_main || s.session_id == main_id;
@@ -142,10 +144,26 @@ fn session_rows_for_agent(
             let has_live = s.has_live_task
                 || store.session_has_live_execution(agent_key, &s.session_id)
                 || workers > 0;
+            let is_active = store.active_agent_key == agent_key
+                && store.active_session_id == s.session_id
+                && store.active_center_tab != "board";
+            let has_unreviewed = !s.archived
+                && store.session_has_unreviewed_completion(
+                    agent_key,
+                    &s.session_id,
+                    &s.updated_at,
+                    &s.last_message_preview,
+                    has_live,
+                    is_active,
+                );
             let dot_cls = mux::mux2(
                 pending > 0,
                 "alert",
-                mux::mux2(has_live, "live", "idle"),
+                mux::mux2(
+                    has_live,
+                    "live",
+                    mux::mux2(has_unreviewed, "unread", "idle"),
+                ),
             );
             let preview_raw = s.last_message_preview.trim();
             let preview_short: String = preview_raw.chars().take(26).collect();
@@ -154,9 +172,6 @@ fn session_rows_for_agent(
                 format!("{preview_short}…"),
                 preview_short,
             );
-            let is_active = store.active_agent_key == agent_key
-                && store.active_session_id == s.session_id
-                && store.active_center_tab != "board";
             let is_search_highlight = highlight_sid == Some(s.session_id.as_str());
             SessionRowVm {
                 session_id: s.session_id,
@@ -170,12 +185,28 @@ fn session_rows_for_agent(
                 is_active,
                 is_search_highlight,
                 dot_cls,
+                has_unreviewed,
                 worker_count: workers,
                 pending_count: pending,
-                is_history: s.archived || (!s.is_main && !has_live && !is_active),
+                is_history: s.archived || (!s.is_main && !has_live && !has_unreviewed && !is_active),
             }
         })
-        .collect()
+        .collect();
+    rows.sort_by(|a, b| {
+        let rank = |r: &SessionRowVm| {
+            mux::mux2(
+                r.dot_cls == "alert",
+                4u8,
+                mux::mux2(
+                    r.dot_cls == "live",
+                    3u8,
+                    mux::mux2(r.has_unreviewed, 2u8, mux::mux2(!r.is_history, 1u8, 0u8)),
+                ),
+            )
+        };
+        rank(b).cmp(&rank(a))
+    });
+    rows
 }
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
@@ -187,6 +218,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     );
     let ceo_pending = store.ceo_pending_approval_count();
     let ceo_sessions = session_rows_for_agent(store, &ceo_key, "global", 0, 0);
+    let ceo_unreviewed_count = ceo_sessions.iter().filter(|s| s.has_unreviewed).count();
     let ceo = ProjectSessionsVm {
         id: "global".to_string(),
         name: "CEO".to_string(),
@@ -198,6 +230,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         worker_count: 0,
         has_live_execution: false,
         pending_count: ceo_pending,
+        unreviewed_count: ceo_unreviewed_count,
         local_query: String::new(),
         history_expanded: false,
         sessions: ceo_sessions,
@@ -222,8 +255,11 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         let has_live_execution = store.project_has_live_execution(&proj.id)
             || worker_count > 0
             || sessions.iter().any(|s| s.dot_cls == "live");
-        let default_expanded =
-            store.is_space_project_default_open(&proj.id) || has_live_execution || pending_count > 0;
+        let unreviewed_count = sessions.iter().filter(|s| s.has_unreviewed).count();
+        let default_expanded = store.is_space_project_default_open(&proj.id)
+            || has_live_execution
+            || pending_count > 0
+            || unreviewed_count > 0;
         let local_query = store
             .project_local_search
             .get(&proj.id)
@@ -241,6 +277,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             worker_count,
             has_live_execution,
             pending_count,
+            unreviewed_count,
             local_query,
             history_expanded,
             sessions,
@@ -301,7 +338,14 @@ fn project_state_html(proj: &ProjectSessionsVm) -> String {
                 proj.has_live_execution,
                 (),
                 |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
-                |_| String::new(),
+                |_| {
+                    mux::mux2_lazy(
+                        proj.unreviewed_count > 0,
+                        (),
+                        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
+                        |_| String::new(),
+                    )
+                },
             )
         },
     )
@@ -422,7 +466,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let busy_cls = mux::mux2(
         proj.worker_count > 0 || proj.has_live_execution || proj.pending_count > 0,
         " is-busy",
-        "",
+        mux::mux2(proj.unreviewed_count > 0, " has-unread", ""),
     );
     let expanded_cls = mux::mux2(proj.is_expanded, " expanded", " collapsed");
     let caret = mux::mux2(proj.is_expanded, "▾", "▸");
@@ -1298,5 +1342,135 @@ mod tests {
         assert!(!p_exp_after.is_expanded);
         let html_after = emit_project_node_html(p_exp_after);
         assert!(html_after.contains(" collapsed") && html_after.contains("is-busy") && html_after.contains("运行中"));
+    }
+
+    #[test]
+    fn unreviewed_completion_turns_green_dot_blue_expands_folder_and_clears_on_open() {
+        let now_ms = UiV2AppStore::parse_timestamp_ms("2026-12-26T12:00:00Z").unwrap();
+        let make_proj = |id: &str| crate::store::WorkspaceProjectEntry {
+            id: id.into(),
+            name: id.into(),
+            raw_name: id.into(),
+            workspace_id: "ws".into(),
+            workspace_group: "ws".into(),
+            host_id: "local".into(),
+            cwd: "/tmp".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 1,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: format!("{id}:explicit"),
+            agents: vec![],
+        };
+
+        let mut store = UiV2AppStore::new(1280);
+        store.boot_now_ms = now_ms;
+        store.projects = vec![make_proj("p-idle"), make_proj("p-recent"), make_proj("p-old")];
+        store.active_project_id = "p-idle".into();
+        store.active_agent_key = "p-idle:explicit".into();
+        store.active_session_id = "main".into();
+        store.scene = PrimaryScene::ProjectExplicitSession;
+
+        store.sessions_by_agent.insert(
+            "p-recent:explicit".into(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".into(),
+                    title: "主会话".into(),
+                    is_main: true,
+                    is_sub_session: false,
+                    has_live_task: false,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-25T00:00:00Z".into(),
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "sub-1".into(),
+                    title: "刚刚完成的任务".into(),
+                    is_main: false,
+                    is_sub_session: true,
+                    has_live_task: true,
+                    last_message_preview: "已完成报告".into(),
+                    updated_at: "2026-12-26T11:00:00Z".into(),
+                    archived: false,
+                },
+            ],
+        );
+        store.sessions_by_agent.insert(
+            "p-old:explicit".into(),
+            vec![ChatSessionSummary {
+                session_id: "main".into(),
+                title: "很久之前".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: false,
+                last_message_preview: "旧结果".into(),
+                updated_at: "2026-12-24T10:00:00Z".into(),
+                archived: false,
+            }],
+        );
+        store.sync_session_completion_watermarks();
+
+        // Idle (even if selected without manual open) and 48h-old folders stay collapsed;
+        // live task shows green breathing dot and expands.
+        let vm1 = project_space_index_vm(&store).unwrap();
+        let p_idle = vm1.projects.iter().find(|p| p.id == "p-idle").unwrap();
+        let p_recent1 = vm1.projects.iter().find(|p| p.id == "p-recent").unwrap();
+        let p_old = vm1.projects.iter().find(|p| p.id == "p-old").unwrap();
+        assert!(!p_idle.is_expanded);
+        assert!(!p_old.is_expanded && p_old.unreviewed_count == 0);
+        assert!(p_recent1.is_expanded && p_recent1.has_live_execution);
+        assert_eq!(
+            p_recent1.sessions.iter().find(|s| s.session_id == "sub-1").unwrap().dot_cls,
+            "live"
+        );
+
+        // User manually collapses p-recent while running, then sub-1 finishes -> turns blue & re-expands.
+        store.folds.close("space_proj:p-recent");
+        store.sessions_by_agent.get_mut("p-recent:explicit").unwrap()[1].has_live_task = false;
+        store.update_clock_ms(Some(now_ms + 60_000));
+        store.sync_session_completion_watermarks();
+
+        let vm2 = project_space_index_vm(&store).unwrap();
+        let p_recent2 = vm2.projects.iter().find(|p| p.id == "p-recent").unwrap();
+        let sub2 = p_recent2.sessions.iter().find(|s| s.session_id == "sub-1").unwrap();
+        assert_eq!(sub2.dot_cls, "unread");
+        assert!(sub2.has_unreviewed);
+        assert!(!sub2.is_history, "unreviewed session must stay out of history fold");
+        assert!(p_recent2.is_expanded && p_recent2.unreviewed_count == 1);
+        let html2 = emit_project_node_html(p_recent2);
+        assert!(html2.contains("has-unread") && html2.contains(r#"dot unread"#) && html2.contains("已完成"));
+
+        // Manually collapsing a project with unreviewed completion keeps the blue folder badge visible.
+        store.folds.close("space_proj:p-recent");
+        let vm_coll = project_space_index_vm(&store).unwrap();
+        let p_coll = vm_coll.projects.iter().find(|p| p.id == "p-recent").unwrap();
+        assert!(!p_coll.is_expanded);
+        let html_coll = emit_project_node_html(p_coll);
+        assert!(html_coll.contains("is-unread") && html_coll.contains("已完成"));
+
+        // Opening the session marks it seen, clears blue dot, and sets session_seen_dirty.
+        store
+            .apply_action(crate::store::UiV2Action::SelectChatSession {
+                agent_key: "p-recent:explicit".into(),
+                session_id: "sub-1".into(),
+            })
+            .unwrap();
+        assert!(store.session_seen_dirty);
+        store.folds.clear_collapsed("space_proj:p-recent");
+        let vm3 = project_space_index_vm(&store).unwrap();
+        let p_recent3 = vm3.projects.iter().find(|p| p.id == "p-recent").unwrap();
+        assert_eq!(p_recent3.unreviewed_count, 0);
+        assert!(!p_recent3.is_expanded, "cleared project collapses by default on next open");
+        assert_eq!(
+            p_recent3.sessions.iter().find(|s| s.session_id == "sub-1").unwrap().dot_cls,
+            "idle"
+        );
     }
 }

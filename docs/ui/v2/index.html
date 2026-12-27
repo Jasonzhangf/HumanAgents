@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="60612d89ca68b99a" />
+  <meta name="ha-ui-build-id" content="c0ca89460690605d" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -722,9 +722,33 @@
     window.addEventListener('ha:vscreen-status', forwardNativeStatusEvent('vscreen_status'));
     window.addEventListener('ha:local-kernel-status', forwardNativeStatusEvent('local_kernel_status'));
 
+    const SESSION_SEEN_KEY = 'ha.v2.sessionSeenAt';
+    function readSessionSeenMap() {
+      try {
+        const raw = window.localStorage?.getItem(SESSION_SEEN_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    function writeSessionSeenMap(mapObj) {
+      try {
+        if (mapObj && typeof mapObj === 'object') {
+          window.localStorage?.setItem(SESSION_SEEN_KEY, JSON.stringify(mapObj));
+        }
+      } catch {
+        // Ignore storage quota or private-mode errors.
+      }
+    }
+
     function callWasm(cmdObj) {
       if (!wasmExports) return null;
-      const bytes = enc.encode(JSON.stringify(cmdObj));
+      const payloadObj = cmdObj && typeof cmdObj === 'object' && cmdObj.now_ms == null
+        ? { ...cmdObj, now_ms: Date.now() }
+        : cmdObj;
+      const bytes = enc.encode(JSON.stringify(payloadObj));
       const ptr = wasmExports.ha_ui_alloc(bytes.length);
       try {
         new Uint8Array(wasmExports.memory.buffer, ptr, bytes.length).set(bytes);
@@ -2016,6 +2040,9 @@
     let lastNotifiedPendingCount = 0;
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
+      if (res.payload.sessionSeenAt && typeof res.payload.sessionSeenAt === 'object') {
+        writeSessionSeenMap(res.payload.sessionSeenAt);
+      }
       let uiUpdated = false;
       if (res.payload.shellHtml) {
         mountShellHtml(res.payload.shellHtml, isUserAction);
@@ -4080,6 +4107,8 @@
         cmd: 'boot',
         viewport_width_px: Math.round(window.innerWidth || 1280),
         live_sync: true,
+        now_ms: Date.now(),
+        session_seen_at: readSessionSeenMap(),
         daemon_base_url: resolvedDaemonBase,
         bearer_token: readStored(DAEMON_TOKEN_KEY),
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),

@@ -602,6 +602,7 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
         proj.running_count = running;
         proj.alert_count = alert_ids.len() as u32;
     }
+    store.sync_session_completion_watermarks();
 }
 
 pub(crate) fn hydrate_meta(store: &mut UiV2AppStore, val: &Value) {

@@ -1471,6 +1471,11 @@ pub struct UiV2AppStore {
     pub project_local_search: BTreeMap<String, String>,
     pub expanded_history_projects: BTreeSet<String>,
     pub search_highlight_session_id: Option<String>,
+    pub boot_now_ms: i64,
+    pub session_seen_at_ms: BTreeMap<String, i64>,
+    pub session_completed_at_ms: BTreeMap<String, i64>,
+    pub live_session_slots: BTreeSet<String>,
+    pub session_seen_dirty: bool,
     pub scope_menu_open: bool,
     pub composer_plus_open: bool,
     pub active_drill_task_id: Option<String>,
@@ -1632,6 +1637,11 @@ impl UiV2AppStore {
             project_local_search: BTreeMap::new(),
             expanded_history_projects: BTreeSet::new(),
             search_highlight_session_id: None,
+            boot_now_ms: 0,
+            session_seen_at_ms: BTreeMap::new(),
+            session_completed_at_ms: BTreeMap::new(),
+            live_session_slots: BTreeSet::new(),
+            session_seen_dirty: false,
             scope_menu_open: false,
             composer_plus_open: false,
             active_drill_task_id: None,
@@ -2088,6 +2098,11 @@ impl UiV2AppStore {
             project_local_search: BTreeMap::new(),
             expanded_history_projects: BTreeSet::new(),
             search_highlight_session_id: None,
+            boot_now_ms: 0,
+            session_seen_at_ms: BTreeMap::new(),
+            session_completed_at_ms: BTreeMap::new(),
+            live_session_slots: BTreeSet::new(),
+            session_seen_dirty: false,
             scope_menu_open: false,
             composer_plus_open: false,
             active_drill_task_id: None,
@@ -2821,18 +2836,309 @@ impl UiV2AppStore {
             .is_some_and(|p| p.agent_key == explicit_ak || p.agent_key.starts_with(&prefix))
     }
 
+    /// Parses epoch ms/secs or RFC3339/ISO-8601 UTC/offset timestamps into Unix epoch milliseconds.
+    pub fn parse_timestamp_ms(raw: &str) -> Option<i64> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Ok(n) = s.parse::<i64>() {
+            return if n >= 1_000_000_000_000 {
+                Some(n)
+            } else if n >= 1_000_000_000 {
+                Some(n.saturating_mul(1000))
+            } else {
+                None
+            };
+        }
+        let bytes = s.as_bytes();
+        if bytes.len() < 19 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+            return None;
+        }
+        let sep = bytes[10];
+        if sep != b'T' && sep != b't' && sep != b' ' {
+            return None;
+        }
+        let parse_digits = |start: usize, len: usize| -> Option<i64> {
+            let slice = s.get(start..start + len)?;
+            slice.parse::<i64>().ok()
+        };
+        let year = parse_digits(0, 4)?;
+        let month = parse_digits(5, 2)?;
+        let day = parse_digits(8, 2)?;
+        let hour = parse_digits(11, 2)?;
+        let min = parse_digits(14, 2)?;
+        let sec = parse_digits(17, 2)?;
+        if !(1..=12).contains(&month)
+            || !(1..=31).contains(&day)
+            || hour > 23
+            || min > 59
+            || sec > 60
+        {
+            return None;
+        }
+        let mut idx = 19;
+        let mut millis = 0i64;
+        if bytes.get(idx) == Some(&b'.') {
+            idx += 1;
+            let mut place = 100i64;
+            while let Some(&b) = bytes.get(idx) {
+                if !b.is_ascii_digit() {
+                    break;
+                }
+                if place > 0 {
+                    millis += i64::from(b - b'0') * place;
+                    place /= 10;
+                }
+                idx += 1;
+            }
+        }
+        let offset_secs: i64 = match bytes.get(idx) {
+            None | Some(b'Z') | Some(b'z') => 0,
+            Some(&sign_b @ (b'+' | b'-')) => {
+                let sign = if sign_b == b'+' { 1i64 } else { -1i64 };
+                let oh = parse_digits(idx + 1, 2)?;
+                let om_start = if bytes.get(idx + 3) == Some(&b':') {
+                    idx + 4
+                } else {
+                    idx + 3
+                };
+                let om = parse_digits(om_start, 2).unwrap_or(0);
+                sign * (oh * 3600 + om * 60)
+            }
+            _ => return None,
+        };
+        // Howard Hinnant's days_from_civil (proleptic Gregorian calendar).
+        let y = year - if month <= 2 { 1 } else { 0 };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = month + if month > 2 { -3 } else { 9 };
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let total_secs = days
+            .saturating_mul(86_400)
+            .saturating_add(hour * 3600 + min * 60 + sec)
+            .saturating_sub(offset_secs);
+        Some(total_secs.saturating_mul(1000).saturating_add(millis))
+    }
+
+    pub fn update_clock_ms(&mut self, now_ms: Option<i64>) {
+        if let Some(ms) = now_ms.filter(|&m| m > 0) {
+            self.boot_now_ms = self.boot_now_ms.max(ms);
+        }
+    }
+
+    pub fn hydrate_session_seen_map(
+        &mut self,
+        now_ms: Option<i64>,
+        seen_map: BTreeMap<String, i64>,
+    ) {
+        self.update_clock_ms(now_ms);
+        for (slot, ts) in seen_map {
+            let clean = slot.trim();
+            if !clean.is_empty() && ts > 0 {
+                let entry = self.session_seen_at_ms.entry(clean.to_string()).or_insert(0);
+                if ts > *entry {
+                    *entry = ts;
+                }
+            }
+        }
+    }
+
+    pub fn mark_session_seen(&mut self, agent_key: &str, session_id: &str) {
+        let ak = agent_key.trim();
+        if ak.is_empty() {
+            return;
+        }
+        let sid = ha_types::normalize_session_id(Some(session_id));
+        let slot = ha_types::effective_session_slot_key(ak, Some(&sid));
+        let mut latest_ms = self.boot_now_ms;
+        if let Some(&comp) = self.session_completed_at_ms.get(&slot) {
+            latest_ms = latest_ms.max(comp);
+        }
+        if let Some(list) = self.sessions_by_agent.get(ak) {
+            if let Some(s) = list.iter().find(|s| s.session_id == sid) {
+                if let Some(ms) = Self::parse_timestamp_ms(&s.updated_at) {
+                    latest_ms = latest_ms.max(ms);
+                }
+            }
+        }
+        let seen_ts = latest_ms.max(1);
+        let prev = self.session_seen_at_ms.get(&slot).copied().unwrap_or(0);
+        if seen_ts > prev {
+            self.session_seen_at_ms.insert(slot, seen_ts);
+            self.session_seen_dirty = true;
+        }
+    }
+
+    pub fn sync_session_completion_watermarks(&mut self) {
+        let mut current_live: BTreeSet<String> = BTreeSet::new();
+        for (ak, list) in &self.sessions_by_agent {
+            for s in list {
+                if !s.archived && s.has_live_task {
+                    current_live.insert(ha_types::effective_session_slot_key(
+                        ak,
+                        Some(&s.session_id),
+                    ));
+                }
+            }
+        }
+        let active_tasks: Vec<(String, String, ha_types::TaskStatus, String, bool, bool)> = self
+            .sse_store
+            .tasks()
+            .values()
+            .filter(|t| !t.archived)
+            .filter_map(|t| {
+                let ak = t
+                    .agent_key
+                    .as_deref()
+                    .or(t.current_owner.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?
+                    .to_string();
+                let sid = ha_types::normalize_session_id(t.session_id.as_deref());
+                let is_root = t.parent_task_id.is_none() && t.subagent_role.is_none();
+                let working = self.is_task_actually_working(t);
+                Some((ak, sid, t.status, t.updated_at.clone(), is_root, working))
+            })
+            .collect();
+        for (ak, sid, status, updated_at, is_root, working) in active_tasks {
+            let slot = ha_types::effective_session_slot_key(&ak, Some(&sid));
+            if working {
+                current_live.insert(slot.clone());
+            }
+            if is_root && status == TaskStatus::Succeeded {
+                let ts = Self::parse_timestamp_ms(&updated_at).unwrap_or(self.boot_now_ms.max(1));
+                let entry = self.session_completed_at_ms.entry(slot).or_insert(0);
+                if ts > *entry {
+                    *entry = ts;
+                }
+            }
+        }
+
+        let active_visible_slot = (self.active_center_tab != "board")
+            .then(|| self.active_session_slot_key());
+        let finished_slots: Vec<String> = self
+            .live_session_slots
+            .difference(&current_live)
+            .cloned()
+            .collect();
+        for slot in finished_slots {
+            let (ak, sid) = match slot.split_once('#') {
+                Some((a, s)) => (a, s),
+                None => (slot.as_str(), ha_types::DEFAULT_MAIN_SESSION_ID),
+            };
+            if active_visible_slot.as_deref() == Some(slot.as_str()) {
+                self.mark_session_seen(ak, sid);
+            } else {
+                let prev = self.session_completed_at_ms.get(&slot).copied().unwrap_or(0);
+                let next = self.boot_now_ms.max(prev.saturating_add(1)).max(1);
+                self.session_completed_at_ms.insert(slot.clone(), next);
+                if let Some((pid, _)) = ak.split_once(':') {
+                    if !pid.is_empty() && pid != "global" {
+                        self.folds.clear_collapsed(&format!("space_proj:{pid}"));
+                    }
+                }
+            }
+        }
+        self.live_session_slots = current_live;
+    }
+
+    pub fn session_has_unreviewed_completion(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        updated_at: &str,
+        preview: &str,
+        is_live: bool,
+        is_active: bool,
+    ) -> bool {
+        if is_live || is_active {
+            return false;
+        }
+        let slot = ha_types::effective_session_slot_key(agent_key, Some(session_id));
+        let tracked = self.session_completed_at_ms.get(&slot).copied();
+        let fallback_ts = (!preview.trim().is_empty())
+            .then(|| Self::parse_timestamp_ms(updated_at))
+            .flatten();
+        let Some(comp_ms) = tracked.into_iter().chain(fallback_ts).max() else {
+            return false;
+        };
+        match self.session_seen_at_ms.get(&slot).copied() {
+            Some(seen) => comp_ms > seen,
+            None => {
+                if self.boot_now_ms > 0 {
+                    comp_ms <= self.boot_now_ms.saturating_add(60_000)
+                        && self.boot_now_ms.saturating_sub(comp_ms)
+                            <= 24 * 60 * 60 * 1000
+                } else {
+                    tracked.is_some()
+                }
+            }
+        }
+    }
+
+    pub fn project_has_unreviewed_completion(&self, project_id: &str) -> bool {
+        let target = project_id.trim();
+        if target.is_empty() || target == "global" {
+            return false;
+        }
+        let explicit_ak = format!("{target}:explicit");
+        let sessions = self.sessions_by_agent.get(&explicit_ak);
+        if let Some(list) = sessions {
+            for s in list {
+                if s.archived {
+                    continue;
+                }
+                let is_live = s.has_live_task
+                    || self.session_has_live_execution(&explicit_ak, &s.session_id);
+                let is_active = self.active_agent_key == explicit_ak
+                    && self.active_session_id == s.session_id
+                    && self.active_center_tab != "board";
+                if self.session_has_unreviewed_completion(
+                    &explicit_ak,
+                    &s.session_id,
+                    &s.updated_at,
+                    &s.last_message_preview,
+                    is_live,
+                    is_active,
+                ) {
+                    return true;
+                }
+            }
+        } else {
+            let main_sid = ha_types::DEFAULT_MAIN_SESSION_ID;
+            let is_live = self.session_has_live_execution(&explicit_ak, main_sid);
+            let is_active = self.active_agent_key == explicit_ak
+                && self.active_session_id == main_sid
+                && self.active_center_tab != "board";
+            if self.session_has_unreviewed_completion(
+                &explicit_ak,
+                main_sid,
+                "",
+                "",
+                is_live,
+                is_active,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
+    /// Folders remain collapsed by default unless they have live execution, pending approvals,
+    /// alerts, or a recent unreviewed completion.
     pub fn is_space_project_default_open(&self, project_id: &str) -> bool {
         let target = project_id.trim();
         if target.is_empty() {
             return false;
         }
-        let is_selected = self.scene == PrimaryScene::ProjectExplicitSession
-            && self.active_project_id == target;
-        if is_selected {
-            return true;
-        }
-        if self.project_has_live_execution(target) || !self.approvals_for_project(target).is_empty() {
+        if self.project_has_live_execution(target)
+            || !self.approvals_for_project(target).is_empty()
+            || self.project_has_unreviewed_completion(target)
+        {
             return true;
         }
         if self
@@ -3354,6 +3660,7 @@ impl UiV2AppStore {
                 }
                 self.active_agent_key = explicit_ak.clone();
                 self.active_session_id = self.default_session_id_for_agent(&explicit_ak);
+                self.mark_session_seen(&explicit_ak, &self.active_session_id.clone());
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
@@ -3384,6 +3691,7 @@ impl UiV2AppStore {
                 }
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
+                self.mark_session_seen(clean_ak, &self.active_session_id.clone());
                 self.close_transient_popovers();
                 self.collapse_live_folds();
                 self.active_center_tab = "session".to_string();
@@ -3427,6 +3735,7 @@ impl UiV2AppStore {
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 self.active_agent_key = clean_ak.clone();
                 self.active_session_id = sid.clone();
+                self.mark_session_seen(&clean_ak, &sid);
                 self.close_transient_popovers();
                 self.collapse_live_folds();
                 if !self.is_ceo_agent_key(&clean_ak) {
@@ -4158,6 +4467,9 @@ impl UiV2AppStore {
                 let tech_master_mode = agent_mode.as_deref() == Some("tech_master")
                     && (self.active_agent_key == "global:ceo"
                         || self.active_agent_key.ends_with(":explicit"));
+                let active_ak = self.active_agent_key.clone();
+                let active_sid = self.active_session_id.clone();
+                self.mark_session_seen(&active_ak, &active_sid);
                 live_sync::on_prompt_submitted(
                     self,
                     &prompt_body,

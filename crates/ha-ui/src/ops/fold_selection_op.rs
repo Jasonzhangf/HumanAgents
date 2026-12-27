@@ -40,6 +40,11 @@ impl FoldSet {
         self.collapsed.insert(key.to_string());
     }
 
+    /// Removes any manual collapse override for `key` so a dynamic default-open state can reveal it.
+    pub fn clear_collapsed(&mut self, key: &str) {
+        self.collapsed.remove(key);
+    }
+
     /// Closes all currently expanded keys matching `prefix`.
     pub fn close_with_prefix(&mut self, prefix: &str) {
         self.expanded.retain(|k| !k.starts_with(prefix));

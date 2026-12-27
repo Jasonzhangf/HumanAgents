@@ -103,6 +103,7 @@ button.group-item:hover{background:var(--surface-raised)}
 :root{--ease:cubic-bezier(0.2,0,0,1)}
 .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block;background:var(--status-neutral)}
 .dot.live{background:var(--status-success);box-shadow:0 0 0 2px color-mix(in srgb, var(--status-success) 20%, transparent);animation:livePulse 2s ease-out infinite}
+.dot.unread{background:var(--status-info);box-shadow:0 0 0 2px color-mix(in srgb, var(--status-info) 24%, transparent);animation:none}
 .dot.alert{background:var(--status-waiting);box-shadow:0 0 0 2px color-mix(in srgb, var(--status-waiting) 24%, transparent);animation:ha-approval-breathe 2s ease-in-out infinite}
 .dot.alert.is-pulsing{background:var(--status-warning);box-shadow:0 0 0 0 color-mix(in srgb, var(--status-warning) 55%, transparent);animation:alertPulse 1.4s ease-in-out infinite}
 .dot.wait{background:var(--status-warning);border:none;box-shadow:0 0 0 2px color-mix(in srgb, var(--status-warning) 22%, transparent);animation:ha-wait-pulse 2.4s ease-in-out infinite}
@@ -1011,6 +1012,7 @@ body{font-family:var(--font-sans);font-size:13px;line-height:1.5}
 .ha-space-index .brake-all-btn.hot{background:var(--status-danger);color:var(--bg);border-color:var(--status-danger)}
 .ha-space-index .ws-flat-list > .proj-node.selected-proj{background:transparent}
 .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.live{background:var(--status-success);box-shadow:0 0 0 2px color-mix(in srgb,var(--status-success) 22%,transparent);animation:ha-running-pulse 1.8s ease-out infinite}
+.ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.unread,.ha-space-index .dot.unread{background:var(--status-info);box-shadow:0 0 0 2px color-mix(in srgb,var(--status-info) 24%,transparent);animation:none}
 .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.alert{background:var(--status-waiting);box-shadow:0 0 0 2px color-mix(in srgb,var(--status-waiting) 26%,transparent);animation:ha-approval-breathe 2s ease-in-out infinite}
 .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.wait{background:var(--status-warning);box-shadow:0 0 0 2px color-mix(in srgb,var(--status-warning) 24%,transparent);animation:ha-wait-pulse 2.4s ease-in-out infinite}
 .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.idle{background:var(--status-neutral)}
@@ -1023,6 +1025,8 @@ body{font-family:var(--font-sans);font-size:13px;line-height:1.5}
 .ha-space-index .node-state{color:var(--text-muted);font-size:10.5px;font-weight:600}
 .ha-space-index .node-state.is-alert{color:var(--status-waiting)}
 .ha-space-index .node-state.is-live{color:var(--status-success);font-weight:700}
+.ha-space-index .node-state.is-unread{color:var(--status-info);font-weight:650}
+.ha-space-index .proj-busy-badge.is-unread{color:var(--status-info);background:color-mix(in srgb,var(--status-info) 12%,transparent);border-color:color-mix(in srgb,var(--status-info) 36%,transparent)}
 .ha-space-index .node-state.is-wait{color:var(--status-warning);font-weight:650}
 .ha-space-index .proj-busy-badge.is-wait{color:var(--status-warning);background:color-mix(in srgb,var(--status-warning) 12%,transparent);border-color:color-mix(in srgb,var(--status-warning) 36%,transparent)}
 .ha-space-index .agent-row > .role-label-wrap{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}
