@@ -201,6 +201,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("TechMasterEvolution", S8, "versionId", "~/.humanagent/evolution/tech_master/{state.json,upgrade_history.jsonl,versions/,prompt_overlay/,skills/,tests/,retrospectives/}", "TechMaster boot history briefing, tech_master.evolution_* tools & GET /api/query/tech_master_evolution/{status,history}", "crates/ha-runtime/src/tech_master_evolution.rs", true),
     obj("HotOverrideAsset", S8, "assetKey", "~/.humanagent/overrides/{state.json,watched.json,telemetry.jsonl,skills/,prompts/,tools/}", "Hot-load asset resolution, tech_master.override_* tools & GET /api/query/hot_override/{status,telemetry}", "crates/ha-runtime/src/hot_override.rs", true),
     obj("DynamicPlugin", S9, "pluginId", "~/.humanagent/plugins/{state.json,<plugin_id>/versions/<ver>/plugin.manifest.json,rehearsals/<receipt_id>.json}", "PluginHost dual-version Sidecar supervisor, rehearsal routing & lifecycle FSM", "crates/ha-runtime/src/plugin_host/registry.rs", true),
+    obj("UpgradeInbox", S9, "requestId", "~/.humanagent/upgrade_inbox.json", "Human-gated upgrade request inbox, dedup intake, read-only triage & Gate 1 approval", "crates/ha-runtime/src/upgrade_inbox.rs", true),
     obj("ConnectionRouteState", S9, "nodeId", "~/.humanagent/connection-routes.json", "GET /api/query/connection_route/status, GET /api/nodes routeSummary & Settings Cluster tab", "crates/ha-runtime/src/cluster/transport.rs", true),
 ];
 

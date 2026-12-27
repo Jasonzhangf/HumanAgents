@@ -609,6 +609,9 @@ pub(crate) fn hydrate_meta(store: &mut UiV2AppStore, val: &Value) {
     on_some(str_or(val, "version", "daemonVersion"), |ver| { store.remote_flags.active_daemon_version = ver.to_string(); });
     on_some(str_or(val, "nodeId", "selfNodeId"), |nid| { when(store.conn.connected_host_id == "local" || store.conn.connected_host_id.is_empty(), || { store.conn.connected_host_id = nid.to_string(); });
         when(store.conn.account_handle == "本机守护进程", || { store.conn.account_handle = nid.to_string(); }); });
+    on_some(str_or(val, "selfSourceRepoPath", "self_source_repo_path"), |path| {
+        store.self_source_repo_path = Some(path.to_string());
+    });
 }
 
 pub(crate) fn hydrate_startup_gate(store: &mut UiV2AppStore, val: &Value) {
@@ -823,6 +826,11 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                         name: "交互主 Agent".to_string(),
                         project_id: id.to_string(),
                     }); });
+                let is_self_source = p
+                    .get("isSelfSource")
+                    .or_else(|| p.get("is_self_source"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let is_local = host_id == "local" || host_id == store.conn.connected_host_id;
                 next_projects.push(WorkspaceProjectEntry {
                     id: id.to_string(),
@@ -843,6 +851,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                     running_count: 0,
                     alert_count: 0,
                     explicit_agent_key,
+                    is_self_source,
                     agents,
                 });
             }
@@ -946,6 +955,11 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
             let host_id = str_or(p, "machineId", "machineName")
                 .unwrap_or("local")
                 .to_string();
+            let is_self_source = p
+                .get("isSelfSource")
+                .or_else(|| p.get("is_self_source"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let is_local = host_id == "local" || host_id == store.conn.connected_host_id;
             next_projects.push(WorkspaceProjectEntry {
                 id: id.to_string(),
@@ -966,11 +980,15 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 running_count: 0,
                 alert_count: 0,
                 explicit_agent_key,
+                is_self_source,
                 agents,
             });
         }
     });
 
+    on_some(str_or(val, "selfSourceRepoPath", "self_source_repo_path"), |path| {
+        store.self_source_repo_path = Some(path.to_string());
+    });
     store.workspaces = next_workspaces;
     store.projects = next_projects;
     when(!store.projects.is_empty()

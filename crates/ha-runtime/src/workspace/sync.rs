@@ -1,6 +1,7 @@
 use super::*;
 use registry::{
-    make_project, save_runtime_settings, save_workspaces, try_save_queued_prompts,
+    effective_self_source_repo_path, make_project, reconcile_self_source_projects,
+    save_runtime_settings, save_workspaces, try_save_queued_prompts,
 };
 use std::sync::Arc;
 use pipeline_runtime::operators::parse_gate;
@@ -62,6 +63,7 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<WorkspaceNode, KernelError> {
+        let self_source_repo_path = cwd.is_some().then(|| self.self_source_repo_path()).flatten();
         let mut st = self.write_workspaces();
         let ws = st
             .workspaces
@@ -81,7 +83,16 @@ impl KernelRuntime {
                 }
             }
         }
-        let updated = ws.clone();
+        if cwd.is_some() {
+            reconcile_self_source_projects(&mut st.workspaces, self_source_repo_path.as_deref());
+        }
+        let updated = st
+            .workspaces
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .cloned()
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
         let ws_snap = st.workspaces.clone();
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
@@ -268,8 +279,10 @@ impl KernelRuntime {
                 cfg.busy_input_mode,
                 cfg.stats_timezone.clone(),
                 cfg.memory_audit_trigger_mode,
+                cfg.self_source_repo_path.clone(),
             )
         });
+        let configured_self_repo = cfg.self_source_repo_path.clone();
         drop(cfg);
         let mut found: Option<ProjectNode> = None;
         let apply_automation = |p: &mut ProjectNode| {
@@ -325,11 +338,26 @@ impl KernelRuntime {
                 }
             }
         }
-        let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
+        let effective_repo = effective_self_source_repo_path(configured_self_repo.as_deref());
+        let updated_id = found.as_ref().map(|p| p.id.clone());
+        if cwd.is_some() {
+            reconcile_self_source_projects(&mut st.workspaces, effective_repo.as_deref());
+        }
+        let updated = if let Some(ref uid) = updated_id {
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .find(|p| &p.id == uid)
+                .cloned()
+        } else {
+            found
+        }
+        .ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
         let ws_snap = st.workspaces.clone();
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
-        if let Some((mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode)) = settings_snap {
+        if let Some((mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode, self_repo)) = settings_snap {
             save_runtime_settings(
                 &self.config.data_root,
                 mode,
@@ -338,6 +366,7 @@ impl KernelRuntime {
                 busy_input_mode,
                 &stats_tz,
                 mem_mode,
+                self_repo.as_deref(),
             );
         }
         self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
@@ -999,12 +1028,12 @@ impl KernelRuntime {
     }
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
-        let (overrides, save_logs, busy_input_mode, stats_tz, mem_mode) = {
+        let (overrides, save_logs, busy_input_mode, stats_tz, mem_mode, self_repo) = {
             let mut st = self.write_config();
             st.sandbox_mode = mode;
-            (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone(), st.memory_audit_trigger_mode)
+            (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.stats_timezone.clone(), st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode, self_repo.as_deref());
         mode
     }
 
@@ -1021,12 +1050,12 @@ impl KernelRuntime {
     }
 
     pub fn set_busy_input_mode(&self, busy_input_mode: ha_types::BusyInputMode) -> ha_types::BusyInputMode {
-        let (mode, overrides, save_logs, stats_tz, mem_mode) = {
+        let (mode, overrides, save_logs, stats_tz, mem_mode, self_repo) = {
             let mut st = self.write_config();
             st.busy_input_mode = busy_input_mode;
-            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone(), st.memory_audit_trigger_mode)
+            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone(), st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz, mem_mode, self_repo.as_deref());
         busy_input_mode
     }
 
@@ -1039,7 +1068,7 @@ impl KernelRuntime {
         &self,
         memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     ) -> ha_types::MemoryAuditTriggerMode {
-        let (mode, overrides, save_logs, busy_input_mode, stats_tz) = {
+        let (mode, overrides, save_logs, busy_input_mode, stats_tz, self_repo) = {
             let mut st = self.write_config();
             st.memory_audit_trigger_mode = memory_audit_trigger_mode;
             (
@@ -1048,6 +1077,7 @@ impl KernelRuntime {
                 st.save_success_logs,
                 st.busy_input_mode,
                 st.stats_timezone.clone(),
+                st.self_source_repo_path.clone(),
             )
         };
         save_runtime_settings(
@@ -1058,6 +1088,7 @@ impl KernelRuntime {
             busy_input_mode,
             &stats_tz,
             memory_audit_trigger_mode,
+            self_repo.as_deref(),
         );
         self.broadcast_update(
             "settings.updated",
@@ -1081,14 +1112,96 @@ impl KernelRuntime {
         };
         ha_operators::patrol_op::resolve_timezone_offset(target, chrono::Utc::now())
             .map_err(ha_types::KernelError::Invalid)?;
-        let (mode, overrides, save_logs, busy_input_mode, mem_mode) = {
+        let (mode, overrides, save_logs, busy_input_mode, mem_mode, self_repo) = {
             let mut st = self.write_config();
             st.stats_timezone = target.to_string();
-            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.memory_audit_trigger_mode)
+            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode, st.memory_audit_trigger_mode, st.self_source_repo_path.clone())
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, target, mem_mode);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, target, mem_mode, self_repo.as_deref());
         self.broadcast_update("settings.updated", serde_json::json!({ "statsTimezone": target }));
         Ok(target.to_string())
+    }
+
+    pub fn configured_self_source_repo_path(&self) -> Option<String> {
+        self.read_config().self_source_repo_path.clone()
+    }
+
+    pub fn self_source_repo_path(&self) -> Option<String> {
+        let configured = self.read_config().self_source_repo_path.clone();
+        effective_self_source_repo_path(configured.as_deref())
+    }
+
+    pub fn self_source_project_id(&self) -> Option<String> {
+        let ws_st = self.read_workspaces();
+        ws_st
+            .workspaces
+            .workspaces
+            .iter()
+            .flat_map(|w| w.projects.iter())
+            .find(|p| p.is_self_source)
+            .map(|p| p.id.clone())
+    }
+
+    pub fn self_source_tech_master_agent_key(&self) -> Option<String> {
+        self.self_source_project_id()
+            .map(|pid| format!("{pid}:tech_master"))
+    }
+
+    pub fn set_self_source_repo_path(
+        &self,
+        raw_path: Option<&str>,
+    ) -> Result<Option<String>, KernelError> {
+        let cleaned = raw_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        if let Some(ref p) = cleaned {
+            if !std::path::Path::new(p).is_absolute() {
+                return Err(KernelError::Invalid(
+                    "selfSourceRepoPath must be an absolute path".to_string(),
+                ));
+            }
+        }
+        let (mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode) = {
+            let mut st = self.write_config();
+            st.self_source_repo_path = cleaned.clone();
+            (
+                st.sandbox_mode,
+                st.project_overrides.clone(),
+                st.save_success_logs,
+                st.busy_input_mode,
+                st.stats_timezone.clone(),
+                st.memory_audit_trigger_mode,
+            )
+        };
+        save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &overrides,
+            save_logs,
+            busy_input_mode,
+            &stats_tz,
+            mem_mode,
+            cleaned.as_deref(),
+        );
+        let effective = effective_self_source_repo_path(cleaned.as_deref());
+        let (changed, ws_snap) = {
+            let mut st = self.write_workspaces();
+            let changed = reconcile_self_source_projects(&mut st.workspaces, effective.as_deref());
+            (changed, st.workspaces.clone())
+        };
+        if changed {
+            save_workspaces(&self.config.data_root, &ws_snap);
+            self.broadcast_update(
+                "workspaces.updated",
+                serde_json::json!({ "selfSourceRepoPath": effective }),
+            );
+        }
+        self.broadcast_update(
+            "settings.updated",
+            serde_json::json!({ "selfSourceRepoPath": effective }),
+        );
+        Ok(effective)
     }
 
     pub fn enqueue_user_prompt_with_session_and_mcp(

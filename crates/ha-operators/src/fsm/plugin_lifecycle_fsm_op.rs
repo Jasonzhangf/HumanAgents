@@ -240,36 +240,68 @@ pub fn is_plugin_lifecycle_op_enabled(
 }
 
 // @table:decisions id=plugin_lifecycle_fsm_op.promotion_authority object=DynamicPlugin hit=unique
-// Fact vector: [receipt_valid, is_high_risk_or_kernel, human_confirmed]
-pub const PLUGIN_PROMOTION_AUTHORITY_TABLE: &[FlagRow<PluginPromotionDecision, 3>] = &[
+// Fact vector: [receipt_valid, is_low_risk, human_confirmed, gate1_auto_promote_opted_in]
+pub const PLUGIN_PROMOTION_AUTHORITY_TABLE: &[FlagRow<PluginPromotionDecision, 4>] = &[
     FlagRow {
-        when: [NOT, ANY, ANY],
+        when: [NOT, ANY, ANY, ANY],
         out: PluginPromotionDecision::RejectMissingRehearsal,
     },
     FlagRow {
-        when: [IS, NOT, ANY],
+        when: [IS, ANY, IS, ANY],
         out: PluginPromotionDecision::AutoPromote,
     },
     FlagRow {
-        when: [IS, IS, NOT],
+        when: [IS, IS, NOT, IS],
+        out: PluginPromotionDecision::AutoPromote,
+    },
+    FlagRow {
+        when: [IS, IS, NOT, NOT],
         out: PluginPromotionDecision::RequiresHumanApproval,
     },
     FlagRow {
-        when: [IS, IS, IS],
-        out: PluginPromotionDecision::AutoPromote,
+        when: [IS, NOT, NOT, ANY],
+        out: PluginPromotionDecision::RequiresHumanApproval,
     },
 ];
 
+/// Evaluates Gate 2 plugin promotion authority using risk tier, verified rehearsal receipt,
+/// explicit Gate 2 human confirmation, and Gate 1 `autoPromoteLowRisk` opt-in.
+pub fn evaluate_plugin_promotion_authority_with_gate1(
+    risk_tier: PluginRiskTier,
+    has_verified_receipt: bool,
+    human_confirmed: bool,
+    gate1_auto_promote_opted_in: bool,
+) -> PluginPromotionDecision {
+    let is_low_risk = risk_tier == PluginRiskTier::Low;
+    FlagRowPolicy {
+        rules: PLUGIN_PROMOTION_AUTHORITY_TABLE,
+    }
+    .decide([
+        has_verified_receipt,
+        is_low_risk,
+        human_confirmed,
+        gate1_auto_promote_opted_in,
+    ])
+    .expect("exhaustive unique PLUGIN_PROMOTION_AUTHORITY_TABLE")
+}
+
+/// Backward-compatible wrapper defaulting `gate1_auto_promote_opted_in = false` for strict safety.
 pub fn evaluate_plugin_promotion_authority(
     receipt_valid: bool,
     is_high_risk_or_kernel: bool,
     human_confirmed: bool,
 ) -> PluginPromotionDecision {
-    FlagRowPolicy {
-        rules: PLUGIN_PROMOTION_AUTHORITY_TABLE,
-    }
-    .decide([receipt_valid, is_high_risk_or_kernel, human_confirmed])
-    .expect("exhaustive unique PLUGIN_PROMOTION_AUTHORITY_TABLE")
+    let risk_tier = if is_high_risk_or_kernel {
+        PluginRiskTier::High
+    } else {
+        PluginRiskTier::Low
+    };
+    evaluate_plugin_promotion_authority_with_gate1(
+        risk_tier,
+        receipt_valid,
+        human_confirmed,
+        false,
+    )
 }
 
 // @table:decisions id=plugin_lifecycle_fsm_op.observation_verdict object=DynamicPlugin hit=unique
@@ -589,21 +621,75 @@ mod tests {
 
     #[test]
     fn promotion_authority_table_is_exhaustive_and_risk_tiered() {
-        for high_or_kernel in [false, true] {
+        let tiers = [
+            PluginRiskTier::Low,
+            PluginRiskTier::Medium,
+            PluginRiskTier::High,
+            PluginRiskTier::Kernel,
+        ];
+        // Missing verified receipt always rejects fail-closed across every tier/flag combo.
+        for tier in tiers {
             for human_confirmed in [false, true] {
+                for opted_in in [false, true] {
+                    assert_eq!(
+                        evaluate_plugin_promotion_authority_with_gate1(
+                            tier,
+                            false,
+                            human_confirmed,
+                            opted_in,
+                        ),
+                        PluginPromotionDecision::RejectMissingRehearsal
+                    );
+                }
+            }
+        }
+        // Explicit Gate 2 human confirmation approves any tier with a verified receipt.
+        for tier in tiers {
+            for opted_in in [false, true] {
                 assert_eq!(
-                    evaluate_plugin_promotion_authority(false, high_or_kernel, human_confirmed),
-                    PluginPromotionDecision::RejectMissingRehearsal
+                    evaluate_plugin_promotion_authority_with_gate1(tier, true, true, opted_in),
+                    PluginPromotionDecision::AutoPromote
                 );
             }
         }
+        // Only Low risk with Gate 1 opt-in may auto-promote without second human confirmation.
+        assert_eq!(
+            evaluate_plugin_promotion_authority_with_gate1(PluginRiskTier::Low, true, false, true),
+            PluginPromotionDecision::AutoPromote
+        );
+        assert_eq!(
+            evaluate_plugin_promotion_authority_with_gate1(PluginRiskTier::Low, true, false, false),
+            PluginPromotionDecision::RequiresHumanApproval
+        );
+        // Medium, High, and Kernel always require Gate 2 human confirmation even if opted_in.
+        for tier in [
+            PluginRiskTier::Medium,
+            PluginRiskTier::High,
+            PluginRiskTier::Kernel,
+        ] {
+            for opted_in in [false, true] {
+                assert_eq!(
+                    evaluate_plugin_promotion_authority_with_gate1(tier, true, false, opted_in),
+                    PluginPromotionDecision::RequiresHumanApproval
+                );
+            }
+        }
+        // Legacy wrapper defaults gate1_auto_promote_opted_in = false (strict safety).
+        assert_eq!(
+            evaluate_plugin_promotion_authority(false, false, true),
+            PluginPromotionDecision::RejectMissingRehearsal
+        );
         assert_eq!(
             evaluate_plugin_promotion_authority(true, false, false),
-            PluginPromotionDecision::AutoPromote
+            PluginPromotionDecision::RequiresHumanApproval
         );
         assert_eq!(
             evaluate_plugin_promotion_authority(true, true, false),
             PluginPromotionDecision::RequiresHumanApproval
+        );
+        assert_eq!(
+            evaluate_plugin_promotion_authority(true, false, true),
+            PluginPromotionDecision::AutoPromote
         );
         assert_eq!(
             evaluate_plugin_promotion_authority(true, true, true),

@@ -16,6 +16,7 @@ pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod compaction_hygiene_op;
 pub mod connection_route_fsm_op;
+pub mod cordis_fiber_fsm_op;
 pub mod design_fsm_op;
 pub mod deadline_guard_op;
 pub mod dispatch_policy_op;
@@ -76,6 +77,7 @@ pub mod tech_master_evolution_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
+pub mod upgrade_inbox_fsm_op;
 
 pub use approval_policy_op::{
     authorize_approval_resolution, authorize_approval_resolution_with_role,
@@ -283,10 +285,17 @@ pub use plan_step_fsm_op::{
     evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
+pub use cordis_fiber_fsm_op::{
+    enabled_cordis_fiber_operations, evaluate_cordis_fiber_transition,
+    evaluate_cordis_upgrade_strategy, is_cordis_fiber_op_enabled, plan_lkg_retention_pruning,
+    CordisFiberOp, CordisFiberStatus, CordisUpgradeStrategy, ALL_CORDIS_FIBER_OPS,
+    CORDIS_UPGRADE_CASCADE_TABLE, DEFAULT_PLUGIN_HEALTHY_RETENTION,
+};
 pub use plugin_lifecycle_fsm_op::{
     default_risk_tier_for_kind, enabled_plugin_lifecycle_operations,
     evaluate_plugin_lifecycle_transition, evaluate_plugin_observation_verdict,
-    evaluate_plugin_promotion_authority, evaluate_plugin_routing_decision,
+    evaluate_plugin_promotion_authority, evaluate_plugin_promotion_authority_with_gate1,
+    evaluate_plugin_routing_decision,
     is_kind_transport_compatible, is_plugin_lifecycle_op_enabled, is_rehearsal_receipt_valid,
     is_risk_tier_high_or_kernel, is_sidecar_transport, validate_plugin_manifest,
     PluginLifecycleOp, PluginObservationVerdict, PluginPromotionDecision, PluginRouteTarget,
@@ -381,6 +390,13 @@ pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, resolve_role_tool_definitions,
     resolve_turn_tool_policy, ToolPolicyProfile, TurnToolAuthDecision, TurnToolPolicy,
     TurnToolPolicyInput,
+};
+pub use upgrade_inbox_fsm_op::{
+    classify_upgrade_target_category, compute_upgrade_dedup_key, enabled_upgrade_inbox_operations,
+    evaluate_upgrade_authority, evaluate_upgrade_inbox_transition, is_upgrade_inbox_op_enabled,
+    normalize_upgrade_category, UpgradeAuthorityVerdict, UpgradeInboxOp, ALL_UPGRADE_INBOX_OPS,
+    UPGRADE_AUTHORITY_DECISION_TABLE, UPGRADE_CATEGORY_HIGH_RISK, UPGRADE_CATEGORY_KERNEL_OTA,
+    UPGRADE_CATEGORY_LOW_RISK, UPGRADE_TARGET_CATEGORY_TABLE,
 };
 pub use compaction_hygiene_op::{
     compose_checkpoint_result_with_recent_quote, evaluate_compaction_pressure_backoff,

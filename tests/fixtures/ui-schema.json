@@ -642,6 +642,14 @@
         "subjectId": "S9_EDGE_CHANNELS"
       },
       {
+        "idField": "requestId",
+        "layer": "L3Peripheral",
+        "object": "UpgradeInbox",
+        "owner": "crates/ha-runtime/src/upgrade_inbox.rs",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
         "idField": "nodeId",
         "layer": "L3Peripheral",
         "object": "ConnectionRouteState",
@@ -967,10 +975,10 @@
     "counts": {
       "acpMethods": 10,
       "events": 81,
-      "httpUiOps": 131,
-      "modelTools": 135,
-      "operations": 258,
-      "permissions": 213,
+      "httpUiOps": 134,
+      "modelTools": 138,
+      "operations": 264,
+      "permissions": 216,
       "toolDisplay": 126
     },
     "events": [
@@ -8229,7 +8237,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4161,
+          "roleMask": 65,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -8276,6 +8284,10 @@
                 "description": "Registered plugin ID",
                 "type": "string"
               },
+              "requestId": {
+                "description": "Optional human-approved UpgradeInbox requestId matching targetPlugin for Low-risk Gate 1 opt-in",
+                "type": "string"
+              },
               "version": {
                 "description": "Candidate version with valid RehearsalReceipt",
                 "type": "string"
@@ -8288,13 +8300,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "tech_master_or_ceo",
+            "actor": "self_source_tech_master",
             "additionalActors": [],
             "guard": "plugin_rsi_promote",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4161,
+          "roleMask": 64,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -8402,13 +8414,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "tech_master_or_ceo",
+            "actor": "self_source_tech_master",
             "additionalActors": [],
             "guard": "plugin_rsi_rehearse",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4161,
+          "roleMask": 64,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -8463,13 +8475,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "tech_master_or_ceo",
+            "actor": "self_source_tech_master",
             "additionalActors": [],
             "guard": "plugin_rsi_rollback",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4161,
+          "roleMask": 64,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -8557,13 +8569,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "tech_master_or_ceo",
+            "actor": "self_source_tech_master",
             "additionalActors": [],
             "guard": "plugin_rsi_stage",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4161,
+          "roleMask": 64,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9628,6 +9640,30 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "selfSourceRepoPath": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "runtime.set_self_source_repo",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "runtime.set_self_source_repo",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "agentKey": {
                   "type": "string"
                 },
@@ -10474,6 +10510,11 @@
               },
               "dependencyRequirements": {
                 "additionalProperties": {
+                  "enum": [
+                    "submitted",
+                    "accepted",
+                    "verified"
+                  ],
                   "type": "string"
                 },
                 "description": "Optional taskId -> submitted|accepted|verified map.",
@@ -10608,6 +10649,11 @@
               },
               "dependencyRequirements": {
                 "additionalProperties": {
+                  "enum": [
+                    "submitted",
+                    "accepted",
+                    "verified"
+                  ],
                   "type": "string"
                 },
                 "type": "object"
@@ -12896,6 +12942,224 @@
       {
         "acp": [],
         "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "autoPromoteLowRisk": {
+                  "type": "boolean"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "requestId"
+              ],
+              "type": "object"
+            },
+            "route": "upgrade.approve",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "upgrade.approve",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "upgrade.inbox_list",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List upgrade requests from ~/.humanagent/upgrade_inbox.json (read-only).",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "limit": {
+                "description": "Max records to return (default: 50)",
+                "type": "integer"
+              },
+              "status": {
+                "description": "Optional lifecycle status filter",
+                "enum": [
+                  "pendingApproval",
+                  "approved",
+                  "inProgress",
+                  "rehearsalPassed",
+                  "completed",
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "self_source_tech_master",
+            "additionalActors": [],
+            "guard": "self_source_tech_master_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 64,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "requestId"
+              ],
+              "type": "object"
+            },
+            "route": "upgrade.reject",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "upgrade.reject",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "upgrade.request",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Submit a structured, deduplicated upgrade request to ~/.humanagent/upgrade_inbox.json (never starts execution until human Gate 1 approval).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "category": {
+                "description": "Optional risk category hint",
+                "enum": [
+                  "low_risk_plugin",
+                  "high_risk_plugin",
+                  "kernel_ota"
+                ],
+                "type": "string"
+              },
+              "desiredCapability": {
+                "description": "Desired new or fixed capability",
+                "type": "string"
+              },
+              "evidenceRefs": {
+                "description": "At least one file:line, task ID, error log, or repro reference",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Concise problem or upgrade summary",
+                "type": "string"
+              },
+              "targetPlugin": {
+                "description": "Target plugin, module, or kernel component name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "targetPlugin",
+              "summary",
+              "desiredCapability",
+              "evidenceRefs"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "all_agents_dedup_intake",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "upgrade.triage",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Attach a read-only triageSummary and optional refined category to a pendingApproval upgrade request (zero code/worktree/plugin side effects).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "category": {
+                "description": "Optional refined risk category",
+                "enum": [
+                  "low_risk_plugin",
+                  "high_risk_plugin",
+                  "kernel_ota"
+                ],
+                "type": "string"
+              },
+              "requestId": {
+                "description": "Upgrade request ID in pendingApproval status",
+                "type": "string"
+              },
+              "triageSummary": {
+                "description": "Read-only impact & risk triage summary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "requestId",
+              "triageSummary"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "self_source_tech_master",
+            "additionalActors": [],
+            "guard": "self_source_tech_master_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 64,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
         "httpUi": [],
         "id": "user.habits_read",
         "modelTool": {
@@ -14258,6 +14522,13 @@
         "channel": "http_api",
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
+        "target": "upgrade.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
         "target": "mcp.*"
       },
       {
@@ -14413,6 +14684,13 @@
         "effect": "allow",
         "guard": "http_query_readonly_gate",
         "target": "plugin.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "upgrade.*"
       },
       {
         "actor": "human",
@@ -14651,6 +14929,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "plugin.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "upgrade.*"
       },
       {
         "actor": "any",
@@ -16742,6 +17027,21 @@
         "limit"
       ],
       "route": "plugin.rehearsal_receipts"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "DynamicPlugin",
+      "params": [],
+      "route": "plugin.cordis_graph"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "UpgradeInbox",
+      "params": [
+        "status",
+        "limit"
+      ],
+      "route": "upgrade.inbox_list"
     }
   ],
   "roleSegmentAliases": {

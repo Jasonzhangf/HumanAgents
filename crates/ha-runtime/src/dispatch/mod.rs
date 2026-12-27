@@ -264,6 +264,10 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("plugin.rehearse", "DynamicPlugin", None, "plugin_rsi_rehearse", async_tool!(plugin_rsi::op_plugin_rehearse)),
     kt_op("plugin.promote", "DynamicPlugin", None, "plugin_rsi_promote", async_tool!(plugin_rsi::op_plugin_promote)),
     kt_op("plugin.rollback", "DynamicPlugin", None, "plugin_rsi_rollback", async_tool!(plugin_rsi::op_plugin_rollback)),
+    // Human-Gated Upgrade Inbox (Layer-2 cold) (3)
+    kt_op("upgrade.request", "UpgradeInbox", None, "all_agents_dedup_intake", sync_tool!(plugin_rsi::op_upgrade_request)),
+    kt_op("upgrade.inbox_list", "UpgradeInbox", None, "self_source_tech_master_only", sync_tool!(plugin_rsi::op_upgrade_inbox_list)),
+    kt_op("upgrade.triage", "UpgradeInbox", None, "self_source_tech_master_only", sync_tool!(plugin_rsi::op_upgrade_triage)),
 ]);
 
 /// Returns the single ontology-bound `Catalog` for kernel runtime tools.

@@ -152,6 +152,41 @@ fn require_plugin_rsi_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// Fail-Closed write gate: mutating `plugin.*` calls and `upgrade.triage` / `upgrade.inbox_list`
+/// are restricted strictly to `<self_source_project>:tech_master` via `UPGRADE_AUTHORITY_DECISION_TABLE`.
+pub(crate) fn ensure_self_source_tech_master(
+    rt: &KernelRuntime,
+    caller_agent_key: &str,
+) -> Result<(), String> {
+    let expected = rt.self_source_tech_master_agent_key();
+    let is_self_source_tm = expected
+        .as_deref()
+        .is_some_and(|key| key == caller_agent_key.trim());
+    let verdict = ha_operators::fsm::evaluate_upgrade_authority(is_self_source_tm, false);
+    if !verdict.plugin_write {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            &format!(
+                "UPGRADE_AUTHORITY_DENIED: caller '{caller_agent_key}' is not the exclusive self-source TechMaster ({expected:?})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_self_source_tech_master_ctx(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
+    if ctx.snap.subagent_role.is_some() {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            &format!(
+                "UPGRADE_AUTHORITY_DENIED: subagent role {:?} cannot exercise self-source TechMaster upgrade authority",
+                ctx.snap.subagent_role
+            ),
+        ));
+    }
+    ensure_self_source_tech_master(ctx.rt, ctx.holder)
+}
+
 pub(crate) fn op_plugin_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     require_plugin_rsi_caller(ctx)?;
     let plugin_id = ctx.args.opt_trimmed("pluginId");
@@ -189,7 +224,7 @@ pub(crate) fn op_plugin_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
 }
 
 pub(crate) fn op_plugin_stage(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    require_plugin_rsi_caller(ctx)?;
+    ensure_self_source_tech_master_ctx(ctx)?;
     let manifest_val = ctx.args.0.get("manifest").ok_or_else(|| {
         err_text(AgentErrorCode::InvalidInput, "missing required `manifest` object")
     })?;
@@ -239,7 +274,7 @@ pub(crate) fn op_plugin_stage(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 }
 
 pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String, String> {
-    require_plugin_rsi_caller(&ctx)?;
+    ensure_self_source_tech_master_ctx(&ctx)?;
     let action = ctx.args.req_str_with("action", "missing required `action`")?;
     let plugin_id = ctx
         .args
@@ -294,31 +329,90 @@ pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String,
     }
 }
 
+fn resolve_gate1_auto_promote_opt_in(
+    rt: &crate::KernelRuntime,
+    request_id: Option<&str>,
+    plugin_id: &str,
+) -> Result<bool, String> {
+    let Some(rid) = request_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    let rec = rt
+        .upgrade_inbox
+        .get_request(rid)
+        .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?
+        .ok_or_else(|| {
+            err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("UPGRADE_REQUEST_NOT_FOUND: requestId='{rid}' not found"),
+            )
+        })?;
+    if !rec.target_plugin.trim().eq_ignore_ascii_case(plugin_id.trim()) {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            &format!(
+                "UPGRADE_TARGET_MISMATCH: requestId='{rid}' is scoped to targetPlugin='{}', cannot authorize pluginId='{plugin_id}'",
+                rec.target_plugin
+            ),
+        ));
+    }
+    let active_approved = matches!(
+        rec.status,
+        ha_types::UpgradeInboxStatus::Approved
+            | ha_types::UpgradeInboxStatus::InProgress
+            | ha_types::UpgradeInboxStatus::RehearsalPassed
+    );
+    Ok(active_approved
+        && rec.auto_promote_low_risk
+        && rec.category.trim() == "low_risk_plugin")
+}
+
 pub(crate) async fn op_plugin_promote(ctx: KernelToolCtx<'_>) -> Result<String, String> {
-    require_plugin_rsi_caller(&ctx)?;
+    ensure_self_source_tech_master_ctx(&ctx)?;
     let plugin_id = ctx
         .args
         .req_str_with("pluginId", "missing required `pluginId`")?;
     let version = ctx
         .args
         .req_str_with("version", "missing required `version`")?;
+    let request_id = ctx.args.opt_str("requestId").filter(|s| !s.trim().is_empty());
+    let gate1_auto_promote_opted_in =
+        resolve_gate1_auto_promote_opt_in(ctx.rt, request_id, plugin_id)?;
     // Kernel tool callers are agents and must NEVER self-grant human confirmation.
+    // `gate1_auto_promote_opted_in` is read solely from the human-approved inbox record,
+    // matched strictly to `plugin_id` and `category == "low_risk_plugin"`, and only
+    // authorizes `Low` risk plugins after verified rehearsal.
     match ctx
         .rt
         .plugin_host
-        .promote_plugin(plugin_id, version, false)
+        .promote_plugin_with_gate1(plugin_id, version, false, gate1_auto_promote_opted_in)
         .await
         .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?
     {
         PromotePluginOutcome::PromotedToDraining {
             entry,
             previous_active,
-        } => ok_payload(json!({
-            "ok": true,
-            "decision": "promoted",
-            "previousActive": previous_active,
-            "entry": entry,
-        })),
+        } => {
+            let mut completed_request_error: Option<String> = None;
+            if let Some(rid) = request_id {
+                if let Err(err) = ctx.rt.upgrade_inbox.mark_completed(rid) {
+                    eprintln!(
+                        "[plugin.promote] failed to mark upgrade request '{rid}' completed for plugin '{plugin_id}': {err}"
+                    );
+                    completed_request_error = Some(err);
+                }
+            }
+            let mut payload = json!({
+                "ok": true,
+                "decision": "promoted",
+                "previousActive": previous_active,
+                "entry": entry,
+            });
+            if let (Some(err), Some(obj)) = (completed_request_error, payload.as_object_mut()) {
+                obj.insert("completedRequestError".to_string(), json!(err));
+            }
+            ok_payload(payload)
+        }
         PromotePluginOutcome::RequiresHumanApproval { entry, reason } => ok_payload(json!({
             "ok": false,
             "decision": "requires_human_approval",
@@ -333,7 +427,7 @@ pub(crate) async fn op_plugin_promote(ctx: KernelToolCtx<'_>) -> Result<String, 
 }
 
 pub(crate) async fn op_plugin_rollback(ctx: KernelToolCtx<'_>) -> Result<String, String> {
-    require_plugin_rsi_caller(&ctx)?;
+    ensure_self_source_tech_master_ctx(&ctx)?;
     let plugin_id = ctx
         .args
         .req_str_with("pluginId", "missing required `pluginId`")?;
@@ -351,5 +445,103 @@ pub(crate) async fn op_plugin_rollback(ctx: KernelToolCtx<'_>) -> Result<String,
         "ok": true,
         "reason": reason,
         "entry": entry,
+    }))
+}
+
+pub(crate) fn op_upgrade_request(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let target_plugin = ctx
+        .args
+        .req_str_with("targetPlugin", "missing required `targetPlugin`")?;
+    let summary = ctx
+        .args
+        .req_str_with("summary", "missing required `summary`")?;
+    let desired_capability = ctx
+        .args
+        .req_str_with("desiredCapability", "missing required `desiredCapability`")?;
+    let evidence_refs = ctx.args.opt_str_vec("evidenceRefs");
+    let category = ctx.args.opt_trimmed("category");
+
+    let (record, created) = ctx
+        .rt
+        .upgrade_inbox
+        .submit_request(
+            ctx.holder,
+            target_plugin,
+            summary,
+            desired_capability,
+            &evidence_refs,
+            category,
+        )
+        .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+    ok_payload(json!({
+        "ok": true,
+        "created": created,
+        "request": record,
+    }))
+}
+
+pub(crate) fn op_upgrade_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    ensure_self_source_tech_master_ctx(ctx)?;
+    let status_filter = match ctx.args.opt_trimmed("status") {
+        Some(raw) => Some(ha_types::UpgradeInboxStatus::parse_wire(raw).ok_or_else(|| {
+            err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("invalid `status` filter: '{raw}'"),
+            )
+        })?),
+        None => None,
+    };
+    let limit = ctx.args.opt_usize("limit").unwrap_or(50).clamp(1, 500);
+    let requests = ctx
+        .rt
+        .upgrade_inbox
+        .list_requests(status_filter, limit)
+        .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+    ok_payload(json!({
+        "ok": true,
+        "requests": requests,
+    }))
+}
+
+pub(crate) fn op_upgrade_triage(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    if ctx.snap.subagent_role.is_some() {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            &format!(
+                "UPGRADE_AUTHORITY_DENIED: subagent role {:?} cannot call upgrade.triage",
+                ctx.snap.subagent_role
+            ),
+        ));
+    }
+    let expected = ctx.rt.self_source_tech_master_agent_key();
+    let is_self_source_tm = expected
+        .as_deref()
+        .is_some_and(|key| key == ctx.holder.trim());
+    let verdict = ha_operators::fsm::evaluate_upgrade_authority(is_self_source_tm, false);
+    if !verdict.upgrade_triage {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            &format!(
+                "UPGRADE_AUTHORITY_DENIED: upgrade.triage is restricted exclusively to self-source TechMaster ({expected:?}); caller='{}'",
+                ctx.holder
+            ),
+        ));
+    }
+    let request_id = ctx
+        .args
+        .req_str_with("requestId", "missing required `requestId`")?;
+    let triage_summary = ctx
+        .args
+        .req_str_with("triageSummary", "missing required `triageSummary`")?;
+    let category = ctx.args.opt_trimmed("category");
+    let record = ctx
+        .rt
+        .upgrade_inbox
+        .attach_triage(request_id, triage_summary, category)
+        .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+    ok_payload(json!({
+        "ok": true,
+        "readOnly": true,
+        "request": record,
     }))
 }
