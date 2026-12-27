@@ -55,6 +55,9 @@ fn compile_param_schema_filtered(
             ParamType::StrMap => {
                 json!({ "type": "object", "additionalProperties": { "type": "string" } })
             }
+            ParamType::StrMapEnum(vals) => {
+                json!({ "type": "object", "additionalProperties": { "type": "string", "enum": vals } })
+            }
             ParamType::AnyObj => json!({ "type": "object" }),
             ParamType::Obj(sub) => compile_param_schema_filtered(sub, mask, include_desc),
             ParamType::ObjArray(sub) => json!({
@@ -131,7 +134,7 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
         ParamType::BoolMap => val
             .as_object()
             .is_some_and(|obj| obj.values().all(Value::is_boolean)),
-        ParamType::StrMap => val
+        ParamType::StrMap | ParamType::StrMapEnum(_) => val
             .as_object()
             .is_some_and(|obj| obj.values().all(Value::is_string)),
         ParamType::AnyObj => val.is_object(),

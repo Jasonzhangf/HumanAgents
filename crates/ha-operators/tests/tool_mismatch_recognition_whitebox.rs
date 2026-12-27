@@ -218,6 +218,35 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
 }
 
 #[test]
+fn dependency_requirements_l1_schema_exposes_allowed_enum_values() {
+    let implicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::IMPLICIT);
+    for tool_name in ["swarm.spawn", "swarm.rewire"] {
+        let def = implicit_defs
+            .iter()
+            .find(|d| d.name == tool_name)
+            .unwrap_or_else(|| panic!("IMPLICIT missing {tool_name}"));
+        let add_props =
+            &def.parameters["properties"]["dependencyRequirements"]["additionalProperties"];
+        assert_eq!(
+            add_props["type"],
+            serde_json::json!("string"),
+            "{tool_name} dependencyRequirements must stay string-valued map"
+        );
+        assert_eq!(
+            add_props["enum"],
+            serde_json::json!(["submitted", "accepted", "verified"]),
+            "{tool_name} L1 schema must constrain dependencyRequirements values to enum"
+        );
+    }
+    let tokens = tool_tokens(&implicit_defs);
+    assert!(
+        tokens <= 2_730,
+        "IMPLICIT unexpectedly bloated L1 surface: {tokens}"
+    );
+    eprintln!("IMPLICIT L1 tokens with StrMapEnum: {tokens}");
+}
+
+#[test]
 fn timer_caller_admission_and_managed_exec_kind_labels_cover_all_cases() {
     use ha_operators::patrol_op::{
         evaluate_timer_caller_admission, TimerCallerAdmissionDecision, TimerCallerAdmissionFacts,
