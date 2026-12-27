@@ -34,6 +34,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 
 - **分层拓扑与工具面**：确定性 Intake 优先，`Front-Stage Interaction Coordinator (<project>:explicit)` 负责单并发人机交互、微改直办及默认 2 跳直接扇出 Worker/Verifier，`:implicit` 仅留给超大型多子图并发；外部可寻址边界严格止步于 `<project>:explicit` 与 `global:ceo`。工具面收敛为 `tool-schema-v2` 20 个通用直调原语（淘汰 `vdag.exec` 与 `edge.op`/`tool.help` 间接层）。对账与巡检遵循 `Level-Triggered Reconciliation`。
 - **单一账本入口与插件边界**：`bugs.jsonl`（受 `ha-runtime/build.rs` G4 约束）与 `tickets.jsonl` 仍由内核 `ha-runtime/src/{bugs,tickets}.rs` 唯一读写；`hot_override` 与 `patrol_jobs`（4,072L）已剥离至 `ha-plugins`（内核仅留薄代理门面，`watchdog/`/`timers.rs`/`patrol_sub.rs` 受 G7a 与核心锁序约束保留内核）。`Ticket` 仅承载跨项目 SLA 协作承诺，同项目核验使用 `Task` + `ReviewReceipt`；`turn.end` 与工程验收解耦，仅 `adjudicate_engineering_delivery_acceptance` 驱动成功关单。
+- **全局 UI 设计规范**：任何界面改动前必须先读根目录 `DESIGN.md`（全界面视觉与交互规范），改后按 `@google/design.md lint DESIGN.md` 校验，并以其审计和约束现有 UI。
 - **只读与宿主机安全红线**：只读请求严禁升级为写操作；拒接危及宿主机的命令（`diskutil erase*`、`mkfs*`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server`）；主界面不透传内部机械标识；`global:memory` 离线记忆巩固只读隔离；`~/.rcc` 为只读外部 Provider 真源。
 
 ## 5. 工作边界、门禁与 Staged Drain OTA 交付
