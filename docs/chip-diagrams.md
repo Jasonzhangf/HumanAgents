@@ -8,6 +8,28 @@ stateDiagram-v2
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Holding: "HeldInputs.PopMoreUp"
     M_HeldInputs_S_Idle --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
+    M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Active: "McpEventSubscription.Activated"
+    M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Reconnecting: "McpEventSubscription.TransientFailure"
+    M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.ServerTerminated"
+    M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Paused: "McpEventSubscription.Pause"
+    M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.Cancel"
+    M_McpEventSubscription_S_Active --> M_McpEventSubscription_S_Active: "McpEventSubscription.Activated"
+    M_McpEventSubscription_S_Active --> M_McpEventSubscription_S_Reconnecting: "McpEventSubscription.TransientFailure"
+    M_McpEventSubscription_S_Active --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.ServerTerminated"
+    M_McpEventSubscription_S_Active --> M_McpEventSubscription_S_Paused: "McpEventSubscription.Pause"
+    M_McpEventSubscription_S_Active --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.Cancel"
+    M_McpEventSubscription_S_Reconnecting --> M_McpEventSubscription_S_Connecting: "McpEventSubscription.Start"
+    M_McpEventSubscription_S_Reconnecting --> M_McpEventSubscription_S_Active: "McpEventSubscription.Activated"
+    M_McpEventSubscription_S_Reconnecting --> M_McpEventSubscription_S_Reconnecting: "McpEventSubscription.TransientFailure"
+    M_McpEventSubscription_S_Reconnecting --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.ServerTerminated"
+    M_McpEventSubscription_S_Reconnecting --> M_McpEventSubscription_S_Paused: "McpEventSubscription.Pause"
+    M_McpEventSubscription_S_Reconnecting --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.Cancel"
+    M_McpEventSubscription_S_Paused --> M_McpEventSubscription_S_Connecting: "McpEventSubscription.Resume"
+    M_McpEventSubscription_S_Paused --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.Cancel"
+    M_McpEventSubscription_S_Error --> M_McpEventSubscription_S_Connecting: "McpEventSubscription.Resume"
+    M_McpEventSubscription_S_Error --> M_McpEventSubscription_S_Paused: "McpEventSubscription.Pause"
+    M_McpEventSubscription_S_Error --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.Cancel"
+    M_McpEventSubscription_S_Terminated --> M_McpEventSubscription_S_Connecting: "McpEventSubscription.Resume"
     [*] --> M_CircuitBreaker_S_Unknown
     M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.RouteRequest, false, false)"
     M_CircuitBreaker_S_Unknown --> M_CircuitBreaker_S_Unknown: "CircuitBreaker.RouteRequest, false, true)"
@@ -2817,6 +2839,36 @@ flowchart LR
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_servers__name__probe
     PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|"allow"| TGT__api_mcp_servers__name__probe
     ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_servers__name__events{"http_client:http_gateway->/api/mcp/servers/{name}/events"}
+    TGT__api_mcp_servers__name__events[("/api/mcp/servers/{name}/events")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_servers__name__events
+    PERM_http_client_http_gateway___api_mcp_servers__name__events -->|"allow"| TGT__api_mcp_servers__name__events
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions{"http_client:http_gateway->/api/mcp/event-subscriptions"}
+    TGT__api_mcp_event_subscriptions[("/api/mcp/event-subscriptions")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_event_subscriptions
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions -->|"allow"| TGT__api_mcp_event_subscriptions
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_{"http_client:http_gateway->/api/mcp/event-subscriptions/{id}"}
+    TGT__api_mcp_event_subscriptions__id_[("/api/mcp/event-subscriptions/{id}")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|"allow"| TGT__api_mcp_event_subscriptions__id_
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_{"http_client:http_gateway->/api/mcp/event-subscriptions/{id}/pause"}
+    TGT__api_mcp_event_subscriptions__id__pause[("/api/mcp/event-subscriptions/{id}/pause")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|"allow"| TGT__api_mcp_event_subscriptions__id__pause
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_{"http_client:http_gateway->/api/mcp/event-subscriptions/{id}/resume"}
+    TGT__api_mcp_event_subscriptions__id__resume[("/api/mcp/event-subscriptions/{id}/resume")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|"allow"| TGT__api_mcp_event_subscriptions__id__resume
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_webhooks__subscription_i{"http_client:http_gateway->/api/mcp/webhooks/{subscription_id}"}
+    TGT__api_mcp_webhooks__subscription_id_[("/api/mcp/webhooks/{subscription_id}")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_webhooks__subscription_i
+    PERM_http_client_http_gateway___api_mcp_webhooks__subscription_i -->|"allow"| TGT__api_mcp_webhooks__subscription_id_
+    ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_mcp_external_candidates{"http_client:http_gateway->/api/mcp/external-candidates"}
     TGT__api_mcp_external_candidates[("/api/mcp/external-candidates")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_external_candidates
@@ -3886,11 +3938,17 @@ flowchart LR
     PERM_http_client_http_gateway___api_events -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_health -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_liveness -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_mcp_external_candidates -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_mcp_import -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_mcp_servers -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_mcp_servers__name_ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name__events -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_webhooks__subscription_i -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_memory_pending -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_meta -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_nodes -->|allows| PCIRC_S5StreamStepRoute
@@ -4168,11 +4226,17 @@ flowchart LR
     PERM_http_client_http_gateway___api_events -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_health -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_liveness -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_mcp_external_candidates -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_mcp_import -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_mcp_servers -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_mcp_servers__name_ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name__events -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_webhooks__subscription_i -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_memory_pending -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_meta -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_nodes -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4400,11 +4464,17 @@ flowchart LR
     PERM_http_client_http_gateway___api_events -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_health -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_liveness -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_event_subscriptions__id_ -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_mcp_external_candidates -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_mcp_import -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_mcp_servers -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_mcp_servers__name_ -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name__events -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_webhooks__subscription_i -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_memory_pending -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_meta -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_nodes -->|allows| PCIRC_S9ClusterRoute
