@@ -187,6 +187,7 @@ pub enum ParamType {
     IntArray,
     BoolMap,
     StrMap,
+    StrMapEnum(&'static [&'static str]),
     AnyObj,
     Obj(&'static [ParamSpec]),
     ObjArray(&'static [ParamSpec]),
@@ -651,11 +652,13 @@ const fn kr_exit_compat(
 
 use ParamType::{
     AnyObj, Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum, StrMap,
+    StrMapEnum,
 };
 use RoleSurfaceMask as R;
 use ToolGroupId as G;
 use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
 
+const DEP_REQ_ENUM: &[&str] = &["submitted", "accepted", "verified"];
 const SRC: &str = "crates/ha-config/src/op_contract_table.rs:1";
 const PURPOSE_DESC: &str = "Short purpose.";
 const TASK_KINDS: &[&str] = &[
@@ -813,7 +816,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt_for("leaderAgentKey", Str, "", R::MGR_PATROL),
     opt_for("parentTaskId", Str, "", R::IMPLICIT),
     opt("dependsOn", StrArray, ""),
-    opt_for("dependencyRequirements", StrMap, "", R::IMPLICIT),
+    opt_for("dependencyRequirements", StrMapEnum(DEP_REQ_ENUM), "", R::IMPLICIT),
     opt_for("requiresManagerAcceptance", Bool, "", R::IMPLICIT),
     opt("writeScope", StrArray, ""),
     opt("workspaceCwd", Str, ""),
@@ -934,7 +937,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: swarm.model(taskId=\"t-1\", providerId=\"rcc\", model=\"gpt-5\", resume=true)."),
     kr_mut("swarm.rewire", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Mutate dependencies or directive of a queued/waiting/blocked task.",
-        &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMap, "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
+        &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMapEnum(DEP_REQ_ENUM), "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
         .with_group(G::Swarm).expose(R::IMPLICIT)
         .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
     kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
