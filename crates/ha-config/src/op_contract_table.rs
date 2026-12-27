@@ -1422,18 +1422,18 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"tech_master.override_telemetry\", arguments={\"action\":\"audit_watched\",\"sinceHours\":24})."),
 
-    // 9d. Dynamic Plugin RSI Host (Layer-2 Cold Only — Isolated to TECH_MASTER, SUB_TECH_MASTER & CEO) (5)
-    kr_ro("plugin.inspect", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_read", SRC),
+    // 9d. Dynamic Plugin RSI Host (Layer-2 Cold Only — Writes exclusively restricted to self-source TECH_MASTER) (5)
+    kr_ro("plugin.inspect", R::TECH_MASTER.or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_read", SRC),
         "Inspect unified dynamic plugin registry state, live Sidecar health, rehearsal routes, and recent rehearsal receipts.",
         &[opt("pluginId", Str, "Optional plugin ID filter"), opt("limit", Int, "Max rehearsal receipts to return (default: 20)")])
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Read-only view over ~/.humanagent/plugins/state.json, active rehearsal routes, and version-bound RehearsalReceipts."),
-    kr_mut("plugin.stage", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_stage", SRC),
+    kr_mut("plugin.stage", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_stage", SRC),
         "Validate and stage an immutable dynamic plugin version bundle under ~/.humanagent/plugins/<id>/versions/<ver>/.",
         &[req("manifest", AnyObj, "Canonical PluginManifest JSON object"), opt("bundleFiles", StrMap, "Optional map of relative path -> UTF-8 file content")])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("Validates manifest against kind/transport/risk-tier floor before writing atomically. Does not change active version."),
-    kr_mut("plugin.rehearse", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rehearse", SRC),
+        .with_l2("Exclusively allowed for self-source TechMaster. Validates manifest against kind/transport/risk-tier floor before writing atomically. Does not change active version."),
+    kr_mut("plugin.rehearse", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_rehearse", SRC),
         "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with kernel-verified WAL receipt gating.",
         &[
             req("action", StrEnum(&["begin", "complete"]), "Rehearsal phase"),
@@ -1445,17 +1445,47 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("summary", Str, "Concise rehearsal summary for action='complete'"),
         ])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("action='begin' spawns candidate Sidecar (or validates WasmOperator), binds rehearsal:<id>:<ver>, and optionally spawns an isolated rehearsal task. action='complete' verifies task status/project from WAL and runtime call metrics directly (never trusts caller self-grading)."),
-    kr_mut("plugin.promote", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_promote", SRC),
+        .with_l2("Exclusively allowed for self-source TechMaster. action='begin' spawns candidate Sidecar (or validates WasmOperator), binds rehearsal:<id>:<ver>, and optionally spawns an isolated rehearsal task. action='complete' verifies task status/project from WAL and runtime call metrics directly (never trusts caller self-grading)."),
+    kr_mut("plugin.promote", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_promote", SRC),
         "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
         &[req("pluginId", Str, "Registered plugin ID"), req("version", Str, "Candidate version with valid RehearsalReceipt")])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("Agent kernel calls never pass humanConfirmed=true; High/Kernel plugins return RequiresHumanApproval until confirmed from human UI."),
-    kr_mut("plugin.rollback", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rollback", SRC),
+        .with_l2("Exclusively allowed for self-source TechMaster. Agent kernel calls never pass humanConfirmed=true; High/Kernel plugins return RequiresHumanApproval until confirmed from human UI."),
+    kr_mut("plugin.rollback", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_rollback", SRC),
         "Roll back a dynamic plugin to its recorded LKG version, respawning LKG if needed and draining the failed version.",
         &[req("pluginId", Str, "Registered plugin ID"), opt("reason", Str, "Rollback reason")])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("Restores lkg_version immediately without restarting humanagent-rs."),
+        .with_l2("Exclusively allowed for self-source TechMaster. Restores lkg_version immediately without restarting humanagent-rs."),
+
+    // 9e. Human-Gated Upgrade Inbox Intake & Read-Only Triage (Layer-2 Cold Only) (3)
+    kr_mut("upgrade.request", R::ALL, perm("all_agents", "all_agents_dedup_intake", SRC),
+        "Submit a structured, deduplicated upgrade request to ~/.humanagent/upgrade_inbox.json (never starts execution until human Gate 1 approval).",
+        &[
+            req("targetPlugin", Str, "Target plugin, module, or kernel component name"),
+            req("summary", Str, "Concise problem or upgrade summary"),
+            req("desiredCapability", Str, "Desired new or fixed capability"),
+            req("evidenceRefs", StrArray, "At least one file:line, task ID, error log, or repro reference"),
+            opt("category", StrEnum(&["low_risk_plugin", "high_risk_plugin", "kernel_ota"]), "Optional risk category hint"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Deduplicates deterministically on normalized targetPlugin::signature (merges reporters and increments reportCount). Strictly intake-only."),
+    kr_ro("upgrade.inbox_list", R::TECH_MASTER, perm("self_source_tech_master", "self_source_tech_master_only", SRC),
+        "List upgrade requests from ~/.humanagent/upgrade_inbox.json (read-only).",
+        &[
+            opt("status", StrEnum(&["pendingApproval", "approved", "inProgress", "rehearsalPassed", "completed", "rejected"]), "Optional lifecycle status filter"),
+            opt("limit", Int, "Max records to return (default: 50)"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Read-only view over the human-gated upgrade inbox for self-source TechMaster."),
+    kr_mut("upgrade.triage", R::TECH_MASTER, perm("self_source_tech_master", "self_source_tech_master_only", SRC),
+        "Attach a read-only triageSummary and optional refined category to a pendingApproval upgrade request (zero code/worktree/plugin side effects).",
+        &[
+            req("requestId", Str, "Upgrade request ID in pendingApproval status"),
+            req("triageSummary", Str, "Read-only impact & risk triage summary"),
+            opt("category", StrEnum(&["low_risk_plugin", "high_risk_plugin", "kernel_ota"]), "Optional refined risk category"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Allowed only while status == pendingApproval. Never creates worktrees, edits files, compiles, or stages plugins before human Gate 1 approval."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
@@ -2258,6 +2288,22 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "human_ui_only",
         &[req("enabled", Bool, "")],
     ),
+    http_op(
+        "upgrade.approve",
+        "human_ui_only",
+        &[
+            req("requestId", Str, ""),
+            opt("autoPromoteLowRisk", Bool, ""),
+        ],
+    ),
+    http_op(
+        "upgrade.reject",
+        "human_ui_only",
+        &[
+            req("requestId", Str, ""),
+            opt("reason", Str, ""),
+        ],
+    ),
     http_op("qqbot.qr_start", "human_ui_only", &[]),
     http_op("qqbot.qr_cancel", "human_ui_only", &[]),
     http_op("qqbot.pair_code", "human_ui_only", &[]),
@@ -2297,6 +2343,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("runtime.set_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op("runtime.set_busy_input_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op("runtime.set_memory_audit_trigger_mode", "human_ui_only", &[req("mode", Str, "")]),
+    http_op("runtime.set_self_source_repo", "human_ui_only", &[opt("selfSourceRepoPath", Str, "")]),
     http_op(
         "runtime.resolve_startup_gate",
         "human_ui_only",

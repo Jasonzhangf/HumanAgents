@@ -76,6 +76,7 @@ pub mod tech_master_evolution_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
+pub mod upgrade_inbox_fsm_op;
 
 pub use approval_policy_op::{
     authorize_approval_resolution, authorize_approval_resolution_with_role,
@@ -381,6 +382,13 @@ pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, resolve_role_tool_definitions,
     resolve_turn_tool_policy, ToolPolicyProfile, TurnToolAuthDecision, TurnToolPolicy,
     TurnToolPolicyInput,
+};
+pub use upgrade_inbox_fsm_op::{
+    classify_upgrade_target_category, compute_upgrade_dedup_key, enabled_upgrade_inbox_operations,
+    evaluate_upgrade_authority, evaluate_upgrade_inbox_transition, is_upgrade_inbox_op_enabled,
+    normalize_upgrade_category, UpgradeAuthorityVerdict, UpgradeInboxOp, ALL_UPGRADE_INBOX_OPS,
+    UPGRADE_AUTHORITY_DECISION_TABLE, UPGRADE_CATEGORY_HIGH_RISK, UPGRADE_CATEGORY_KERNEL_OTA,
+    UPGRADE_CATEGORY_LOW_RISK, UPGRADE_TARGET_CATEGORY_TABLE,
 };
 pub use compaction_hygiene_op::{
     compose_checkpoint_result_with_recent_quote, evaluate_compaction_pressure_backoff,
