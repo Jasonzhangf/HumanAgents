@@ -669,7 +669,7 @@ async fn swarm_list_and_read_default_to_compact_mode() {
     assert_eq!(rcap["liveObservation"]["childrenTotal"], 17);
     assert!(rcap["liveObservation"].get("children").is_none());
     let capped_kids = rcap["children"].as_array().unwrap();
-    assert_eq!(capped_kids.len(), 16, "compact must keep 1 active + 15 terminal children");
+    assert_eq!(capped_kids.len(), 9, "compact must keep 1 active + 8 terminal children");
     assert!(
         capped_kids.iter().any(|k| k["taskId"] == child.snapshot.task_id),
         "compact must retain active child"
@@ -1388,4 +1388,365 @@ async fn swarm_list_compact_clamps_limit_and_caps_bugs_under_inline_limit() {
     assert_eq!(lf["subagents"].as_array().unwrap().len(), 30);
     assert!(lf["subagents"][0].get("availableOperations").is_some());
     assert!(lf["subagents"][0].get("persistedStatus").is_some());
+}
+
+#[tokio::test]
+async fn swarm_list_include_history_compact_omits_raw_tasks_and_stays_under_inline_limit() {
+    let tmp = TempRunDir::new("swarm_list_history_compact");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "SwarmHistoryProj").unwrap();
+    let proj_id = proj.id;
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    let long_text = "h".repeat(1600);
+    let mut root_snap = None;
+    for idx in 0..15 {
+        let t = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("hist-{idx}-{}", "t".repeat(140)),
+                    directive: format!("dir-{idx}-{long_text}"),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create hist task");
+        let _ = ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+            &rt.store,
+            &t.snapshot.task_id,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: format!("sum-{idx}-{}", "s".repeat(300)),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+            Some(ha_types::TaskStatus::Succeeded),
+        )
+        .expect("commit hist checkpoint");
+        let rebuilt = rt
+            .store
+            .rebuild_task_snapshot(&t.snapshot.task_id)
+            .expect("rebuild hist");
+        rt.cache_task_snapshot(&t.snapshot.task_id, rebuilt.clone());
+        if root_snap.is_none() {
+            root_snap = Some(rebuilt);
+        }
+    }
+    let root = root_snap.expect("root snapshot");
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    let compact_res = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &root,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sl-hist-compact".into(),
+                name: "swarm.list".into(),
+                arguments: mk_args(json!({
+                    "compact": true,
+                    "includeHistory": true,
+                    "limit": 20,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.list compact includeHistory");
+    assert!(compact_res.ok, "{}", compact_res.output);
+    assert!(
+        compact_res.output.chars().count() < 12_000,
+        "compact swarm.list(includeHistory=true) exceeded 12k chars: {}",
+        compact_res.output.chars().count()
+    );
+    let lc: Value = serde_json::from_str(&compact_res.output).unwrap();
+    let sess = &lc["sessions"];
+    assert!(sess.get("tasks").is_none(), "compact includeHistory must omit raw tasks array");
+    assert!(sess["sessions"].as_array().unwrap().len() <= 10);
+    assert!(sess["taskTotal"].as_u64().unwrap() >= 15);
+    for s_item in sess["sessions"].as_array().unwrap() {
+        if let Some(title) = s_item.get("title").and_then(Value::as_str) {
+            assert!(title.chars().count() <= 63, "session title not truncated: {}", title.chars().count());
+        }
+    }
+
+    let full_res = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &root,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sl-hist-full".into(),
+                name: "swarm.list".into(),
+                arguments: mk_args(json!({
+                    "compact": false,
+                    "includeHistory": true,
+                    "limit": 20,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.list full includeHistory");
+    assert!(full_res.ok, "{}", full_res.output);
+    let lf: Value = serde_json::from_str(&full_res.output).unwrap();
+    assert!(
+        lf["sessions"].get("tasks").and_then(Value::as_array).is_some_and(|a| a.len() >= 15),
+        "compact=false includeHistory=true must preserve full tasks array"
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_read_include_trace_compact_enforces_char_budget_with_large_checkpoint() {
+    let tmp = TempRunDir::new("ckpt_trace_char_budget");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "CkptBudgetProj").unwrap();
+    let proj_id = proj.id;
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Checkpoint char budget".into(),
+                directive: "test compact char budget".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = task.snapshot.task_id.clone();
+    let jp = rt.store.journal_path(&tid);
+
+    let big_field = "b".repeat(1200);
+    for idx in 0..20 {
+        let mut data = BTreeMap::new();
+        data.insert("output".into(), json!(format!("out-{idx}-{big_field}")));
+        data.insert("text".into(), json!(format!("txt-{idx}-{big_field}")));
+        data.insert("summary".into(), json!(format!("sum-{idx}-{big_field}")));
+        rt.store.append(&jp, "tool.result", data).expect("append big trace entry");
+    }
+
+    let ckpt = ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+        &rt.store,
+        &tid,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: format!("ckpt-sum-{}", "s".repeat(1200)),
+            turn_count: 1,
+            compressed: Some(ha_types::CompressedCheckpoint {
+                summary: format!("comp-sum-{}", "m".repeat(1200)),
+                purpose: None,
+                process: Some(format!("comp-proc-{}", "p".repeat(1200))),
+                result: None,
+                key_facts: Vec::new(),
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            recovery_state: None,
+        },
+        Some(ha_types::TaskStatus::Waiting),
+    )
+    .expect("commit large checkpoint");
+
+    let mut rebuilt = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    for c in &mut rebuilt.checkpoints {
+        if c.checkpoint_id == ckpt.checkpoint_id {
+            c.detail = format!("big-detail-{}", "d".repeat(3200));
+        }
+    }
+    rt.cache_task_snapshot(&tid, rebuilt.clone());
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+    let compact_res = rt
+        .handle_kernel_tool(
+            &tid,
+            &rebuilt,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "cr-budget".into(),
+                name: "checkpoint.read".into(),
+                arguments: mk_args(json!({
+                    "taskId": tid,
+                    "checkpointId": ckpt.checkpoint_id,
+                    "includeTrace": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("checkpoint.read compact budget");
+    assert!(compact_res.ok, "{}", compact_res.output);
+    assert!(
+        compact_res.output.chars().count() < 12_000,
+        "compact checkpoint.read exceeded 12k chars: {}",
+        compact_res.output.chars().count()
+    );
+    let rc: Value = serde_json::from_str(&compact_res.output).unwrap();
+    assert_eq!(rc["traceTruncated"], Value::Bool(true));
+    assert!(
+        rc["checkpoints"][0]["detail"].as_str().unwrap().chars().count() <= 603,
+        "checkpoint detail not clipped"
+    );
+}
+
+#[tokio::test]
+async fn swarm_read_compact_caps_children_output_and_guides_bug_id_in_ticket_param() {
+    let tmp = TempRunDir::new("swarm_read_caps_and_bug_hint");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "SwarmReadCapProj").unwrap();
+    let proj_id = proj.id;
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent read cap".into(),
+                directive: "d".repeat(3000),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create parent");
+    let parent_id = parent.snapshot.task_id.clone();
+    let mut parent_snap = parent.snapshot.clone();
+    parent_snap.output = "o".repeat(3000);
+    rt.cache_task_snapshot(&parent_id, parent_snap.clone());
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+    let long_title = "t".repeat(160);
+    let long_summary = "s".repeat(260);
+    for idx in 0..16 {
+        let tc = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("kid-{idx}-{long_title}"),
+                    directive: "done".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    parent_task_id: Some(parent_id.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create child");
+        let close_res = rt
+            .handle_kernel_tool(
+                &parent_id,
+                &parent_snap,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: format!("close-{idx}"),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": tc.snapshot.task_id,
+                        "outcome": "stopped",
+                        "summary": format!("sum-{idx}-{long_summary}"),
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("close child");
+        assert!(close_res.ok, "close child {idx} failed: {}", close_res.output);
+    }
+
+    let read_res = rt
+        .handle_kernel_tool(
+            &parent_id,
+            &parent_snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-cap-check".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": parent_id })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read compact");
+    assert!(read_res.ok, "{}", read_res.output);
+    assert!(
+        read_res.output.chars().count() < 12_000,
+        "compact swarm.read exceeded 12k chars: {}",
+        read_res.output.chars().count()
+    );
+    let rv: Value = serde_json::from_str(&read_res.output).unwrap();
+    assert_eq!(rv["childrenTotal"], 16);
+    assert_eq!(rv["children"].as_array().unwrap().len(), 8);
+    assert!(rv["output"].as_str().unwrap().chars().count() <= 1003);
+    assert!(rv["directive"].as_str().unwrap().chars().count() <= 1003);
+    assert!(rv.get("deliveryVersion").is_some());
+
+    let bug_hint = rt
+        .handle_kernel_tool(
+            &parent_id,
+            &parent_snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-bug-hint".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "ticketId": "BUG-proj-0047" })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read bug id hint");
+    assert!(!bug_hint.ok);
+    assert!(bug_hint.output.contains("HA-ERR-INPUT-003"), "got: {}", bug_hint.output);
+    assert!(
+        bug_hint.output.contains("bug.read(bugId=\"BUG-proj-0047\")"),
+        "got: {}",
+        bug_hint.output
+    );
 }

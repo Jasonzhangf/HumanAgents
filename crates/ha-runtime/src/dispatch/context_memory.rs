@@ -342,7 +342,28 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                             obj.insert("hasWorkspaceFingerprint".into(), Value::Bool(true));
                         }
                     }
+                    if let Some(detail) = obj.get("detail").and_then(Value::as_str) {
+                        if detail.chars().count() > 600 {
+                            let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                detail, 600, "...",
+                            )
+                            .0;
+                            obj.insert("detail".into(), Value::String(clipped));
+                        }
+                    }
                     if let Some(comp) = obj.get_mut("compressed").and_then(Value::as_object_mut) {
+                        for field in ["process", "summary"] {
+                            if let Some(s) = comp.get(field).and_then(Value::as_str) {
+                                if s.chars().count() > 600 {
+                                    let clipped =
+                                        pipeline_runtime::operators::parse_gate::truncate_chars(
+                                            s, 600, "...",
+                                        )
+                                        .0;
+                                    comp.insert(field.into(), Value::String(clipped));
+                                }
+                            }
+                        }
                         if let Some(changes) =
                             comp.get_mut("fileChanges").and_then(Value::as_array_mut)
                         {
@@ -397,10 +418,46 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             })
             .collect();
         let total = filtered.len();
-        let page: Vec<Value> = if compact && !offset_explicit && total > limit {
+        let raw_page: Vec<Value> = if compact && !offset_explicit && total > limit {
             filtered.into_iter().skip(total - limit).collect()
         } else {
             filtered.into_iter().skip(offset).take(limit).collect()
+        };
+        let page: Vec<Value> = if compact {
+            const COMPACT_TRACE_CHAR_BUDGET: usize = 5_500;
+            let mut used_chars = 0usize;
+            let mut kept = Vec::new();
+            if !offset_explicit {
+                for val in raw_page.into_iter().rev() {
+                    let item_chars = serde_json::to_string(&val)
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0);
+                    if !kept.is_empty()
+                        && used_chars.saturating_add(item_chars) > COMPACT_TRACE_CHAR_BUDGET
+                    {
+                        break;
+                    }
+                    used_chars = used_chars.saturating_add(item_chars);
+                    kept.push(val);
+                }
+                kept.reverse();
+            } else {
+                for val in raw_page {
+                    let item_chars = serde_json::to_string(&val)
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0);
+                    if !kept.is_empty()
+                        && used_chars.saturating_add(item_chars) > COMPACT_TRACE_CHAR_BUDGET
+                    {
+                        break;
+                    }
+                    used_chars = used_chars.saturating_add(item_chars);
+                    kept.push(val);
+                }
+            }
+            kept
+        } else {
+            raw_page
         };
         let trace_truncated = page.len() < total;
         let has_more = if compact && !offset_explicit {
@@ -1425,10 +1482,51 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             obj.insert("openBugs".into(), Value::Array(bugs));
         }
         if include_history {
-            obj.insert(
-                "sessions".into(),
-                ctx.rt.list_agent_sessions_summary(ctx.holder, pid),
-            );
+            let mut sessions_val = ctx.rt.list_agent_sessions_summary(ctx.holder, pid);
+            if compact {
+                if let Some(sobj) = sessions_val.as_object_mut() {
+                    if let Some(tasks_val) = sobj.remove("tasks") {
+                        if let Some(arr) = tasks_val.as_array() {
+                            if !arr.is_empty() {
+                                sobj.insert("taskTotal".into(), Value::from(arr.len()));
+                            }
+                        }
+                    }
+                    let session_cap = limit.min(10);
+                    let mut full_sessions = 0usize;
+                    if let Some(sess_arr) = sobj.get_mut("sessions").and_then(Value::as_array_mut) {
+                        full_sessions = sess_arr.len();
+                        sess_arr.truncate(session_cap);
+                        for s_item in sess_arr.iter_mut() {
+                            if let Some(s_obj) = s_item.as_object_mut() {
+                                if let Some(t) = s_obj.get("title").and_then(Value::as_str) {
+                                    if t.chars().count() > 60 {
+                                        let clipped =
+                                            pipeline_runtime::operators::parse_gate::truncate_chars(
+                                                t, 60, "...",
+                                            )
+                                            .0;
+                                        s_obj.insert("title".into(), Value::String(clipped));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if full_sessions > session_cap {
+                        sobj.insert("sessionTotal".into(), Value::from(full_sessions));
+                    }
+                    let mut full_errors = 0usize;
+                    if let Some(err_arr) = sobj.get_mut("errorSlots").and_then(Value::as_array_mut)
+                    {
+                        full_errors = err_arr.len();
+                        err_arr.truncate(5);
+                    }
+                    if full_errors > 5 {
+                        sobj.insert("errorSlotTotal".into(), Value::from(full_errors));
+                    }
+                }
+            }
+            obj.insert("sessions".into(), sessions_val);
         }
     }
     ok_payload(out)
@@ -1444,12 +1542,16 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if explicit_task_id.is_none() {
         if let Some(tkt_id) = ticket_id_arg {
             let ticket = ctx.rt.get_structured_ticket(tkt_id).ok_or_else(|| {
-                err_text(
-                    AgentErrorCode::ResourceNotFound,
-                    &format!(
+                let msg = if tkt_id.starts_with("BUG-") || tkt_id.starts_with("bug-") {
+                    format!(
+                        "unknown ticket: {tkt_id}（该 ID 为缺陷编号而非工单，请改用 bug.read(bugId=\"{tkt_id}\") 或 bug.search 查看缺陷，勿再传给 swarm.read(ticketId=...)）"
+                    )
+                } else {
+                    format!(
                         "unknown ticket: {tkt_id}（该 ticketId 不存在，请勿重复重试此 ID；请先调用 ledger.op(action=\"ticket_list\") 查看真实工单列表）"
-                    ),
-                )
+                    )
+                };
+                err_text(AgentErrorCode::ResourceNotFound, &msg)
             })?;
             let linked_task = ticket
                 .linked_task_id
@@ -1530,7 +1632,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .filter(|(_, k_eff)| {
                     if !k_eff.is_terminal() {
                         true
-                    } else if terminal_kept < 15 {
+                    } else if terminal_kept < 8 {
                         terminal_kept += 1;
                         true
                     } else {
@@ -1545,16 +1647,47 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .iter()
             .map(|(c, k_eff)| {
                 let mut item = if compact {
-                    json!({
+                    let title = pipeline_runtime::operators::parse_gate::truncate_chars(
+                        &c.title, 60, "...",
+                    )
+                    .0;
+                    let mut v = json!({
                         "taskId": c.task_id,
-                        "title": c.title,
+                        "title": title,
                         "swarmRole": classify_swarm_role_label(c),
-                        "subagentRole": c.subagent_role,
                         "status": k_eff,
-                        "stage": c.stage,
-                        "checkpoint": compact_checkpoint_json(&c.checkpoint),
                         "updatedAt": c.updated_at,
-                    })
+                    });
+                    if let Some(kobj) = v.as_object_mut() {
+                        if let Some(ref sr) = c.subagent_role {
+                            kobj.insert(
+                                "subagentRole".into(),
+                                serde_json::to_value(sr).unwrap_or(Value::Null),
+                            );
+                        }
+                        if let Some(st_val) = c.stage {
+                            kobj.insert(
+                                "stage".into(),
+                                serde_json::to_value(st_val).unwrap_or(Value::Null),
+                            );
+                        }
+                        if let Some(ref ck) = c.checkpoint {
+                            let summary = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                &ck.summary,
+                                48,
+                                "...",
+                            )
+                            .0;
+                            kobj.insert(
+                                "checkpoint".into(),
+                                json!({
+                                    "outcome": ck.outcome,
+                                    "summary": summary,
+                                }),
+                            );
+                        }
+                    }
+                    v
                 } else {
                     let k_ops = compute_task_available_ops(
                         ctx.rt,
@@ -1614,10 +1747,17 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             }
             obj.insert("childrenTotal".into(), Value::from(total_children));
             if let Some(dir_str) = obj.get("directive").and_then(Value::as_str) {
-                if dir_str.chars().count() > 1500 {
+                if dir_str.chars().count() > 1000 {
                     let truncated =
-                        pipeline_runtime::operators::parse_gate::truncate_chars(dir_str, 1500, "...").0;
+                        pipeline_runtime::operators::parse_gate::truncate_chars(dir_str, 1000, "...").0;
                     obj.insert("directive".into(), Value::String(truncated));
+                }
+            }
+            if let Some(out_str) = obj.get("output").and_then(Value::as_str) {
+                if out_str.chars().count() > 1000 {
+                    let truncated =
+                        pipeline_runtime::operators::parse_gate::truncate_chars(out_str, 1000, "...").0;
+                    obj.insert("output".into(), Value::String(truncated));
                 }
             }
         }
