@@ -129,12 +129,14 @@ fn project_ceo_scene<'a>(
     store: &'a UiV2AppStore,
     all_tasks: &[&'a TaskSnapshot],
 ) -> StreamSceneProjection<'a> {
+    let model_or_provider = mux::mux2(
+        store.provider_model.active_model.trim().is_empty(),
+        store.provider_model.active_provider.as_str(),
+        store.provider_model.active_model.as_str(),
+    );
     StreamSceneProjection {
         header_title: "CEO 全局总控".to_string(),
-        header_subtitle: format!(
-            "CEO 独立会话 · {} · {}",
-            store.provider_model.active_provider, store.provider_model.active_model
-        ),
+        header_subtitle: format!("CEO 独立会话 · {model_or_provider}"),
         ceo_global_active_tasks: all_tasks
             .iter()
             .copied()
@@ -230,12 +232,14 @@ fn project_project_scene<'a>(
         })
         .collect();
 
+    let model_or_provider = mux::mux2(
+        store.provider_model.active_model.trim().is_empty(),
+        store.provider_model.active_provider.as_str(),
+        store.provider_model.active_model.as_str(),
+    );
     StreamSceneProjection {
         header_title: proj_name,
-        header_subtitle: format!(
-            "{role_label} · {} · {}",
-            store.provider_model.active_provider, store.provider_model.active_model
-        ),
+        header_subtitle: format!("{role_label} · {model_or_provider}"),
         ceo_global_active_tasks: Vec::new(),
         project_active_tasks,
         project_history_tasks,

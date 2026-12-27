@@ -1266,10 +1266,15 @@ fn render_overview_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -
         ),
         PlanarGroupRow::static_kv(
             "模型路由",
-            format!(
-                "{} · {}",
-                store.provider_model.active_provider, store.provider_model.active_model
-            ),
+            {
+                let m = store.provider_model.active_model.trim();
+                let p = store.provider_model.active_provider.trim();
+                mux::mux2_owned(
+                    m.is_empty(),
+                    p.to_string(),
+                    mux::mux2_owned(p.is_empty(), m.to_string(), format!("{m} · {p}")),
+                )
+            },
             DotSemantic::Normal,
         ),
     ];

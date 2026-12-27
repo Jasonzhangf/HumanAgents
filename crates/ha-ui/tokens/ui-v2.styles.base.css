@@ -1868,7 +1868,7 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
 .composer-toolbar-left.composer-pill-bar{flex:1 1 0;min-width:0;flex-wrap:wrap;gap:4px}
 .composer-toolbar-right{gap:4px}
 .composer-provider-picker-btn,
-.ha-ui-v2-shell.v1-replica .composer-provider-picker-btn{flex:1 1 auto;width:auto;min-width:0;max-width:min(190px,42vw);padding:4px 22px 4px 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;line-height:18px}
+.ha-ui-v2-shell.v1-replica .composer-provider-picker-btn{flex:1 1 auto;width:auto;min-width:0;max-width:min(190px,42vw);padding:4px 22px 4px 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;line-height:18px;text-align:left;direction:ltr}
 .composer-context-ring{position:relative;width:28px;height:28px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--text);display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;cursor:pointer}
 .composer-context-ring:hover{background:color-mix(in srgb,var(--text) 7%,transparent)}
 .composer-context-ring:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
