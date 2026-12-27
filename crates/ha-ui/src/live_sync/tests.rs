@@ -652,3 +652,18 @@
         let ok_html = crate::chips::render_app_shell_chip(&store).unwrap();
         assert!(ok_html.contains("旧主会话消息"));
     }
+
+    #[test]
+    fn bugs_ledger_api_path_is_scoped_to_active_project() {
+        let mut store = UiV2AppStore::demo(1360);
+        store.active_project_id = "routecodex".to_string();
+        assert_eq!(
+            bugs_ledger_api_path(&store),
+            "api/bugs?includeClosed=true&limit=60&projectId=routecodex"
+        );
+        store.active_project_id = "humanagent".to_string();
+        assert_eq!(
+            bugs_ledger_api_path(&store),
+            "api/bugs?includeClosed=true&limit=60&projectId=humanagent"
+        );
+    }

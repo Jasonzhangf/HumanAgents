@@ -614,7 +614,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         proj.is_expanded,
         (),
         |_| {
-            if proj.is_self_source {
+            ha_types::circuit_ops::when(proj.is_self_source, || {
                 let explicit_ak = project_explicit_agent_key(&proj.id);
                 let tm_ak = format!("{}:tech_master", proj.id);
                 let esc_exp_ak = escape_html(&explicit_ak);
@@ -668,7 +668,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 sessions_html.push_str(&format!(
                     r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="dot {exp_dot}" aria-hidden="true"></span><span class="session-title">交互 Agent</span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="dot {tm_dot}" aria-hidden="true"></span><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
                 ));
-            }
+            });
             let local_q = proj.local_query.trim();
             let local_q_lower = local_q.to_lowercase();
             let esc_q = escape_html(&proj.local_query);

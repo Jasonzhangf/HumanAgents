@@ -650,7 +650,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
         "api/runtime/status?includeTasks=true&limit=150",
     );
     push_get_effect(store, "approvals", "api/approvals/inbox");
-    push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+    push_get_effect(store, "bugs", &bugs_ledger_api_path(store));
     push_get_effect(store, "memory", "api/memory/pending");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
     push_get_effect(store, "plugin_list", "api/query/plugin.list");
@@ -743,6 +743,20 @@ pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq:
     );
 }
 
+pub(crate) fn bugs_ledger_api_path(store: &UiV2AppStore) -> String {
+    let pid = store.active_project_id.trim();
+    mux2_lazy(
+        pid.is_empty(),
+        || "api/bugs?includeClosed=true&limit=60".to_string(),
+        || {
+            format!(
+                "api/bugs?includeClosed=true&limit=60&projectId={}",
+                urlencode_component(pid)
+            )
+        },
+    )
+}
+
 pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, explicit_agent_key);
@@ -754,6 +768,7 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
         &format!("design:{project_id}"),
         &format!("design/list?projectId={enc_pid}"),
     );
+    push_get_effect(store, "bugs", &bugs_ledger_api_path(store));
 }
 
 pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {
@@ -817,7 +832,7 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
         });
     });
     when(is_bugs, || {
-        push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+        push_get_effect(store, "bugs", &bugs_ledger_api_path(store));
     });
     when(is_agent_panel, || {
         let ak = store.active_agent_key.clone();

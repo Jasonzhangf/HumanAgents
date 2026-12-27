@@ -11,6 +11,7 @@ use super::EnabledOp;
 use appsdk_table_engine::{decide, Mode};
 use ha_types::UpgradeInboxStatus;
 use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, IS, NOT};
+use pipeline_runtime::operators::lut;
 use serde::{Deserialize, Serialize};
 
 pub const UPGRADE_CATEGORY_LOW_RISK: &str = "low_risk_plugin";
@@ -227,16 +228,30 @@ pub const UPGRADE_TARGET_CATEGORY_TABLE: &[UpgradeCategoryRule] = &[
     UpgradeCategoryRule { kind: TargetMatchKind::Fallback, pattern: "", category: UPGRADE_CATEGORY_HIGH_RISK },
 ];
 
+const TARGET_MATCH_EVALUATORS: &[(TargetMatchKind, fn(&str, &str) -> bool)] = &[
+    (TargetMatchKind::Exact, |norm, pat| norm == pat),
+    (TargetMatchKind::Prefix, |norm, pat| norm.starts_with(pat)),
+    (TargetMatchKind::Contains, |norm, pat| norm.contains(pat)),
+    (TargetMatchKind::Fallback, |_, _| true),
+];
+
+const UPGRADE_CATEGORY_KEYS: &[(&str, &str)] = &[
+    (UPGRADE_CATEGORY_LOW_RISK, UPGRADE_CATEGORY_LOW_RISK),
+    (UPGRADE_CATEGORY_HIGH_RISK, UPGRADE_CATEGORY_HIGH_RISK),
+    (UPGRADE_CATEGORY_KERNEL_OTA, UPGRADE_CATEGORY_KERNEL_OTA),
+];
+
 pub fn classify_upgrade_target_category(target_plugin: &str) -> &'static str {
     let norm = target_plugin.trim().to_ascii_lowercase().replace('_', "-");
     decide(
         UPGRADE_TARGET_CATEGORY_TABLE,
         Mode::Ordered,
-        |rule| match rule.kind {
-            TargetMatchKind::Exact => norm == rule.pattern,
-            TargetMatchKind::Prefix => norm.starts_with(rule.pattern),
-            TargetMatchKind::Contains => norm.contains(rule.pattern),
-            TargetMatchKind::Fallback => true,
+        |rule| {
+            lut::lookup_value(TARGET_MATCH_EVALUATORS, &rule.kind)
+                .ok()
+                .flatten()
+                .map(|pred| pred(&norm, rule.pattern))
+                .unwrap_or(false)
         },
         |rule| Ok(rule.category),
     )
@@ -247,12 +262,9 @@ pub fn classify_upgrade_target_category(target_plugin: &str) -> &'static str {
 }
 
 pub fn normalize_upgrade_category(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        UPGRADE_CATEGORY_LOW_RISK => Some(UPGRADE_CATEGORY_LOW_RISK),
-        UPGRADE_CATEGORY_HIGH_RISK => Some(UPGRADE_CATEGORY_HIGH_RISK),
-        UPGRADE_CATEGORY_KERNEL_OTA => Some(UPGRADE_CATEGORY_KERNEL_OTA),
-        _ => None,
-    }
+    lut::lookup_value(UPGRADE_CATEGORY_KEYS, &raw.trim())
+        .ok()
+        .flatten()
 }
 
 fn is_dedup_token_char(c: char) -> bool {
@@ -260,23 +272,16 @@ fn is_dedup_token_char(c: char) -> bool {
 }
 
 fn normalize_dedup_segment(raw: &str, max_tokens: usize, max_chars: usize) -> String {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for ch in raw.trim().to_lowercase().chars() {
-        if is_dedup_token_char(ch) {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            tokens.push(std::mem::take(&mut cur));
-            if tokens.len() >= max_tokens {
-                break;
-            }
-        }
-    }
-    if !cur.is_empty() && tokens.len() < max_tokens {
-        tokens.push(cur);
-    }
-    let joined = tokens.join("-");
-    joined.chars().take(max_chars).collect()
+    raw.trim()
+        .to_lowercase()
+        .split(|c: char| !is_dedup_token_char(c))
+        .filter(|tok| !tok.is_empty())
+        .take(max_tokens)
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 /// Deterministic normalized deduplication key `<target_plugin>::<signature>`.

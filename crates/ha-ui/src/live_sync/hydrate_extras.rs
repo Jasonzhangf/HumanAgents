@@ -1846,36 +1846,57 @@ fn parse_string_list(val: Option<&Value>) -> Vec<String> {
 }
 
 fn format_cordis_scope_label(val: Option<&Value>) -> String {
-    let Some(scope) = val else {
-        return "global".to_string();
-    };
-    if let Some(s) = scope.as_str() {
-        return s.to_string();
-    }
-    if let Some(obj) = scope.as_object() {
-        if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
-            let pid = obj.get("pluginId").and_then(Value::as_str).unwrap_or("");
-            let ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
-            let proj = obj.get("projectId").and_then(Value::as_str).unwrap_or("");
-            if !pid.is_empty() && !ver.is_empty() {
-                return format!("{kind}:{pid}:{ver}");
-            }
-            if !proj.is_empty() {
-                return format!("{kind}:{proj}");
-            }
-            return kind.to_string();
-        }
-        if let Some(reh) = obj.get("rehearsal").or_else(|| obj.get("Rehearsal")) {
-            let pid = reh.get("pluginId").and_then(Value::as_str).unwrap_or("");
-            let ver = reh.get("version").and_then(Value::as_str).unwrap_or("");
-            return format!("rehearsal:{pid}:{ver}");
-        }
-        if let Some(can) = obj.get("canary").or_else(|| obj.get("Canary")) {
-            let proj = can.get("projectId").and_then(Value::as_str).unwrap_or("");
-            return format!("canary:{proj}");
-        }
-    }
-    "global".to_string()
+    mux_opt_lazy(
+        val,
+        |scope| {
+            scope
+                .as_str()
+                .map(ToString::to_string)
+                .or_else(|| {
+                    let obj = scope.as_object()?;
+                    obj.get("kind")
+                        .and_then(Value::as_str)
+                        .map(|kind| {
+                            let pid = obj.get("pluginId").and_then(Value::as_str).unwrap_or("");
+                            let ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
+                            let proj = obj.get("projectId").and_then(Value::as_str).unwrap_or("");
+                            mux2_lazy(
+                                !pid.is_empty() && !ver.is_empty(),
+                                || format!("{kind}:{pid}:{ver}"),
+                                || {
+                                    mux2_lazy(
+                                        !proj.is_empty(),
+                                        || format!("{kind}:{proj}"),
+                                        || kind.to_string(),
+                                    )
+                                },
+                            )
+                        })
+                        .or_else(|| {
+                            obj.get("rehearsal")
+                                .or_else(|| obj.get("Rehearsal"))
+                                .map(|reh| {
+                                    let pid =
+                                        reh.get("pluginId").and_then(Value::as_str).unwrap_or("");
+                                    let ver =
+                                        reh.get("version").and_then(Value::as_str).unwrap_or("");
+                                    format!("rehearsal:{pid}:{ver}")
+                                })
+                        })
+                        .or_else(|| {
+                            obj.get("canary")
+                                .or_else(|| obj.get("Canary"))
+                                .map(|can| {
+                                    let proj =
+                                        can.get("projectId").and_then(Value::as_str).unwrap_or("");
+                                    format!("canary:{proj}")
+                                })
+                        })
+                })
+                .unwrap_or_else(|| "global".to_string())
+        },
+        || "global".to_string(),
+    )
 }
 
 fn parse_cordis_service_list(val: Option<&Value>) -> Vec<String> {
@@ -1883,25 +1904,29 @@ fn parse_cordis_service_list(val: Option<&Value>) -> Vec<String> {
         .map(|arr| {
             arr.iter()
                 .filter_map(|item| {
-                    if let Some(s) = item.as_str() {
-                        let clean = s.trim();
-                        return (!clean.is_empty()).then(|| clean.to_string());
-                    }
-                    let name = item.get("name").and_then(Value::as_str)?.trim();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    let ver = item
-                        .get("contractVersion")
-                        .or_else(|| item.get("contract_version"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    Some(mux2_lazy(
-                        ver.is_empty(),
-                        || name.to_string(),
-                        || format!("{name}@{ver}"),
-                    ))
+                    mux_opt_lazy(
+                        item.as_str(),
+                        |s| {
+                            let clean = s.trim();
+                            (!clean.is_empty()).then(|| clean.to_string())
+                        },
+                        || {
+                            let name = item.get("name").and_then(Value::as_str)?.trim();
+                            let ver = item
+                                .get("contractVersion")
+                                .or_else(|| item.get("contract_version"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            (!name.is_empty()).then(|| {
+                                mux2_lazy(
+                                    ver.is_empty(),
+                                    || name.to_string(),
+                                    || format!("{name}@{ver}"),
+                                )
+                            })
+                        },
+                    )
                 })
                 .collect()
         })
@@ -2100,41 +2125,37 @@ pub(crate) fn hydrate_cordis_graph(store: &mut UiV2AppStore, val: &Value) {
     let mut services = Vec::new();
     on_some(root.get("services").and_then(Value::as_array), |arr| {
         for s in arr {
-            if let Some(name) = s.as_str() {
-                let clean = name.trim();
-                when(!clean.is_empty(), || {
-                    services.push(crate::store::CordisServiceSpecVm {
+            let maybe_svc = mux_opt_lazy(
+                s.as_str(),
+                |name| {
+                    let clean = name.trim();
+                    (!clean.is_empty()).then(|| crate::store::CordisServiceSpecVm {
                         name: clean.to_string(),
                         ..crate::store::CordisServiceSpecVm::default()
-                    });
-                });
-                continue;
-            }
-            let name = s
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let Some(()) = (!name.is_empty()).then_some(()) else {
-                continue;
-            };
-            services.push(crate::store::CordisServiceSpecVm {
-                name: name.to_string(),
-                contract_version: s
-                    .get("contractVersion")
-                    .or_else(|| s.get("contract_version"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                provider_fiber_id: s
-                    .get("providerFiberId")
-                    .or_else(|| s.get("provider_fiber_id"))
-                    .or_else(|| s.get("provider"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                scope: format_cordis_scope_label(s.get("scope")),
-            });
+                    })
+                },
+                || {
+                    let name = s.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                    (!name.is_empty()).then(|| crate::store::CordisServiceSpecVm {
+                        name: name.to_string(),
+                        contract_version: s
+                            .get("contractVersion")
+                            .or_else(|| s.get("contract_version"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        provider_fiber_id: s
+                            .get("providerFiberId")
+                            .or_else(|| s.get("provider_fiber_id"))
+                            .or_else(|| s.get("provider"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        scope: format_cordis_scope_label(s.get("scope")),
+                    })
+                },
+            );
+            on_some(maybe_svc, |svc| services.push(svc));
         }
     });
     let scopes = root

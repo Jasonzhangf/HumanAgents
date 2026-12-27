@@ -2365,11 +2365,18 @@ pub fn on_generic_backend_op(
                 .find(|it| it.request_id == req_id)
                 .map(|it| it.category == "low_risk_plugin")
                 .unwrap_or(true);
-            let explicit_flag = match arg1.trim() {
-                "true" | "1" => Some(true),
-                "false" | "0" => Some(false),
-                _ => None,
-            };
+            const EXPLICIT_BOOL_FLAGS: &[(&str, bool)] = &[
+                ("true", true),
+                ("1", true),
+                ("false", false),
+                ("0", false),
+            ];
+            let explicit_flag = pipeline_runtime::operators::lut::lookup_value(
+                EXPLICIT_BOOL_FLAGS,
+                &arg1.trim(),
+            )
+            .ok()
+            .flatten();
             let draft_flag = store
                 .upgrade_auto_promote_draft
                 .get(req_id)
