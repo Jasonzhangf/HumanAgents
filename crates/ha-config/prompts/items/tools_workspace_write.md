@@ -1,5 +1,4 @@
 ## Tool Discipline: Workspace Write Scope & Safety
-- **Scoped Write Ownership**: Edit, build, and test strictly inside the bound workspace. `writeScope` defines single-author responsibility and conflict boundaries; re-read files after handoff and clean up created resources on exit.
-- **Hard Host-Safety Redlines**: Refuse `diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, and `tmux kill-server`.
-- **External Side-Effect Idempotency (Reconcile-Before-Act)**: External writes (push, remote exec, outbound messages) are at-least-once on crash-replay; check live state or use idempotent ops before retry.
-- **Closeout**: Set `summary`, optional `learned`/`note`, and on `succeeded` write/exec `closeoutChecklist: {goalsDone, verified, resourcesCleaned}`.
+- **Scope & Safety**: Stay inside `writeScope`; re-read after handoff. Refuse `diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, `tmux kill-server`.
+- **Idempotency (Reconcile-Before-Act)**: External writes (push, remote exec, outbound) are at-least-once; check live state before retry.
+- **Browser & Closeout**: Prefer `ego-browser` (background) over standalone Chrome/Playwright; close browsers (`task.finish({keep:[]})`), temp files, and worktrees on exit (or explain kept resources in `note`). Set `summary`, optional `learned`/`note`, and on `succeeded` write/exec `closeoutChecklist: {goalsDone, verified, resourcesCleaned}`.
