@@ -23,6 +23,7 @@ pub mod edge_state_fsm_op;
 pub mod error_catalog;
 pub mod error_fsm_op;
 pub mod error_storm_op;
+pub mod execution_dag_op;
 pub mod hot_override_fsm_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
@@ -36,6 +37,20 @@ pub use error_storm_op::{
     ERROR_STORM_ADMISSION_BREAKER_STREAK, ERROR_STORM_ADMISSION_GATE_TABLE,
     ERROR_STORM_BACKOFF_TABLE, ERROR_STORM_LOG_HEARTBEAT_MS, ERROR_STORM_LOG_THROTTLE_TABLE,
     ERROR_STORM_TRACKER_MAX_KEYS,
+};
+pub use execution_dag_op::{
+    build_goal_update_receipt, evaluate_goal_update_advisory,
+    evaluate_project_inflight_task_class, evaluate_swarm_send_routing,
+    evaluate_task_update_goal_permission, evaluate_turn_context_inflight_projection,
+    format_coordinator_inflight_tail_digest, format_self_send_error_hint,
+    ActiveBrowserSessionSummary, ActiveManagedExecSummary, GoalUpdateAdvisoryKind,
+    GoalUpdateExecutionStep, InflightProjectTaskSummary, ProjectInflightTaskClass,
+    SwarmSendRouteDecision, SwarmSendRoutingFacts, TaskUpdateGoalPermission,
+    TurnContextInflightProjectionMode, GOAL_UPDATE_ADVISORY_POLICY_TABLE,
+    GOAL_UPDATE_EXECUTION_DAG_STEPS, MAX_RECEIPT_BROWSER_SESSIONS,
+    MAX_RECEIPT_INFLIGHT_TASKS, MAX_RECEIPT_MANAGED_EXEC_JOBS, MAX_TAIL_INFLIGHT_TASKS,
+    PROJECT_INFLIGHT_TASK_CLASS_TABLE, SWARM_SEND_ROUTING_TABLE,
+    TASK_UPDATE_GOAL_PERMISSION_TABLE, TURN_CONTEXT_INFLIGHT_PROJECTION_TABLE,
 };
 pub mod inbox_fsm_op;
 pub mod managed_exec_fsm_op;

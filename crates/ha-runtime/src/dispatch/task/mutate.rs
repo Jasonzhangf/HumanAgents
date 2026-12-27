@@ -614,9 +614,12 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             ctx.snap.policy_subagent_role(),
             ctx.snap.is_design_member(),
         );
-        let is_implicit = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder)
-            == ha_types::ConsoleAgentRole::Implicit;
-        if !role_policy.can_emit_user_chat && !is_implicit {
+        let perm = ha_operators::fsm::evaluate_task_update_goal_permission(
+            ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+            role_policy.can_emit_user_chat,
+            ctx.snap.policy_subagent_role().is_some(),
+        );
+        if perm != ha_operators::fsm::TaskUpdateGoalPermission::Allow {
             return err_outcome(
                 AgentErrorCode::RoleToolNotAllowed,
                 "task.update_goal 仅允许交互 Agent、全局 CEO、技术大师或 Implicit 编排器调用。",
@@ -651,13 +654,26 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .await
             .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e.to_string()))?;
 
-        ok_payload(json!({
-            "ok": true,
-            "taskId": tid,
-            "mode": mode.as_str(),
-            "goalPatchSeq": updated.snapshot.active_goal_patch_seq,
-            "title": updated.snapshot.title,
-        }))
+        let project_id = updated
+            .snapshot
+            .project_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| ctx.caller_project_id());
+        let inflight_tasks = ctx.rt.collect_project_inflight_tasks(&tid, project_id);
+        let inflight_ids: Vec<String> = inflight_tasks.iter().map(|t| t.task_id.clone()).collect();
+        let (exec_jobs, browser_sessions) =
+            ctx.rt.collect_project_active_resources(&inflight_ids, &tid);
+
+        ok_payload(ha_operators::fsm::build_goal_update_receipt(
+            &tid,
+            mode.as_str(),
+            updated.snapshot.active_goal_patch_seq,
+            &updated.snapshot.title,
+            &inflight_tasks,
+            &exec_jobs,
+            &browser_sessions,
+        ))
     })
 }
 
