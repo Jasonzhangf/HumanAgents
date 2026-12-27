@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Single authoritative atomic file & JSON document persistence, stale `.tmp-*` orphan reaper,
 //! and `(len, mtime_ns)` file-stamp cache operator for `ha-store`.
 //! Eliminates dual-track raw JSON writes, process-global `OnceLock` mutex duplication,
@@ -70,8 +71,9 @@ pub fn read_json_document<T: serde::de::DeserializeOwned>(
     with_path_lock(path, || read_json_document_unlocked(path))
 }
 
-/// Atomic read-modify-write on a JSON document under the per-path mutex (falls back to `T::default()`
-/// if missing or corrupt so stateful runtime sidecar maps self-heal cleanly under one lock).
+/// Atomic read-modify-write on a JSON document under the per-path mutex.
+/// Falls back to `T::default()` ONLY when the file does not exist (`ErrorKind::NotFound`);
+/// fails fast on I/O or JSON parse errors so corrupt documents are never silently wiped.
 /// When `f(&mut state)` returns `(true, out)`, persists the mutated state atomically before releasing the lock.
 pub fn mutate_json_document<T, R>(
     path: &Path,
@@ -81,10 +83,7 @@ where
     T: serde::Serialize + serde::de::DeserializeOwned + Default,
 {
     with_path_lock(path, || {
-        let mut state = read_json_document_unlocked::<T>(path)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let mut state = read_json_document_unlocked::<T>(path)?.unwrap_or_default();
         let (should_write, out) = f(&mut state);
         if should_write {
             let raw = serde_json::to_string_pretty(&state)
@@ -168,7 +167,7 @@ impl IncrementalFileIdentity {
         #[cfg(not(unix))]
         {
             let _ = other;
-            true
+            false
         }
     }
 }
@@ -299,6 +298,11 @@ impl<A, P> IncrementalJsonlFoldCache<A, P> {
             match reader.read_line(&mut raw_line) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if !raw_line.ends_with('\n') {
+                        // Do not advance `consumed_len` past an unterminated trailing partial line;
+                        // wait until the writer completes the line (matching append path behavior).
+                        break;
+                    }
                     consumed_len += n as u64;
                     let trimmed = raw_line.trim();
                     if trimmed.is_empty() {
@@ -399,6 +403,87 @@ mod incremental_fold_tests {
         let r4 = load(&cache);
         assert_eq!(*r4, vec![("z".into(), 7)]);
         assert_eq!(folded_entries.load(Ordering::SeqCst), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutate_json_document_fails_fast_on_corrupt_json_without_wiping_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mutate-corrupt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let corrupt = "{ not valid json";
+        std::fs::write(&path, corrupt).unwrap();
+
+        let err = mutate_json_document::<BTreeMap<String, String>, ()>(&path, |map| {
+            map.insert("k".into(), "v".into());
+            (true, ())
+        })
+        .expect_err("corrupt JSON must fail fast instead of silently resetting to default");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            corrupt,
+            "corrupt file contents must not be overwritten"
+        );
+
+        let missing = dir.join("missing.json");
+        let created = mutate_json_document::<BTreeMap<String, String>, usize>(&missing, |map| {
+            map.insert("ok".into(), "1".into());
+            (true, map.len())
+        })
+        .expect("missing file should initialize from T::default()");
+        assert_eq!(created, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incremental_fold_full_replay_waits_for_unterminated_trailing_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-inc-partial-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ledger.jsonl");
+        let complete = mk_line(1, "a", 10);
+        let full_second = mk_line(2, "b", 20);
+        let partial_split = full_second.len() / 2;
+        std::fs::write(
+            &path,
+            format!("{}{}", complete, &full_second[..partial_split]),
+        )
+        .unwrap();
+
+        let cache: IncrementalJsonlFoldCache<BTreeMap<String, i64>, Vec<(String, i64)>> =
+            IncrementalJsonlFoldCache::new();
+        let load = |c: &IncrementalJsonlFoldCache<BTreeMap<String, i64>, Vec<(String, i64)>>| {
+            c.read_or_fold(
+                &path,
+                BTreeMap::new,
+                |acc, e| {
+                    let k = e.data["k"].as_str().unwrap().to_string();
+                    let v = e.data["v"].as_i64().unwrap();
+                    acc.insert(k, v);
+                },
+                |acc| acc.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            )
+            .unwrap()
+        };
+
+        let r1 = load(&cache);
+        assert_eq!(*r1, vec![("a".into(), 10)]);
+
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(full_second[partial_split..].as_bytes()).unwrap();
+            f.flush().unwrap();
+        }
+        let r2 = load(&cache);
+        assert_eq!(*r2, vec![("a".into(), 10), ("b".into(), 20)]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

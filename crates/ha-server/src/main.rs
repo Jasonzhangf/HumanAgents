@@ -538,6 +538,9 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     }
 
     let runtime = KernelRuntime::new(cfg.clone(), false);
+    if let Err(err) = runtime.reload_runtime_settings_from_disk() {
+        eprintln!("[ha-server][main] reload_runtime_settings_from_disk warning: {err}");
+    }
     if let Err(err) = runtime.plugin_host.reconcile_legacy_overrides_on_boot() {
         eprintln!("[ha-server][main] plugin_host legacy override reconciliation failed: {err}");
     }
@@ -578,6 +581,19 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 release_unused_allocator_pages();
+                if !rt_lkg.is_restarting_freeze() {
+                    match rt_lkg.plugin_host.sweep_observing_plugins() {
+                        Ok(promoted) if !promoted.is_empty() => {
+                            eprintln!(
+                                "[plugin-host] auto-promoted observing plugins to LKG: {promoted:?}"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            eprintln!("[plugin-host] sweep_observing_plugins failed: {err}");
+                        }
+                    }
+                }
                 let uptime = rt_lkg.uptime_secs();
                 let ok_reqs = rt_lkg.successful_requests_count();
                 if let Some(promoted) =
@@ -606,7 +622,11 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             loop {
                 let rt_pass = Arc::clone(&rt_compact);
                 let result = tokio::task::spawn_blocking(move || {
-                    rt_pass.run_compaction(7, None, false)
+                    let archive_days = rt_pass
+                        .bedrock_tunables()
+                        .storage_and_boot
+                        .auto_archive_after_days;
+                    rt_pass.run_compaction(archive_days, None, false)
                 })
                 .await;
                 match result {
@@ -624,7 +644,12 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
                     Ok(Err(err)) => eprintln!("[compactor] daily compaction failed: {err}"),
                     Err(err) => eprintln!("[compactor] daily compaction join failed: {err}"),
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+                let cadence_hours = rt_compact
+                    .bedrock_tunables()
+                    .storage_and_boot
+                    .compaction_cadence_hours
+                    .clamp(1, 168);
+                tokio::time::sleep(std::time::Duration::from_secs(cadence_hours * 3600)).await;
             }
         });
     }

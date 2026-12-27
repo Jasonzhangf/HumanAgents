@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Unified RSI Dynamic Plugin Host (`~/.humanagent/plugins/`).
 //!
 //! Composes five single-owner components:
@@ -38,24 +39,31 @@ pub use rehearsal::{
 pub use routing::ResolvedPluginSlot;
 pub use sidecar::{SidecarHost, SidecarSlotKey};
 pub use wasm_sandbox::{
-    execute_wasm_operator, execute_wasm_operator_bytes, validate_wasm_operator_module,
+    execute_wasm_operator, execute_wasm_operator_bytes, execute_wasm_operator_bytes_with_limit,
+    execute_wasm_operator_with_limits, is_wasm_module_cached, validate_wasm_operator_module,
     DEFAULT_WASM_OPERATOR_FUEL, MAX_WASM_IO_BYTES,
 };
 
 use ha_operators::fsm::{is_sidecar_transport, PluginObservationVerdict};
-use ha_types::{PluginEntryState, PluginKind, PluginTransport, RehearsalReceipt};
+use ha_types::{
+    BedrockTunables, PluginEntryState, PluginKind, PluginLifecycleStatus, PluginTransport,
+    RehearsalReceipt,
+};
 use rehearsal::RehearsalRunMetrics;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// Default observation window for `Observing` plugins before auto-promoting to `Lkg`.
-pub const DEFAULT_OBSERVATION_WINDOW_MS: u64 = 5 * 60 * 1000;
+/// Unified SSOT re-exported from `ha_operators::fsm::DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS`.
+pub const DEFAULT_OBSERVATION_WINDOW_MS: u64 =
+    ha_operators::fsm::DEFAULT_PLUGIN_OBSERVATION_WINDOW_MS;
 
 /// Consecutive runtime failures during `Observing` that trigger automatic rollback to `Lkg`.
-pub const DEFAULT_OBSERVING_FAILURE_THRESHOLD: u32 = 3;
+pub const DEFAULT_OBSERVING_FAILURE_THRESHOLD: u32 =
+    ha_operators::fsm::DEFAULT_PLUGIN_CIRCUIT_BREAKER_THRESHOLD;
 
 /// Unified dynamic plugin host attached to `KernelRuntime`.
 pub struct PluginHost {
@@ -63,7 +71,19 @@ pub struct PluginHost {
     pub sidecar: SidecarHost,
     pub cordis: CordisBus,
     data_root: PathBuf,
+    tunables: Arc<RwLock<BedrockTunables>>,
     pub(crate) rehearsal_sessions: Mutex<BTreeMap<SidecarSlotKey, RehearsalRunMetrics>>,
+}
+
+fn load_initial_bedrock_tunables_from_disk(data_root: &Path) -> BedrockTunables {
+    let settings_path = data_root.join("runtime-settings.json");
+    let raw = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("bedrockTunables").cloned())
+        .and_then(|v| serde_json::from_value::<BedrockTunables>(v).ok())
+        .unwrap_or_default();
+    ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(raw)
 }
 
 impl PluginHost {
@@ -71,12 +91,186 @@ impl PluginHost {
         let data_root = data_root.as_ref().to_path_buf();
         let plugins_root = data_root.join("plugins");
         let run_dir = plugins_root.join("run");
+        let initial_tunables = load_initial_bedrock_tunables_from_disk(&data_root);
+        let initial_retention = initial_tunables.plugin_host.healthy_version_retention;
+        let tunables = Arc::new(RwLock::new(initial_tunables));
+        let mut sidecar = SidecarHost::new(run_dir);
+        sidecar.attach_tunables_handle(Arc::clone(&tunables));
+        let cordis = CordisBus::new();
+        cordis.set_lkg_retention(initial_retention);
         Self {
             registry: PluginRegistry::new(plugins_root),
-            sidecar: SidecarHost::new(run_dir),
-            cordis: CordisBus::new(),
+            sidecar,
+            cordis,
             data_root,
+            tunables,
             rehearsal_sessions: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Attaches a shared live `BedrockTunables` handle (propagated to `SidecarHost` and `CordisBus`).
+    pub fn attach_tunables_handle(&mut self, handle: Arc<RwLock<BedrockTunables>>) {
+        let retention = handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .plugin_host
+            .healthy_version_retention;
+        self.sidecar.attach_tunables_handle(Arc::clone(&handle));
+        self.cordis.set_lkg_retention(retention);
+        self.tunables = handle;
+    }
+
+    /// Updates live `BedrockTunables` for `PluginHost`, `SidecarHost`, and `CordisBus`.
+    pub fn set_tunables(&self, next: &BedrockTunables) {
+        let clamped = ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(next.clone());
+        let retention = clamped.plugin_host.healthy_version_retention;
+        *self.tunables.write().unwrap_or_else(|e| e.into_inner()) = clamped.clone();
+        self.sidecar.set_tunables(&clamped);
+        self.cordis.set_lkg_retention(retention);
+    }
+
+    /// Returns a snapshot of the live `BedrockTunables`.
+    pub fn tunables(&self) -> BedrockTunables {
+        self.tunables
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Mounts or upgrades a production `CordisScope::Global` fiber for `(plugin_id, version)`.
+    /// Returns any prior provider fiber IDs that transitioned into `Draining`.
+    pub fn mount_or_upgrade_global_fiber(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        contract_version: &str,
+    ) -> Result<Vec<String>, String> {
+        let fiber_id = format!("global:{plugin_id}@{version}");
+        let service_name = format!("plugin:{plugin_id}");
+        let snap = self.cordis.snapshot();
+        if snap.fibers.iter().any(|f| {
+            f.fiber_id == fiber_id
+                && f.scope == CordisScope::Global
+                && f.status == ha_operators::fsm::CordisFiberStatus::Active
+        }) {
+            return Ok(Vec::new());
+        }
+        let has_existing_provider = snap
+            .services
+            .iter()
+            .any(|s| s.scope == CordisScope::Global && s.service_name == service_name);
+        let spec = FiberSpec {
+            fiber_id,
+            plugin_id: plugin_id.to_string(),
+            version: version.to_string(),
+            scope: CordisScope::Global,
+            provides: vec![ServiceSpec {
+                name: service_name,
+                contract_version: contract_version.to_string(),
+            }],
+            injects: Vec::new(),
+        };
+        if has_existing_provider {
+            let outcome = self.cordis.upgrade_provider(spec)?;
+            Ok(outcome.draining_fibers)
+        } else {
+            self.cordis.mount_fiber(spec)?;
+            Ok(Vec::new())
+        }
+    }
+
+    /// Disposes all non-disposed `CordisScope::Global` fibers for `plugin_id` except `keep_version`.
+    pub fn dispose_global_fibers_for_plugin(
+        &self,
+        plugin_id: &str,
+        keep_version: Option<&str>,
+    ) {
+        let target_ids: Vec<String> = self
+            .cordis
+            .snapshot()
+            .fibers
+            .into_iter()
+            .filter(|f| {
+                f.scope == CordisScope::Global
+                    && f.plugin_id == plugin_id
+                    && f.status != ha_operators::fsm::CordisFiberStatus::Disposed
+                    && keep_version.is_none_or(|kv| f.version != kv)
+            })
+            .map(|f| f.fiber_id)
+            .collect();
+        for fid in target_ids {
+            if let Err(err) = self.cordis.dispose_fiber(&fid) {
+                eprintln!("[plugin-host] failed to dispose global fiber {fid}: {err}");
+            }
+        }
+    }
+
+    /// Promotes any `Observing` plugins whose observation window elapsed with zero failures to
+    /// `Lkg` and prunes old versions according to live `healthy_version_retention`.
+    pub fn sweep_observing_plugins(&self) -> Result<Vec<String>, String> {
+        let state = self.registry.load_state()?;
+        let p_tun = self.tunables().plugin_host;
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let mut promoted = Vec::new();
+        for (plugin_id, entry) in state.plugins {
+            if entry.status != PluginLifecycleStatus::Observing {
+                continue;
+            }
+            if entry.consecutive_failures > 0 {
+                continue;
+            }
+            let started_ms = entry.observation_started_ms.unwrap_or(now_ms);
+            if now_ms.saturating_sub(started_ms) < p_tun.observation_window_ms {
+                continue;
+            }
+            match self.registry.record_observation_outcome_with_retention(
+                &plugin_id,
+                true,
+                now_ms,
+                p_tun.observation_window_ms,
+                p_tun.observing_failure_threshold,
+                p_tun.healthy_version_retention,
+            ) {
+                Ok((_updated, PluginObservationVerdict::PromoteToLkg)) => {
+                    promoted.push(plugin_id);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[plugin-host] sweep_observing_plugins failed for {plugin_id}: {err}"
+                    );
+                }
+            }
+        }
+        Ok(promoted)
+    }
+
+    fn record_declarative_observation_tick(&self, plugin_id: &str, version: &str, ok: bool) {
+        let is_observing_active = self
+            .registry
+            .get_entry(plugin_id)
+            .ok()
+            .flatten()
+            .is_some_and(|e| {
+                e.status == PluginLifecycleStatus::Observing
+                    && e.active_version.as_deref() == Some(version)
+            });
+        if !is_observing_active {
+            return;
+        }
+        let p_tun = self.tunables().plugin_host;
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if let Err(err) = self.registry.record_observation_outcome_with_retention(
+            plugin_id,
+            ok,
+            now_ms,
+            p_tun.observation_window_ms,
+            p_tun.observing_failure_threshold,
+            p_tun.healthy_version_retention,
+        ) {
+            eprintln!(
+                "[plugin-host] declarative observation tick failed for {plugin_id}@{version}: {err}"
+            );
         }
     }
 
@@ -286,6 +480,7 @@ impl PluginHost {
         latency_ms: u64,
     ) {
         let key = SidecarSlotKey::new(plugin_id, version);
+        let p_tun = self.tunables().plugin_host;
         {
             let mut sessions = self
                 .rehearsal_sessions
@@ -296,7 +491,7 @@ impl PluginHost {
                 if !ok {
                     metrics.error_count = metrics.error_count.saturating_add(1);
                 }
-                if metrics.latency_samples_ms.len() < 512 {
+                if metrics.latency_samples_ms.len() < p_tun.rehearsal_latency_sample_cap.max(1) {
                     metrics.latency_samples_ms.push(latency_ms);
                 }
             }
@@ -315,12 +510,13 @@ impl PluginHost {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        if let Ok((_entry, verdict)) = self.registry.record_observation_outcome(
+        if let Ok((_entry, verdict)) = self.registry.record_observation_outcome_with_retention(
             plugin_id,
             ok,
             now_ms,
-            DEFAULT_OBSERVATION_WINDOW_MS,
-            DEFAULT_OBSERVING_FAILURE_THRESHOLD,
+            p_tun.observation_window_ms,
+            p_tun.observing_failure_threshold,
+            p_tun.healthy_version_retention,
         ) {
             if verdict == PluginObservationVerdict::AutoRollbackToLkg {
                 if let Err(err) = self
@@ -412,6 +608,7 @@ impl PluginHost {
                     .version_dir(&plugin_id, &version)
                     .join(&manifest.entrypoint);
                 if path.is_file() {
+                    self.record_declarative_observation_tick(&plugin_id, &version, true);
                     return Ok(Some((format!("plugin:{plugin_id}@{version}"), path)));
                 }
             }
@@ -451,11 +648,13 @@ impl PluginHost {
                     .join(&manifest.entrypoint);
                 if path.is_file() {
                     let content = std::fs::read_to_string(&path).map_err(|e| {
+                        self.record_declarative_observation_tick(plugin_id, &version, false);
                         format!(
                             "failed to read declarative plugin {plugin_id}@{version} ({}): {e}",
                             path.display()
                         )
                     })?;
+                    self.record_declarative_observation_tick(plugin_id, &version, true);
                     return Ok(Some((content, format!("plugin:{plugin_id}@{version}"))));
                 }
             }
@@ -528,6 +727,7 @@ impl PluginHost {
             "workspaceCwd": workspace_cwd,
         });
 
+        let p_tun = self.tunables().plugin_host;
         let started = Instant::now();
         let res = match manifest.transport {
             PluginTransport::WasmSandbox => {
@@ -535,10 +735,13 @@ impl PluginHost {
                     .registry
                     .version_dir(&matched_plugin_id, &version)
                     .join(&manifest.entrypoint);
-                wasm_sandbox::execute_wasm_operator(
+                wasm_sandbox::execute_wasm_operator_with_limits(
                     &wasm_path,
+                    &matched_plugin_id,
+                    &version,
                     &payload,
-                    DEFAULT_WASM_OPERATOR_FUEL,
+                    p_tun.wasm_operator_fuel_limit,
+                    p_tun.wasm_max_io_bytes,
                 )
                 .map(|v| serde_json::to_string(&v).unwrap_or_else(|_| v.to_string()))
             }
@@ -549,7 +752,7 @@ impl PluginHost {
                     &version,
                     "tool.execute",
                     payload,
-                    Duration::from_millis(manifest.drain_timeout_ms.clamp(1_000, 120_000)),
+                    Duration::from_millis(p_tun.default_rpc_timeout_ms.clamp(1_000, 300_000)),
                 )
                 .await
                 .map(|v| match v.as_str() {

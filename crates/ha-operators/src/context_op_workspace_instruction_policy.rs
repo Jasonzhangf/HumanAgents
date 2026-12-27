@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 /// Single-source-of-truth scanner for global/project `AGENTS.md` and `skills/*/SKILL.md`
 /// used by both model prompt assembly (`load_workspace_instructions`) and `/api/debug/context`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

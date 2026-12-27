@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use std::sync::Arc;
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
@@ -209,15 +210,28 @@ pub(crate) fn merge_bounded_turn_file_changes(
     *dst = bound_file_changes_for_persistence(dst);
 }
 
-pub(crate) fn reduce_single_tool_result(
+fn effective_tool_output_inline_char_limit(
+    tool_name: &str,
+    ctx_tunables: &ha_types::ContextTunables,
+) -> usize {
+    let base = ha_operators::tool_ops::tool_output_inline_char_limit(tool_name);
+    if base <= ha_operators::tool_ops::HIGH_NOISE_TOOL_OUTPUT_INLINE_CHAR_LIMIT {
+        ctx_tunables.tool_output_inline_high_noise_chars
+    } else {
+        ctx_tunables.tool_output_inline_default_chars
+    }
+}
+
+pub(crate) fn reduce_single_tool_result_with_tunables(
     call: &ToolCall,
     tr: &ha_types::ToolResult,
     duration_ms: u128,
     round_model_timing: &Value,
     trace_path_display: &str,
+    ctx_tunables: &ha_types::ContextTunables,
 ) -> ReducedToolRecord {
     const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
-    let max_tool_model_chars = ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
+    let max_tool_model_chars = effective_tool_output_inline_char_limit(&tr.name, ctx_tunables);
 
     let parsed_shell = if let Some(sem) = tr.semantic.as_ref() {
         sem.shell_tool.clone()
@@ -352,6 +366,24 @@ pub(crate) fn reduce_single_tool_result(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reduce_single_tool_result(
+    call: &ToolCall,
+    tr: &ha_types::ToolResult,
+    duration_ms: u128,
+    round_model_timing: &Value,
+    trace_path_display: &str,
+) -> ReducedToolRecord {
+    reduce_single_tool_result_with_tunables(
+        call,
+        tr,
+        duration_ms,
+        round_model_timing,
+        trace_path_display,
+        &ha_types::ContextTunables::default(),
+    )
+}
+
 
 impl KernelRuntime {
     fn record_tool_call(
@@ -481,6 +513,12 @@ impl KernelRuntime {
         mut state: TurnToolState,
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
+        let bedrock_tunables = self.bedrock_tunables();
+        let max_read_image_bytes = bedrock_tunables.context.max_read_image_bytes as u64;
+        let max_consecutive_tool_failures = bedrock_tunables
+            .turn_loop
+            .max_consecutive_tool_failures
+            .clamp(1, u8::MAX as usize) as u8;
 
         // Unwrap any Layer-2 `tool.call(name, arguments)` envelopes BEFORE role budget,
         // authorization, and sandbox gates run so cold tools share 100% identical enforcement.
@@ -622,11 +660,12 @@ impl KernelRuntime {
                 for (idx, call) in batch.iter().cloned() {
                     if call.name == "read_image" {
                         let t0 = std::time::Instant::now();
-                        let (res, img_opt) = exec_read_image_tool(
+                        let (res, img_opt) = exec_read_image_tool_with_max_bytes(
                             ws_root,
                             &self.config.data_root,
                             task_id,
                             &call,
+                            max_read_image_bytes,
                         );
                         if let Some((img, note)) = img_opt {
                             transient_images.push(img);
@@ -847,6 +886,8 @@ impl KernelRuntime {
                 let args_json = serde_json::to_value(&call.arguments).unwrap_or(Value::Null);
                 let mut used_kernel_tool = false;
                 let mut used_hot_tool = false;
+                let mut was_deduplicated = false;
+                let mut executed_side_effect_eligible = false;
                 let cached_idempotent = match_high_risk_idempotent_external_tool(call)
                     .filter(|_| !call.call_id.trim().is_empty())
                     .and_then(|rule| {
@@ -867,6 +908,7 @@ impl KernelRuntime {
                     .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
                 let tr = if let Some(cached_tr) = cached_idempotent {
                     used_kernel_tool = true;
+                    was_deduplicated = true;
                     cached_tr
                 } else if let Some(plugin_res) = self
                     .plugin_host
@@ -881,6 +923,7 @@ impl KernelRuntime {
                     .await
                 {
                     used_hot_tool = true;
+                    executed_side_effect_eligible = true;
                     let (ok, output) = match plugin_res {
                         Ok(out) => (true, out),
                         Err(msg) => (false, msg),
@@ -900,6 +943,7 @@ impl KernelRuntime {
                     snap.workspace_cwd.as_deref(),
                 ) {
                     used_hot_tool = true;
+                    executed_side_effect_eligible = true;
                     let (ok, output) = match hot_res {
                         Ok(out) => (true, out),
                         Err(msg) => (false, msg),
@@ -912,11 +956,12 @@ impl KernelRuntime {
                         semantic: None,
                     }
                 } else if call.name == "read_image" {
-                    let (res, img_opt) = exec_read_image_tool(
+                    let (res, img_opt) = exec_read_image_tool_with_max_bytes(
                         ws_root,
                         &self.config.data_root,
                         task_id,
                         call,
+                        max_read_image_bytes,
                     );
                     if let Some((img, note)) = img_opt {
                         transient_images.push(img);
@@ -952,30 +997,7 @@ impl KernelRuntime {
                     .await
                 } {
                     used_kernel_tool = true;
-                    if let Some(rule) = match_high_risk_idempotent_external_tool(call)
-                        .filter(|_| !call.call_id.trim().is_empty())
-                    {
-                        let rec = ha_types::ToolSideEffectCommitRecord {
-                            tool_call_id: call.call_id.trim().to_string(),
-                            idempotency_key: build_external_tool_idempotency_key(
-                                task_id, call, rule,
-                            ),
-                            tool_name: call.name.clone(),
-                            side_effect_domain: rule.side_effect_domain.to_string(),
-                            ok: kernel_tr.ok,
-                            output: kernel_tr.output.clone(),
-                            committed_at: chrono::Utc::now().to_rfc3339(),
-                        };
-                        if let Err(err) = self.store.record_committed_side_effect(task_id, &rec) {
-                            return self.stop_tool_batch(
-                                snap,
-                                ToolJournalFailure::Result,
-                                err,
-                                &tool_calls[idx..],
-                                state,
-                            );
-                        }
-                    }
+                    executed_side_effect_eligible = true;
                     let target_is_self = call
                         .arguments
                         .get("taskId")
@@ -1060,6 +1082,32 @@ impl KernelRuntime {
                         },
                     }
                 };
+                if !was_deduplicated && executed_side_effect_eligible {
+                    if let Some(rule) = match_high_risk_idempotent_external_tool(call)
+                        .filter(|_| !call.call_id.trim().is_empty())
+                    {
+                        let rec = ha_types::ToolSideEffectCommitRecord {
+                            tool_call_id: call.call_id.trim().to_string(),
+                            idempotency_key: build_external_tool_idempotency_key(
+                                task_id, call, rule,
+                            ),
+                            tool_name: call.name.clone(),
+                            side_effect_domain: rule.side_effect_domain.to_string(),
+                            ok: tr.ok,
+                            output: tr.output.clone(),
+                            committed_at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        if let Err(err) = self.store.record_committed_side_effect(task_id, &rec) {
+                            return self.stop_tool_batch(
+                                snap,
+                                ToolJournalFailure::Result,
+                                err,
+                                &tool_calls[idx..],
+                                state,
+                            );
+                        }
+                    }
+                }
                 let elapsed_ms = t0.elapsed().as_millis();
                 if !used_hot_tool && !used_kernel_tool {
                     self.record_tool_telemetry_if_observed(
@@ -1110,12 +1158,13 @@ impl KernelRuntime {
                     self.cache_task_snapshot(task_id, current);
                 }
             }
-            let reduced = reduce_single_tool_result(
+            let reduced = reduce_single_tool_result_with_tunables(
                 call,
                 &tr,
                 duration_ms,
                 round_model_timing,
                 &trace_path_display,
+                &bedrock_tunables.context,
             );
             let receipt = {
                 self.store
@@ -1228,7 +1277,7 @@ impl KernelRuntime {
                 });
             }
             let max_tool_model_chars =
-                ha_operators::tool_ops::tool_output_inline_char_limit(&tr.name);
+                effective_tool_output_inline_char_limit(&tr.name, &bedrock_tunables.context);
             // Normal-run recoverable spill persistence policy (skips read tools to avoid loops).
             let spill_disposition = ha_operators::tool_ops::evaluate_tool_output_spill_policy(
                 operation,
@@ -1237,19 +1286,16 @@ impl KernelRuntime {
             let spill_path = match spill_disposition {
                 ha_operators::tool_ops::ToolSpillDisposition::PersistSpillFile => {
                     let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
-                    if let Err(err) = std::fs::create_dir_all(&spill_dir) {
+                    if let Err(err) = ha_store::ensure_dir_exists(&spill_dir) {
                         eprintln!(
                             "[ha-runtime] spill dir create failed for {task_id}: {err}"
                         );
                         None
                     } else {
-                        let safe_call: String = call
-                            .call_id
-                            .chars()
-                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                            .collect();
-                        let p = spill_dir.join(format!("{task_id}-{safe_call}.txt"));
-                        match std::fs::write(&p, &tr.output) {
+                        let safe_task = super::tool_fold::safe_file_segment(task_id, 0);
+                        let safe_call = super::tool_fold::safe_file_segment(&call.call_id, idx);
+                        let p = spill_dir.join(format!("{safe_task}-{safe_call}.txt"));
+                        match ha_store::write_file_atomic(&p, &tr.output) {
                             Ok(()) => Some(p.display().to_string()),
                             Err(err) => {
                                 eprintln!(
@@ -1282,7 +1328,7 @@ impl KernelRuntime {
                     state.last_failed_tool.take(),
                     state.consecutive_tool_failures,
                     max_tool_model_chars,
-                    ha_operators::fsm::MAX_CONSECUTIVE_TOOL_FAILURES,
+                    max_consecutive_tool_failures,
                 ) {
                     Ok(batch) => batch,
                     Err(err) => {
@@ -1368,7 +1414,7 @@ impl KernelRuntime {
                     can_proactive_save: tool_policy.allowed_names.contains(&"checkpoint.save"),
                 }
             });
-            let footer = ha_operators::fsm::format_tool_round_execution_footer_with_context(
+            let footer = ha_operators::fsm::repeat_tool_guard_op::format_tool_round_execution_footer_with_context_and_offsets(
                 &slot_name,
                 &now_local,
                 &now_utc,
@@ -1378,11 +1424,17 @@ impl KernelRuntime {
                 state.turn_tool_calls_used,
                 swarm_slot_tag.as_deref(),
                 watermark,
+                bedrock_tunables.context.context_watermark_suggest_offset_percent,
+                bedrock_tunables.context.context_watermark_urgent_offset_percent,
             );
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");
                 last_msg.content.push_str(&footer);
-                let ledger_entries = self.store.replay(&journal_path);
+                let ledger_entries = self.store.replay_fold(&journal_path, Vec::new(), |acc, entry| {
+                    if matches!(entry.kind.as_str(), "tool.call" | "tool.result") {
+                        acc.push(entry);
+                    }
+                });
                 let ledger =
                     ha_operators::closeout_checklist_op::derive_task_resource_ledger(&ledger_entries);
                 if let Some(reminder) =
@@ -1493,18 +1545,25 @@ impl KernelRuntime {
 }
 
 
-pub(crate) fn exec_read_image_tool(
+pub(crate) fn exec_read_image_tool_with_max_bytes(
     ws_root: &std::path::Path,
     data_root: &std::path::Path,
     task_id: &str,
     call: &ha_types::ToolCall,
+    max_read_image_bytes: u64,
 ) -> (ha_types::ToolResult, Option<(ha_types::ImageAttachment, String)>) {
     let raw_path = call
         .arguments
         .get("path")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    match super::context::load_local_image_attachment(ws_root, data_root, task_id, raw_path) {
+    match super::context::load_local_image_attachment_with_max_bytes(
+        ws_root,
+        data_root,
+        task_id,
+        raw_path,
+        max_read_image_bytes,
+    ) {
         Ok((img, display_path, byte_len)) => {
             let mime = img.mime_type.clone();
             let note = format!("{display_path} ({mime}, {byte_len} bytes)");
@@ -1533,6 +1592,22 @@ pub(crate) fn exec_read_image_tool(
             None,
         ),
     }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn exec_read_image_tool(
+    ws_root: &std::path::Path,
+    data_root: &std::path::Path,
+    task_id: &str,
+    call: &ha_types::ToolCall,
+) -> (ha_types::ToolResult, Option<(ha_types::ImageAttachment, String)>) {
+    exec_read_image_tool_with_max_bytes(
+        ws_root,
+        data_root,
+        task_id,
+        call,
+        ha_types::ContextTunables::default().max_read_image_bytes as u64,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

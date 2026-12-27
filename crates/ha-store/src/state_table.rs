@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Unified strongly-typed JSON state table backed by `ha-store` per-path locking and atomic writes.
 //! Eliminates scattered `std::fs::{read_to_string, write}` + `serde_json` + ad-hoc lock boilerplate
 //! across `ha-runtime` sidecar state files.

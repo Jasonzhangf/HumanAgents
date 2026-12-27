@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use std::sync::Arc;
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
@@ -28,6 +29,18 @@ type ModelAttemptSuccess = (
     Option<u64>,
     Option<String>,
 );
+
+fn restore_messages_for_paused_auto_summary(
+    req_messages: &mut Vec<ModelMessage>,
+    pre_budget_messages: Option<Vec<ModelMessage>>,
+    original_messages: &[ModelMessage],
+    resume_message: Option<&ModelMessage>,
+    reminder: Option<ModelMessage>,
+) {
+    *req_messages = pre_budget_messages.unwrap_or_else(|| original_messages.to_vec());
+    req_messages.extend(resume_message.cloned());
+    req_messages.extend(reminder);
+}
 
 impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
@@ -216,6 +229,8 @@ impl KernelRuntime {
                             let pause_auto_summary = ha_operators::fsm::evaluate_compaction_pressure_backoff(
                                 &compaction_pressure_state,
                             ) == ha_operators::fsm::CompactionPressureDisposition::PauseAutoSummary;
+                            let pre_budget_messages = (pause_auto_summary && !force_rotate)
+                                .then(|| req.messages.clone());
                             match self.prepare_step_context_budget_with_force_rotate(
                                 task_id,
                                 snap,
@@ -240,9 +255,14 @@ impl KernelRuntime {
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
                                     if pause_auto_summary && !force_rotate {
+                                        restore_messages_for_paused_auto_summary(
+                                            &mut req.messages,
+                                            pre_budget_messages,
+                                            &messages,
+                                            layout.resume_message(),
+                                            reminder,
+                                        );
                                         pending_rotation = None;
-                                        req.messages.extend(layout.resume_message().cloned());
-                                        req.messages.extend(reminder);
                                     } else {
                                         pending_rotation = Some(rot);
                                     }
@@ -260,10 +280,13 @@ impl KernelRuntime {
                                     None,
                                 )
                                 .unwrap_or(req_tool_tokens);
-                                let fit = ha_operators::fsm::evaluate_fitted_output_cap(
+                                let turn_loop_tunables = self.bedrock_tunables().turn_loop;
+                                let fit = ha_operators::fsm::output_cap_policy_op::evaluate_fitted_output_cap_with_tunables(
                                     self.config.context_window_tokens,
                                     est_input,
                                     req.endpoint.max_tokens,
+                                    turn_loop_tunables.min_fitted_output_tokens as u64,
+                                    turn_loop_tunables.output_cap_safety_margin_tokens,
                                 );
                                 last_output_cap_fit = fit;
                                 req.endpoint.max_tokens = fit.effective_max_tokens;
@@ -503,7 +526,9 @@ impl KernelRuntime {
                     if *abort_rx.borrow() && step_flow.is_continue() {
                         turn.transition(TurnOp::Abort)?;
                     }
-                    turn.transition(TurnOp::Finalize)?;
+                    if turn.phase != ha_operators::fsm::TurnLoopState::Aborted {
+                        turn.transition(TurnOp::Finalize)?;
+                    }
                     return Ok(());
                 }
                 if let StreamStepRoute::RetryBackoffOrRotate {
@@ -547,13 +572,14 @@ impl KernelRuntime {
             let mut fold = StreamAttemptEventFold::default();
             let mut pending_reasoning_delta = String::new();
             let mut last_reasoning_flush = std::time::Instant::now();
+            let reasoning_flush_interval = std::time::Duration::from_millis(
+                self.bedrock_tunables().turn_loop.sse_reasoning_flush_ms,
+            );
             codec
                 .invoke(&self.client, &r, |evt| {
                     if let ha_types::ModelEvent::ReasoningDelta { delta } = &evt {
                         pending_reasoning_delta.push_str(delta);
-                        if last_reasoning_flush.elapsed()
-                            >= std::time::Duration::from_millis(120)
-                        {
+                        if last_reasoning_flush.elapsed() >= reasoning_flush_interval {
                             let chunk = std::mem::take(&mut pending_reasoning_delta);
                             let mut payload = json!({ "taskId": task_id, "reasoningDelta": chunk });
                             self.attach_live_activity_fields(task_id, &mut payload);
@@ -945,11 +971,12 @@ impl KernelRuntime {
                         }
                     } else {
                         let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
-                        let fold_report = super::super::tool_fold::fold_old_tool_outputs_amortized(
+                        let fold_report = super::super::tool_fold::fold_old_tool_outputs_amortized_with_tunables(
                             task_id,
                             &spill_dir,
                             layout.frozen_len,
                             messages,
+                            &self.bedrock_tunables().context,
                         );
                         if fold_report.folded_count > 0 {
                             layout.token_cursor =
@@ -1055,7 +1082,10 @@ impl KernelRuntime {
                     .map_err(|err| err.to_string())?;
                 tokio::select! {
                     biased;
-                    _ = abort_rx.wait_for(|v| *v) => return Ok(ControlFlow::Break(())),
+                    _ = abort_rx.wait_for(|v| *v) => {
+                        turn.transition(TurnOp::Abort)?;
+                        return Ok(ControlFlow::Break(()));
+                    }
                     _ = tokio::time::sleep(std::time::Duration::from_secs(delay_secs)) => {}
                 }
                 Ok(ControlFlow::Continue(()))
@@ -1351,5 +1381,95 @@ impl KernelRuntime {
                 .unwrap_or_else(|e| e.into_inner())
                 .apply_action(key, action, None, 0, now_ms);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovering_empty_response_abort_transitions_cleanly_to_aborted() {
+        let mut turn = TurnStepCounters {
+            phase: ha_operators::fsm::TurnLoopState::CallingModel,
+            ..Default::default()
+        };
+        turn.transition(TurnOp::Empty).expect("enter RecoveringEmptyResponse");
+        assert_eq!(turn.phase, ha_operators::fsm::TurnLoopState::RecoveringEmptyResponse);
+
+        turn.transition(TurnOp::Abort).expect("abort from RecoveringEmptyResponse");
+        assert_eq!(turn.phase, ha_operators::fsm::TurnLoopState::Aborted);
+
+        let post = route_stream_step(
+            "task-abort-test",
+            &turn,
+            StreamStepStage::PostStep {
+                step_ended: true,
+                has_tool_calls: false,
+                rotated_checkpoint: false,
+            },
+            true,
+        )
+        .expect("PostStep route must accept Aborted phase");
+        assert!(!post.continue_loop);
+        assert_eq!(turn.phase, ha_operators::fsm::TurnLoopState::Aborted);
+    }
+
+    #[test]
+    fn pause_auto_summary_restores_original_messages_instead_of_compaction_prompt() {
+        let original = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "sys".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "real user task".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        ];
+        let mut req_messages = vec![ModelMessage {
+            role: MessageRole::User,
+            content: "COMPACTION PROMPT MUST NOT BE SENT".into(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }];
+        let resume = ModelMessage {
+            role: MessageRole::User,
+            content: "resume".into(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        };
+        let reminder = ModelMessage {
+            role: MessageRole::User,
+            content: "reminder".into(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        };
+
+        restore_messages_for_paused_auto_summary(
+            &mut req_messages,
+            Some(original.clone()),
+            &original,
+            Some(&resume),
+            Some(reminder.clone()),
+        );
+
+        assert!(!req_messages
+            .iter()
+            .any(|m| m.content.contains("COMPACTION PROMPT")));
+        assert_eq!(req_messages.len(), 4);
+        assert_eq!(req_messages[0].content, "sys");
+        assert_eq!(req_messages[1].content, "real user task");
+        assert_eq!(req_messages[2].content, "resume");
+        assert_eq!(req_messages[3].content, "reminder");
     }
 }

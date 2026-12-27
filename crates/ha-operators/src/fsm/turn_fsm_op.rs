@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Pure Finite-State-Machine (FSM) Operator for the Live Model Inference Turn Loop.
 //!
 //! Strictly separates:

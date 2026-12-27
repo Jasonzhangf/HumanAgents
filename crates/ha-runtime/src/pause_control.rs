@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Single owner for Project-level & Agent-level Inference Pause / Resume
 //! (`<data_root>/inference-pause.json`).
 //! Pausing a project or agent immediately halts live model inference while preserving the exact
@@ -198,8 +199,13 @@ impl KernelRuntime {
                 // channel closed, ignore
             }
         }
+        let max_wait_ceiling = self
+            .bedrock_tunables()
+            .storage_and_boot
+            .graceful_restart_max_wait_ms
+            .max(100);
         let deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_millis(max_wait_ms.clamp(100, 15_000));
+            + std::time::Duration::from_millis(max_wait_ms.clamp(100, max_wait_ceiling));
         let mut settled = 0usize;
         for done in notifies {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());

@@ -27,5 +27,5 @@ pub struct EffectivePermissionView {
     pub effective_sandbox: ha_types::SandboxConfig,
 }
 pub(crate) use registry::{
-    load_or_init_workspaces, load_queued_prompts, load_runtime_settings, write_file_atomic,
+    load_or_init_workspaces, load_queued_prompts, load_runtime_settings_doc, write_file_atomic,
 };

@@ -120,6 +120,25 @@ fn q_runtime_startup_gate((st, _q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_runtime_bedrock_tunables((st, _q): ResourceQueryCall) -> QueryFuture {
+    sync_json(|| {
+        json!({
+            "ok": true,
+            "tunables": st.runtime.bedrock_tunables(),
+        })
+    })
+}
+
+fn q_bedrock_health((st, _q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || {
+        let health = st.runtime.bedrock_health_snapshot();
+        json!({
+            "ok": true,
+            "health": health,
+        })
+    })
+}
+
 fn q_fs_dirs((_st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
@@ -721,6 +740,8 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("qqbot.status", "Gateway", None, "readonly_query", &[], q_qqbot_status),
     q_row("provider.quota", "KernelTomlConfig", None, "readonly_query", &["id", "refresh"], q_provider_quota),
     q_row("runtime.startup_gate", "PauseAndGateState", None, "readonly_query", &[], q_runtime_startup_gate),
+    q_row("runtime.bedrock_tunables", "RuntimeGovernanceState", None, "readonly_query", &[], q_runtime_bedrock_tunables),
+    q_row("bedrock.health", "RuntimeGovernanceState", None, "readonly_query", &[], q_bedrock_health),
     q_row("fs.dirs", "Workspace", None, "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
     q_row("fs.read", "Workspace", None, "workspace_doc_scope", &["path", "cwd"], q_fs_read),
     q_row("fs.raw", "Workspace", None, "workspace_doc_scope", &["path", "cwd", "download"], q_fs_raw),
@@ -898,7 +919,12 @@ mod route_permission_tests {
     #[test]
     fn plugin_queries_match_permission_matrix() {
         let catalog = resource_query_catalog();
-        for route in ["plugin.list", "plugin.rehearsal_receipts"] {
+        for route in [
+            "plugin.list",
+            "plugin.rehearsal_receipts",
+            "runtime.bedrock_tunables",
+            "bedrock.health",
+        ] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve");
             assert!(ha_config::authorize_route_permission("human", "http_query", route).is_ok());
             assert!(ha_config::authorize_route_permission("cluster_peer", "http_query", route).is_err());

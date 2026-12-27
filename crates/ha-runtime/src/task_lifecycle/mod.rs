@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Owns task admission, queue draining, and active execution resource cleanup.
 //! `create`, `queries`, and `transitions` provide lifecycle operations around `drain_queue`.
 //! Schedules execution into `turn_loop`; domain transitions and journal persistence
@@ -147,10 +148,14 @@ impl Drop for ActiveTaskGuard {
                     (false, None)
                 }
                 ha_operators::fsm::task_fsm_op::PostTurnRequeueAction::CoalesceOrWake => {
-                    let window_ms = self
-                        .rt
-                        .notification_coalesce_window_ms
-                        .load(std::sync::atomic::Ordering::Relaxed);
+                    let window_ms = if self.rt.skip_recovery {
+                        0
+                    } else {
+                        self.rt
+                            .bedrock_tunables()
+                            .turn_loop
+                            .notification_coalesce_window_ms
+                    };
                     let has_other_live_children = st.tasks.values().any(|child| {
                         !child.archived
                             && child.parent_task_id.as_deref() == Some(self.task_id.as_str())
@@ -704,7 +709,10 @@ impl KernelRuntime {
                                         .get(cand_proj)
                                         .copied()
                                         .unwrap_or(0)
-                                        >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT,
+                                        >= self
+                                            .bedrock_tunables()
+                                            .turn_loop
+                                            .max_live_implicit_sessions_per_project,
                                 memory_audit_cap_reached:
                                     ha_operators::fsm::evaluate_memory_audit_cap(
                                         snap.is_memory_background(),

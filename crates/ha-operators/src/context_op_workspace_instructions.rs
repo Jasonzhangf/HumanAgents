@@ -1,5 +1,5 @@
+// @evolution:slow-bedrock
 use crate::subjects::s5_turn_context_plan::context_op::*;
-use crate::context_op_browser_probe::*;
 
 pub use crate::context_op_workspace_instruction_policy::{
     lookup_role_workspace_instruction_policy, RoleWorkspaceInstructionPolicyRow,
@@ -83,22 +83,6 @@ pub fn scan_workspace_instructions_from_disk_with_options(
         record_stamp(p.join(".agents").join("skills"));
         record_stamp(p.join("skills"));
     }
-    if let Some(ref h) = home {
-        record_stamp(h.join(".nn-node").join("nn-browser-ego.json"));
-    }
-    for row in LOCAL_BROWSER_PROBE_CANDIDATE_TABLE {
-        match row.1 {
-            LocalBrowserProbeLocation::HomeRelative(rel) => {
-                if let Some(ref h) = home {
-                    record_stamp(h.join(rel));
-                }
-            }
-            LocalBrowserProbeLocation::Absolute(abs) => {
-                record_stamp(std::path::PathBuf::from(abs));
-            }
-            LocalBrowserProbeLocation::PathBinary(_) => {}
-        }
-    }
 
     let read_trimmed = |p: &std::path::Path| -> Option<(String, String)> {
         let raw = std::fs::read_to_string(p).ok()?;
@@ -165,7 +149,7 @@ pub fn scan_workspace_instructions_from_disk_with_options(
     if let Some(ref h) = home {
         scan_skills(h.join(".agents").join("skills"), "global");
     }
-    let local_browser_caps = probe_local_browser_capabilities();
+    let local_browser_caps = LocalBrowserCapabilities::default();
 
     let ws_path_opt = (!cwd_str.is_empty()).then(|| std::path::Path::new(cwd_str));
     let mcp_servers = if let Some(ref dr) = effective_data_root {
@@ -324,4 +308,22 @@ pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceI
         workspace_cwd,
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_scan_skips_browser_probe_stamps_and_returns_empty_caps() {
+        let scan = scan_workspace_instructions_from_disk_with_options(None, &[], None);
+        assert_eq!(scan.local_browser_caps, LocalBrowserCapabilities::default());
+        assert!(
+            !scan
+                .tracked_stamps
+                .iter()
+                .any(|(p, _, _)| p.to_string_lossy().contains("nn-browser-ego.json")),
+            "workspace scan must not stamp nn-browser-ego.json"
+        );
+    }
 }

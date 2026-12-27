@@ -1264,3 +1264,153 @@ async fn sidecar_discovery_skips_declarative_bundle_without_error_while_strict_l
     assert_eq!(report.discovered, 1);
     assert!(report.errors.is_empty(), "unexpected errors: {:?}", report.errors);
 }
+
+#[test]
+fn runtime_settings_preserves_rsi_and_bedrock_tunables_and_hot_reloads_plugin_host() {
+    let tmp = TempTestDir::new("rt-settings-doc");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(tmp.path().to_path_buf()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = crate::KernelRuntime::new(cfg, true);
+
+    assert!(!rt.is_rsi_auto_evolve_enabled());
+    assert!(rt.set_rsi_auto_evolve_enabled(true).unwrap());
+
+    // Out-of-bounds payload must fail closed without mutating disk or live handle.
+    let mut invalid = ha_types::BedrockTunables::default();
+    invalid.plugin_host.healthy_version_retention = 0;
+    assert!(rt.set_bedrock_tunables(invalid).is_err());
+    assert_eq!(
+        rt.bedrock_tunables().plugin_host.healthy_version_retention,
+        ha_types::BedrockTunables::default().plugin_host.healthy_version_retention
+    );
+
+    // Valid hot-reload persists atomically and updates live handle + PluginHost + CordisBus.
+    let mut custom = ha_types::BedrockTunables::default();
+    custom.plugin_host.observation_window_ms = 12_345;
+    custom.plugin_host.healthy_version_retention = 5;
+    custom.plugin_host.default_rpc_timeout_ms = 45_000;
+    custom.storage_and_boot.auto_archive_after_days = 14;
+    let applied = rt.set_bedrock_tunables(custom.clone()).expect("apply valid tunables");
+    assert_eq!(applied, custom);
+    assert_eq!(rt.bedrock_tunables().plugin_host.observation_window_ms, 12_345);
+    assert_eq!(rt.plugin_host.tunables().plugin_host.default_rpc_timeout_ms, 45_000);
+    assert_eq!(rt.plugin_host.cordis_snapshot().lkg_retention, 5);
+
+    // Saving unrelated runtime settings MUST preserve both rsiAutoEvolveEnabled and bedrockTunables.
+    rt.set_sandbox_mode(ha_types::SandboxMode::Turbo);
+    rt.set_busy_input_mode(ha_types::BusyInputMode::Queue);
+    rt.set_memory_audit_trigger_mode(ha_types::MemoryAuditTriggerMode::PerTask);
+    rt.set_stats_timezone("UTC").expect("set tz");
+    assert!(rt.is_rsi_auto_evolve_enabled());
+    assert_eq!(rt.bedrock_tunables(), custom);
+
+    // Reload from disk picks up manual out-of-band edit and clamps extremes.
+    let settings_path = tmp.path().join("runtime-settings.json");
+    let mut raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    raw["bedrockTunables"]["storageAndBoot"]["autoArchiveAfterDays"] = json!(21);
+    raw["bedrockTunables"]["pluginHost"]["healthyVersionRetention"] = json!(999);
+    fs::write(&settings_path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+    let reloaded = rt.reload_runtime_settings_from_disk().expect("reload from disk");
+    assert_eq!(reloaded.storage_and_boot.auto_archive_after_days, 21);
+    assert_eq!(reloaded.plugin_host.healthy_version_retention, 20);
+    assert_eq!(rt.plugin_host.cordis_snapshot().lkg_retention, 20);
+    assert!(rt.is_rsi_auto_evolve_enabled());
+
+    // Passive bedrock health snapshot returns read-only state without mutating anything.
+    let health = rt.bedrock_health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.observing_plugins_count, 0);
+    assert_eq!(health.kv_cache_prefix_hit_rate_pct, 0.0);
+}
+
+#[tokio::test]
+async fn sweep_observing_plugins_promotes_elapsed_idle_and_prunes_and_wires_global_cordis_fibers() {
+    use super::cordis::CordisScope;
+    use ha_operators::fsm::CordisFiberStatus;
+
+    let tmp = TempTestDir::new("ph-sweep-cordis");
+    let host = PluginHost::new(tmp.path());
+
+    // Configure short observation window & retention = 2 via live tunables.
+    let mut tun = ha_types::BedrockTunables::default();
+    tun.plugin_host.observation_window_ms = 10_000;
+    tun.plugin_host.healthy_version_retention = 2;
+    host.set_tunables(&tun);
+
+    let v1_script = write_mock_stdio_sidecar(tmp.path(), "cordis-tool", "1.0.0");
+    let v2_script = write_mock_stdio_sidecar(tmp.path(), "cordis-tool", "2.0.0");
+    let v3_script = write_mock_stdio_sidecar(tmp.path(), "cordis-tool", "3.0.0");
+    let v1 = manifest_for("cordis-tool", "1.0.0", PluginKind::Tool, PluginTransport::SidecarStdio, &v1_script);
+    let v2 = manifest_for("cordis-tool", "2.0.0", PluginKind::Tool, PluginTransport::SidecarStdio, &v2_script);
+    let v3 = manifest_for("cordis-tool", "3.0.0", PluginKind::Tool, PluginTransport::SidecarStdio, &v3_script);
+
+    host.registry.bootstrap_lkg_version(&v1).expect("bootstrap v1");
+    host.registry.stage_plugin_bundle(&v2, None).expect("stage v2");
+    host.registry.stage_plugin_bundle(&v3, None).expect("stage v3");
+
+    // Mount v1 active via discovery.
+    let report = crate::plugin_host::SidecarPluginDiscovery::discover_and_start_active(&host)
+        .await
+        .expect("discover v1");
+    assert_eq!(report.spawned, vec![("cordis-tool".to_string(), "1.0.0".to_string())]);
+    assert!(host.cordis_snapshot().fibers.iter().any(|f| {
+        f.scope == CordisScope::Global
+            && f.plugin_id == "cordis-tool"
+            && f.version == "1.0.0"
+            && f.status == CordisFiberStatus::Active
+    }));
+
+    // Rehearse & promote v3 -> Observing; production Global fiber switches to v3 and v1 fiber is disposed.
+    host.begin_rehearsal("cordis-tool", "3.0.0", None).await.expect("begin v3");
+    host.complete_rehearsal("cordis-tool", "3.0.0", "t-v3", true, 0, 5, "ok")
+        .await
+        .expect("complete v3");
+    host.promote_plugin("cordis-tool", "3.0.0", true)
+        .await
+        .expect("promote v3");
+
+    let snap = host.cordis_snapshot();
+    assert!(snap.fibers.iter().any(|f| {
+        f.scope == CordisScope::Global
+            && f.plugin_id == "cordis-tool"
+            && f.version == "3.0.0"
+            && f.status == CordisFiberStatus::Active
+    }));
+    assert!(snap.fibers.iter().any(|f| {
+        f.scope == CordisScope::Global
+            && f.plugin_id == "cordis-tool"
+            && f.version == "1.0.0"
+            && f.status == CordisFiberStatus::Disposed
+    }));
+
+    // Before observation window elapses, sweep does NOT promote.
+    assert!(host.sweep_observing_plugins().expect("sweep early").is_empty());
+
+    // Backdate observation_started_ms in state.json to simulate elapsed window with 0 failures.
+    let state_path = host.registry.state_path();
+    let mut state: ha_types::PluginRegistryState =
+        serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    state.plugins.get_mut("cordis-tool").unwrap().observation_started_ms = Some(1);
+    fs::write(&state_path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+
+    // Sweep promotes Observing -> Lkg and prunes v1 (keeping newest 2: v2, v3).
+    let promoted = host.sweep_observing_plugins().expect("sweep elapsed");
+    assert_eq!(promoted, vec!["cordis-tool".to_string()]);
+
+    let entry = host.registry.get_entry("cordis-tool").unwrap().unwrap();
+    assert_eq!(entry.status, PluginLifecycleStatus::Lkg);
+    assert_eq!(entry.lkg_version.as_deref(), Some("3.0.0"));
+    assert!(!host.registry.version_dir("cordis-tool", "1.0.0").exists());
+    assert!(host.registry.version_dir("cordis-tool", "2.0.0").is_dir());
+    assert!(host.registry.version_dir("cordis-tool", "3.0.0").is_dir());
+
+    host.sidecar
+        .drain_and_stop("cordis-tool", "3.0.0", Duration::from_secs(2))
+        .await
+        .expect("stop v3");
+}

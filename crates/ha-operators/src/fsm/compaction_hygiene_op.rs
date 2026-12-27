@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure Table-Driven Compaction Hygiene Helpers (inspired by DSH `compaction-basic`):
 //! 1. Backoff state machine pausing auto-summary after `TooLarge` or repeated failures.
 //! 2. Tool-pair-safe omission of oldest span messages when auxiliary summary exceeds budget.

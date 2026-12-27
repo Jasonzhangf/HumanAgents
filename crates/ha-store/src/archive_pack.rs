@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Cold archive `.pack.jsonl` + `.pack.jsonl.idx` O(1) lookup and cache invalidation for `JsonlStore`.
 //!
 //! When `ha_runtime::compactor` packs closed historical task directories (`tasks/<task_id>/...`)
@@ -113,6 +114,19 @@ fn scan_archive_root(archive_root: &Path, entries: &mut HashMap<(String, String)
                 if parsed.pack.is_empty() || parsed.length == 0 {
                     continue;
                 }
+                let mut pack_comps = Path::new(&parsed.pack).components();
+                let is_safe_pack = matches!(
+                    (pack_comps.next(), pack_comps.next()),
+                    (Some(Component::Normal(_)), None)
+                );
+                if !is_safe_pack {
+                    eprintln!(
+                        "[ha-store] ignoring unsafe archive pack path {:?} in {}",
+                        parsed.pack,
+                        idx_path.display()
+                    );
+                    continue;
+                }
                 let norm_rel = parsed.path.replace('\\', "/");
                 entries.insert(
                     (task_id, norm_rel),
@@ -124,8 +138,9 @@ fn scan_archive_root(archive_root: &Path, entries: &mut HashMap<(String, String)
 }
 
 impl JsonlStore {
-    /// Invalidates cached `seq_cache`, `file_meta_cache`, and `snapshot_cache` entries for a
-    /// ledger or journal path that was rewritten/folded atomically by maintenance compaction.
+    /// Invalidates cached `seq_cache`, `file_meta_cache`, `snapshot_cache`, and
+    /// `input_scan_cache` entries for a ledger or journal path that was rewritten/folded
+    /// atomically by maintenance compaction.
     pub fn invalidate_path_caches(&self, file_path: &Path) {
         self.with_path_lock(file_path, || {
             self.seq_cache
@@ -137,6 +152,10 @@ impl JsonlStore {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(file_path);
             self.snapshot_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(file_path);
+            self.input_scan_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(file_path);
@@ -238,5 +257,72 @@ impl JsonlStore {
         } else {
             Some(record.content)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn invalidate_path_caches_clears_input_scan_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-archive-inv-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let store = JsonlStore::new(&dir);
+        let tid = "task-cache-inv";
+        let jpath = store.journal_path(tid);
+        let mut data = BTreeMap::new();
+        data.insert("source".into(), serde_json::json!("user"));
+        data.insert("deliveryEventId".into(), serde_json::json!("evt-1"));
+        store.append(&jpath, "task.input", data).unwrap();
+
+        let scan = store.journal_input_scan(tid);
+        assert_eq!(scan.inbound.len(), 1);
+        #[cfg(unix)]
+        assert!(store
+            .input_scan_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&jpath));
+
+        store.invalidate_path_caches(&jpath);
+        assert!(!store
+            .input_scan_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&jpath));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_archive_root_rejects_traversal_pack_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-archive-trav-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let month_dir = dir.join("2026-12");
+        fs::create_dir_all(&month_dir).unwrap();
+        let idx = [
+            r#"{"offset":0,"length":10,"taskId":"t1","path":"journal.jsonl","pack":"../escape.pack.jsonl"}"#,
+            r#"{"offset":0,"length":10,"taskId":"t2","path":"journal.jsonl","pack":"/abs/escape.pack.jsonl"}"#,
+            r#"{"offset":0,"length":10,"taskId":"t3","path":"journal.jsonl","pack":"sub/nested.pack.jsonl"}"#,
+            r#"{"offset":0,"length":10,"taskId":"t4","path":"journal.jsonl","pack":"safe.pack.jsonl"}"#,
+        ]
+        .join("\n");
+        fs::write(month_dir.join("proj.pack.jsonl.idx"), idx).unwrap();
+
+        let mut entries = HashMap::new();
+        scan_archive_root(&dir, &mut entries);
+        assert!(!entries.contains_key(&("t1".into(), "journal.jsonl".into())));
+        assert!(!entries.contains_key(&("t2".into(), "journal.jsonl".into())));
+        assert!(!entries.contains_key(&("t3".into(), "journal.jsonl".into())));
+        assert!(entries.contains_key(&("t4".into(), "journal.jsonl".into())));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

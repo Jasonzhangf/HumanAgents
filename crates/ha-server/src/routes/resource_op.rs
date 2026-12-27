@@ -1245,6 +1245,36 @@ fn op_runtime_set_self_source_repo((st, _, body): ResourceOpCall) -> ResourceOpO
     })
 }
 
+fn op_runtime_set_bedrock_tunables((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_ok((|| -> Result<Value, String> {
+        let payload = if let Some(inner) = body.get("tunables") {
+            inner.clone()
+        } else {
+            let mut stripped = body.clone();
+            if let Some(obj) = stripped.as_object_mut() {
+                obj.remove("op");
+            }
+            stripped
+        };
+        let next: ha_types::BedrockTunables = serde_json::from_value(payload)
+            .map_err(|e| format!("invalid bedrockTunables payload: {e}"))?;
+        let applied = st.runtime.set_bedrock_tunables(next)?;
+        Ok(json!({
+            "ok": true,
+            "tunables": applied,
+        }))
+    })())
+}
+
+fn op_runtime_reload_settings((st, _, _body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_ok(st.runtime.reload_runtime_settings_from_disk().map(|tunables| {
+        json!({
+            "ok": true,
+            "tunables": tunables,
+        })
+    }))
+}
+
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let allow_inference = opt_bool(&body, "allowInference", false);
     let gate = st.runtime.resolve_startup_inference_gate(allow_inference);
@@ -2347,6 +2377,8 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("runtime.set_busy_input_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_busy_input_mode),
     op_row("runtime.set_memory_audit_trigger_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_memory_audit_trigger_mode),
     op_row("runtime.set_self_source_repo", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_self_source_repo),
+    op_row("runtime.set_bedrock_tunables", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_bedrock_tunables),
+    op_row("runtime.reload_settings", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_reload_settings),
     op_row("runtime.resolve_startup_gate", "PauseAndGateState", None, "human_ui_only", op_runtime_resolve_startup_gate),
     op_row("runtime.stop_all", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_all),
     op_row("runtime.resume_all", "PauseAndGateState", None, "human_ui_only", op_runtime_resume_all),
@@ -2516,6 +2548,8 @@ mod tests {
             "upgrade.approve",
             "upgrade.reject",
             "runtime.set_self_source_repo",
+            "runtime.set_bedrock_tunables",
+            "runtime.reload_settings",
         ] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve in op catalog");
             assert!(ha_config::HTTP_UI_OP_CONTRACT_TABLE

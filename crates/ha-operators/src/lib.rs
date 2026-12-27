@@ -9,6 +9,7 @@ pub mod context_op_workspace_instructions;
 pub mod context_op_browser_probe;
 pub mod acp_op;
 pub mod android_storage_policy_op;
+pub mod bedrock_tunables_op;
 pub mod browser_bridge_op;
 pub mod bug_op;
 pub mod cache_slot_op;
@@ -66,6 +67,7 @@ pub mod zterm_shell_wrap_policy_op;
 /// Pure deterministic operators with zero filesystem or network side effects.
 pub mod pure {
     pub use crate::acp_op;
+    pub use crate::bedrock_tunables_op;
     pub use crate::bug_op;
     pub use crate::checkpoint_tree_op;
     pub use crate::closeout_checklist_op;
