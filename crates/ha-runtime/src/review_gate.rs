@@ -1138,7 +1138,6 @@ impl KernelRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn return_authorized_turn(
         &self,
         effective_snap: &TaskSnapshot,

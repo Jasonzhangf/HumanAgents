@@ -11,6 +11,7 @@
 pub mod approval_policy_op;
 pub mod board_fsm_op;
 pub mod boot_fsm_op;
+pub mod bug_dispatch_op;
 pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
@@ -48,6 +49,7 @@ pub mod queue_admission_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
 pub mod plugin_lifecycle_fsm_op;
+pub mod poison_pill_op;
 pub mod repeat_tool_guard_op;
 pub mod runtime_policy_dag;
 pub mod stall_watchdog_op;

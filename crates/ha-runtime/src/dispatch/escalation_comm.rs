@@ -1218,11 +1218,11 @@ mod tests {
     #[tokio::test]
     async fn swarm_send_steer_returns_compact_task_receipt() {
         let base_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
-        std::fs::create_dir_all(&base_tmp).expect("create temp root");
+        ha_store::ensure_dir_exists(&base_tmp).expect("create temp root");
         let tmp = tempfile::tempdir_in(&base_tmp).expect("create tempdir");
         let ws_dir = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws_dir).expect("create ws");
-        std::fs::write(ws_dir.join("a.txt"), "hello").expect("write a.txt");
+        ha_store::ensure_dir_exists(&ws_dir).expect("create ws");
+        ha_store::write_file_atomic(&ws_dir.join("a.txt"), "hello").expect("write a.txt");
 
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(tmp.path().to_path_buf()),

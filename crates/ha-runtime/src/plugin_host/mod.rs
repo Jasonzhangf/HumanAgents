@@ -16,8 +16,6 @@ pub mod registry;
 pub mod rehearsal;
 pub mod routing;
 pub mod sidecar;
-#[cfg(test)]
-mod tests;
 
 pub use compat_import::{
     import_legacy_hot_overrides, sync_legacy_overrides_into_plugins, CompatImportReport,
@@ -94,7 +92,6 @@ impl PluginHost {
 
     /// Completes a rehearsal session using deterministic checks (no model self-grading),
     /// persists a version-bound `RehearsalReceipt`, transitions lifecycle, and unbinds the route.
-    #[allow(clippy::too_many_arguments)]
     pub async fn complete_rehearsal(
         &self,
         plugin_id: &str,

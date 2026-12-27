@@ -454,7 +454,7 @@ impl KernelRuntime {
             && (cfg!(target_os = "android") || std::env::var_os("HA_ANDROID_BRIDGE_URL").is_some());
         let shot_path = if req.op == BrowserOpKind::Screenshot {
             let dir = self.playground_dir().join(".ha-tmp").join("browser");
-            if let Err(err) = std::fs::create_dir_all(&dir) {
+            if let Err(err) = ha_store::ensure_dir_exists(&dir) {
                 eprintln!("[ha-runtime][browser_bridge] create screenshot dir failed: {err}");
             }
             let ext = if use_android_webview { "jpg" } else { "png" };
@@ -507,7 +507,10 @@ impl KernelRuntime {
                     ) {
                         match ha_types::base64_decode(b64) {
                             Ok(bytes) => {
-                                if let Err(e) = std::fs::write(path, &bytes) {
+                                if let Err(e) = ha_types::atomic_fs::atomic_write_bytes(
+                                    std::path::Path::new(path),
+                                    &bytes,
+                                ) {
                                     Err(format!("failed to write android webview screenshot {path}: {e}"))
                                 } else {
                                     if let Some(obj) = val.as_object_mut() {

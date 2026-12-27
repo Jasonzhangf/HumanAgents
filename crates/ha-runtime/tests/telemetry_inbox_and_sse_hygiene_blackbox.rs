@@ -1281,7 +1281,7 @@ async fn swarm_list_compact_clamps_limit_and_caps_bugs_under_inline_limit() {
                 CreateTrustLevel::Internal,
             )
             .expect("create child");
-        let _ = ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+        ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
             &rt.store,
             &child.snapshot.task_id,
             ha_operators::checkpoint_op::CommitCheckpointInput {
@@ -1421,7 +1421,7 @@ async fn swarm_list_include_history_compact_omits_raw_tasks_and_stays_under_inli
                 CreateTrustLevel::Internal,
             )
             .expect("create hist task");
-        let _ = ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+        ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
             &rt.store,
             &t.snapshot.task_id,
             ha_operators::checkpoint_op::CommitCheckpointInput {

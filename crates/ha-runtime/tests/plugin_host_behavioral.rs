@@ -3,9 +3,9 @@
 //!
 //! Uses real Python 3 mock Sidecar subprocesses under `/Volumes/extension/tmp/humanagent/`.
 
-use super::registry::PromotePluginOutcome;
-use super::routing::{bind_rehearsal_project, unbind_rehearsal_project, ResolvedPluginSlot};
-use super::PluginHost;
+use ha_runtime::plugin_host::registry::PromotePluginOutcome;
+use ha_runtime::plugin_host::routing::{bind_rehearsal_project, unbind_rehearsal_project, ResolvedPluginSlot};
+use ha_runtime::plugin_host::PluginHost;
 use ha_operators::fsm::{
     default_risk_tier_for_kind, HotOverrideEntryState, HotOverrideKind, HotOverrideRegistryState,
     HotOverrideStatus, PluginObservationVerdict,

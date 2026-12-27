@@ -995,9 +995,9 @@ pub(crate) fn ensure_android_local_agents_md(data_root: &Path) -> Result<PathBuf
     }
     let tmp_dir = data_root.join("tmp");
     let mem_dir = data_root.join("memory");
-    std::fs::create_dir_all(&tmp_dir)
+    ha_store::ensure_dir_exists(&tmp_dir)
         .map_err(|e| format!("create tmp dir {} failed: {e}", tmp_dir.display()))?;
-    std::fs::create_dir_all(&mem_dir)
+    ha_store::ensure_dir_exists(&mem_dir)
         .map_err(|e| format!("create memory dir {} failed: {e}", mem_dir.display()))?;
     let docs = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOCUMENTS_DIR;
     let downloads = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOWNLOADS_DIR;
@@ -1034,19 +1034,19 @@ mod android_local_dir_tests {
     fn prune_android_temp_dirs_enforces_size_and_preserves_memory() {
         let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
             .join(format!("ha-prune-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("tmp")).unwrap();
-        std::fs::create_dir_all(base.join("proot/tmp")).unwrap();
-        std::fs::create_dir_all(base.join("memory")).unwrap();
+        ha_store::remove_dir_all_if_exists(&base).expect("clean pre-existing prune test dir");
+        ha_store::ensure_dir_exists(&base.join("tmp")).expect("create tmp dir");
+        ha_store::ensure_dir_exists(&base.join("proot/tmp")).expect("create proot tmp dir");
+        ha_store::ensure_dir_exists(&base.join("memory")).expect("create memory dir");
 
         let mem_file = base.join("memory/USER.md");
-        std::fs::write(&mem_file, "keep me").unwrap();
+        ha_store::write_file_atomic(&mem_file, "keep me").expect("write memory file");
 
         let old_file = base.join("tmp/a-old.bin");
         let new_file = base.join("proot/tmp/b-new.bin");
-        std::fs::write(&old_file, vec![1u8; 64]).unwrap();
+        ha_types::atomic_fs::atomic_write_bytes(&old_file, &[1u8; 64]).expect("write old file");
         std::thread::sleep(std::time::Duration::from_millis(25));
-        std::fs::write(&new_file, vec![2u8; 64]).unwrap();
+        ha_types::atomic_fs::atomic_write_bytes(&new_file, &[2u8; 64]).expect("write new file");
 
         // Cap at 80 bytes -> evicts older 64-byte file, keeps newer 64-byte file and memory/
         let res = prune_android_temp_dirs(&base, 24 * 3600, 80);
@@ -1055,14 +1055,14 @@ mod android_local_dir_tests {
         assert!(new_file.exists());
         assert_eq!(std::fs::read_to_string(&mem_file).unwrap(), "keep me");
 
-        let _ = std::fs::remove_dir_all(&base);
+        ha_store::remove_dir_all_if_exists(&base).expect("cleanup prune test dir");
     }
 
     #[test]
     fn ensure_android_local_agents_md_seeds_once_and_preserves_edits() {
         let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
             .join(format!("ha-agents-seed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        ha_store::remove_dir_all_if_exists(&base).expect("clean pre-existing seed test dir");
         let seeded = ensure_android_local_agents_md(&base).unwrap();
         let text = std::fs::read_to_string(&seeded).unwrap();
         assert!(text.contains("/storage/emulated/0/Documents/HumanAgent"));
@@ -1071,29 +1071,29 @@ mod android_local_dir_tests {
         assert!(text.contains("memory.md") && text.contains("USER.md") && text.contains("SOUL.md"));
         assert!(text.contains("24 小时") && text.contains("256 MB"));
 
-        std::fs::write(&seeded, "user custom plan").unwrap();
+        ha_store::write_file_atomic(&seeded, "user custom plan").expect("overwrite seeded file");
         let second = ensure_android_local_agents_md(&base).unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "user custom plan");
 
-        let _ = std::fs::remove_dir_all(&base);
+        ha_store::remove_dir_all_if_exists(&base).expect("cleanup seed test dir");
     }
 
     #[test]
     fn load_android_storage_policy_merges_canonical_dirs_for_legacy_file() {
         let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
             .join(format!("ha-policy-merge-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        ha_store::remove_dir_all_if_exists(&base).expect("clean pre-existing policy test dir");
+        ha_store::ensure_dir_exists(&base).expect("create policy test dir");
         let legacy = json!({
             "externalReadOnlyByDefault": true,
             "rootEnabled": false,
             "writableAllowlist": ["/storage/emulated/0/Download/ha-pr1-e2e"]
         });
-        std::fs::write(
-            base.join(ANDROID_STORAGE_POLICY_FILENAME),
-            serde_json::to_string_pretty(&legacy).unwrap(),
+        ha_store::write_file_atomic(
+            &base.join(ANDROID_STORAGE_POLICY_FILENAME),
+            &serde_json::to_string_pretty(&legacy).unwrap(),
         )
-        .unwrap();
+        .expect("write legacy policy");
 
         let effective = load_android_storage_policy(&base).unwrap();
         assert!(effective.external_read_only_by_default);
@@ -1113,6 +1113,6 @@ mod android_local_dir_tests {
             .iter()
             .any(|p| p == "/storage/emulated/0"));
 
-        let _ = std::fs::remove_dir_all(&base);
+        ha_store::remove_dir_all_if_exists(&base).expect("cleanup policy test dir");
     }
 }

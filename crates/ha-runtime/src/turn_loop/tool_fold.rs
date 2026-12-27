@@ -1,11 +1,11 @@
+use ha_operators::tool_fold_op::{
+    extract_existing_spill_path, format_folded_tool_message, safe_spill_segment,
+    select_foldable_batch, ToolFoldEligibilityFacts,
+};
+#[cfg(test)]
+use ha_operators::tool_fold_op::FOLDED_TOOL_PREFIX;
 use ha_types::{MessageRole, ModelMessage};
 use std::path::Path;
-
-pub(crate) const KEEP_RECENT_TOOL_MESSAGES: usize = 4;
-pub(crate) const FOLD_SINGLE_TOOL_MIN_CHARS: usize = 1_500;
-pub(crate) const FOLD_BATCH_TRIGGER_CHARS: usize = 28_000;
-pub(crate) const FOLD_PREVIEW_MAX_CHARS: usize = 240;
-const FOLDED_TOOL_PREFIX: &str = "[folded tool output ";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ToolOutputFoldReport {
@@ -14,58 +14,8 @@ pub(crate) struct ToolOutputFoldReport {
     pub chars_after: usize,
 }
 
-fn extract_existing_spill_path(content: &str) -> Option<String> {
-    let marker = ".ha-tmp/spills/";
-    let idx = content.find(marker)?;
-    let prefix_start = content[..idx]
-        .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '=' | '`'))
-        .map_or(0, |pos| pos + 1);
-    let tail_end = content[idx..]
-        .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ',' | ';' | '`'))
-        .map_or(content.len(), |off| idx + off);
-    let candidate = content[prefix_start..tail_end].trim();
-    (!candidate.is_empty()).then(|| candidate.to_string())
-}
-
-fn compact_preview(content: &str, max_chars: usize) -> String {
-    let mut out = String::with_capacity(max_chars.min(content.len()));
-    let mut prev_ws = true;
-    let mut count = 0usize;
-    for ch in content.chars() {
-        if count >= max_chars {
-            break;
-        }
-        if ch.is_whitespace() {
-            if !prev_ws {
-                out.push(' ');
-                count += 1;
-                prev_ws = true;
-            }
-        } else {
-            out.push(ch);
-            count += 1;
-            prev_ws = false;
-        }
-    }
-    out.trim().to_string()
-}
-
-fn safe_file_segment(raw: &str, fallback_idx: usize) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    if cleaned.is_empty() {
-        format!("idx-{fallback_idx}")
-    } else {
-        cleaned
-    }
-}
-
-/// Amortized KV-cache-safe folding of old, large tool outputs into lossless spill pointers.
-/// Does zero mutations until the total foldable chars outside the frozen prefix and the
-/// most recent `KEEP_RECENT_TOOL_MESSAGES` reach `FOLD_BATCH_TRIGGER_CHARS`, preserving
-/// byte-identical KV-cache prefixes during ordinary steps.
+/// Thin IO shell delegating all folding policy decisions (eligibility, batch trigger,
+/// preview cap, spill-path extraction, and formatting) to `ha_operators::tool_fold_op`.
 pub(crate) fn fold_old_tool_outputs_amortized(
     task_id: &str,
     spill_dir: &Path,
@@ -77,31 +27,22 @@ pub(crate) fn fold_old_tool_outputs_amortized(
         .filter(|&idx| messages[idx].role == MessageRole::Tool)
         .collect();
 
-    if tool_indices.len() <= KEEP_RECENT_TOOL_MESSAGES {
-        return ToolOutputFoldReport::default();
-    }
-
-    let cutoff = tool_indices.len() - KEEP_RECENT_TOOL_MESSAGES;
-    let eligible: Vec<(usize, usize)> = tool_indices[..cutoff]
-        .iter()
-        .copied()
-        .filter_map(|idx| {
-            let msg = &messages[idx];
-            if !msg.images.is_empty() || msg.content.starts_with(FOLDED_TOOL_PREFIX) {
-                return None;
-            }
-            let char_len = msg.content.chars().count();
-            (char_len > FOLD_SINGLE_TOOL_MIN_CHARS).then_some((idx, char_len))
-        })
-        .collect();
-
-    let foldable_total_chars: usize = eligible.iter().map(|&(_, len)| len).sum();
-    if foldable_total_chars < FOLD_BATCH_TRIGGER_CHARS {
+    let eligible = select_foldable_batch(&tool_indices, |idx| {
+        let msg = &messages[idx];
+        ToolFoldEligibilityFacts {
+            has_images: !msg.images.is_empty(),
+            already_folded: msg
+                .content
+                .starts_with(ha_operators::tool_fold_op::FOLDED_TOOL_PREFIX),
+            char_len: msg.content.chars().count(),
+        }
+    });
+    if eligible.is_empty() {
         return ToolOutputFoldReport::default();
     }
 
     let mut report = ToolOutputFoldReport::default();
-    let safe_task = safe_file_segment(task_id, 0);
+    let safe_task = safe_spill_segment(task_id, 0);
     let call_names: std::collections::HashMap<String, String> = messages
         .iter()
         .filter(|m| m.role == MessageRole::Assistant)
@@ -109,8 +50,7 @@ pub(crate) fn fold_old_tool_outputs_amortized(
         .map(|tc| (tc.call_id.clone(), tc.name.clone()))
         .collect();
     for (idx, orig_chars) in eligible {
-        let existing_spill = extract_existing_spill_path(&messages[idx].content);
-        let spill_path = match existing_spill {
+        let spill_path = match extract_existing_spill_path(&messages[idx].content) {
             Some(path) => path,
             None => {
                 if let Err(err) = ha_store::ensure_dir_exists(spill_dir) {
@@ -119,7 +59,7 @@ pub(crate) fn fold_old_tool_outputs_amortized(
                     );
                     continue;
                 }
-                let call_seg = safe_file_segment(
+                let call_seg = safe_spill_segment(
                     messages[idx].tool_call_id.as_deref().unwrap_or(""),
                     idx,
                 );
@@ -145,9 +85,12 @@ pub(crate) fn fold_old_tool_outputs_amortized(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("tool");
-        let preview = compact_preview(&messages[idx].content, FOLD_PREVIEW_MAX_CHARS);
-        let folded = format!(
-            "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
+        let folded = format_folded_tool_message(
+            tool_name,
+            call_id,
+            orig_chars,
+            &spill_path,
+            &messages[idx].content,
         );
         let folded_chars = folded.chars().count();
         messages[idx].content = folded;
