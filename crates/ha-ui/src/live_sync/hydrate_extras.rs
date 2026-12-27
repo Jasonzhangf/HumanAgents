@@ -561,11 +561,37 @@ pub(crate) fn hydrate_browser_frame(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn hydrate_ota_status(store: &mut UiV2AppStore, val: &Value) {
+    let current_version = str_or(val, "currentVersion", "version")
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let current_release_id = str_or(val, "currentReleaseId", "releaseId")
+        .unwrap_or("")
+        .trim()
+        .to_string();
     on_some(str_or(val, "currentVersion", "version"), |cur| { store.remote_flags.active_daemon_version = cur.to_string(); });
+    let pending = val.get("pendingRelease");
+    let pending_version = pending
+        .and_then(|pr| pr.get("version"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let pending_release_id = pending
+        .and_then(|pr| pr.get("releaseId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let pending_is_active = (!pending_version.is_empty() && pending_version == current_version)
+        || (!pending_release_id.is_empty()
+            && pending_release_id == current_release_id
+            && !current_release_id.is_empty());
     let ready = val
         .get("pendingUpdateReady")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !pending_is_active;
     when(ready, || {
         store.remote_flags.ota_staged_version = val
             .get("pendingRelease")

@@ -324,13 +324,28 @@ async fn run_sandbox_once(
     ))
 }
 
+/// Projects the PRoot sandbox status for the current host OS. Android external-storage bind
+/// mounts are meaningless on desktop hosts, so they are omitted there.
+fn host_projected_sandbox_status(
+    data_root: &Path,
+    policy: &AndroidStoragePolicyConfig,
+    state: &PRootSandboxStateFile,
+    wrapper_exists: bool,
+) -> PRootSandboxStatus {
+    let mut status = project_sandbox_status(data_root, policy, state, wrapper_exists);
+    if !cfg!(target_os = "android") {
+        status.bind_mounts.clear();
+    }
+    status
+}
+
 impl KernelRuntime {
     pub fn proot_sandbox_status(&self) -> Result<PRootSandboxStatus, String> {
         let data_root = self.data_root();
         let policy = load_android_storage_policy(data_root)?;
         let state = load_proot_sandbox_state(data_root)?;
         let wrapper = resolve_wrapper_path(data_root, &state);
-        Ok(project_sandbox_status(
+        Ok(host_projected_sandbox_status(
             data_root,
             &policy,
             &state,
@@ -358,7 +373,7 @@ impl KernelRuntime {
             state.last_error.clear();
         }
         save_proot_sandbox_state(data_root, &state)?;
-        let status = project_sandbox_status(data_root, &policy, &state, wrapper.is_file());
+        let status = host_projected_sandbox_status(data_root, &policy, &state, wrapper.is_file());
         self.broadcast_update("android.sandbox.updated", json!({ "status": status }));
         Ok(status)
     }
@@ -383,7 +398,7 @@ impl KernelRuntime {
         state.mirror_url = mirror_url;
         state.updated_at = chrono::Utc::now().timestamp_millis();
         save_proot_sandbox_state(data_root, &state)?;
-        let status = project_sandbox_status(data_root, &policy, &state, wrapper.is_file());
+        let status = host_projected_sandbox_status(data_root, &policy, &state, wrapper.is_file());
         self.broadcast_update("android.sandbox.updated", json!({ "status": status }));
         Ok(status)
     }
@@ -418,7 +433,7 @@ impl KernelRuntime {
         state.updated_at = chrono::Utc::now().timestamp_millis();
         save_proot_sandbox_state(data_root, &state)?;
 
-        let status = project_sandbox_status(data_root, &policy, &state, wrapper.is_file());
+        let status = host_projected_sandbox_status(data_root, &policy, &state, wrapper.is_file());
         self.broadcast_update("android.sandbox.updated", json!({ "status": status }));
         Ok(json!({
             "ok": true,

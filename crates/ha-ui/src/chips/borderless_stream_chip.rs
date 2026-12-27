@@ -56,6 +56,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub header_subtitle: String,
     pub startup_gate_reason: Option<&'a str>,
     pub status_notice: Option<&'a str>,
+    pub status_error_notice: Option<&'a str>,
     pub role_tabs: Vec<RoleTabView>,
     pub session_has_live_task: bool,
     pub has_older_chat: bool,
@@ -404,6 +405,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         header_subtitle,
         startup_gate_reason: store.startup_gate_reason.as_deref(),
         status_notice: store.remote_flags.status_notice.as_deref(),
+        status_error_notice: store.remote_flags.status_error_notice.as_deref(),
         role_tabs,
         session_has_live_task,
         has_older_chat,
@@ -3270,6 +3272,17 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 r#"<div class="group-box" style="margin-bottom:14px;padding:12px 14px;border-color:color-mix(in srgb, var(--status-danger) 45%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13px;color:var(--text);line-height:1.55;margin-bottom:10px;">{}</div><div style="display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="true" style="background:var(--text);color:var(--bg);font-weight:650;">继续恢复推理</button><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="false">暂不推理（保持空闲）</button></div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "启动推理门禁（重启风暴保护）", true),
                 escape_html(gate_reason)
+            )
+        },
+        String::new,
+    ));
+
+    out.push_str(&mux::mux_opt_lazy(
+        vm.status_error_notice,
+        |notice| {
+            format!(
+                r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line-1);">{}</div>"#,
+                render_dot_label(DotSemantic::Abnormal, notice, true)
             )
         },
         String::new,

@@ -938,6 +938,8 @@ pub struct RemoteServerFlags {
     pub ota_staged_release_id: Option<String>,
     pub lkg_backup_version: String,
     pub status_notice: Option<String>,
+    /// Error-severity notice rendered with an abnormal dot, kept apart from informational notices.
+    pub status_error_notice: Option<String>,
 }
 
 impl Default for RemoteServerFlags {
@@ -952,6 +954,7 @@ impl Default for RemoteServerFlags {
             ota_staged_release_id: None,
             lkg_backup_version: "v0.1.9-lkg".to_string(),
             status_notice: None,
+            status_error_notice: None,
         }
     }
 }

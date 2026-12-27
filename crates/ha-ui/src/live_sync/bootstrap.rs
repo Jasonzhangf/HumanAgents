@@ -108,6 +108,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.remote_flags.ota_staged_release_id = None;
     store.remote_flags.lkg_backup_version = "LKG 双备份就绪".to_string();
     store.remote_flags.status_notice = None;
+    store.remote_flags.status_error_notice = None;
     store.live_hydrating = true;
 }
 
@@ -359,8 +360,12 @@ pub fn queue_session_search(store: &mut UiV2AppStore) {
 
 pub fn on_mobile_exec_opened(store: &mut UiV2AppStore) {
     let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
-    queue_vscreen_hydration(store);
-    push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
+    // Android-only surfaces: desktop hosts (macOS/Web) must never probe the loopback vscreen
+    // server or PRoot sandbox status.
+    when(is_android_local_host_mode(&store.bootstrap), || {
+        queue_vscreen_hydration(store);
+        push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
+    });
     when(is_storage_bridge_client(&store.bootstrap), || {
         push_get_effect(store, "a11y_status", "api/android/a11y/status");
         push_get_effect(store, "android_browser_status", "api/android/browser/status");
@@ -695,7 +700,12 @@ pub fn queue_zterm_hydration(store: &mut UiV2AppStore) {
 }
 
 pub fn queue_vscreen_hydration(store: &mut UiV2AppStore) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let Some(()) = (store.live_sync_enabled
+        && (is_android_local_host_mode(&store.bootstrap) || is_storage_bridge_client(&store.bootstrap)))
+        .then_some(())
+    else {
+        return;
+    };
     push_get_effect(store, "vscreen_security", "api/android/device-security");
     let target = store.vscreen_state.target_device.trim().to_string();
     let path = mux2_lazy(
@@ -733,7 +743,9 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
         push_get_effect(store, "sandbox_status", "api/android/sandbox/status");
     });
     queue_zterm_hydration(store);
-    queue_vscreen_hydration(store);
+    when(is_android_local_host_mode(&store.bootstrap), || {
+        queue_vscreen_hydration(store);
+    });
     queue_mcp_hydration(store);
 }
 
