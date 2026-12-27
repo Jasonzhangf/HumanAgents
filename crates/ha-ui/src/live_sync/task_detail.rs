@@ -566,6 +566,9 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             loading: false,
         },
     );
+    when(store.active_drill_task_id.as_deref() == Some(task_id), || {
+        store.sync_drill_task_scope(task_id);
+    });
 }
 
 fn ask_user_heading(mode: &str) -> &'static str {
