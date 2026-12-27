@@ -703,6 +703,7 @@
                 enabled: true,
                 max_tokens: 32_768,
                 models: vec!["m1".into(), "m1-alt".into()],
+                effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
             },
@@ -715,6 +716,7 @@
                 enabled: true,
                 max_tokens: 32_768,
                 models: vec!["m2".into(), "m2-tm".into()],
+                effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
             },
@@ -936,4 +938,89 @@
         hydrate_task_detail(&mut store, "task-tm-live", &detail_json);
         let detail = store.task_details.get("task-tm-live").expect("hydrated detail");
         assert_eq!(detail.agent_key.as_deref(), Some("proj-787818a8:tech_master"));
+    }
+
+    #[test]
+    fn set_session_effort_updates_store_and_emits_scoped_defaults_payload() {
+        let mut store = UiV2AppStore::demo(1280);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_eff_1"), None);
+        store.active_project_id = "global".into();
+        store.active_agent_key = "global:ceo".into();
+        store.sync_active_provider_model_from_scope();
+        store.pending_http_effects.clear();
+
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "",
+            "set_session_effort",
+            "xhigh",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_model.active_effort, "xhigh");
+        assert_eq!(store.provider_model.effective_effort, "xhigh");
+        let ceo_op = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:provider.set_defaults")
+            .expect("expected op:provider.set_defaults")
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        assert!(ceo_op.contains("\"routingScope\":\"ceo\""), "{ceo_op}");
+        assert!(ceo_op.contains("\"effort\":\"xhigh\""), "{ceo_op}");
+
+        // Clearing back to default emits explicit empty effort string for backend clearing.
+        store.pending_http_effects.clear();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "",
+            "set_session_effort",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_model.active_effort, "");
+        let clear_op = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:provider.set_defaults")
+            .expect("expected op:provider.set_defaults")
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        assert!(clear_op.contains("\"effort\":\"\""), "{clear_op}");
+
+        // Spawn worker defaults to medium and persists independently via set_worker_effort.
+        assert_eq!(store.provider_model.effective_worker_effort, "medium");
+        store.pending_http_effects.clear();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "",
+            "set_worker_effort",
+            "low",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_model.worker_effort, "low");
+        assert_eq!(store.provider_model.effective_worker_effort, "low");
+        let worker_op = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:provider.set_defaults")
+            .expect("expected op:provider.set_defaults for worker effort")
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        assert!(worker_op.contains("\"worker\""), "{worker_op}");
+        assert!(worker_op.contains("\"effort\":\"low\""), "{worker_op}");
     }

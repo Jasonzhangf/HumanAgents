@@ -860,6 +860,7 @@ mod tests {
 
         store.scope_menu_open = true;
         store.composer_plus_open = true;
+        store.composer_effort_open = true;
         store.slash_menu_open = true;
         store.skill_menu_open = true;
         store.freshness_open = true;
@@ -872,6 +873,7 @@ mod tests {
             .unwrap();
         assert!(!store.scope_menu_open);
         assert!(!store.composer_plus_open);
+        assert!(!store.composer_effort_open);
         assert!(!store.slash_menu_open);
         assert!(!store.skill_menu_open);
         assert!(!store.freshness_open);

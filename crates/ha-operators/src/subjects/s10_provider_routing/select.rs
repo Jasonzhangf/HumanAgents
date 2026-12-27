@@ -224,8 +224,18 @@ fn build_admitted_for_pool_spec(
             )?;
 
             let entry = to_pool_entry(spec);
-            let effective_effort =
-                resolve_effective_thinking_effort(&validated.role_key, role_cfg, &entry);
+            let fallback_role_cfg = lookup_role_thinking_effort_policy(&validated.role_key)
+                .and_then(|p| p.fallback_role_key)
+                .and_then(|fk| {
+                    let defaults_map = to_subagent_defaults_map(&ctx.role_defaults);
+                    resolve_role_default_config(fk, &defaults_map).cloned()
+                });
+            let effective_effort = resolve_effective_thinking_effort_with_fallback(
+                &validated.role_key,
+                role_cfg,
+                fallback_role_cfg.as_ref(),
+                &entry,
+            );
             let primary_model = chosen_model
                 .or_else(|| clean_opt(spec.model.as_deref()))
                 .or_else(|| spec.models.first().cloned());

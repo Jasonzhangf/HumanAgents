@@ -2175,10 +2175,12 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                 } else {
                     Vec::new()
                 };
-                match st
-                    .runtime
-                    .update_ceo_provider_override(req.default_provider, req.default_model)
-                {
+                let ceo_patch = req.subagent_defaults.get("ceo");
+                match st.runtime.update_ceo_provider_override(
+                    req.default_provider,
+                    req.default_model,
+                    ceo_patch,
+                ) {
                     Ok(mut view) => {
                         if let Some(ref ak) = sync_ak {
                             if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {

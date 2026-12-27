@@ -1495,6 +1495,12 @@ fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption> {
         .get("maxTokens")
         .and_then(Value::as_u64)
         .unwrap_or(32_768);
+    let effort = p
+        .get("effort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
     let max_k = max_tokens / 1024;
     let quota_note = mux2_lazy(
         !enabled,
@@ -1516,6 +1522,7 @@ fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption> {
         enabled,
         max_tokens,
         models,
+        effort,
         healthy,
         quota_note,
     })

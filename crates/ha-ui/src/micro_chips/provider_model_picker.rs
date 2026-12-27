@@ -87,11 +87,240 @@ pub fn ui_v2_provider_model_picker_chip<'a>(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V2EffortDisplayRule {
+    pub key: &'static str,
+    pub short_label: &'static str,
+    pub full_label: &'static str,
+}
+
+// @table:decisions object=UiV2EffortDisplay kind=effort_display module=provider_model_picker
+pub const V2_EFFORT_DISPLAY_TABLE: &[V2EffortDisplayRule] = &[
+    V2EffortDisplayRule { key: "", short_label: "默认", full_label: "跟随默认" },
+    V2EffortDisplayRule { key: "off", short_label: "关", full_label: "关闭思考 (off)" },
+    V2EffortDisplayRule { key: "minimal", short_label: "极低", full_label: "极低 (minimal)" },
+    V2EffortDisplayRule { key: "low", short_label: "低", full_label: "低 (low)" },
+    V2EffortDisplayRule { key: "medium", short_label: "中", full_label: "中 (medium)" },
+    V2EffortDisplayRule { key: "high", short_label: "高", full_label: "高 (high)" },
+    V2EffortDisplayRule { key: "xhigh", short_label: "超高", full_label: "超高 (xhigh)" },
+    V2EffortDisplayRule { key: "max", short_label: "最高", full_label: "最高 (max)" },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2ModelEffortProfileRule {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub model_contains_any: &'static [&'static str],
+    pub protocol_eq: Option<&'static str>,
+    pub options: &'static [(&'static str, &'static str)],
+}
+
+const EFFORT_OPTS_RESPONSES_XHIGH: &[(&str, &str)] = &[
+    ("", "默认"),
+    ("off", "关闭"),
+    ("minimal", "极低"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+    ("xhigh", "超高"),
+];
+
+const EFFORT_OPTS_RESPONSES_GPT5_STD: &[(&str, &str)] = &[
+    ("", "默认"),
+    ("off", "关闭"),
+    ("minimal", "极低"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+];
+
+const EFFORT_OPTS_STANDARD_FOUR: &[(&str, &str)] = &[
+    ("", "默认"),
+    ("off", "关闭"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+];
+
+const EFFORT_OPTS_ANTHROPIC: &[(&str, &str)] = &[
+    ("", "默认"),
+    ("off", "关闭"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+    ("max", "最高"),
+];
+
+const EFFORT_OPTS_GENERAL: &[(&str, &str)] = &[
+    ("", "默认"),
+    ("off", "关闭"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+    ("xhigh", "超高"),
+];
+
+// @table:decisions object=UiV2ModelEffortProfile kind=model_effort_profile module=provider_model_picker
+pub const V2_MODEL_EFFORT_PROFILE_TABLE: &[V2ModelEffortProfileRule] = &[
+    V2ModelEffortProfileRule {
+        id: "responses_xhigh",
+        label: "Responses 扩展档",
+        model_contains_any: &["codex", "gpt-6", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6"],
+        protocol_eq: None,
+        options: EFFORT_OPTS_RESPONSES_XHIGH,
+    },
+    V2ModelEffortProfileRule {
+        id: "responses_gpt5_std",
+        label: "Responses 标准档",
+        model_contains_any: &["gpt-5.1", "gpt-5.0", "gpt-5-", "gpt-5"],
+        protocol_eq: None,
+        options: EFFORT_OPTS_RESPONSES_GPT5_STD,
+    },
+    V2ModelEffortProfileRule {
+        id: "responses_o_series",
+        label: "o 系列推理档",
+        model_contains_any: &["o1", "o3", "o4"],
+        protocol_eq: None,
+        options: EFFORT_OPTS_STANDARD_FOUR,
+    },
+    V2ModelEffortProfileRule {
+        id: "deepseek",
+        label: "DeepSeek 思考档",
+        model_contains_any: &["deepseek"],
+        protocol_eq: None,
+        options: EFFORT_OPTS_STANDARD_FOUR,
+    },
+    V2ModelEffortProfileRule {
+        id: "anthropic_claude",
+        label: "Claude 思考档",
+        model_contains_any: &["claude"],
+        protocol_eq: Some("anthropic"),
+        options: EFFORT_OPTS_ANTHROPIC,
+    },
+    V2ModelEffortProfileRule {
+        id: "default_general",
+        label: "通用思考档",
+        model_contains_any: &[],
+        protocol_eq: None,
+        options: EFFORT_OPTS_GENERAL,
+    },
+];
+
+pub fn resolve_v2_effort_display(key: &str) -> &'static V2EffortDisplayRule {
+    let norm = key.trim().to_ascii_lowercase();
+    let canonical = mux::priority_mux(
+        [
+            (norm == "none" || norm == "disabled", "off"),
+            (norm == "min", "minimal"),
+            (norm == "med", "medium"),
+            (norm == "extra_high" || norm == "extra-high", "xhigh"),
+        ],
+        norm.as_str(),
+    );
+    appsdk_table_engine::find_rule(V2_EFFORT_DISPLAY_TABLE, |r| r.key == canonical)
+        .ok()
+        .flatten()
+        .unwrap_or(&V2_EFFORT_DISPLAY_TABLE[0])
+}
+
+pub fn resolve_v2_model_effort_profile(
+    model: &str,
+    protocol: &str,
+) -> &'static V2ModelEffortProfileRule {
+    let model_l = model.trim().to_ascii_lowercase();
+    let proto_l = protocol.trim().to_ascii_lowercase();
+    let matches_row = |row: &V2ModelEffortProfileRule| {
+        let model_hit = row
+            .model_contains_any
+            .iter()
+            .any(|pat| !pat.is_empty() && model_l.contains(pat));
+        let proto_hit = row
+            .protocol_eq
+            .map(|p| proto_l == p)
+            .unwrap_or(false);
+        let is_fallback = row.model_contains_any.is_empty() && row.protocol_eq.is_none();
+        model_hit || proto_hit || is_fallback
+    };
+    let stride = std::mem::size_of::<V2ModelEffortProfileRule>();
+    let base = V2_MODEL_EFFORT_PROFILE_TABLE.as_ptr() as usize;
+    let selected = appsdk_table_engine::decide(
+        V2_MODEL_EFFORT_PROFILE_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        matches_row,
+        |row| {
+            let idx = ((row as *const V2ModelEffortProfileRule as usize) - base) / stride.max(1);
+            Ok(idx)
+        },
+    )
+    .ok()
+    .and_then(|mut v| {
+        v.truncate(1);
+        v.pop()
+    })
+    .and_then(|idx| V2_MODEL_EFFORT_PROFILE_TABLE.get(idx));
+    selected.unwrap_or(&V2_MODEL_EFFORT_PROFILE_TABLE[V2_MODEL_EFFORT_PROFILE_TABLE.len() - 1])
+}
+
+pub fn render_effort_pills_html_for_op(
+    op_name: &str,
+    active_effort: &str,
+    effective_effort: &str,
+    model: &str,
+    protocol: &str,
+) -> String {
+    let profile = resolve_v2_model_effort_profile(model, protocol);
+    let clean_active = active_effort.trim().to_ascii_lowercase();
+    let clean_eff = effective_effort.trim().to_ascii_lowercase();
+    let op_esc = escape_html(op_name);
+    let mut pills = String::new();
+    for &(key, label) in profile.options {
+        let is_sel = clean_active == key;
+        let cls = mux::mux2(is_sel, "v2-scope-pill is-active", "v2-scope-pill");
+        let aria_pressed = mux::mux2(is_sel, "true", "false");
+        let display = mux::mux2_owned(
+            key.is_empty() && !clean_eff.is_empty(),
+            format!("{label} ({})", resolve_v2_effort_display(&clean_eff).short_label),
+            label.to_string(),
+        );
+        pills.push_str(&format!(
+            r#"<button type="button" class="{cls}" aria-pressed="{aria_pressed}" data-bop="{op_esc}" data-bop-arg1="{}">{}</button>"#,
+            escape_html(key),
+            escape_html(&display),
+        ));
+    }
+    pills
+}
+
+pub fn render_effort_pills_html(
+    active_effort: &str,
+    effective_effort: &str,
+    model: &str,
+    protocol: &str,
+) -> String {
+    render_effort_pills_html_for_op(
+        "provider::set_session_effort",
+        active_effort,
+        effective_effort,
+        model,
+        protocol,
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelViewState {
     pub active_provider: String,
     pub active_model: String,
+    #[serde(default)]
+    pub active_effort: String,
+    #[serde(default)]
+    pub effective_effort: String,
+    #[serde(default)]
+    pub worker_effort: String,
+    #[serde(default)]
+    pub effective_worker_effort: String,
+    #[serde(default)]
+    pub active_protocol: String,
     pub quota_summary: String,
     pub quota_healthy: bool,
     pub project_override_enabled: bool,
@@ -106,6 +335,11 @@ impl Default for ProviderModelViewState {
         Self {
             active_provider: "Codex OAuth".to_string(),
             active_model: "gpt-5.3-codex".to_string(),
+            active_effort: String::new(),
+            effective_effort: "high".to_string(),
+            worker_effort: String::new(),
+            effective_worker_effort: "medium".to_string(),
+            active_protocol: "codex_responses".to_string(),
             quota_summary: "PLUS · 周剩 82%".to_string(),
             quota_healthy: true,
             project_override_enabled: true,
@@ -218,11 +452,31 @@ fn emit_provider_model_picker(
         },
     ));
 
+    let eff_profile = resolve_v2_model_effort_profile(&st.active_model, &st.active_protocol);
+    let eff_pills = render_effort_pills_html(
+        &st.active_effort,
+        &st.effective_effort,
+        &st.active_model,
+        &st.active_protocol,
+    );
+    let worker_eff_fallback = mux::mux2(
+        st.effective_worker_effort.trim().is_empty(),
+        "medium",
+        st.effective_worker_effort.trim(),
+    );
+    let worker_eff_pills = render_effort_pills_html_for_op(
+        "provider::set_worker_effort",
+        &st.worker_effort,
+        worker_eff_fallback,
+        &st.active_model,
+        &st.active_protocol,
+    );
     let mut out = format!(
-        r#"<div class="v2-prov-picker-card"><div class="v2-prov-picker-summary"><span>{} / <strong>{}</strong></span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox" aria-label="Provider">{left_html}</div><div class="v2-prov-picker-col" role="listbox" aria-label="Model">{right_html}</div></div></div>"#,
+        r#"<div class="v2-prov-picker-card"><div class="v2-prov-picker-summary"><span>{} / <strong>{}</strong></span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox" aria-label="Provider">{left_html}</div><div class="v2-prov-picker-col" role="listbox" aria-label="Model">{right_html}</div></div><div class="v2-prov-effort-strip"><div class="v2-prov-effort-head"><span>编排者思考深度</span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-effort-row">{eff_pills}</div><div class="v2-prov-effort-divider"><div class="v2-prov-effort-head"><span>Spawn Worker 思考深度</span><span class="v2-pick-meta">默认中 · medium</span></div><div class="v2-prov-effort-row">{worker_eff_pills}</div></div></div></div>"#,
         escape_html(&st.active_provider),
         escape_html(&st.active_model),
         escape_html(&st.quota_summary),
+        escape_html(eff_profile.label),
     );
 
     let mut rows = Vec::new();
@@ -317,5 +571,46 @@ mod tests {
         assert!(html.contains("gpt-5.3-codex"));
         assert!(html.contains("独立审计槽位（锁定）"));
         assert!(html.contains("14% · 36.8K / 262K"));
+        assert!(html.contains("v2-prov-effort-strip"));
+        assert!(html.contains("Responses 扩展档"));
+    }
+
+    #[test]
+    fn model_effort_profile_adapts_for_deepseek_responses_and_claude() {
+        let ds = resolve_v2_model_effort_profile(
+            "omlx.DeepSeek-V4.1-Flash-1214-abliterated-oQ4e-ngram-mtp",
+            "responses",
+        );
+        assert_eq!(ds.id, "deepseek");
+        let ds_keys: Vec<&str> = ds.options.iter().map(|(k, _)| *k).collect();
+        assert_eq!(ds_keys, vec!["", "off", "low", "medium", "high"]);
+
+        let gpt54 = resolve_v2_model_effort_profile("gpt-5.4", "responses");
+        assert_eq!(gpt54.id, "responses_xhigh");
+        assert_eq!(
+            gpt54.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["", "off", "minimal", "low", "medium", "high", "xhigh"]
+        );
+
+        let gpt51 = resolve_v2_model_effort_profile("gpt-5.1", "responses");
+        assert_eq!(gpt51.id, "responses_gpt5_std");
+        assert_eq!(
+            gpt51.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["", "off", "minimal", "low", "medium", "high"]
+        );
+
+        let o3 = resolve_v2_model_effort_profile("o3", "responses");
+        assert_eq!(o3.id, "responses_o_series");
+        assert_eq!(
+            o3.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["", "off", "low", "medium", "high"]
+        );
+
+        let claude = resolve_v2_model_effort_profile("claude-sonnet-4", "anthropic");
+        assert_eq!(claude.id, "anthropic_claude");
+        assert_eq!(
+            claude.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec!["", "off", "low", "medium", "high", "max"]
+        );
     }
 }

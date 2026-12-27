@@ -39,6 +39,10 @@ pub struct ReasoningEffortRule {
     pub effort: String,
     pub standard_wire: Option<String>,
     pub xhigh_wire: Option<String>,
+    #[serde(default)]
+    pub none_wire: Option<String>,
+    #[serde(default)]
+    pub minimal_wire: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -48,6 +52,10 @@ pub struct ModelPatternRule {
     pub enabled: bool,
     #[serde(default)]
     pub supports_xhigh: bool,
+    #[serde(default)]
+    pub supports_none: bool,
+    #[serde(default)]
+    pub supports_minimal: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -130,27 +138,30 @@ fn ha_anthropic_thinking_budgets() -> Vec<ThinkingBudgetRule> {
 
 fn ha_responses_reasoning_rules() -> Vec<ReasoningEffortRule> {
     [
-        ("off", None, None),
-        ("none", None, None),
-        ("disabled", None, None),
-        ("minimal", Some("minimal"), Some("minimal")),
-        ("low", Some("low"), Some("low")),
-        ("medium", Some("medium"), Some("medium")),
-        ("med", Some("medium"), Some("medium")),
-        ("high", Some("high"), Some("high")),
-        ("xhigh", Some("high"), Some("xhigh")),
-        ("max", Some("high"), Some("xhigh")),
+        ("off", None, None, Some("none"), None),
+        ("none", None, None, Some("none"), None),
+        ("disabled", None, None, Some("none"), None),
+        ("minimal", Some("low"), Some("low"), None, Some("minimal")),
+        ("min", Some("low"), Some("low"), None, Some("minimal")),
+        ("low", Some("low"), Some("low"), None, None),
+        ("medium", Some("medium"), Some("medium"), None, None),
+        ("med", Some("medium"), Some("medium"), None, None),
+        ("high", Some("high"), Some("high"), None, None),
+        ("xhigh", Some("high"), Some("xhigh"), None, None),
+        ("max", Some("high"), Some("xhigh"), None, None),
     ]
     .into_iter()
-    .map(|(effort, std_wire, xh_wire)| ReasoningEffortRule {
+    .map(|(effort, std_wire, xh_wire, none_wire, min_wire)| ReasoningEffortRule {
         effort: effort.to_string(),
         standard_wire: std_wire.map(str::to_string),
         xhigh_wire: xh_wire.map(str::to_string),
+        none_wire: none_wire.map(str::to_string),
+        minimal_wire: min_wire.map(str::to_string),
     })
     .collect()
 }
 
-/// Strictly mutually-exclusive model capability rules (`table_engine::find_rule` requires unique hit).
+/// Ordered model capability rules (`appsdk_table_engine::Mode::Ordered`: most specific first).
 fn ha_responses_model_patterns() -> Vec<ModelPatternRule> {
     vec![
         ModelPatternRule {
@@ -160,23 +171,66 @@ fn ha_responses_model_patterns() -> Vec<ModelPatternRule> {
                 "gpt-5.2".into(),
                 "gpt-5.3".into(),
                 "gpt-5.4".into(),
+                "gpt-5.5".into(),
+                "gpt-5.6".into(),
             ],
             enabled: true,
             supports_xhigh: true,
+            supports_none: true,
+            supports_minimal: true,
+        },
+        ModelPatternRule {
+            contains_any: vec!["gpt-5.1".into()],
+            enabled: true,
+            supports_xhigh: false,
+            supports_none: true,
+            supports_minimal: true,
+        },
+        ModelPatternRule {
+            contains_any: vec!["gpt-5.0".into(), "gpt-5-".into()],
+            enabled: true,
+            supports_xhigh: false,
+            supports_none: false,
+            supports_minimal: true,
         },
         ModelPatternRule {
             contains_any: vec![
                 "gpt-3".into(),
                 "gpt-4".into(),
-                "gpt-5.0".into(),
-                "gpt-5.1".into(),
-                "gpt-5-".into(),
                 "o1".into(),
                 "o3".into(),
                 "o4".into(),
             ],
             enabled: true,
             supports_xhigh: false,
+            supports_none: false,
+            supports_minimal: false,
+        },
+        ModelPatternRule {
+            contains_any: vec!["deepseek".into()],
+            enabled: true,
+            supports_xhigh: false,
+            supports_none: true,
+            supports_minimal: false,
+        },
+        ModelPatternRule {
+            contains_any: vec![
+                "qwen".into(),
+                "glm".into(),
+                "kimi".into(),
+                "minimax".into(),
+            ],
+            enabled: true,
+            supports_xhigh: false,
+            supports_none: true,
+            supports_minimal: false,
+        },
+        ModelPatternRule {
+            contains_any: vec!["gpt-5".into(), "auto".into()],
+            enabled: true,
+            supports_xhigh: true,
+            supports_none: true,
+            supports_minimal: true,
         },
     ]
 }
@@ -328,6 +382,8 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
                 contains_any: vec!["claude".to_string()],
                 enabled: true,
                 supports_xhigh: false,
+                supports_none: false,
+                supports_minimal: false,
             }],
             responses_reasoning_rules: Vec::new(),
             responses_reasoning_model_patterns: Vec::new(),

@@ -8,9 +8,11 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_bento_grid, render_chip_btn, render_dot_label, render_mcp_picker_chip,
-    render_planar_group_box, render_provider_model_picker_with_pool, render_sec_label,
-    render_sec_label_spaced, render_selected_mcp_pills_bar, BentoTileSpec, ChipBtn, PlanarGroupRow,
+    render_bento_grid, render_chip_btn, render_dot_label, render_effort_pills_html,
+    render_effort_pills_html_for_op, render_mcp_picker_chip, render_planar_group_box,
+    render_provider_model_picker_with_pool, render_sec_label, render_sec_label_spaced,
+    render_selected_mcp_pills_bar, resolve_v2_effort_display, resolve_v2_model_effort_profile,
+    BentoTileSpec, ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
     escape_html, is_remote_ui_only_client, is_storage_bridge_client, ui_l0_dom_projection,
@@ -141,10 +143,16 @@ pub struct ComposerDockViewModel<'a> {
     pub busy_input_mode: &'a str,
     pub active_provider: &'a str,
     pub active_model: &'a str,
+    pub active_effort: &'a str,
+    pub effective_effort: &'a str,
+    pub worker_effort: &'a str,
+    pub effective_worker_effort: &'a str,
+    pub active_protocol: &'a str,
     pub turbo_enabled: bool,
     pub allowed_paths_count: usize,
     pub composer_more_open: bool,
     pub composer_plus_open: bool,
+    pub composer_effort_open: bool,
     pub is_android_bridge: bool,
     pub is_remote_ui_only: bool,
 }
@@ -249,10 +257,16 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         busy_input_mode: &store.busy_input_mode,
         active_provider: &store.provider_model.active_provider,
         active_model: &store.provider_model.active_model,
+        active_effort: &store.provider_model.active_effort,
+        effective_effort: &store.provider_model.effective_effort,
+        worker_effort: &store.provider_model.worker_effort,
+        effective_worker_effort: &store.provider_model.effective_worker_effort,
+        active_protocol: &store.provider_model.active_protocol,
         turbo_enabled: store.provider_model.turbo_enabled,
         allowed_paths_count: store.allowed_paths.len(),
         composer_more_open: store.folds.is_open("composer_more"),
         composer_plus_open: store.composer_plus_open,
+        composer_effort_open: store.composer_effort_open,
         is_android_bridge: is_storage_bridge_client(&store.bootstrap),
         is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
     })
@@ -358,8 +372,44 @@ fn emit_composer_quick_toolbar(
     let more_lbl = mux::mux2(vm.composer_more_open, "收起 ▴", "设置 ▾");
     let plus_cls = mux::mux2(vm.composer_plus_open, " is-open", "");
     let plus_aria = mux::mux2(vm.composer_plus_open, "true", "false");
+    let clean_eff = vm.active_effort.trim();
+    let clean_inherited = vm.effective_effort.trim();
+    let eff_lbl_raw = mux::mux2_owned(
+        !clean_eff.is_empty(),
+        format!("思考 · {}", resolve_v2_effort_display(clean_eff).short_label),
+        mux::mux2_owned(
+            !clean_inherited.is_empty(),
+            format!(
+                "思考 · {}",
+                resolve_v2_effort_display(clean_inherited).short_label
+            ),
+            "思考 · 默认".to_string(),
+        ),
+    );
+    let eff_profile = resolve_v2_model_effort_profile(vm.active_model, vm.active_protocol);
+    let eff_tooltip_raw = mux::mux2_owned(
+        !clean_eff.is_empty(),
+        format!(
+            "思考深度：{} · {}",
+            resolve_v2_effort_display(clean_eff).full_label,
+            eff_profile.label
+        ),
+        mux::mux2_owned(
+            !clean_inherited.is_empty(),
+            format!(
+                "思考深度：默认（{}） · {}",
+                resolve_v2_effort_display(clean_inherited).full_label,
+                eff_profile.label
+            ),
+            format!("思考深度：跟随默认 · {}", eff_profile.label),
+        ),
+    );
+    let eff_btn_label = escape_html(&eff_lbl_raw);
+    let eff_tooltip = escape_html(&eff_tooltip_raw);
+    let eff_open_cls = mux::mux2(vm.composer_effort_open, " is-open", "");
+    let eff_aria = mux::mux2(vm.composer_effort_open, "true", "false");
     format!(
-        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button>{context_ring}{speed_pill}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
+        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button><button type="button" class="composer-select composer-effort-btn{eff_open_cls}" id="btn-composer-effort" data-ui-act="toggle-composer-effort" aria-expanded="{eff_aria}" aria-controls="ha-composer-effort-pop" title="{eff_tooltip}" aria-label="{eff_tooltip}">{eff_btn_label}</button>{context_ring}{speed_pill}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
     )
 }
 
@@ -409,6 +459,38 @@ fn emit_composer_advanced_row(
             )
         },
         |_| String::new(),
+    )
+}
+
+fn emit_composer_effort_popover(vm: &ComposerDockViewModel<'_>) -> String {
+    let profile = resolve_v2_model_effort_profile(vm.active_model, vm.active_protocol);
+    let pills = render_effort_pills_html(
+        vm.active_effort,
+        vm.effective_effort,
+        vm.active_model,
+        vm.active_protocol,
+    );
+    let worker_eff_fallback = mux::mux2(
+        vm.effective_worker_effort.trim().is_empty(),
+        "medium",
+        vm.effective_worker_effort.trim(),
+    );
+    let worker_pills = render_effort_pills_html_for_op(
+        "provider::set_worker_effort",
+        vm.worker_effort,
+        worker_eff_fallback,
+        vm.active_model,
+        vm.active_protocol,
+    );
+    let model_lbl = mux::mux2_owned(
+        vm.active_model.trim().is_empty(),
+        vm.active_provider.to_string(),
+        vm.active_model.to_string(),
+    );
+    format!(
+        r#"<div class="popover composer-effort-pop is-open" id="ha-composer-effort-pop" role="menu" aria-label="选择思考深度"><div class="pop-title composer-effort-pop-head"><span>编排者思考深度 · {}</span><span class="v2-pick-meta">{}</span></div><div class="composer-effort-pills">{pills}</div><div class="v2-prov-effort-divider"><div class="pop-title composer-effort-pop-head"><span>Spawn Worker 思考深度</span><span class="v2-pick-meta">默认中 · medium</span></div><div class="composer-effort-pills">{worker_pills}</div></div></div>"#,
+        escape_html(profile.label),
+        escape_html(&model_lbl),
     )
 }
 
@@ -602,6 +684,13 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         vm.composer_plus_open,
         &vm,
         emit_composer_plus_popover,
+        |_| String::new(),
+    ));
+
+    out.push_str(&mux::mux2_lazy(
+        vm.composer_effort_open,
+        &vm,
+        emit_composer_effort_popover,
         |_| String::new(),
     ));
 
@@ -951,5 +1040,38 @@ mod tests {
         let with_spd = render_composer_dock_chip(&store).unwrap();
         assert!(with_spd.contains(r#"class="composer-speed-pill tabular""#), "{with_spd}");
         assert!(with_spd.contains("120 tok/s"), "{with_spd}");
+    }
+
+    #[test]
+    fn composer_renders_model_adapted_thinking_effort_button_and_popover() {
+        let mut store = UiV2AppStore::new(1280);
+        store.active_agent_key = "global:ceo".into();
+        store.provider_model.active_model = "omlx.DeepSeek-V4.1-Flash-1214-abliterated".into();
+        store.provider_model.active_protocol = "responses".into();
+        store.provider_model.active_effort = "high".into();
+        store.provider_model.effective_effort = "high".into();
+
+        let closed_dock = render_composer_dock_chip(&store).unwrap();
+        assert!(closed_dock.contains("id=\"btn-composer-effort\""), "{closed_dock}");
+        assert!(closed_dock.contains("思考 · 高"), "{closed_dock}");
+        assert!(!closed_dock.contains("id=\"ha-composer-effort-pop\""), "{closed_dock}");
+
+        store.apply_action(UiV2Action::ToggleComposerEffort).unwrap();
+        let ds_open = render_composer_dock_chip(&store).unwrap();
+        assert!(ds_open.contains("id=\"ha-composer-effort-pop\""), "{ds_open}");
+        assert!(ds_open.contains("DeepSeek 思考档"), "{ds_open}");
+        assert!(ds_open.contains("Spawn Worker 思考深度"), "{ds_open}");
+        assert!(ds_open.contains("data-bop=\"provider::set_worker_effort\""), "{ds_open}");
+        assert!(!ds_open.contains("data-bop-arg1=\"xhigh\""), "{ds_open}");
+        assert!(!ds_open.contains("data-bop-arg1=\"minimal\""), "{ds_open}");
+
+        store.provider_model.active_model = "gpt-5.4".into();
+        let gpt_open = render_composer_dock_chip(&store).unwrap();
+        assert!(gpt_open.contains("Responses 扩展档"), "{gpt_open}");
+        assert!(gpt_open.contains("data-bop-arg1=\"minimal\""), "{gpt_open}");
+        assert!(gpt_open.contains("data-bop-arg1=\"xhigh\""), "{gpt_open}");
+
+        store.apply_action(UiV2Action::CloseTransientPopovers).unwrap();
+        assert!(!store.composer_effort_open);
     }
 }

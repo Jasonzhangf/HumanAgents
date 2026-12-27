@@ -190,6 +190,8 @@ pub const LEGACY_ROLE_DEFAULT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
 pub const THINKING_EFFORT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
     ("off", "off"),
     ("none", "off"),
+    ("minimal", "minimal"),
+    ("min", "minimal"),
     ("low", "low"),
     ("medium", "medium"),
     ("med", "medium"),
@@ -200,14 +202,76 @@ pub const THINKING_EFFORT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
     ("max", "max"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleThinkingEffortPolicyRule {
+    pub role_key: &'static str,
+    pub default_effort: &'static str,
+    pub inherits_provider_effort: bool,
+    pub fallback_role_key: Option<&'static str>,
+}
+
 // @table:decisions object=RoleDefaultThinkingEffort module=provider_routing
-pub const ROLE_DEFAULT_THINKING_EFFORT_TABLE: &[(&'static str, &'static str)] = &[
-    ("reviewer", "medium"),
-    ("task_review", "medium"),
-    ("memory_review", "medium"),
-    ("auditor", "medium"),
-    ("worker", "high"),
-    ("tech_master", "high"),
+pub const ROLE_DEFAULT_THINKING_EFFORT_TABLE: &[RoleThinkingEffortPolicyRule] = &[
+    RoleThinkingEffortPolicyRule {
+        role_key: "explicit",
+        default_effort: "high",
+        inherits_provider_effort: true,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "implicit",
+        default_effort: "high",
+        inherits_provider_effort: true,
+        fallback_role_key: Some("explicit"),
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "ceo",
+        default_effort: "high",
+        inherits_provider_effort: true,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "tech_master",
+        default_effort: "high",
+        inherits_provider_effort: true,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "planner",
+        default_effort: "high",
+        inherits_provider_effort: true,
+        fallback_role_key: Some("explicit"),
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "worker",
+        default_effort: "medium",
+        inherits_provider_effort: false,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "reviewer",
+        default_effort: "medium",
+        inherits_provider_effort: false,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "task_review",
+        default_effort: "medium",
+        inherits_provider_effort: false,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "memory_review",
+        default_effort: "medium",
+        inherits_provider_effort: false,
+        fallback_role_key: None,
+    },
+    RoleThinkingEffortPolicyRule {
+        role_key: "auditor",
+        default_effort: "medium",
+        inherits_provider_effort: false,
+        fallback_role_key: None,
+    },
 ];
 
 /// Maps a task snapshot to its canonical role routing key (`task_review`,
@@ -701,7 +765,7 @@ pub fn resolve_model_for_provider_entry(
 }
 
 /// Normalizes a configured thinking effort string into the canonical 1:1 slot set:
-/// `"off" | "low" | "medium" | "high" | "xhigh" | "max"`.
+/// `"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`.
 pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
     let s = raw?.trim().to_ascii_lowercase();
     match pipeline_runtime::lut::lookup_unique(THINKING_EFFORT_ALIAS_TABLE, |(alias, _)| *alias == s) {
@@ -714,37 +778,68 @@ pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Built-in default thinking effort per role when neither role config nor provider config specifies one:
-/// - All review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
-/// - Coding (`worker`) defaults to `"high"` (capped at high by default; user can override in config).
-pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
-    match pipeline_runtime::lut::lookup_unique(ROLE_DEFAULT_THINKING_EFFORT_TABLE, |(key, _)| {
-        *key == role_key
+/// Looks up the declarative thinking-effort policy rule for a canonical role key.
+pub fn lookup_role_thinking_effort_policy(
+    role_key: &str,
+) -> Option<&'static RoleThinkingEffortPolicyRule> {
+    match pipeline_runtime::lut::lookup_unique(ROLE_DEFAULT_THINKING_EFFORT_TABLE, |r| {
+        r.role_key == role_key
     }) {
-        Ok((_, effort)) => Some(*effort),
+        Ok(rule) => Some(rule),
         Err("TABLE_NO_MATCH") => None,
         Err(error) => {
-            eprintln!("[provider_routing_op] ROLE_DEFAULT_THINKING_EFFORT_TABLE duplicate keys: {error}");
+            eprintln!(
+                "[provider_routing_op] ROLE_DEFAULT_THINKING_EFFORT_TABLE duplicate keys: {error}"
+            );
             None
         }
     }
 }
 
+/// Built-in default thinking effort per role when neither role config nor provider config specifies one:
+/// - Orchestrators (`explicit`, `implicit`, `ceo`, `tech_master`, `planner`) default to `"high"`.
+/// - Spawned `worker` and all review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
+pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
+    lookup_role_thinking_effort_policy(role_key).map(|r| r.default_effort)
+}
+
 /// Resolves the effective canonical thinking effort for a task turn:
-/// `subagents.<role>.effort` > `providers.<id>.effort` > built-in role default.
-/// Explicit `"off"` disables thinking effort without falling back to lower tiers.
+/// 1. Explicit `subagents.<role>.effort`
+/// 2. Policy `fallback_role_key` config effort (e.g. `implicit`/`planner` -> `explicit`)
+/// 3. `providers.<id>.effort` (only when policy allows `inherits_provider_effort`)
+/// 4. Built-in role default (`high` for orchestrators, `medium` for spawned `worker`/reviewers/auditor).
+pub fn resolve_effective_thinking_effort_with_fallback(
+    role_key: &str,
+    role_cfg: Option<&SubagentDefaultConfig>,
+    fallback_role_cfg: Option<&SubagentDefaultConfig>,
+    provider_entry: &ProviderPoolEntry,
+) -> Option<String> {
+    let policy = lookup_role_thinking_effort_policy(role_key);
+    if let Some(eff) = normalize_thinking_effort(role_cfg.and_then(|c| c.effort.as_deref())) {
+        return Some(eff.to_string());
+    }
+    if policy.is_some_and(|p| p.fallback_role_key.is_some()) {
+        if let Some(eff) =
+            normalize_thinking_effort(fallback_role_cfg.and_then(|c| c.effort.as_deref()))
+        {
+            return Some(eff.to_string());
+        }
+    }
+    if policy.is_none_or(|p| p.inherits_provider_effort) {
+        if let Some(eff) = normalize_thinking_effort(provider_entry.effort.as_deref()) {
+            return Some(eff.to_string());
+        }
+    }
+    policy.map(|p| p.default_effort.to_string())
+}
+
+/// Convenience wrapper without an explicit fallback role config.
 pub fn resolve_effective_thinking_effort(
     role_key: &str,
     role_cfg: Option<&SubagentDefaultConfig>,
     provider_entry: &ProviderPoolEntry,
 ) -> Option<String> {
-    if let Some(eff) = normalize_thinking_effort(role_cfg.and_then(|c| c.effort.as_deref())) {
-        return if eff == "off" { None } else { Some(eff.to_string()) };
-    }
-    if let Some(eff) = normalize_thinking_effort(provider_entry.effort.as_deref()) {
-        return if eff == "off" { None } else { Some(eff.to_string()) };
-    }
-    default_thinking_effort_for_role(role_key).map(ToString::to_string)
+    resolve_effective_thinking_effort_with_fallback(role_key, role_cfg, None, provider_entry)
 }
 
 /// 1:1 mapping of canonical thinking effort to AGY CLI `--effort` (`low|medium|high|xhigh|max`).
@@ -752,6 +847,121 @@ pub fn map_agy_thinking_effort(effort: &str) -> Option<&'static str> {
     match normalize_thinking_effort(Some(effort))? {
         "off" => None,
         other => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod thinking_effort_tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_minimal_and_preserves_explicit_off_sentinel() {
+        assert_eq!(normalize_thinking_effort(Some("minimal")), Some("minimal"));
+        assert_eq!(normalize_thinking_effort(Some("min")), Some("minimal"));
+        assert_eq!(normalize_thinking_effort(Some("none")), Some("off"));
+        assert_eq!(normalize_thinking_effort(Some("off")), Some("off"));
+        assert_eq!(normalize_thinking_effort(Some("xhigh")), Some("xhigh"));
+        assert_eq!(map_agy_thinking_effort("off"), None);
+        assert_eq!(map_agy_thinking_effort("minimal"), Some("minimal"));
+
+        let role_off = SubagentDefaultConfig {
+            effort: Some("off".into()),
+            ..Default::default()
+        };
+        let entry = ProviderPoolEntry {
+            id: "rcc".into(),
+            label: None,
+            kind: "http".into(),
+            enabled: true,
+            protocol: Some("responses".into()),
+            base_url: None,
+            api_key: None,
+            profile: None,
+            model: Some("gpt-5.4".into()),
+            models: vec![],
+            headers: Default::default(),
+            effort: Some("high".into()),
+            prompt_mode: None,
+            custom_system_prompt: None,
+            timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+            max_tokens: ha_config::DEFAULT_MAX_OUTPUT_TOKENS,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
+        };
+        assert_eq!(
+            resolve_effective_thinking_effort("worker", Some(&role_off), &entry).as_deref(),
+            Some("off")
+        );
+
+        // Orchestrators default to high and follow user/provider config; spawned worker defaults to medium.
+        let unset_entry = ProviderPoolEntry {
+            effort: None,
+            ..entry.clone()
+        };
+        assert_eq!(
+            resolve_effective_thinking_effort("explicit", None, &unset_entry).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_effective_thinking_effort("ceo", None, &unset_entry).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_effective_thinking_effort("tech_master", None, &unset_entry).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_effective_thinking_effort("implicit", None, &unset_entry).as_deref(),
+            Some("high")
+        );
+
+        // implicit inherits explicit's user-configured effort when implicit has no own override.
+        let explicit_xhigh = SubagentDefaultConfig {
+            effort: Some("xhigh".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_effective_thinking_effort_with_fallback(
+                "implicit",
+                None,
+                Some(&explicit_xhigh),
+                &unset_entry,
+            )
+            .as_deref(),
+            Some("xhigh")
+        );
+        let explicit_low = SubagentDefaultConfig {
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_effective_thinking_effort_with_fallback(
+                "implicit",
+                None,
+                Some(&explicit_low),
+                &entry,
+            )
+            .as_deref(),
+            Some("low")
+        );
+
+        // Spawned worker defaults to medium even if provider default effort is high.
+        assert_eq!(
+            resolve_effective_thinking_effort("worker", None, &entry).as_deref(),
+            Some("medium")
+        );
+        // Explicit subagents.worker.effort overrides the medium default.
+        let worker_high = SubagentDefaultConfig {
+            effort: Some("high".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_effective_thinking_effort("worker", Some(&worker_high), &unset_entry)
+                .as_deref(),
+            Some("high")
+        );
     }
 }
 

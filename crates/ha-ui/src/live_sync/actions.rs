@@ -553,6 +553,122 @@ pub fn on_session_provider_changed(store: &mut UiV2AppStore, provider_id: &str, 
     );
 }
 
+pub fn on_session_effort_changed(store: &mut UiV2AppStore) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let scope = store.resolve_active_provider_scope();
+    let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
+    let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
+    let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
+    let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
+
+    when(is_project_tm || is_project, || {
+        let pid = store.active_project_id.clone();
+        on_project_tech_master_override_synced(store, &pid);
+    });
+    let Some(()) = (!(is_project_tm || is_project)).then_some(()) else { return; };
+
+    let role_key = mux2_lazy(
+        is_global_tm,
+        || "tech_master",
+        || mux2_lazy(is_ceo, || "ceo", || "explicit"),
+    );
+    let ak = mux2_lazy(
+        store.active_agent_key.trim().is_empty(),
+        || store.ceo_agent_key.clone(),
+        || store.active_agent_key.clone(),
+    );
+    let mut role_only = std::collections::BTreeMap::new();
+    role_only.insert(
+        role_key.to_string(),
+        store.role_routing.get(role_key).cloned().unwrap_or_default(),
+    );
+    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&role_only);
+    let mut extra = format!(
+        "\"subagentDefaults\":{sub_json},\"syncOpenSessionAgentKey\":{}",
+        q(&ak)
+    );
+    when(is_ceo, || {
+        extra.push_str(",\"routingScope\":\"ceo\"");
+    });
+    push_op_json(
+        store,
+        "op:provider.set_defaults",
+        "provider",
+        "defaults",
+        "set_defaults",
+        &extra,
+    );
+}
+
+pub fn on_worker_effort_changed(store: &mut UiV2AppStore) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let scope = store.resolve_active_provider_scope();
+    let is_project = matches!(
+        scope,
+        crate::store::UiV2ProviderScope::Project
+            | crate::store::UiV2ProviderScope::ProjectTechMaster
+    );
+    when(is_project, || {
+        let pid = store.active_project_id.clone();
+        let mut parts = vec![format!("\"projectId\":{}", q(pid.trim()))];
+        on_some(store.project_provider_overrides.get(pid.trim()), |ov| {
+            when(!ov.default_provider.trim().is_empty(), || {
+                parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
+            });
+            when(!ov.default_model.trim().is_empty(), || {
+                parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
+            });
+            when(!ov.default_fallback_provider.trim().is_empty(), || {
+                parts.push(format!(
+                    "\"defaultFallbackProvider\":{}",
+                    q(ov.default_fallback_provider.trim())
+                ));
+            });
+            when(!ov.default_fallback_model.trim().is_empty(), || {
+                parts.push(format!(
+                    "\"defaultFallbackModel\":{}",
+                    q(ov.default_fallback_model.trim())
+                ));
+            });
+            when(!ov.default_failover_strategy.trim().is_empty(), || {
+                parts.push(format!(
+                    "\"defaultFailoverStrategy\":{}",
+                    q(ov.default_failover_strategy.trim())
+                ));
+            });
+            let sub_json =
+                super::generic_ops::serialize_role_routing_map_with_effort(&ov.subagent_defaults);
+            parts.push(format!("\"subagentDefaults\":{sub_json}"));
+        });
+        let extra = parts.join(",");
+        push_op_json(
+            store,
+            "op:provider.set_defaults",
+            "provider",
+            "defaults",
+            "set_defaults",
+            &extra,
+        );
+    });
+    let Some(()) = (!is_project).then_some(()) else { return; };
+
+    let mut worker_only = std::collections::BTreeMap::new();
+    worker_only.insert(
+        "worker".to_string(),
+        store.role_routing.get("worker").cloned().unwrap_or_default(),
+    );
+    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&worker_only);
+    let extra = format!("\"subagentDefaults\":{sub_json}");
+    push_op_json(
+        store,
+        "op:provider.set_defaults",
+        "provider",
+        "defaults",
+        "set_defaults",
+        &extra,
+    );
+}
+
 pub fn on_project_override_cleared(store: &mut UiV2AppStore, project_id: &str) {
     let Some(()) = (!(!store.live_sync_enabled || project_id.trim().is_empty())).then_some(()) else { return; };
     let ak = mux2_lazy(store.active_agent_key.trim().is_empty(), || { format!("{}:explicit", project_id.trim()) }, || { store.active_agent_key.clone() });
