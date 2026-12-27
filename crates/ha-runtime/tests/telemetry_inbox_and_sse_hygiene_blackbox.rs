@@ -1858,8 +1858,8 @@ async fn sub_worker_can_read_swarm_board_and_output_is_bounded_under_inline_limi
         },
     );
     assert!(
-        policy.tools.iter().any(|t| t.name == "swarm.board"),
-        "SUB_WORKER tool surface must include swarm.board"
+        policy.allowed_names.contains(&"swarm.board"),
+        "SUB_WORKER authorized tool surface must retain Layer-2 swarm.board"
     );
     let read_call = ha_types::ToolCall {
         call_id: "sb-read-1".into(),

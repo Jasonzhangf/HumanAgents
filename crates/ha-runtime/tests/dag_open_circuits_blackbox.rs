@@ -1,5 +1,6 @@
 //! Blackbox regression tests for DAG open-circuit fixes:
-//! - BUG-proj-787818a8-0171: Swarm tool exposure across Explicit, Implicit, Worker, Reviewer
+//! - BUG-proj-787818a8-0171: Swarm tools stay authorized across Explicit, Implicit, Worker, Reviewer
+//!   while the model-exposed surface stays fixed at 20 primitives.
 //! - BUG-proj-787818a8-0172: managed_exec completion TOCTOU race guard on turn.end
 //! - BUG-proj-787818a8-0173: Implicit manager_diagnosis enabled
 
@@ -26,9 +27,9 @@ fn tool_names(
         project_has_inflight_execution: false,
         has_enabled_mcp_servers: false,
     })
-    .tools
+    .allowed_names
     .into_iter()
-    .map(|t| t.name)
+    .map(ToString::to_string)
     .collect()
 }
 
