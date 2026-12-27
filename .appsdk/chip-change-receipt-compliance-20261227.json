@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/tmp/humanagent/chip-repro-base-1798387554",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0180",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/cache_slot_op.rs",
+    "crates/ha-operators/src/closeout_checklist_op.rs",
+    "crates/ha-operators/src/lib.rs",
+    "crates/ha-operators/src/subjects/s8_knowledge_design/s8_memory_approval_plan.rs",
+    "crates/ha-server/src/routes/resource_op.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/composer_inject_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/generic_ops.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "python3 scripts/tools/chip-netlist.py build --root . --strict",
+    "exit_code": 2,
+    "stdout_tail": ":operators\"\n    },\n    {\n      \"kind\": \"HANDWRITTEN_BRANCH_IN_CHIP\",\n      \"file\": \"crates/ha-ui/src/live_sync/hydrate.rs\",\n      \"line\": 1270,\n      \"keyword\": \"if\",\n      \"detail\": \"@chip:circuit-pure file 'crates/ha-ui/src/live_sync/hydrate.rs:1270' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators\"\n    },\n    {\n      \"kind\": \"HANDWRITTEN_BRANCH_IN_CHIP\",\n      \"file\": \"crates/ha-ui/src/live_sync/hydrate.rs\",\n      \"line\": 1451,\n      \"keyword\": \"if\",\n      \"detail\": \"@chip:circuit-pure file 'crates/ha-ui/src/live_sync/hydrate.rs:1451' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators\"\n    }\n  ],\n  \"spec_warnings\": [],\n  \"summary\": {\n    \"files_scanned\": 606,\n    \"circuits\": 119,\n    \"chips\": 260,\n    \"registered_chips\": 125,\n    \"circuit_pure_files\": 169,\n    \"objects\": 34,\n    \"relations\": 21,\n    \"transitions\": 516,\n    \"permissions\": 279,\n    \"sealed_refs\": 8,\n    \"indexed_files\": 280,\n    \"reused_step_fns\": 2,\n    \"single_chip_circuits\": 0,\n    \"empty_cold_circuits\": 0,\n    \"topology_errors\": 0,\n    \"registry_errors\": 0,\n    \"reuse_errors\": 0,\n    \"zero_branch_errors\": 106,\n    \"spec_warnings\": 0\n  }\n}\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-27T16:06:11Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/chip-netlist-strict.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": ": {\n        \"files_scanned\": 606,\n        \"circuits\": 119,\n        \"chips\": 260,\n        \"registered_chips\": 125,\n        \"circuit_pure_files\": 169,\n        \"objects\": 34,\n        \"relations\": 21,\n        \"transitions\": 516,\n        \"permissions\": 279,\n        \"sealed_refs\": 8,\n        \"indexed_files\": 280,\n        \"reused_step_fns\": 2,\n        \"single_chip_circuits\": 0,\n        \"empty_cold_circuits\": 0,\n        \"topology_errors\": 0,\n        \"registry_errors\": 0,\n        \"reuse_errors\": 0,\n        \"zero_branch_errors\": 106,\n        \"spec_warnings\": 0\n      }\n    }\n    \n    \n    2 !== 0\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 0\n  actual: 2\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/tmp/humanagent/chip-repro-base-1798387554/tests/release/chip-netlist-strict.test.mjs:54:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 5516.126\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-27T16:06:16Z"
+  },
+  "whitebox_green": {
+    "cmd": "python3 scripts/tools/chip-netlist.py build --root . --strict",
+    "exit_code": 0,
+    "stdout_tail": "  \"decisions:UiV2AssetExt\"\n      ]\n    },\n    \"crates/ha-ui/src/ops/task_fsm_gate_op.rs\": {\n      \"kind\": \"table\",\n      \"circuits\": [],\n      \"tables\": [\n        \"decisions:TaskRuntimeWorking\",\n        \"decisions:SpaceProjectHeaderState\",\n        \"decisions:SpaceRoleHeaderState\",\n        \"decisions:LiveJournalTransientStep\",\n        \"decisions:LiveStreamHeadVisual\",\n        \"decisions:TaskStatusShortLabel\"\n      ]\n    },\n    \"crates/ha-ui/src/store.rs\": {\n      \"kind\": \"table\",\n      \"circuits\": [],\n      \"tables\": [\n        \"decisions:UiV2ProviderScope\"\n      ]\n    }\n  },\n  \"topology_errors\": [],\n  \"registry_errors\": [],\n  \"reuse_errors\": [],\n  \"zero_branch_errors\": [],\n  \"spec_warnings\": [],\n  \"summary\": {\n    \"files_scanned\": 606,\n    \"circuits\": 119,\n    \"chips\": 260,\n    \"registered_chips\": 125,\n    \"circuit_pure_files\": 169,\n    \"objects\": 34,\n    \"relations\": 21,\n    \"transitions\": 516,\n    \"permissions\": 279,\n    \"sealed_refs\": 8,\n    \"indexed_files\": 280,\n    \"reused_step_fns\": 2,\n    \"single_chip_circuits\": 0,\n    \"empty_cold_circuits\": 0,\n    \"topology_errors\": 0,\n    \"registry_errors\": 0,\n    \"reuse_errors\": 0,\n    \"zero_branch_errors\": 0,\n    \"spec_warnings\": 0\n  }\n}\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-27T16:06:27Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/chip-netlist-strict.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: chip-netlist strict/registry/reuse/zero-branch audit passes and registers all UI V2 chips and circuits\nok 1 - chip-netlist strict/registry/reuse/zero-branch audit passes and registers all UI V2 chips and circuits\n  ---\n  duration_ms: 5346.7235\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 5447.717375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-27T16:06:33Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 606,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 279,
+    "sealed_refs": 8,
+    "indexed_files": 280,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T16:06:36Z",
+  "bug_bound_at": "2026-12-27T16:06:16Z",
+  "verified_at": "2026-12-27T16:06:36Z"
+}
