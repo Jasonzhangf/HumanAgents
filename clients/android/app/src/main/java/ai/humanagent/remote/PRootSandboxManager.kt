@@ -63,6 +63,7 @@ object PRootSandboxManager {
     )
     const val TEMP_MAX_AGE_MS: Long = 24L * 3600L * 1000L
     const val TEMP_MAX_BYTES: Long = 256L * 1024L * 1024L
+    val DEFAULT_SECCOMP_RETRY_EXIT_CODES: List<Int> = listOf(159, 139, 134, 31, 11, 6)
     private val EXTERNAL_ALIASES = listOf("/sdcard", "/storage/self/primary")
 
     const val STATE_FILENAME = "proot-sandbox.json"
@@ -128,6 +129,21 @@ object PRootSandboxManager {
         val executablePath: String,
         val executionMode: String,
         val useLinker64: Boolean,
+    )
+
+    /**
+     * Authoritative sandbox plan returned by the Rust PDP (`POST /api/android/sandbox/plan`
+     * or `GET /api/android/sandbox/status`).
+     */
+    data class RustSandboxPlan(
+        val bindMounts: List<BindMountSpec>,
+        val roEnforcement: String,
+        val mirrorId: String,
+        val mirrorUrl: String,
+        val seccompRetryExitCodes: List<Int>,
+        val tmpMaxAgeMs: Long,
+        val tmpMaxBytes: Long,
+        val defaultWritableAllowlist: List<String>,
     )
 
     // --- Pure JVM-testable helpers ---
@@ -269,13 +285,70 @@ object PRootSandboxManager {
         return trimmed.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
     }
 
+    /**
+     * Resolves an Alpine mirror preset id or custom HTTPS URL.
+     * Fails closed on blank, non-HTTPS, or shell-unsafe values (matches Rust `resolve_alpine_mirror`).
+     */
     internal fun resolveMirror(idOrUrl: String): Pair<String, String> {
         val trimmed = idOrUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("mirror id or URL must not be empty")
+        }
         ALPINE_MIRRORS.firstOrNull { it.first.equals(trimmed, ignoreCase = true) }?.let { return it }
         if (trimmed.startsWith("https://") && !trimmed.any { it.isWhitespace() || it == '\'' || it == '"' || it == ';' }) {
             return "custom" to trimmed
         }
-        return ALPINE_MIRRORS.first()
+        throw IllegalArgumentException(
+            "unsupported Alpine mirror '$trimmed'; use official|tsinghua|ustc|aliyun or an https:// URL",
+        )
+    }
+
+    internal fun parseRustSandboxPlan(jsonText: String?): RustSandboxPlan? {
+        if (jsonText.isNullOrBlank()) return null
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        if (!root.optBoolean("ok", true)) return null
+        val statusObj = root.optJSONObject("status") ?: root
+        val mountsArr = statusObj.optJSONArray("bindMounts") ?: root.optJSONArray("bindMounts") ?: return null
+        val mounts = mutableListOf<BindMountSpec>()
+        for (i in 0 until mountsArr.length()) {
+            val m = mountsArr.optJSONObject(i) ?: continue
+            val host = m.optString("hostPath", "").trim()
+            val guest = m.optString("guestPath", "").trim()
+            if (host.isNotEmpty() && guest.isNotEmpty()) {
+                mounts.add(
+                    BindMountSpec(
+                        hostPath = host,
+                        guestPath = guest,
+                        readOnly = m.optBoolean("readOnly", false),
+                        reason = m.optString("reason", ""),
+                    ),
+                )
+            }
+        }
+        val codesArr = root.optJSONArray("seccompRetryExitCodes")
+        val codes = if (codesArr != null && codesArr.length() > 0) {
+            (0 until codesArr.length()).map { codesArr.optInt(it) }
+        } else {
+            DEFAULT_SECCOMP_RETRY_EXIT_CODES
+        }
+        val allowArr = root.optJSONArray("defaultWritableAllowlist")
+        val defaultAllow = if (allowArr != null && allowArr.length() > 0) {
+            (0 until allowArr.length()).mapNotNull { allowArr.optString(it, "").trim().takeIf(String::isNotEmpty) }
+        } else {
+            ANDROID_DEFAULT_WRITABLE_ALLOWLIST
+        }
+        val ageSecs = root.optLong("tmpMaxAgeSecs", TEMP_MAX_AGE_MS / 1000L).coerceAtLeast(1L)
+        val maxBytes = root.optLong("tmpMaxBytes", TEMP_MAX_BYTES).coerceAtLeast(1L)
+        return RustSandboxPlan(
+            bindMounts = mounts,
+            roEnforcement = statusObj.optString("roEnforcement", "pdp_policy_wrapper").ifBlank { "pdp_policy_wrapper" },
+            mirrorId = statusObj.optString("mirrorId", "official").ifBlank { "official" },
+            mirrorUrl = statusObj.optString("mirrorUrl", DEFAULT_ALPINE_MIRROR).ifBlank { DEFAULT_ALPINE_MIRROR },
+            seccompRetryExitCodes = codes,
+            tmpMaxAgeMs = ageSecs * 1000L,
+            tmpMaxBytes = maxBytes,
+            defaultWritableAllowlist = defaultAllow,
+        )
     }
 
     internal fun buildBindMounts(
@@ -395,8 +468,12 @@ object PRootSandboxManager {
         seccompDisabled: Boolean = false,
         timezoneId: String? = null,
         proxyEnv: Map<String, String> = emptyMap(),
+        bindMountsOverride: List<BindMountSpec>? = null,
+        seccompRetryExitCodes: List<Int> = DEFAULT_SECCOMP_RETRY_EXIT_CODES,
     ): String {
-        val mounts = buildBindMounts(dataRootPath, policy)
+        val mounts = bindMountsOverride?.takeIf { it.isNotEmpty() } ?: buildBindMounts(dataRootPath, policy)
+        val retryCodesPattern = seccompRetryExitCodes.ifEmpty { DEFAULT_SECCOMP_RETRY_EXIT_CODES }
+            .joinToString("|") { it.toString() }
         val prootTmp = File(File(dataRootPath, PROOT_SUBDIR), "tmp").absolutePath
         val allowlistColon = mounts
             .filter { !it.readOnly && it.hostPath.startsWith(ANDROID_EXTERNAL_ROOT) }
@@ -479,7 +556,7 @@ object PRootSandboxManager {
             appendLine("run_proot \"\$@\"")
             appendLine("rc=\$?")
             appendLine("case \"\$rc\" in")
-            appendLine("  159|139|134|31|11|6)")
+            appendLine("  $retryCodesPattern)")
             appendLine("    export PROOT_NO_SECCOMP=1")
             appendLine("    run_proot \"\$@\"")
             appendLine("    exit \$?")
@@ -1121,7 +1198,9 @@ object PRootSandboxManager {
         val staging = File(prootRoot, "bundled-staging-${System.currentTimeMillis()}").apply { mkdirs() }
         val policy = readStoragePolicy(context)
         val raw = readRawState(context)
-        val (mirrorId, mirrorUrl) = resolveMirror(raw?.optString("mirrorId", "official") ?: "official")
+        val (mirrorId, mirrorUrl) = resolveMirror(
+            raw?.optString("mirrorId", "official")?.ifBlank { "official" } ?: "official",
+        )
         return try {
             val tarball = File(staging, "alpine-minirootfs.tar.gz")
             context.assets.open(BUNDLED_ROOTFS_ASSET_PATH).use { input ->
@@ -1253,11 +1332,60 @@ object PRootSandboxManager {
         }
     }
 
+    internal fun fetchRustSandboxPlan(mirrorOverride: String? = null): RustSandboxPlan? {
+        return runCatching {
+            val conn = (URL("$LOCAL_API_URL/api/android/sandbox/plan").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 800
+                readTimeout = 2_000
+                useCaches = false
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            try {
+                val payload = JSONObject().apply {
+                    if (!mirrorOverride.isNullOrBlank()) put("mirror", mirrorOverride.trim())
+                }.toString().toByteArray(Charsets.UTF_8)
+                conn.outputStream.use { it.write(payload) }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseRustSandboxPlan(body)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun delegateKernelStorageCleanup(): JSONObject? {
+        return runCatching {
+            val conn = (URL("$LOCAL_API_URL/api/android/storage/cleanup").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 800
+                readTimeout = 10_000
+                useCaches = false
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            try {
+                conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                if (json.optBoolean("ok", false)) json else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
     fun pruneTempDirs(
         context: Context,
         maxAgeMs: Long = TEMP_MAX_AGE_MS,
         maxBytes: Long = TEMP_MAX_BYTES,
     ): JSONObject {
+        if (maxAgeMs == TEMP_MAX_AGE_MS && maxBytes == TEMP_MAX_BYTES) {
+            delegateKernelStorageCleanup()?.let { return it }
+        }
         val now = System.currentTimeMillis()
         val roots = listOf(
             File(dataRootDir(context), "tmp"),
@@ -1345,6 +1473,7 @@ object PRootSandboxManager {
         val raw = readRawState(context)
         val loaderFile = File(context.applicationInfo.nativeLibraryDir, PROOT_LOADER_LIB_NAME)
         val compatLibDir = ensureCompatLibDir(context)
+        val rustPlan = fetchRustSandboxPlan()
         val script = generateWrapperScript(
             prootBin = execPlan.executablePath,
             rootfsDir = rootfs.absolutePath,
@@ -1357,6 +1486,8 @@ object PRootSandboxManager {
             seccompDisabled = raw?.optBoolean("seccompDisabled", false) ?: false,
             timezoneId = java.util.TimeZone.getDefault().id,
             proxyEnv = detectSystemProxyEnv(),
+            bindMountsOverride = rustPlan?.bindMounts,
+            seccompRetryExitCodes = rustPlan?.seccompRetryExitCodes ?: DEFAULT_SECCOMP_RETRY_EXIT_CODES,
         )
         val wrapper = wrapperFile(context)
         writeAtomically(wrapper, script)

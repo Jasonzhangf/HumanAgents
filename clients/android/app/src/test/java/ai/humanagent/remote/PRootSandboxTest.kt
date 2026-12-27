@@ -123,6 +123,39 @@ class PRootSandboxTest {
             useLinker64 = true,
         )
         assertTrue(linkerScript.contains("/system/bin/linker64 '$dataRoot/proot/bin/proot'"))
+
+        val rustPlanJson = """
+            {
+              "ok": true,
+              "seccompRetryExitCodes": [159, 134],
+              "tmpMaxAgeSecs": 86400,
+              "tmpMaxBytes": 268435456,
+              "defaultWritableAllowlist": ["/storage/emulated/0/Documents/HumanAgent"],
+              "status": {
+                "roEnforcement": "pdp_policy_wrapper",
+                "mirrorId": "ustc",
+                "mirrorUrl": "https://mirrors.ustc.edu.cn/alpine",
+                "bindMounts": [
+                  {"hostPath": "$dataRoot", "guestPath": "/workspace", "readOnly": false, "reason": "rust_plan_ws"},
+                  {"hostPath": "/storage/emulated/0/Documents/Vault", "guestPath": "/mnt/vault", "readOnly": false, "reason": "rust_plan_vault"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsedPlan = PRootSandboxManager.parseRustSandboxPlan(rustPlanJson)
+        assertNotNull(parsedPlan)
+        assertEquals(listOf(159, 134), parsedPlan!!.seccompRetryExitCodes)
+        assertEquals("ustc", parsedPlan.mirrorId)
+        val planScript = PRootSandboxManager.generateWrapperScript(
+            prootBin = "/data/app/lib/arm64/libproot.so",
+            rootfsDir = "$dataRoot/proot/rootfs",
+            dataRootPath = dataRoot,
+            policy = policy,
+            bindMountsOverride = parsedPlan.bindMounts,
+            seccompRetryExitCodes = parsedPlan.seccompRetryExitCodes,
+        )
+        assertTrue(planScript.contains("-b '/storage/emulated/0/Documents/Vault:/mnt/vault'"))
+        assertTrue(planScript.contains("  159|134)"))
     }
 
     @Test

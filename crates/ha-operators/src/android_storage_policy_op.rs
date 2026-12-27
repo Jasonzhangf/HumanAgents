@@ -669,7 +669,7 @@ pub const PROOT_SECCOMP_FALLBACK_TABLE: &[PRootSeccompFallbackRow] = &[
 ];
 
 pub const PROOT_SECCOMP_EARLY_EXIT_MS: u64 = 1_500;
-const PROOT_SECCOMP_SIGNAL_EXIT_CODES: &[i32] = &[159, 139, 134, 31, 11, 6];
+pub const PROOT_SECCOMP_SIGNAL_EXIT_CODES: &[i32] = &[159, 139, 134, 31, 11, 6];
 
 /// Pure decision helper: determines whether a PRoot launch failure should be retried once
 /// with `PROOT_NO_SECCOMP=1` (common on Android 14-16 OEM seccomp filters).
@@ -878,8 +878,177 @@ const SANDBOX_RO_ENFORCEMENT_TABLE: &[FlagRow<Option<&'static str>, 2>] = &[
     FlagRow { when: [NOT, NOT], out: Some("pdp_policy_wrapper") },
 ];
 
-const DEFAULT_ALPINE_MIRROR_ID: &str = "official";
-const DEFAULT_ALPINE_MIRROR_URL: &str = "https://dl-cdn.alpinelinux.org/alpine";
+pub const DEFAULT_ALPINE_MIRROR_ID: &str = "official";
+pub const DEFAULT_ALPINE_MIRROR_URL: &str = "https://dl-cdn.alpinelinux.org/alpine";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidExportCategory {
+    Download,
+    Picture,
+    Document,
+}
+
+const ANDROID_EXPORT_CATEGORY_LABELS: &[(AndroidExportCategory, &str)] = &[
+    (AndroidExportCategory::Download, "download"),
+    (AndroidExportCategory::Picture, "picture"),
+    (AndroidExportCategory::Document, "document"),
+];
+
+const ANDROID_EXPORT_RELATIVE_DIRS: &[(AndroidExportCategory, &str)] = &[
+    (AndroidExportCategory::Download, "Download/HumanAgent"),
+    (AndroidExportCategory::Picture, "Pictures/HumanAgent"),
+    (AndroidExportCategory::Document, "Documents/HumanAgent"),
+];
+
+impl AndroidExportCategory {
+    pub fn as_str(self) -> &'static str {
+        lut::lookup_value(ANDROID_EXPORT_CATEGORY_LABELS, &self)
+            .expect("ANDROID_EXPORT_CATEGORY_LABELS must stay unique")
+            .expect("ANDROID_EXPORT_CATEGORY_LABELS must cover all AndroidExportCategory variants")
+    }
+
+    pub fn relative_dir(self) -> &'static str {
+        lut::lookup_value(ANDROID_EXPORT_RELATIVE_DIRS, &self)
+            .expect("ANDROID_EXPORT_RELATIVE_DIRS must stay unique")
+            .expect("ANDROID_EXPORT_RELATIVE_DIRS must cover all AndroidExportCategory variants")
+    }
+}
+
+// @table:protocols id=android_storage_policy_op.export_categories direction=req_in protocol=android_export_category
+pub const ANDROID_EXPORT_CATEGORY_TABLE: &[(&str, AndroidExportCategory)] = &[
+    ("download", AndroidExportCategory::Download),
+    ("downloads", AndroidExportCategory::Download),
+    ("picture", AndroidExportCategory::Picture),
+    ("pictures", AndroidExportCategory::Picture),
+    ("image", AndroidExportCategory::Picture),
+    ("photo", AndroidExportCategory::Picture),
+    ("document", AndroidExportCategory::Document),
+    ("documents", AndroidExportCategory::Document),
+    ("doc", AndroidExportCategory::Document),
+    ("docs", AndroidExportCategory::Document),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidExportPlan {
+    pub category: String,
+    pub relative_dir: String,
+    pub sanitized_name: String,
+}
+
+/// Resolves an Android visible-storage export category strictly (Fail-Closed on empty or unknown).
+pub fn resolve_android_export_category(raw: &str) -> Result<AndroidExportCategory, String> {
+    let key = raw.trim().to_ascii_lowercase();
+    logic::not(key.is_empty())
+        .then_some(())
+        .ok_or_else(|| "export category must not be empty".to_string())?;
+    lut::lookup_value(ANDROID_EXPORT_CATEGORY_TABLE, &key.as_str())
+        .map_err(|code| format!("export category table error: {code}"))?
+        .ok_or_else(|| format!("unsupported export category '{key}'; use download|picture|document"))
+}
+
+/// Pure zero-IO filename sanitizer for visible-storage export (Fail-Closed on traversal/control/separators).
+pub fn sanitize_export_filename(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let has_forbidden = logic::or3(
+        trimmed.is_empty(),
+        trimmed.chars().any(|c| logic::or3(cmp::eq(c, '\u{0}'), cmp::eq(c, '\n'), cmp::eq(c, '\r'))),
+        logic::or3(
+            logic::or(trimmed.contains('/'), trimmed.contains('\\')),
+            logic::or(cmp::eq(trimmed, "."), cmp::eq(trimmed, "..")),
+            trimmed.contains(".."),
+        ),
+    );
+    logic::not(has_forbidden)
+        .then_some(())
+        .ok_or_else(|| "invalid export fileName".to_string())?;
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            let keep = logic::or(
+                c.is_alphanumeric(),
+                logic::or3(cmp::eq(c, '.'), cmp::eq(c, '_'), logic::or(cmp::eq(c, '-'), cmp::eq(c, ' '))),
+            );
+            mux::mux2(keep, c, '_')
+        })
+        .collect::<String>()
+        .trim_matches(|c| logic::or(cmp::eq(c, '.'), cmp::eq(c, ' ')))
+        .chars()
+        .take(128)
+        .collect();
+    let invalid_clean = logic::or3(
+        cleaned.is_empty(),
+        cmp::eq(cleaned.as_str(), "."),
+        cmp::eq(cleaned.as_str(), ".."),
+    );
+    logic::not(invalid_clean)
+        .then_some(cleaned)
+        .ok_or_else(|| "invalid export fileName".to_string())
+}
+
+/// Computes a validated export plan (Fail-Closed on unknown category or unsafe filename).
+pub fn resolve_android_export_plan(file_name: &str, category: &str) -> Result<AndroidExportPlan, String> {
+    let resolved_cat = resolve_android_export_category(category)?;
+    let sanitized_name = sanitize_export_filename(file_name)?;
+    Ok(AndroidExportPlan {
+        category: resolved_cat.as_str().to_string(),
+        relative_dir: resolved_cat.relative_dir().to_string(),
+        sanitized_name,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlpineMirrorPresetView {
+    pub id: String,
+    pub label: String,
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PRootSandboxPlan {
+    pub status: PRootSandboxStatus,
+    pub mirror_presets: Vec<AlpineMirrorPresetView>,
+    pub default_alpine_branch: String,
+    pub seccomp_retry_exit_codes: Vec<i32>,
+    pub seccomp_early_exit_ms: u64,
+    pub tmp_max_age_secs: u64,
+    pub tmp_max_bytes: u64,
+    pub default_writable_allowlist: Vec<String>,
+}
+
+/// Projects the full authoritative sandbox plan consumed by Android `PRootSandboxManager.kt`.
+pub fn build_sandbox_plan(
+    data_root: &Path,
+    policy: &AndroidStoragePolicyConfig,
+    state: &PRootSandboxStateFile,
+    wrapper_exists: bool,
+) -> PRootSandboxPlan {
+    let status = project_sandbox_status(data_root, policy, state, wrapper_exists);
+    let mirror_presets = ALPINE_MIRROR_PRESETS_TABLE
+        .iter()
+        .map(|row| AlpineMirrorPresetView {
+            id: row.id.to_string(),
+            label: row.label.to_string(),
+            base_url: row.base_url.to_string(),
+        })
+        .collect();
+    PRootSandboxPlan {
+        status,
+        mirror_presets,
+        default_alpine_branch: DEFAULT_ALPINE_BRANCH.to_string(),
+        seccomp_retry_exit_codes: PROOT_SECCOMP_SIGNAL_EXIT_CODES.to_vec(),
+        seccomp_early_exit_ms: PROOT_SECCOMP_EARLY_EXIT_MS,
+        tmp_max_age_secs: ANDROID_TMP_MAX_AGE_SECS,
+        tmp_max_bytes: ANDROID_TMP_MAX_BYTES,
+        default_writable_allowlist: ANDROID_DEFAULT_WRITABLE_ALLOWLIST
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    }
+}
 
 /// Computes the PDP-enforced PRoot bind-mount list matching `PRootSandboxManager.kt`.
 /// Never binds `/storage/emulated/0/Android/data` or `/Android/obb` unless `root_enabled`.
@@ -1738,5 +1907,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn export_category_routing_and_filename_sanitizer_are_fail_closed() {
+        let dl = resolve_android_export_plan("report.pdf", "download").unwrap();
+        assert_eq!(dl.category, "download");
+        assert_eq!(dl.relative_dir, "Download/HumanAgent");
+        assert_eq!(dl.sanitized_name, "report.pdf");
+
+        let pic = resolve_android_export_plan("shot 1.png", "pictures").unwrap();
+        assert_eq!(pic.category, "picture");
+        assert_eq!(pic.relative_dir, "Pictures/HumanAgent");
+
+        let doc = resolve_android_export_plan("plan.md", "DOC").unwrap();
+        assert_eq!(doc.category, "document");
+        assert_eq!(doc.relative_dir, "Documents/HumanAgent");
+
+        assert!(resolve_android_export_category("other").is_err());
+        assert!(resolve_android_export_category("").is_err());
+        assert!(sanitize_export_filename("../secret.txt").is_err());
+        assert!(sanitize_export_filename("dir/file.txt").is_err());
+        assert!(sanitize_export_filename("a\0b").is_err());
+        assert!(sanitize_export_filename("..").is_err());
+        assert!(sanitize_export_filename("").is_err());
+        assert_eq!(sanitize_export_filename("hello:world?.txt").unwrap(), "hello_world_.txt");
+    }
+
+    #[test]
+    fn build_sandbox_plan_exposes_ssot_constants_and_presets() {
+        let policy = AndroidStoragePolicyConfig::default();
+        let state = PRootSandboxStateFile::default();
+        let plan = build_sandbox_plan(data_root(), &policy, &state, false);
+        assert_eq!(plan.seccomp_retry_exit_codes, vec![159, 139, 134, 31, 11, 6]);
+        assert_eq!(plan.seccomp_early_exit_ms, PROOT_SECCOMP_EARLY_EXIT_MS);
+        assert_eq!(plan.tmp_max_age_secs, ANDROID_TMP_MAX_AGE_SECS);
+        assert_eq!(plan.tmp_max_bytes, ANDROID_TMP_MAX_BYTES);
+        assert_eq!(plan.default_alpine_branch, DEFAULT_ALPINE_BRANCH);
+        assert_eq!(plan.mirror_presets.len(), ALPINE_MIRROR_PRESETS_TABLE.len());
+        assert_eq!(plan.default_writable_allowlist.len(), 3);
     }
 }

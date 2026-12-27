@@ -7,13 +7,14 @@
 
 use crate::KernelRuntime;
 use ha_operators::android_storage_policy_op::{
-    build_sandbox_bind_mounts, evaluate_android_storage_access, evaluate_sandbox_exec_policy,
-    project_sandbox_status, resolve_alpine_mirror, should_retry_proot_without_seccomp,
-    validate_android_storage_policy_config, AndroidStoragePolicyConfig, PRootSandboxStateFile,
-    PRootSandboxStatus, SandboxExecDecision, SandboxExecPolicyInput, SandboxShellMode,
-    StorageAccessKind, StorageDecision, ALPINE_MIRROR_PRESETS_TABLE,
-    ANDROID_DEFAULT_WRITABLE_ALLOWLIST, ANDROID_STORAGE_POLICY_FILENAME, DEFAULT_ALPINE_BRANCH,
-    PROOT_ROOTFS_REL_PATH, PROOT_SANDBOX_STATE_FILENAME, PROOT_WRAPPER_REL_PATH,
+    build_sandbox_bind_mounts, build_sandbox_plan, evaluate_android_storage_access,
+    evaluate_sandbox_exec_policy, project_sandbox_status, resolve_alpine_mirror,
+    should_retry_proot_without_seccomp, validate_android_storage_policy_config,
+    AndroidStoragePolicyConfig, PRootSandboxPlan, PRootSandboxStateFile, PRootSandboxStatus,
+    SandboxExecDecision, SandboxExecPolicyInput, SandboxShellMode, StorageAccessKind,
+    StorageDecision, ALPINE_MIRROR_PRESETS_TABLE, ANDROID_DEFAULT_WRITABLE_ALLOWLIST,
+    ANDROID_STORAGE_POLICY_FILENAME, DEFAULT_ALPINE_BRANCH, PROOT_ROOTFS_REL_PATH,
+    PROOT_SANDBOX_STATE_FILENAME, PROOT_WRAPPER_REL_PATH,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -331,6 +332,27 @@ impl KernelRuntime {
         let state = load_proot_sandbox_state(data_root)?;
         let wrapper = resolve_wrapper_path(data_root, &state);
         Ok(project_sandbox_status(
+            data_root,
+            &policy,
+            &state,
+            wrapper.is_file(),
+        ))
+    }
+
+    pub fn proot_sandbox_plan(
+        &self,
+        mirror_override: Option<&str>,
+    ) -> Result<PRootSandboxPlan, String> {
+        let data_root = self.data_root();
+        let policy = load_android_storage_policy(data_root)?;
+        let mut state = load_proot_sandbox_state(data_root)?;
+        if let Some(raw_mirror) = mirror_override.map(str::trim).filter(|s| !s.is_empty()) {
+            let (mirror_id, mirror_url) = resolve_alpine_mirror(raw_mirror)?;
+            state.mirror_id = mirror_id;
+            state.mirror_url = mirror_url;
+        }
+        let wrapper = resolve_wrapper_path(data_root, &state);
+        Ok(build_sandbox_plan(
             data_root,
             &policy,
             &state,

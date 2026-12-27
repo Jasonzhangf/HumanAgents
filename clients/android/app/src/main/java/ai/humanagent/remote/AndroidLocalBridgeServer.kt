@@ -129,12 +129,23 @@ object AndroidLocalBridgeServer {
         return cleaned.take(128)
     }
 
-    internal fun resolveExportCategory(raw: String?): ExportCategory {
+    /**
+     * Resolves an export category strictly (Fail-Closed: returns null on blank/unknown).
+     * Mirrors Rust `ANDROID_EXPORT_CATEGORY_TABLE` in `android_storage_policy_op.rs`.
+     */
+    internal fun resolveExportCategory(raw: String?): ExportCategory? {
         return when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "download", "downloads" -> ExportCategory.DOWNLOAD
             "picture", "pictures", "image", "photo" -> ExportCategory.PICTURE
             "document", "documents", "doc", "docs" -> ExportCategory.DOCUMENT
-            else -> ExportCategory.DOWNLOAD
+            else -> null
         }
+    }
+
+    internal fun isAllowedExportRelativeDir(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || !isSafeRelativeSubPath(trimmed)) return false
+        return ExportCategory.values().any { it.relativeDir == trimmed }
     }
 
     internal fun parseQueryParams(query: String?): Map<String, String> {
@@ -296,6 +307,8 @@ object AndroidLocalBridgeServer {
                             base64Data = bodyJson.optCleanString("base64", "").ifBlank { null },
                             mimeType = bodyJson.optCleanString("mimeType", "").ifBlank { null },
                             categoryRaw = bodyJson.optCleanString("category", "download"),
+                            sanitizedNameOverride = bodyJson.optCleanString("sanitizedName", "").ifBlank { null },
+                            relativeDirOverride = bodyJson.optCleanString("relativeDir", "").ifBlank { null },
                         )
                         Triple(if (out.optBoolean("ok", false)) 200 else 400, if (out.optBoolean("ok", false)) "OK" else "Bad Request", out)
                     }
@@ -470,10 +483,28 @@ object AndroidLocalBridgeServer {
         base64Data: String? = null,
         mimeType: String? = null,
         categoryRaw: String? = "download",
+        sanitizedNameOverride: String? = null,
+        relativeDirOverride: String? = null,
     ): JSONObject {
-        val safeName = sanitizeExportFileName(rawFileName)
+        val candidateName = sanitizedNameOverride?.takeIf { it.isNotBlank() } ?: rawFileName
+        val safeName = sanitizeExportFileName(candidateName)
             ?: return JSONObject().put("ok", false).put("error", "invalid fileName")
         val category = resolveExportCategory(categoryRaw)
+            ?: return JSONObject()
+                .put("ok", false)
+                .put("blockedReason", "unsupported_export_category")
+                .put("error", "unsupported export category: ${categoryRaw.orEmpty()}")
+        val resolvedRelativeDir = if (!relativeDirOverride.isNullOrBlank()) {
+            if (!isAllowedExportRelativeDir(relativeDirOverride)) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("blockedReason", "invalid_export_relative_dir")
+                    .put("error", "invalid relativeDir: $relativeDirOverride")
+            }
+            relativeDirOverride.trim()
+        } else {
+            category.relativeDir
+        }
         val resolvedMime = inferMimeType(safeName, mimeType)
 
         val srcFile = if (!sourcePath.isNullOrBlank()) {
@@ -498,11 +529,11 @@ object AndroidLocalBridgeServer {
             null
         }
 
-        val visiblePath = "/storage/emulated/0/${category.relativeDir}/$safeName"
+        val visiblePath = "/storage/emulated/0/$resolvedRelativeDir/$safeName"
 
         if (StoragePermissionManager.hasAllFilesAccess(context)) {
             return runCatching {
-                val targetDir = File("/storage/emulated/0/${category.relativeDir}").apply { mkdirs() }
+                val targetDir = File("/storage/emulated/0/$resolvedRelativeDir").apply { mkdirs() }
                 val targetFile = uniqueTargetFile(targetDir, safeName)
                 if (srcFile != null) {
                     FileInputStream(srcFile).use { inp ->
@@ -538,7 +569,7 @@ object AndroidLocalBridgeServer {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                 put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, category.relativeDir)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, resolvedRelativeDir)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val itemUri = resolver.insert(collection, values)

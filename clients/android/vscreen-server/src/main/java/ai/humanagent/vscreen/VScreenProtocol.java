@@ -181,14 +181,6 @@ public final class VScreenProtocol {
         return fg != null ? fg.packageName : "";
     }
 
-    public static boolean isDisplay0Conflict(String targetPackage, String display0Package) {
-        if (targetPackage == null || display0Package == null) return false;
-        String target = targetPackage.trim();
-        String d0 = display0Package.trim();
-        if (target.isEmpty() || d0.isEmpty()) return false;
-        return target.equals(d0);
-    }
-
     public static boolean isValidPackageName(String pkg) {
         if (pkg == null || pkg.length() > 160) return false;
         return PACKAGE_NAME_PATTERN.matcher(pkg).matches();

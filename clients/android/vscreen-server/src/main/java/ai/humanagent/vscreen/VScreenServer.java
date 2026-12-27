@@ -432,14 +432,16 @@ public final class VScreenServer {
             return errorJson("invalid_package_name");
         }
 
-        // Display 0 conflict guard applies only to VirtualDisplays (> 0).
+        int settleDelayMs = req.optInt("settleDelayMs", 700);
+        if (settleDelayMs < 0 || settleDelayMs > 10_000) {
+            return errorJson("invalid_settle_delay_ms");
+        }
+        // Display facts only: conflict adjudication is owned exclusively by Rust
+        // `VSCREEN_CONFLICT_POLICY_TABLE` (`ha-operators::mobile_device_op`).
         Map<Integer, VScreenProtocol.DisplayForeground> fgs = queryDisplayForegrounds();
         VScreenProtocol.DisplayForeground d0 = fgs.get(0);
         String d0Pkg = d0 != null ? d0.packageName : "";
         String d0Act = d0 != null ? d0.activity : "";
-        if (displayId > 0 && VScreenProtocol.isDisplay0Conflict(pkg, d0Pkg)) {
-            return conflictJson(displayId, pkg, d0Pkg, d0Act);
-        }
 
         String component = "";
         if (!activity.isEmpty()) {
@@ -467,7 +469,9 @@ public final class VScreenServer {
             return err;
         }
 
-        sleepQuietly(700L);
+        if (settleDelayMs > 0) {
+            sleepQuietly(settleDelayMs);
+        }
         Map<Integer, VScreenProtocol.DisplayForeground> after = queryDisplayForegrounds();
         VScreenProtocol.DisplayForeground targetFg = after.get(displayId);
         VScreenProtocol.DisplayForeground afterD0 = after.get(0);
@@ -496,11 +500,21 @@ public final class VScreenServer {
         int displayId = req.optInt("displayId", -1);
         boolean includeTree = req.optBoolean("includeTree", true);
         boolean includeScreenshot = req.optBoolean("includeScreenshot", true);
+        int maxNodes = req.optInt("maxNodes", MAX_TREE_NODES);
         int maxWidth = req.optInt("maxWidth", 720);
         int quality = req.optInt("quality", 75);
 
         if (displayId < 0) {
             return errorJson("invalid_display_id");
+        }
+        if (maxNodes < 10 || maxNodes > 600) {
+            return errorJson("invalid_max_nodes");
+        }
+        if (maxWidth < 160 || maxWidth > 1440) {
+            return errorJson("invalid_max_width");
+        }
+        if (quality < 20 || quality > 95) {
+            return errorJson("invalid_quality");
         }
         VirtualDisplayHost.DisplayEntry entry = displayId > 0 ? displayHost.getDisplay(displayId) : null;
         if (displayId > 0 && entry == null) {
@@ -552,7 +566,7 @@ public final class VScreenServer {
 
         if (includeTree) {
             if (displayId == 0) {
-                TreeResult autoTree = dumpTreeViaUiAutomation(0);
+                TreeResult autoTree = dumpTreeViaUiAutomation(0, maxNodes);
                 if (autoTree.available && autoTree.nodes.length() > 0) {
                     putSafe(resp, "nodes", autoTree.nodes);
                     putSafe(resp, "uiTree", autoTree.xml);
@@ -565,7 +579,7 @@ public final class VScreenServer {
                 }
             } else {
                 // Strictly never fall back to Display 0 uiautomator dump for VirtualDisplay > 0.
-                TreeResult vdTree = dumpTreeViaUiAutomation(displayId);
+                TreeResult vdTree = dumpTreeViaUiAutomation(displayId, maxNodes);
                 putSafe(resp, "nodes", vdTree.nodes);
                 putSafe(resp, "uiTree", vdTree.xml);
                 putSafe(resp, "uiTreeSource", vdTree.available ? "uiautomation" : "unavailable");
@@ -602,11 +616,8 @@ public final class VScreenServer {
             ? reqPkg
             : (target != null ? target.packageName : (entry != null ? entry.lastPackageName : ""));
         String activeAct = target != null ? target.activity : (entry != null ? entry.lastActivity : "");
-
-        // Display 0 conflict guard applies only when acting on a VirtualDisplay (> 0).
-        if (displayId > 0 && VScreenProtocol.isDisplay0Conflict(activePkg, d0Pkg)) {
-            return conflictJson(displayId, activePkg, d0Pkg, d0Act);
-        }
+        // Display facts only: conflict adjudication is owned exclusively by Rust
+        // `VSCREEN_CONFLICT_POLICY_TABLE` (`ha-operators::mobile_device_op`).
 
         CommandResult res;
         switch (action) {
@@ -622,7 +633,8 @@ public final class VScreenServer {
                 int y = args.optInt("y", -1);
                 int x2 = args.optInt("x2", -1);
                 int y2 = args.optInt("y2", -1);
-                int durationMs = Math.min(Math.max(args.optInt("durationMs", 300), 50), 5000);
+                int durationMs = args.optInt("durationMs", 300);
+                if (durationMs < 50 || durationMs > 5000) return errorJson("invalid_swipe_duration_ms");
                 if (x < 0 || y < 0 || x2 < 0 || y2 < 0) return errorJson("invalid_swipe_coordinates");
                 res = execCommand(
                     inputCmd(
@@ -818,7 +830,7 @@ public final class VScreenServer {
         }
     }
 
-    private TreeResult dumpTreeViaUiAutomation(int displayId) {
+    private TreeResult dumpTreeViaUiAutomation(int displayId, int maxNodes) {
         UiAutomation auto = ensureUiAutomation();
         if (auto == null) {
             return new TreeResult(false, new JSONArray(), "", "uiautomation_unavailable");
@@ -835,7 +847,7 @@ public final class VScreenServer {
                 if (w == null || w.getDisplayId() != displayId) continue;
                 AccessibilityNodeInfo root = w.getRoot();
                 if (root == null) continue;
-                traverseNode(root, refSeq, nodeCount, nodes, xml);
+                traverseNode(root, refSeq, nodeCount, maxNodes, nodes, xml);
             }
             xml.append("</hierarchy>");
             return new TreeResult(true, nodes, xml.toString(), "");
@@ -848,10 +860,11 @@ public final class VScreenServer {
         AccessibilityNodeInfo node,
         AtomicInteger refSeq,
         AtomicInteger nodeCount,
+        int maxNodes,
         JSONArray nodes,
         StringBuilder xml
     ) {
-        if (node == null || nodeCount.get() >= MAX_TREE_NODES) return;
+        if (node == null || nodeCount.get() >= maxNodes) return;
         nodeCount.incrementAndGet();
 
         String pkg = node.getPackageName() != null ? node.getPackageName().toString() : "";
@@ -907,8 +920,8 @@ public final class VScreenServer {
 
         int children = node.getChildCount();
         for (int i = 0; i < children; i++) {
-            if (nodeCount.get() >= MAX_TREE_NODES) break;
-            traverseNode(node.getChild(i), refSeq, nodeCount, nodes, xml);
+            if (nodeCount.get() >= maxNodes) break;
+            traverseNode(node.getChild(i), refSeq, nodeCount, maxNodes, nodes, xml);
         }
         xml.append("</node>");
     }
@@ -945,16 +958,15 @@ public final class VScreenServer {
             if (bmp == null) return null;
             Bitmap scaled = null;
             try {
-                int clampedMax = maxWidth > 0 ? Math.min(Math.max(maxWidth, 160), 1440) : 720;
+                // Parameters are already validated fail-closed in handleObserve (owned by Rust PDP).
                 Bitmap outBmp = bmp;
-                if (bmp.getWidth() > clampedMax) {
-                    int targetH = Math.max(1, (int) ((long) bmp.getHeight() * clampedMax / bmp.getWidth()));
-                    scaled = Bitmap.createScaledBitmap(bmp, clampedMax, targetH, true);
+                if (bmp.getWidth() > maxWidth) {
+                    int targetH = Math.max(1, (int) ((long) bmp.getHeight() * maxWidth / bmp.getWidth()));
+                    scaled = Bitmap.createScaledBitmap(bmp, maxWidth, targetH, true);
                     outBmp = scaled;
                 }
-                int clampedQuality = quality > 0 ? Math.min(Math.max(quality, 20), 95) : 75;
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                outBmp.compress(Bitmap.CompressFormat.JPEG, clampedQuality, baos);
+                outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos);
                 return new ScreenshotResult(
                     Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP),
                     outBmp.getWidth(),
@@ -1025,19 +1037,6 @@ public final class VScreenServer {
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;");
-    }
-
-    private static JSONObject conflictJson(int displayId, String pkg, String d0Pkg, String d0Act) {
-        JSONObject resp = new JSONObject();
-        putSafe(resp, "ok", false);
-        putSafe(resp, "conflictPaused", true);
-        putSafe(resp, "displayId", displayId);
-        putSafe(resp, "foregroundDisplay0", d0Pkg);
-        putSafe(resp, "display0Package", d0Pkg);
-        putSafe(resp, "display0Activity", d0Act);
-        putSafe(resp, "packageName", pkg);
-        putSafe(resp, "error", "display0_conflict");
-        return resp;
     }
 
     private static JSONObject errorJson(String message) {
