@@ -234,6 +234,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                 };
                 break 'out Ok(BoundaryClearedTool::ReadFile { resolved_path });
             };
+            let _nn_node_access = evaluate_code_intel_sandbox_path_access(".nn-node")?;
             break 'out Ok(BoundaryClearedTool::ExecCodeIntel { cli_args });
         };
         break 'out Ok(BoundaryClearedTool::Rejected(rej));

@@ -43,11 +43,18 @@ pub const TOOL_SURFACE_ROUTE_TABLE: &[(&'static str, ToolSurfaceKind)] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IncludeTextFlag {
-    Never,
-    Always,
-    WhenTrue,
-    UnlessFalse,
+pub(crate) enum OutputModePolicy {
+    /// Default to `--compact`; emit `--full` when `full=true` or `compact=false`;
+    /// reject when both `compact=true` and `full=true` are supplied.
+    CompactDefaultMutuallyExclusiveWithFull,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConditionalBoolFlag {
+    pub(crate) flag: &'static str,
+    pub(crate) key: &'static str,
+    pub(crate) default_when_absent: bool,
+    pub(crate) suppress_if_any_present: &'static [&'static str],
 }
 
 pub(crate) struct CodeIntelCliSpec {
@@ -55,8 +62,12 @@ pub(crate) struct CodeIntelCliSpec {
     pub(crate) subcmd: &'static str,
     pub(crate) primary_flag: Option<(&'static str, &'static [&'static str])>,
     pub(crate) str_flags: &'static [(&'static str, &'static str)],
+    pub(crate) direction_enum: &'static [&'static str],
+    pub(crate) bool_flags: &'static [(&'static str, &'static str)],
     pub(crate) num_flags: &'static [(&'static str, &'static str)],
-    pub(crate) include_text: IncludeTextFlag,
+    pub(crate) gated_num_flags: &'static [(&'static str, &'static str, &'static [&'static str])],
+    pub(crate) default_bool_flags: &'static [ConditionalBoolFlag],
+    pub(crate) output_mode: OutputModePolicy,
 }
 
 const fn ci_spec(
@@ -64,16 +75,24 @@ const fn ci_spec(
     subcmd: &'static str,
     primary_flag: Option<(&'static str, &'static [&'static str])>,
     str_flags: &'static [(&'static str, &'static str)],
+    direction_enum: &'static [&'static str],
+    bool_flags: &'static [(&'static str, &'static str)],
     num_flags: &'static [(&'static str, &'static str)],
-    include_text: IncludeTextFlag,
+    gated_num_flags: &'static [(&'static str, &'static str, &'static [&'static str])],
+    default_bool_flags: &'static [ConditionalBoolFlag],
+    output_mode: OutputModePolicy,
 ) -> CodeIntelCliSpec {
     CodeIntelCliSpec {
         kind,
         subcmd,
         primary_flag,
         str_flags,
+        direction_enum,
+        bool_flags,
         num_flags,
-        include_text,
+        gated_num_flags,
+        default_bool_flags,
+        output_mode,
     }
 }
 
@@ -81,10 +100,14 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
     ci_spec(
         CodeIntelToolKind::Search,
         "search",
-        Some(("--query", &["query", "pattern"])),
-        &[("--scope", "scope")],
-        &[("--limit", "limit")],
-        IncludeTextFlag::Always,
+        Some(("--pattern", &["pattern", "query"])),
+        &[("--scope", "scope"), ("--language", "language")],
+        &[],
+        &[("--regex", "regex"), ("--word", "word")],
+        &[("--context-lines", "contextLines")],
+        &[("--max-results", "maxResults", &["regex"])],
+        &[],
+        OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
     ci_spec(
         CodeIntelToolKind::Symbols,
@@ -94,42 +117,85 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
             ("--scope", "scope"),
             ("--language", "language"),
             ("--symbol", "symbol"),
-            ("--file", "file"),
         ],
-        &[("--limit", "limit")],
-        IncludeTextFlag::WhenTrue,
+        &[],
+        &[
+            ("--list", "list"),
+            ("--declarations-only", "declarationsOnly"),
+        ],
+        &[("--context-lines", "contextLines")],
+        &[("--max-results", "maxResults", &["list"])],
+        &[ConditionalBoolFlag {
+            flag: "--include-body",
+            key: "includeBody",
+            default_when_absent: true,
+            suppress_if_any_present: &["list", "declarationsOnly"],
+        }],
+        OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
     ci_spec(
         CodeIntelToolKind::Calls,
         "calls",
-        Some(("--entry-symbol", &["entrySymbol", "symbol"])),
+        Some(("--symbol", &["symbol", "entrySymbol"])),
         &[
-            ("--entry-file", "entryFile"),
-            ("--direction", "direction"),
             ("--scope", "scope"),
+            ("--language", "language"),
+            ("--direction", "direction"),
         ],
-        &[("--max-depth", "maxDepth"), ("--limit", "limit")],
-        IncludeTextFlag::Never,
+        &["callers", "callees", "both"],
+        &[],
+        &[
+            ("--max-depth", "maxDepth"),
+            ("--max-steps", "maxSteps"),
+            ("--context-lines", "contextLines"),
+        ],
+        &[],
+        &[],
+        OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
     ci_spec(
         CodeIntelToolKind::ValueFlow,
         "value-flow",
-        Some(("--anchor-symbol", &["anchorSymbol", "symbol"])),
+        Some(("--symbol", &["symbol", "anchorSymbol"])),
         &[
-            ("--anchor-file", "anchorFile"),
-            ("--direction", "direction"),
             ("--scope", "scope"),
+            ("--language", "language"),
+            ("--direction", "direction"),
+            ("--anchor-file", "anchorFile"),
         ],
-        &[("--limit", "limit")],
-        IncludeTextFlag::Never,
+        &["origin", "sink", "both"],
+        &[],
+        &[
+            ("--anchor-line", "anchorLine"),
+            ("--anchor-column", "anchorColumn"),
+            ("--max-depth", "maxDepth"),
+            ("--max-steps", "maxSteps"),
+            ("--context-lines", "contextLines"),
+        ],
+        &[],
+        &[ConditionalBoolFlag {
+            flag: "--auto-anchor",
+            key: "autoAnchor",
+            default_when_absent: true,
+            suppress_if_any_present: &["anchorFile", "anchorLine"],
+        }],
+        OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
     ci_spec(
         CodeIntelToolKind::Query,
         "query",
         Some(("--symbol", &["symbol", "query"])),
-        &[("--scope", "scope"), ("--file", "file")],
-        &[("--max-depth", "maxDepth"), ("--limit", "limit")],
-        IncludeTextFlag::UnlessFalse,
+        &[("--scope", "scope"), ("--language", "language")],
+        &[],
+        &[],
+        &[
+            ("--max-depth", "maxDepth"),
+            ("--max-steps", "maxSteps"),
+            ("--context-lines", "contextLines"),
+        ],
+        &[],
+        &[],
+        OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
 ];
 
@@ -397,5 +463,35 @@ pub fn evaluate_os_seatbelt_enforcement(
     .map_err(|code| format!("OS_SEATBELT_ENFORCEMENT_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("OS_SEATBELT_ENFORCEMENT_TABLE matched no rule for {facts:?}"))?;
     Ok(row.decision)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SandboxPathAccessKind {
+    ReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxExternalPathRule {
+    pub tool_surface: &'static str,
+    pub home_relative_path: &'static str,
+    pub access: SandboxPathAccessKind,
+}
+
+// Declarative allowlist for external tool data directories (e.g. nn-code reading `~/.nn-node` index/model).
+// @table:permissions object=CodeIntelSandboxAccess module=s5_tool_sandbox
+pub const CODE_INTEL_SANDBOX_PATH_TABLE: &[SandboxExternalPathRule] = &[SandboxExternalPathRule {
+    tool_surface: "code_intel",
+    home_relative_path: ".nn-node",
+    access: SandboxPathAccessKind::ReadOnly,
+}];
+
+pub fn evaluate_code_intel_sandbox_path_access(
+    home_relative_path: &str,
+) -> Result<Option<SandboxPathAccessKind>, String> {
+    let row = appsdk_table_engine::find_rule(CODE_INTEL_SANDBOX_PATH_TABLE, |r| {
+        r.tool_surface == "code_intel" && r.home_relative_path == home_relative_path
+    })
+    .map_err(|code| format!("CODE_INTEL_SANDBOX_PATH_TABLE conflict: {code}"))?;
+    Ok(row.map(|r| r.access))
 }
 
