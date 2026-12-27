@@ -105,6 +105,17 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
     if matches!(spec.name, "closeoutChecklist" | "learned" | "note") {
         return Ok(());
     }
+    if spec.name == "needsUserCorrection" {
+        let valid_flag = val.is_boolean() || val.as_i64().is_some_and(|n| n == 0 || n == 1);
+        return if valid_flag {
+            Ok(())
+        } else {
+            Err(format!(
+                "invalid parameter type for `{}` in `{op_name}`: expected boolean or 0/1",
+                spec.name
+            ))
+        };
+    }
     let ok = match spec.ty {
         ParamType::Str | ParamType::StrEnum(_) => val.is_string(),
         ParamType::Int => val.is_i64() || val.is_u64(),

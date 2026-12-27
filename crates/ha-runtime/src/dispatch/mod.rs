@@ -455,4 +455,28 @@ impl KernelRuntime {
     }
 }
 
+/// Parses the user-facing `needsUserCorrection` flag emitted on human responses (`bool` or `0`/`1`).
+pub(super) fn parse_needs_user_correction_flag(
+    args: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> bool {
+    for key in [
+        "needsUserCorrection",
+        "needs_user_correction",
+        "userCorrection",
+        "user_correction",
+    ] {
+        if let Some(val) = args.get(key) {
+            return match val {
+                serde_json::Value::Bool(b) => *b,
+                serde_json::Value::Number(n) => n.as_i64().is_some_and(|v| v != 0),
+                serde_json::Value::String(s) => {
+                    matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+                }
+                _ => false,
+            };
+        }
+    }
+    false
+}
+
 

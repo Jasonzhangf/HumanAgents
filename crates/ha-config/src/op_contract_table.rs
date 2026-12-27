@@ -279,6 +279,20 @@ const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec
         visible_roles: RoleSurfaceMask::ALL,
     }
 }
+const fn req_for(
+    name: &'static str,
+    ty: ParamType,
+    desc: &'static str,
+    visible_roles: RoleSurfaceMask,
+) -> ParamSpec {
+    ParamSpec {
+        name,
+        ty,
+        required: true,
+        desc,
+        visible_roles,
+    }
+}
 const fn opt_for(
     name: &'static str,
     ty: ParamType,
@@ -1011,7 +1025,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
-        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING)])
+        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
         .with_group(G::Task).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
         .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes require userReply. Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Synonymous outcomes (completed/done/ok/cancelled/blocked) are normalized automatically. If waiting on a human choice, call ask.user instead."),
 
@@ -1031,6 +1045,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("mermaid", Str, ""),
             opt("files", ObjArray(&[opt("label", Str, ""), req("path", Str, "")]), ""),
             opt("images", StrArray, ""),
+            req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING),
         ])
         .with_group(G::Approval).expose(R::USER_FACING)
         .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table: `{ caption?, headers, rows }`, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
@@ -1058,12 +1073,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
                 opt("label", Str, ""),
                 opt("description", Str, ""),
             ]), ""),
+            req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING),
         ])
         .with_group(G::Approval).expose(R::USER_FACING)
         .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables (`{ caption?, headers, rows }`), Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
         "Ask user.",
-        &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, "")])
+        &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, ""), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
         .with_group(G::Approval).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR).without(R::TECH_MASTER), perm("implicit", "routes_to_creator_only", SRC),
@@ -1099,12 +1115,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Memory).with_hot(R::NONE)
         .with_l2("Scopes: user_preference, global_memory, project_memory."),
     kr_ro("user.habits_read", R::MGR, perm("explicit", "readonly_query", SRC),
-        "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
-        &[])
+        "Read always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/ (auto-created if absent).",
+        &[opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md).")])
         .with_group(G::Memory).with_hot(R::NONE),
     kr_mut("user.habits_save", R::MGR, perm("explicit", "user_habits_local_md", SRC),
-        "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
-        &[req("content", Str, "Rule or habit entry to save."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
+        "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
+        &[req("content", Str, "Rule or core memory entry to save."), opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md)."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
         .with_group(G::Memory).with_hot(R::NONE),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8)
@@ -1465,7 +1481,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).expose(R::ALL)
         .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply to close."),
 
@@ -1556,6 +1572,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
             opt_for("userReply", Str, "", R::USER_FACING),
+            opt_for("needsUserCorrection", Bool, "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).", R::USER_FACING),
             opt_for("content", Str, "", R::SUB_REVIEWER),
             opt("steps", ObjArray(PLAN_STEP_PARAMS), ""),
             opt("params", AnyObj, ""),

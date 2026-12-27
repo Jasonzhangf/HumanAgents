@@ -967,10 +967,10 @@
     "counts": {
       "acpMethods": 10,
       "events": 81,
-      "httpUiOps": 129,
-      "modelTools": 129,
-      "operations": 250,
-      "permissions": 212,
+      "httpUiOps": 131,
+      "modelTools": 135,
+      "operations": 258,
+      "permissions": 213,
       "toolDisplay": 126
     },
     "events": [
@@ -2194,27 +2194,27 @@
         "path": "/api/safety-guard"
       },
       {
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/storage-policy"
       },
       {
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/storage/usage"
       },
       {
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/storage/list"
       },
       {
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/storage/read"
       },
       {
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/storage/cleanup"
       },
       {
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/device-security"
       },
       {
@@ -2246,15 +2246,15 @@
         "path": "/api/android/a11y/action"
       },
       {
-        "guard": "auth_middleware_readonly",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/browser/status"
       },
       {
-        "guard": "browser_arbitrator_gate",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/browser/op"
       },
       {
-        "guard": "browser_arbitrator_gate",
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/browser/search"
       },
       {
@@ -2814,6 +2814,36 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "confirmTransferIngress": {
+                  "type": "boolean"
+                },
+                "sessionId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "type": "object"
+            },
+            "route": "agent.session_revive",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_revive",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "sessionId": {
                   "type": "string"
                 }
@@ -2831,6 +2861,210 @@
         "modelTool": null,
         "surfaces": [
           "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "android.a11y",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Execute a PDP-gated Android Accessibility action on Display 0 (:10088/a11y/action).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "A11y action (observe_tree, screenshot, click, swipe, set_text, launch_app, global_action)",
+                "type": "string"
+              },
+              "activity": {
+                "description": "Optional target activity name",
+                "type": "string"
+              },
+              "durationMs": {
+                "description": "Swipe duration ms",
+                "type": "integer"
+              },
+              "globalAction": {
+                "description": "Global action name",
+                "type": "string"
+              },
+              "humanConfirmed": {
+                "description": "True only after explicit human confirmation",
+                "type": "boolean"
+              },
+              "key": {
+                "description": "Key name or keycode",
+                "type": "string"
+              },
+              "packageName": {
+                "description": "Target Android package name",
+                "type": "string"
+              },
+              "text": {
+                "description": "Text input",
+                "type": "string"
+              },
+              "x": {
+                "description": "X coordinate",
+                "type": "integer"
+              },
+              "x1": {
+                "description": "Swipe start X",
+                "type": "integer"
+              },
+              "x2": {
+                "description": "Swipe end X",
+                "type": "integer"
+              },
+              "y": {
+                "description": "Y coordinate",
+                "type": "integer"
+              },
+              "y1": {
+                "description": "Swipe start Y",
+                "type": "integer"
+              },
+              "y2": {
+                "description": "Swipe end Y",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "android.browser_search",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Run JS-rendered web search through Android built-in WebView (:10088/browser/search).",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "engine": {
+                "description": "Search engine (bing, duckduckgo, baidu, google)",
+                "type": "string"
+              },
+              "maxResults": {
+                "description": "Max results (1..20)",
+                "type": "integer"
+              },
+              "query": {
+                "description": "Search query",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "android.export_visible",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Export an app-private file to Android visible storage / Gallery (:10088/storage/export-visible).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "collection": {
+                "description": "Target collection (pictures, downloads, documents)",
+                "type": "string"
+              },
+              "mimeType": {
+                "description": "Optional MIME type",
+                "type": "string"
+              },
+              "path": {
+                "description": "Source file path inside app storage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "android.list_apps",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List launchable Android apps installed on the local device bridge (:10088/device/apps).",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {},
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -3088,6 +3322,10 @@
               "multiSelect": {
                 "type": "boolean"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "openQuestions": {
                 "type": "string"
               },
@@ -3114,7 +3352,8 @@
               }
             },
             "required": [
-              "options"
+              "options",
+              "needsUserCorrection"
             ],
             "type": "object"
           },
@@ -4630,6 +4869,51 @@
             "actor": "all_agents",
             "additionalActors": [],
             "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 127,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "comm.send",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Message role.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "toAgentKey": {
+                "type": "string"
+              },
+              "wake": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "toAgentKey",
+              "message"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "explicit_coalesce_only",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
@@ -8072,7 +8356,7 @@
         "id": "plugin.rehearse",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with deterministic receipt gating.",
+          "description": "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with kernel-verified WAL receipt gating.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -8086,20 +8370,8 @@
                 "type": "string"
               },
               "e2eTaskId": {
-                "description": "Executed E2E rehearsal task ID for action='complete'",
+                "description": "Optional task ID matching the kernel-bound rehearsal task for action='complete'",
                 "type": "string"
-              },
-              "e2eTaskPassed": {
-                "description": "Deterministic E2E task result for action='complete'",
-                "type": "boolean"
-              },
-              "errorCount": {
-                "description": "Observed error count during rehearsal for action='complete'",
-                "type": "integer"
-              },
-              "latencyP95Ms": {
-                "description": "Observed p95 latency in milliseconds for action='complete'",
-                "type": "integer"
               },
               "pluginId": {
                 "description": "Registered plugin ID",
@@ -8108,6 +8380,10 @@
               "smokeDirective": {
                 "description": "Optional smoke directive override for action='begin'",
                 "type": "string"
+              },
+              "spawnSubagent": {
+                "description": "Spawn an isolated kernel rehearsal task for action='begin' (defaults true when smokeDirective is set)",
+                "type": "boolean"
               },
               "summary": {
                 "description": "Concise rehearsal summary for action='complete'",
@@ -8198,6 +8474,33 @@
         },
         "surfaces": [
           "model",
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ],
+              "type": "object"
+            },
+            "route": "plugin.set_auto_evolve",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "plugin.set_auto_evolve",
+        "modelTool": null,
+        "surfaces": [
           "httpUi"
         ]
       },
@@ -9722,9 +10025,9 @@
         "id": "swarm.board",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read shared Swarm Board stream and member roster.",
+          "description": "Read Swarm Board.",
           "execClass": "read_query",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "includeRoster": {
@@ -10228,27 +10531,16 @@
       },
       {
         "acp": [],
-        "aliases": [
-          "comm.send"
-        ],
+        "aliases": [],
         "httpUi": [],
         "id": "swarm.send",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Steer/message.",
+          "description": "Steer task.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
-              "autoFix": {
-                "type": "boolean"
-              },
-              "body": {
-                "type": "string"
-              },
-              "deliveryEventId": {
-                "type": "string"
-              },
               "deliveryMode": {
                 "enum": [
                   "steer",
@@ -10256,25 +10548,17 @@
                 ],
                 "type": "string"
               },
-              "directive": {
-                "type": "string"
-              },
               "message": {
                 "type": "string"
               },
-              "subject": {
+              "targetTaskId": {
                 "type": "string"
-              },
-              "taskId": {
-                "type": "string"
-              },
-              "toAgentKey": {
-                "type": "string"
-              },
-              "wake": {
-                "type": "boolean"
               }
             },
+            "required": [
+              "targetTaskId",
+              "message"
+            ],
             "type": "object"
           },
           "permission": {
@@ -10905,6 +11189,10 @@
                 "description": "Optional reusable lesson to save in checkpoint.",
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "note": {
                 "description": "Optional handoff or cleanup note to save in checkpoint.",
                 "type": "string"
@@ -10928,7 +11216,8 @@
               }
             },
             "required": [
-              "summary"
+              "summary",
+              "needsUserCorrection"
             ],
             "type": "object"
           },
@@ -11058,6 +11347,10 @@
                   "replace"
                 ],
                 "type": "string"
+              },
+              "needsUserCorrection": {
+                "description": "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).",
+                "type": "boolean"
               },
               "outcome": {
                 "enum": [
@@ -12522,6 +12815,10 @@
                 "description": "Optional reusable lesson to save in checkpoint.",
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "note": {
                 "description": "Optional handoff or cleanup note to save in checkpoint.",
                 "type": "string"
@@ -12577,7 +12874,8 @@
             },
             "required": [
               "outcome",
-              "summary"
+              "summary",
+              "needsUserCorrection"
             ],
             "type": "object"
           },
@@ -12602,11 +12900,20 @@
         "id": "user.habits_read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
+          "description": "Read always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/ (auto-created if absent).",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
-            "properties": {},
+            "properties": {
+              "target": {
+                "description": "Target file: user (default, USER.md) or memory (memory.md).",
+                "enum": [
+                  "user",
+                  "memory"
+                ],
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "permission": {
@@ -12630,13 +12937,13 @@
         "id": "user.habits_save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
+          "description": "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
-                "description": "Rule or habit entry to save.",
+                "description": "Rule or core memory entry to save.",
                 "type": "string"
               },
               "mode": {
@@ -12649,6 +12956,14 @@
               },
               "section": {
                 "description": "Optional section heading (without ##).",
+                "type": "string"
+              },
+              "target": {
+                "description": "Target file: user (default, USER.md) or memory (memory.md).",
+                "enum": [
+                  "user",
+                  "memory"
+                ],
                 "type": "string"
               }
             },
@@ -12830,10 +13145,17 @@
               "message": {
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "title": {
                 "type": "string"
               }
             },
+            "required": [
+              "needsUserCorrection"
+            ],
             "type": "object"
           },
           "permission": {
@@ -12915,6 +13237,10 @@
               "message": {
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "table": {
                 "type": "object"
               },
@@ -12925,6 +13251,9 @@
                 "type": "string"
               }
             },
+            "required": [
+              "needsUserCorrection"
+            ],
             "type": "object"
           },
           "permission": {
@@ -13392,6 +13721,39 @@
             "required": [
               "displayId"
             ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "vscreen.status",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Query local or remote Android VirtualDisplay server health and active displays.",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "targetDevice": {
+                "description": "Remote peer HTTP URL or cluster nodeId (omit for local phone)",
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "permission": {
@@ -14120,6 +14482,13 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "android.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "approval.*"
       },
       {
@@ -14707,42 +15076,42 @@
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/storage-policy"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/storage/usage"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/storage/list"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/storage/read"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/storage/cleanup"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "human_only_law",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/device-security"
       },
       {
@@ -14798,21 +15167,21 @@
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "auth_middleware_readonly",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/browser/status"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "browser_arbitrator_gate",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/browser/op"
       },
       {
         "actor": "http_client",
         "channel": "http_gateway",
         "effect": "allow",
-        "guard": "browser_arbitrator_gate",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/browser/search"
       },
       {
@@ -16426,7 +16795,8 @@
       "mode": "legacy_single",
       "role": "auditor",
       "roleSegment": "auditor",
-      "slashNew": "archive_current"
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "ceo": {
       "allowArchiveMain": false,
@@ -16436,7 +16806,8 @@
       "mode": "single_main_with_subs",
       "role": "ceo",
       "roleSegment": "ceo",
-      "slashNew": "archive_current"
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "explicit": {
       "allowArchiveMain": true,
@@ -16446,7 +16817,8 @@
       "mode": "multi_session",
       "role": "explicit",
       "roleSegment": "explicit",
-      "slashNew": "create_new_session"
+      "slashNew": "create_new_session",
+      "transferableSingleIngress": true
     },
     "implicit": {
       "allowArchiveMain": false,
@@ -16456,7 +16828,8 @@
       "mode": "legacy_single",
       "role": "implicit",
       "roleSegment": "implicit",
-      "slashNew": "archive_current"
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "memory": {
       "allowArchiveMain": false,
@@ -16466,7 +16839,8 @@
       "mode": "legacy_single",
       "role": "memory",
       "roleSegment": "memory",
-      "slashNew": "archive_current"
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "patrol": {
       "allowArchiveMain": false,
@@ -16476,7 +16850,8 @@
       "mode": "legacy_single",
       "role": "patrol",
       "roleSegment": "patrol",
-      "slashNew": "archive_current"
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "tech_master": {
       "allowArchiveMain": true,
@@ -16486,7 +16861,8 @@
       "mode": "multi_session",
       "role": "tech_master",
       "roleSegment": "tech_master",
-      "slashNew": "create_new_session"
+      "slashNew": "create_new_session",
+      "transferableSingleIngress": true
     }
   },
   "shellGrammar": {

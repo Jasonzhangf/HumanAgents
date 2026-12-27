@@ -982,6 +982,16 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         presentations_json,
         batch.hide_fallback_content,
     );
+    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
+        .then(|| {
+            ctx.rt.trigger_user_correction_memory_analysis(
+                ctx.snap,
+                ctx.holder,
+                "user.present",
+                Some(content_for_chat),
+            )
+        })
+        .flatten();
 
     ok_payload(json!({
         "presented": true,
@@ -990,6 +1000,7 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         "focus": focus,
         "agentKey": ctx.holder,
         "items": batch.items,
+        "userCorrectionMemoryTaskId": user_correction_memory_task_id,
     }))
 }
 
@@ -1104,6 +1115,16 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         presentations_json,
         batch.hide_fallback_content,
     );
+    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
+        .then(|| {
+            ctx.rt.trigger_user_correction_memory_analysis(
+                ctx.snap,
+                ctx.holder,
+                "user.reply",
+                Some(content_for_chat),
+            )
+        })
+        .flatten();
     ok_payload(json!({
         "replied": true,
         "kind": kind,
@@ -1115,6 +1136,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "imageCount": image_count,
         "presentedCount": batch.items.len(),
         "agentKey": ctx.holder,
+        "userCorrectionMemoryTaskId": user_correction_memory_task_id,
     }))
 }
 
@@ -1136,12 +1158,24 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             q,
             &options,
         );
+        let user_correction_memory_task_id =
+            super::parse_needs_user_correction_flag(&ctx.call.arguments)
+                .then(|| {
+                    ctx.rt.trigger_user_correction_memory_analysis(
+                        ctx.snap,
+                        ctx.holder,
+                        "ask.user",
+                        Some(q),
+                    )
+                })
+                .flatten();
         return ok_payload(json!({
             "waiting": true,
             "routedVia": "ask.agent",
             "targetAgent": DEFAULT_CEO_AGENT_KEY,
             "question": q,
             "options": options,
+            "userCorrectionMemoryTaskId": user_correction_memory_task_id,
         }));
     }
     ha_operators::fsm::evaluate_task_transition(
@@ -1168,11 +1202,22 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             None,
         )
         .map_err(|e| e.to_string())?;
+    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
+        .then(|| {
+            ctx.rt.trigger_user_correction_memory_analysis(
+                ctx.snap,
+                ctx.holder,
+                "ask.user",
+                Some(&formatted_q),
+            )
+        })
+        .flatten();
     ok_payload(json!({
         "waiting": true,
         "question": formatted_q,
         "options": options,
         "multiSelect": multi_select,
+        "userCorrectionMemoryTaskId": user_correction_memory_task_id,
     }))
 }
 
