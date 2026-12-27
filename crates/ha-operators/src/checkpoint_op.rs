@@ -2,6 +2,8 @@ use ha_types::{
     CheckpointData, CompressedCheckpoint, JournalSink, KernelError, MessageRole, ModelMessage,
     TaskSnapshot, TaskStage,
 };
+use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -16,15 +18,133 @@ pub struct RetainedSaveTail {
     pub goal_anchor_preserved: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TailGroupAction {
+    FlushAndSkip,
+    FlushAndStartUser,
+    FlushAndStartAssistant,
+    AttachAssistantToUser,
+    AttachToolToAssistant,
+}
+
+// Flags: [is_goal_anchor_user, is_user, is_assistant, is_tool, user_open_without_assistant]
+// @table:decisions object=TailRolePairing module=checkpoint_op
+const TAIL_GROUP_STEP_TABLE: &[FlagRow<TailGroupAction, 5>] = &[
+    FlagRow { when: [IS, ANY, ANY, ANY, ANY], out: TailGroupAction::FlushAndSkip },
+    FlagRow { when: [NOT, IS, ANY, ANY, ANY], out: TailGroupAction::FlushAndStartUser },
+    FlagRow { when: [NOT, NOT, IS, ANY, IS], out: TailGroupAction::AttachAssistantToUser },
+    FlagRow { when: [NOT, NOT, IS, ANY, NOT], out: TailGroupAction::FlushAndStartAssistant },
+    FlagRow { when: [NOT, NOT, NOT, IS, ANY], out: TailGroupAction::AttachToolToAssistant },
+    FlagRow { when: [NOT, NOT, NOT, NOT, ANY], out: TailGroupAction::FlushAndSkip },
+];
+
+#[derive(Default)]
+struct TailGroupAcc {
+    groups: Vec<Vec<ModelMessage>>,
+    open_user: Option<ModelMessage>,
+    open_assistant: Option<ModelMessage>,
+    open_tools: Vec<ModelMessage>,
+}
+
 fn assistant_tool_calls_fully_paired(msg: &ModelMessage, tool_results: &[ModelMessage]) -> bool {
-    if msg.tool_calls.is_empty() {
-        return true;
+    logic::or(
+        msg.tool_calls.is_empty(),
+        msg.tool_calls.iter().all(|tc| {
+            tool_results
+                .iter()
+                .any(|res| res.tool_call_id.as_deref() == Some(tc.call_id.as_str()))
+        }),
+    )
+}
+
+fn flush_tail_group(mut acc: TailGroupAcc) -> TailGroupAcc {
+    let user = acc.open_user.take();
+    let assistant = acc.open_assistant.take();
+    let tools = std::mem::take(&mut acc.open_tools);
+    let paired_assistant =
+        assistant.filter(|a| assistant_tool_calls_fully_paired(a, &tools));
+    let mut group = Vec::with_capacity(
+        usize::from(user.is_some())
+            + mux::mux2(paired_assistant.is_some(), 1 + tools.len(), 0),
+    );
+    group.extend(user);
+    let paired = paired_assistant.map(|a| {
+        let mut items = Vec::with_capacity(1 + tools.len());
+        items.push(a);
+        items.extend(tools);
+        items
+    });
+    group.extend(paired.into_iter().flatten());
+    logic::not(group.is_empty()).then(|| acc.groups.push(group));
+    acc
+}
+
+fn step_tail_group(acc: TailGroupAcc, msg: &ModelMessage) -> TailGroupAcc {
+    let is_user = cmp::eq(msg.role, MessageRole::User);
+    let is_goal_anchor = logic::and(is_user, msg.content.starts_with(ACTIVE_GOAL_ANCHOR_TAG));
+    let is_assistant = cmp::eq(msg.role, MessageRole::Assistant);
+    let is_tool = cmp::eq(msg.role, MessageRole::Tool);
+    let user_open_without_assistant =
+        logic::and(acc.open_user.is_some(), acc.open_assistant.is_none());
+
+    let action = FlagRowPolicy {
+        rules: TAIL_GROUP_STEP_TABLE,
     }
-    msg.tool_calls.iter().all(|tc| {
-        tool_results
-            .iter()
-            .any(|res| res.tool_call_id.as_deref() == Some(tc.call_id.as_str()))
-    })
+    .decide([
+        is_goal_anchor,
+        is_user,
+        is_assistant,
+        is_tool,
+        user_open_without_assistant,
+    ])
+    .expect("TAIL_GROUP_STEP_TABLE must be exhaustive and disjoint");
+
+    lut::lookup_value(
+        &[
+            (
+                TailGroupAction::FlushAndSkip,
+                flush_and_skip as fn(TailGroupAcc, &ModelMessage) -> TailGroupAcc,
+            ),
+            (TailGroupAction::FlushAndStartUser, flush_and_start_user),
+            (
+                TailGroupAction::FlushAndStartAssistant,
+                flush_and_start_assistant,
+            ),
+            (TailGroupAction::AttachAssistantToUser, attach_assistant_to_user),
+            (TailGroupAction::AttachToolToAssistant, attach_tool_to_assistant),
+        ],
+        &action,
+    )
+    .expect("TailGroupAction dispatch table must stay unique")
+    .expect("TailGroupAction dispatch table must be exhaustive")(acc, msg)
+}
+
+fn flush_and_skip(acc: TailGroupAcc, _msg: &ModelMessage) -> TailGroupAcc {
+    flush_tail_group(acc)
+}
+
+fn flush_and_start_user(acc: TailGroupAcc, msg: &ModelMessage) -> TailGroupAcc {
+    let mut flushed = flush_tail_group(acc);
+    flushed.open_user = Some(msg.clone());
+    flushed
+}
+
+fn flush_and_start_assistant(acc: TailGroupAcc, msg: &ModelMessage) -> TailGroupAcc {
+    let mut flushed = flush_tail_group(acc);
+    flushed.open_assistant = Some(msg.clone());
+    flushed
+}
+
+fn attach_assistant_to_user(mut acc: TailGroupAcc, msg: &ModelMessage) -> TailGroupAcc {
+    acc.open_assistant = Some(msg.clone());
+    acc
+}
+
+fn attach_tool_to_assistant(mut acc: TailGroupAcc, msg: &ModelMessage) -> TailGroupAcc {
+    acc.open_assistant
+        .is_some()
+        .then(|| acc.open_tools.push(msg.clone()));
+    acc
 }
 
 /// Slices the recent completed conversation steps to retain across an active `checkpoint.save`
@@ -43,86 +163,50 @@ pub fn slice_agent_save_retained_tail(
     let end = completed_end.min(messages.len()).max(start);
     let live = &messages[start..end];
 
-    let mut groups: Vec<Vec<ModelMessage>> = Vec::new();
-    let mut i = 0;
-    while i < live.len() {
-        match live[i].role {
-            MessageRole::Tool => {
-                // Skip orphan tool messages with no preceding assistant call.
-                i += 1;
-            }
-            MessageRole::User => {
-                if live[i].content.starts_with(ACTIVE_GOAL_ANCHOR_TAG) {
-                    // Do not stack previous goal anchor wrappers; re-emit a single fresh one below.
-                    i += 1;
-                    continue;
-                }
-                let mut group = vec![live[i].clone()];
-                i += 1;
-                if i < live.len() && live[i].role == MessageRole::Assistant {
-                    let assistant = live[i].clone();
-                    i += 1;
-                    let mut tool_results = Vec::new();
-                    while i < live.len() && live[i].role == MessageRole::Tool {
-                        tool_results.push(live[i].clone());
-                        i += 1;
-                    }
-                    if assistant_tool_calls_fully_paired(&assistant, &tool_results) {
-                        group.push(assistant);
-                        group.extend(tool_results);
-                    }
-                }
-                groups.push(group);
-            }
-            MessageRole::Assistant => {
-                let assistant = live[i].clone();
-                i += 1;
-                let mut tool_results = Vec::new();
-                while i < live.len() && live[i].role == MessageRole::Tool {
-                    tool_results.push(live[i].clone());
-                    i += 1;
-                }
-                if assistant_tool_calls_fully_paired(&assistant, &tool_results) {
-                    let mut group = Vec::with_capacity(1 + tool_results.len());
-                    group.push(assistant);
-                    group.extend(tool_results);
-                    groups.push(group);
-                }
-            }
-            MessageRole::System => {
-                i += 1;
-            }
-        }
-    }
+    let mut groups = flush_tail_group(live.iter().fold(TailGroupAcc::default(), step_tail_group)).groups;
 
     let keep_from = groups.len().saturating_sub(max_steps);
-    let mut kept_groups = groups.split_off(keep_from);
+    let kept_groups = groups.split_off(keep_from);
 
-    if max_tail_tokens > 0 {
-        while kept_groups.len() > 1 {
-            let flat: Vec<ModelMessage> = kept_groups.iter().flatten().cloned().collect();
-            let est =
-                crate::wasm_chips::budget::estimate_messages_tokens_wasm(0, &flat, None)
+    let tail_start = mux::mux2_lazy(
+        logic::and(cmp::gt(max_tail_tokens, 0), cmp::gt(kept_groups.len(), 1)),
+        &kept_groups,
+        |gs| {
+            let last = gs.len().saturating_sub(1);
+            (0..last)
+                .find(|&start_idx| {
+                    let flat: Vec<ModelMessage> =
+                        gs[start_idx..].iter().flatten().cloned().collect();
+                    let est = crate::wasm_chips::budget::estimate_messages_tokens_wasm(
+                        0, &flat, None,
+                    )
                     .unwrap_or(0);
-            if est <= max_tail_tokens {
-                break;
-            }
-            kept_groups.remove(0);
-        }
-    }
+                    cmp::le(est, max_tail_tokens)
+                })
+                .unwrap_or(last)
+        },
+        |_| 0,
+    );
 
-    let mut retained: Vec<ModelMessage> = kept_groups.into_iter().flatten().collect();
+    let mut retained: Vec<ModelMessage> = kept_groups
+        .into_iter()
+        .skip(tail_start)
+        .flatten()
+        .collect();
 
-    let goal_anchor_preserved = match latest_user_goal.map(str::trim).filter(|s| !s.is_empty()) {
-        None => !base_directive.trim().is_empty(),
-        Some(goal) => {
-            if goal == base_directive.trim() {
-                true
-            } else {
-                let already_present = retained
-                    .iter()
-                    .any(|m| m.role == MessageRole::User && m.content.contains(goal));
-                if !already_present {
+    let goal_anchor_preserved = latest_user_goal
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || logic::not(base_directive.trim().is_empty()),
+            |goal| {
+                let already_covered = logic::or(
+                    cmp::eq(goal, base_directive.trim()),
+                    retained
+                        .iter()
+                        .any(|m| logic::and(cmp::eq(m.role, MessageRole::User), m.content.contains(goal))),
+                );
+                logic::not(already_covered).then(|| {
                     retained.insert(
                         0,
                         ModelMessage {
@@ -135,15 +219,14 @@ pub fn slice_agent_save_retained_tail(
                             tool_call_id: None,
                         },
                     );
-                }
+                });
                 true
-            }
-        }
-    };
+            },
+        );
 
     let retained_steps = retained
         .iter()
-        .filter(|m| m.role == MessageRole::Assistant)
+        .filter(|m| cmp::eq(m.role, MessageRole::Assistant))
         .count();
 
     RetainedSaveTail {

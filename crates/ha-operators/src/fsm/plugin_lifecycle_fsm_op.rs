@@ -338,7 +338,7 @@ pub fn evaluate_plugin_routing_decision(
     .expect("exhaustive unique PLUGIN_ROUTING_DECISION_TABLE")
 }
 
-// @table:decisions id=plugin_lifecycle_fsm_op.default_risk_tier object=DynamicPlugin hit=unique
+// @table:protocols id=plugin_lifecycle_fsm_op.default_risk_tier object=PluginKindRiskTier dir=lookup
 pub const PLUGIN_DEFAULT_RISK_TIER_TABLE: &[(PluginKind, PluginRiskTier)] = &[
     (PluginKind::EdgeGateway, PluginRiskTier::High),
     (PluginKind::ExecutionBackend, PluginRiskTier::Medium),
@@ -355,7 +355,7 @@ pub fn default_risk_tier_for_kind(kind: PluginKind) -> PluginRiskTier {
         .expect("exhaustive PLUGIN_DEFAULT_RISK_TIER_TABLE")
 }
 
-// @table:decisions id=plugin_lifecycle_fsm_op.risk_tier_human_gate object=DynamicPlugin hit=unique
+// @table:protocols id=plugin_lifecycle_fsm_op.risk_tier_human_gate object=PluginRiskHumanGate dir=lookup
 pub const PLUGIN_RISK_HUMAN_GATE_TABLE: &[(PluginRiskTier, bool)] = &[
     (PluginRiskTier::Low, false),
     (PluginRiskTier::Medium, false),
@@ -369,7 +369,7 @@ pub fn is_risk_tier_high_or_kernel(risk_tier: PluginRiskTier) -> bool {
         .expect("exhaustive PLUGIN_RISK_HUMAN_GATE_TABLE")
 }
 
-// @table:decisions id=plugin_lifecycle_fsm_op.transport_is_sidecar object=DynamicPlugin hit=unique
+// @table:protocols id=plugin_lifecycle_fsm_op.transport_is_sidecar object=PluginTransportSidecar dir=lookup
 pub const PLUGIN_TRANSPORT_IS_SIDECAR_TABLE: &[(PluginTransport, bool)] = &[
     (PluginTransport::SidecarUds, true),
     (PluginTransport::SidecarStdio, true),
@@ -383,7 +383,7 @@ pub fn is_sidecar_transport(transport: PluginTransport) -> bool {
         .expect("exhaustive PLUGIN_TRANSPORT_IS_SIDECAR_TABLE")
 }
 
-// @table:decisions id=plugin_lifecycle_fsm_op.kind_transport_compat object=DynamicPlugin hit=unique
+// Compatible (PluginKind, PluginTransport) pairs (all-true allowlist; queried via lut::lookup_value).
 pub const PLUGIN_KIND_TRANSPORT_COMPAT_TABLE: &[((PluginKind, PluginTransport), bool)] = &[
     ((PluginKind::ExecutionBackend, PluginTransport::SidecarUds), true),
     ((PluginKind::ExecutionBackend, PluginTransport::SidecarStdio), true),

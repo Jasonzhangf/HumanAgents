@@ -202,12 +202,14 @@ pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -
 pub fn build_exec_shell_command_with_context(
     command: &str,
     seatbelt_profile: Option<&str>,
-    android_data_root: Option<&Path>,
-    cwd: Option<&Path>,
+    _android_data_root: Option<&Path>,
+    _cwd: Option<&Path>,
 ) -> Command {
     #[cfg(target_os = "android")]
     {
         let _seatbelt_profile = seatbelt_profile;
+        let android_data_root = _android_data_root;
+        let cwd = _cwd;
         let mut sh_cmd = Command::new("/system/bin/sh");
         if let Some(wrapper) = resolve_android_exec_shell_live(
             android_data_root,
@@ -224,7 +226,6 @@ pub fn build_exec_shell_command_with_context(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (android_data_root, cwd);
         if let Some(profile) = seatbelt_profile {
             let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
             sb_cmd

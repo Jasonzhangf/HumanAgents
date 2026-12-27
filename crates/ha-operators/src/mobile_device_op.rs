@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure zero-IO Mobile Device Controlled Security & VirtualDisplay PDP operator.
 //!
 //! Implements Sections 5 & 6 of `docs/architecture/android-dual-mode-mobile-architecture.md`:
@@ -14,6 +15,8 @@
 //!
 //! Zero `std::fs` / `std::process` calls in this module (enforced by `ha-operators/build.rs` G7).
 
+use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -37,12 +40,16 @@ pub enum MobileSecurityMode {
     SpareUnattended,
 }
 
+const MOBILE_SECURITY_MODE_LABELS: &[(MobileSecurityMode, &str)] = &[
+    (MobileSecurityMode::DailyDriver, "daily_driver"),
+    (MobileSecurityMode::SpareUnattended, "spare_unattended"),
+];
+
 impl MobileSecurityMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::DailyDriver => "daily_driver",
-            Self::SpareUnattended => "spare_unattended",
-        }
+    pub fn as_str(self) -> &'static str {
+        lut::lookup_value(MOBILE_SECURITY_MODE_LABELS, &self)
+            .expect("MOBILE_SECURITY_MODE_LABELS must stay unique")
+            .expect("MOBILE_SECURITY_MODE_LABELS must cover all MobileSecurityMode variants")
     }
 }
 
@@ -66,15 +73,19 @@ pub enum SensitivePackageClass {
     Standard,
 }
 
+const SENSITIVE_PACKAGE_CLASS_LABELS: &[(SensitivePackageClass, &str)] = &[
+    (SensitivePackageClass::PaymentOrBanking, "payment_or_banking"),
+    (SensitivePackageClass::LockscreenOrKeyguard, "lockscreen_or_keyguard"),
+    (SensitivePackageClass::FactoryResetOrAdmin, "factory_reset_or_admin"),
+    (SensitivePackageClass::OtpOrPermissionDialog, "otp_or_permission_dialog"),
+    (SensitivePackageClass::Standard, "standard"),
+];
+
 impl SensitivePackageClass {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PaymentOrBanking => "payment_or_banking",
-            Self::LockscreenOrKeyguard => "lockscreen_or_keyguard",
-            Self::FactoryResetOrAdmin => "factory_reset_or_admin",
-            Self::OtpOrPermissionDialog => "otp_or_permission_dialog",
-            Self::Standard => "standard",
-        }
+    pub fn as_str(self) -> &'static str {
+        lut::lookup_value(SENSITIVE_PACKAGE_CLASS_LABELS, &self)
+            .expect("SENSITIVE_PACKAGE_CLASS_LABELS must stay unique")
+            .expect("SENSITIVE_PACKAGE_CLASS_LABELS must cover all SensitivePackageClass variants")
     }
 }
 
@@ -91,26 +102,29 @@ pub enum MobileActionClass {
     DeviceAdminWipe,
 }
 
+const READ_ONLY_MOBILE_ACTIONS: &[(MobileActionClass, ())] = &[
+    (MobileActionClass::ReadStatus, ()),
+    (MobileActionClass::ObserveTree, ()),
+    (MobileActionClass::ObserveScreenshot, ()),
+];
+
+const MUTATING_DISPLAY_ACTIONS: &[(MobileActionClass, ())] = &[
+    (MobileActionClass::VScreenCreate, ()),
+    (MobileActionClass::VScreenLaunch, ()),
+    (MobileActionClass::VScreenAct, ()),
+];
+
 impl MobileActionClass {
-    pub const fn is_read_only(self) -> bool {
-        matches!(
-            self,
-            Self::ReadStatus | Self::ObserveTree | Self::ObserveScreenshot
-        )
+    pub fn is_read_only(self) -> bool {
+        lut::contains_key(READ_ONLY_MOBILE_ACTIONS, &self).unwrap_or(false)
     }
 
-    pub const fn is_mutating_display(self) -> bool {
-        matches!(
-            self,
-            Self::VScreenCreate | Self::VScreenLaunch | Self::VScreenAct
-        )
+    pub fn is_mutating_display(self) -> bool {
+        lut::contains_key(MUTATING_DISPLAY_ACTIONS, &self).unwrap_or(false)
     }
 
-    pub const fn is_pip_tracked(self) -> bool {
-        matches!(
-            self,
-            Self::VScreenCreate | Self::VScreenLaunch | Self::VScreenAct
-        )
+    pub fn is_pip_tracked(self) -> bool {
+        lut::contains_key(MUTATING_DISPLAY_ACTIONS, &self).unwrap_or(false)
     }
 }
 
@@ -132,15 +146,19 @@ pub enum MobilePolicyDecision {
     Deny,
 }
 
+const MOBILE_POLICY_DECISION_LABELS: &[(MobilePolicyDecision, &str)] = &[
+    (MobilePolicyDecision::Allow, "allow"),
+    (MobilePolicyDecision::AllowWithPip, "allow_with_pip"),
+    (MobilePolicyDecision::PauseNotify, "pause_notify"),
+    (MobilePolicyDecision::PauseHitl, "pause_hitl"),
+    (MobilePolicyDecision::Deny, "deny"),
+];
+
 impl MobilePolicyDecision {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Allow => "allow",
-            Self::AllowWithPip => "allow_with_pip",
-            Self::PauseNotify => "pause_notify",
-            Self::PauseHitl => "pause_hitl",
-            Self::Deny => "deny",
-        }
+    pub fn as_str(self) -> &'static str {
+        lut::lookup_value(MOBILE_POLICY_DECISION_LABELS, &self)
+            .expect("MOBILE_POLICY_DECISION_LABELS must stay unique")
+            .expect("MOBILE_POLICY_DECISION_LABELS must cover all MobilePolicyDecision variants")
     }
 }
 
@@ -376,17 +394,30 @@ fn matches_row_patterns(row: &SensitivePackageRuleRow, pkg_lower: &str, combined
             .any(|p| pkg_lower.contains(p) || combined_lower.contains(p))
 }
 
+// Priority truth table: [hit_factory_reset, hit_lockscreen, hit_payment, hit_otp_or_perm]
+// @table:decisions object=SensitivePackagePriority module=mobile_device_op
+pub const SENSITIVE_PACKAGE_PRIORITY_TABLE: &[FlagRow<SensitivePackageClass, 4>] = &[
+    FlagRow { when: [IS, ANY, ANY, ANY], out: SensitivePackageClass::FactoryResetOrAdmin },
+    FlagRow { when: [NOT, IS, ANY, ANY], out: SensitivePackageClass::LockscreenOrKeyguard },
+    FlagRow { when: [NOT, NOT, IS, ANY], out: SensitivePackageClass::PaymentOrBanking },
+    FlagRow { when: [NOT, NOT, NOT, IS], out: SensitivePackageClass::OtpOrPermissionDialog },
+    FlagRow { when: [NOT, NOT, NOT, NOT], out: SensitivePackageClass::Standard },
+];
+
 fn matches_extra_blocked(pkg_lower: &str, combined_lower: &str, extras: &[String]) -> bool {
     extras.iter().any(|raw| {
         let pat = raw.trim().to_ascii_lowercase();
-        if pat.is_empty() {
-            return false;
-        }
-        pkg_lower == pat
-            || combined_lower == pat
-            || pkg_lower.starts_with(&format!("{pat}/"))
-            || pkg_lower.starts_with(&format!("{pat}."))
-            || combined_lower.starts_with(&format!("{pat}/"))
+        logic::and(
+            logic::not(pat.is_empty()),
+            logic::or(
+                logic::or(cmp::eq(pkg_lower, pat.as_str()), cmp::eq(combined_lower, pat.as_str())),
+                logic::or3(
+                    pkg_lower.starts_with(&format!("{pat}/")),
+                    pkg_lower.starts_with(&format!("{pat}.")),
+                    combined_lower.starts_with(&format!("{pat}/")),
+                ),
+            ),
+        )
     })
 }
 
@@ -395,21 +426,25 @@ fn matches_extra_blocked(pkg_lower: &str, combined_lower: &str, extras: &[String
 pub fn validate_mobile_device_security_config(
     cfg: &MobileDeviceSecurityConfig,
 ) -> Result<MobileDeviceSecurityConfig, String> {
-    let mut normalized = Vec::with_capacity(cfg.extra_blocked_packages.len());
-    for raw in &cfg.extra_blocked_packages {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err("extraBlockedPackages entries must not be empty".to_string());
-        }
-        if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(format!(
-                "extraBlockedPackages entry must not contain whitespace or control chars: {trimmed}"
-            ));
-        }
-        if !normalized.iter().any(|e: &String| e.eq_ignore_ascii_case(trimmed)) {
-            normalized.push(trimmed.to_string());
-        }
-    }
+    let normalized = cfg.extra_blocked_packages.iter().try_fold(
+        Vec::with_capacity(cfg.extra_blocked_packages.len()),
+        |mut acc: Vec<String>, raw| {
+            let trimmed = raw.trim();
+            logic::not(trimmed.is_empty())
+                .then_some(())
+                .ok_or_else(|| "extraBlockedPackages entries must not be empty".to_string())?;
+            logic::not(trimmed.chars().any(|c| logic::or(c.is_whitespace(), c.is_control())))
+                .then_some(())
+                .ok_or_else(|| {
+                    format!(
+                        "extraBlockedPackages entry must not contain whitespace or control chars: {trimmed}"
+                    )
+                })?;
+            logic::not(acc.iter().any(|e| e.eq_ignore_ascii_case(trimmed)))
+                .then(|| acc.push(trimmed.to_string()));
+            Ok::<Vec<String>, String>(acc)
+        },
+    )?;
     Ok(MobileDeviceSecurityConfig {
         security_mode: cfg.security_mode,
         allow_remote_control: cfg.allow_remote_control,
@@ -427,57 +462,55 @@ pub fn classify_sensitive_package(
 ) -> SensitivePackageClass {
     let pkg = package_name.map(str::trim).unwrap_or("");
     let act = activity.map(str::trim).unwrap_or("");
-    if pkg.is_empty() && act.is_empty() {
-        return SensitivePackageClass::Standard;
-    }
-    let pkg_lower = pkg.to_ascii_lowercase();
-    let combined_lower = if act.is_empty() {
-        pkg_lower.clone()
-    } else if act.contains('/') {
-        act.to_ascii_lowercase()
-    } else if pkg_lower.is_empty() {
-        act.to_ascii_lowercase()
-    } else {
-        format!("{pkg_lower}/{}", act.to_ascii_lowercase())
-    };
+    let both_empty = logic::and(pkg.is_empty(), act.is_empty());
+    mux::mux2_lazy(
+        both_empty,
+        (pkg, act, extra_blocked_packages),
+        |_| SensitivePackageClass::Standard,
+        |(pkg, act, extras)| {
+            let pkg_lower = pkg.to_ascii_lowercase();
+            let act_lower = act.to_ascii_lowercase();
+            let combined_lower = mux::mux2_lazy(
+                act_lower.is_empty(),
+                (&pkg_lower, &act_lower),
+                |(p, _)| (*p).clone(),
+                |(p, a)| {
+                    mux::mux2_lazy(
+                        logic::or(a.contains('/'), p.is_empty()),
+                        (p, a),
+                        |(_, a)| (*a).clone(),
+                        |(p, a)| format!("{p}/{a}"),
+                    )
+                },
+            );
 
-    if matches_extra_blocked(&pkg_lower, &combined_lower, extra_blocked_packages) {
-        return SensitivePackageClass::PaymentOrBanking;
-    }
-
-    let hit_for = |cls: SensitivePackageClass| {
-        appsdk_table_engine::find_rule(MOBILE_SENSITIVE_PACKAGE_TABLE, |r| r.class == cls)
-            .ok()
-            .flatten()
-            .is_some_and(|r| matches_row_patterns(r, &pkg_lower, &combined_lower))
-    };
-    let raw_factory = hit_for(SensitivePackageClass::FactoryResetOrAdmin);
-    let raw_lockscreen = hit_for(SensitivePackageClass::LockscreenOrKeyguard);
-    let raw_payment = hit_for(SensitivePackageClass::PaymentOrBanking);
-    let raw_otp = hit_for(SensitivePackageClass::OtpOrPermissionDialog);
-
-    // Orthogonal highest-severity encoding guarantees unique hit in `find_rule`.
-    let (hf, hl, hp, ho) = if raw_factory {
-        (true, false, false, false)
-    } else if raw_lockscreen {
-        (false, true, false, false)
-    } else if raw_payment {
-        (false, false, true, false)
-    } else if raw_otp {
-        (false, false, false, true)
-    } else {
-        (false, false, false, false)
-    };
-
-    match appsdk_table_engine::find_rule(MOBILE_SENSITIVE_PACKAGE_TABLE, |r| {
-        r.hit_factory_reset == hf
-            && r.hit_lockscreen == hl
-            && r.hit_payment == hp
-            && r.hit_otp_or_perm == ho
-    }) {
-        Ok(Some(row)) => row.class,
-        Ok(None) | Err(_) => SensitivePackageClass::FactoryResetOrAdmin, // Fail-Closed
-    }
+            mux::mux2_lazy(
+                matches_extra_blocked(&pkg_lower, &combined_lower, extras),
+                (&pkg_lower, &combined_lower),
+                |_| SensitivePackageClass::PaymentOrBanking,
+                |(pkg_l, comb_l)| {
+                    let hit_for = |cls: SensitivePackageClass| {
+                        appsdk_table_engine::find_rule(MOBILE_SENSITIVE_PACKAGE_TABLE, |r| {
+                            cmp::eq(r.class, cls)
+                        })
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| matches_row_patterns(r, pkg_l, comb_l))
+                    };
+                    FlagRowPolicy {
+                        rules: SENSITIVE_PACKAGE_PRIORITY_TABLE,
+                    }
+                    .decide([
+                        hit_for(SensitivePackageClass::FactoryResetOrAdmin),
+                        hit_for(SensitivePackageClass::LockscreenOrKeyguard),
+                        hit_for(SensitivePackageClass::PaymentOrBanking),
+                        hit_for(SensitivePackageClass::OtpOrPermissionDialog),
+                    ])
+                    .unwrap_or(SensitivePackageClass::FactoryResetOrAdmin) // Fail-Closed
+                },
+            )
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,52 +726,33 @@ pub fn evaluate_mobile_security(
     allow_remote_control: bool,
     human_confirmed: bool,
 ) -> MobileSecurityVerdict {
-    let hard_deny_action_wipe = matches!(action, MobileActionClass::DeviceAdminWipe);
-    let hard_deny_package = matches!(
-        package_class,
-        SensitivePackageClass::PaymentOrBanking
-            | SensitivePackageClass::LockscreenOrKeyguard
-            | SensitivePackageClass::FactoryResetOrAdmin
+    let hard_deny_action_wipe = cmp::eq(action, MobileActionClass::DeviceAdminWipe);
+    let hard_deny_package = logic::or3(
+        cmp::eq(package_class, SensitivePackageClass::PaymentOrBanking),
+        cmp::eq(package_class, SensitivePackageClass::LockscreenOrKeyguard),
+        cmp::eq(package_class, SensitivePackageClass::FactoryResetOrAdmin),
     );
-    let remote_blocked = is_remote_caller && !allow_remote_control;
-    let read_only_status = matches!(action, MobileActionClass::ReadStatus);
+    let remote_blocked = logic::and(is_remote_caller, logic::not(allow_remote_control));
+    let read_only_status = cmp::eq(action, MobileActionClass::ReadStatus);
     let pip_tracked_action = action.is_pip_tracked();
 
     let row = appsdk_table_engine::find_rule(MOBILE_CONTROLLED_SECURITY_TABLE, |r| {
         r.hard_deny_action_wipe
-            .is_none_or(|v| v == hard_deny_action_wipe)
-            && r.hard_deny_package.is_none_or(|v| v == hard_deny_package)
-            && r.remote_blocked.is_none_or(|v| v == remote_blocked)
-            && r.package_class.is_none_or(|v| v == package_class)
-            && r.read_only_status.is_none_or(|v| v == read_only_status)
+            .is_none_or(|v| cmp::eq(v, hard_deny_action_wipe))
+            && r.hard_deny_package
+                .is_none_or(|v| cmp::eq(v, hard_deny_package))
+            && r.remote_blocked.is_none_or(|v| cmp::eq(v, remote_blocked))
+            && r.package_class.is_none_or(|v| cmp::eq(v, package_class))
+            && r.read_only_status
+                .is_none_or(|v| cmp::eq(v, read_only_status))
             && r.pip_tracked_action
-                .is_none_or(|v| v == pip_tracked_action)
-            && r.mode.is_none_or(|v| v == mode)
-            && r.human_confirmed.is_none_or(|v| v == human_confirmed)
+                .is_none_or(|v| cmp::eq(v, pip_tracked_action))
+            && r.mode.is_none_or(|v| cmp::eq(v, mode))
+            && r.human_confirmed.is_none_or(|v| cmp::eq(v, human_confirmed))
     });
 
-    match row {
-        Ok(Some(rule)) => MobileSecurityVerdict {
-            decision: rule.decision,
-            allowed: rule.allowed,
-            requires_human: rule.requires_human,
-            pip_indicator: rule.pip_indicator,
-            package_class,
-            reason: if hard_deny_package {
-                format!("{}:{}", rule.reason, package_class.as_str())
-            } else {
-                rule.reason.to_string()
-            },
-        },
-        Ok(None) => MobileSecurityVerdict {
-            decision: MobilePolicyDecision::Deny,
-            allowed: false,
-            requires_human: false,
-            pip_indicator: false,
-            package_class,
-            reason: "mobile_security_no_match".to_string(),
-        },
-        Err(code) => MobileSecurityVerdict {
+    row.map_or_else(
+        |code| MobileSecurityVerdict {
             decision: MobilePolicyDecision::Deny,
             allowed: false,
             requires_human: false,
@@ -746,7 +760,32 @@ pub fn evaluate_mobile_security(
             package_class,
             reason: format!("mobile_security_table_error:{code}"),
         },
-    }
+        |opt| {
+            opt.map_or_else(
+                || MobileSecurityVerdict {
+                    decision: MobilePolicyDecision::Deny,
+                    allowed: false,
+                    requires_human: false,
+                    pip_indicator: false,
+                    package_class,
+                    reason: "mobile_security_no_match".to_string(),
+                },
+                |rule| MobileSecurityVerdict {
+                    decision: rule.decision,
+                    allowed: rule.allowed,
+                    requires_human: rule.requires_human,
+                    pip_indicator: rule.pip_indicator,
+                    package_class,
+                    reason: mux::mux2_lazy(
+                        hard_deny_package,
+                        rule.reason,
+                        |reason| format!("{reason}:{}", package_class.as_str()),
+                        str::to_string,
+                    ),
+                },
+            )
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -828,21 +867,32 @@ pub struct VScreenConflictVerdict {
     pub reason: String,
 }
 
+// Flags: [user_takeover_active, same_package]
+// @table:decisions object=VScreenConflictStateDetect module=mobile_device_op
+const VSCREEN_CONFLICT_DETECT_TABLE: &[FlagRow<VScreenConflictState, 2>] = &[
+    FlagRow { when: [IS, ANY], out: VScreenConflictState::UserTakeoverActive },
+    FlagRow { when: [NOT, IS], out: VScreenConflictState::Display0SamePackage },
+    FlagRow { when: [NOT, NOT], out: VScreenConflictState::Clear },
+];
+
 /// Derives `VScreenConflictState` from Display 0 foreground package, target package, and takeover flag.
 pub fn detect_vscreen_conflict_state(
     display0_package: Option<&str>,
     target_package: Option<&str>,
     user_takeover_active: bool,
 ) -> VScreenConflictState {
-    if user_takeover_active {
-        return VScreenConflictState::UserTakeoverActive;
-    }
     let d0 = display0_package.map(str::trim).unwrap_or("");
     let target = target_package.map(str::trim).unwrap_or("");
-    if !d0.is_empty() && !target.is_empty() && d0.eq_ignore_ascii_case(target) {
-        return VScreenConflictState::Display0SamePackage;
+    let same_package = logic::and3(
+        logic::not(d0.is_empty()),
+        logic::not(target.is_empty()),
+        d0.eq_ignore_ascii_case(target),
+    );
+    FlagRowPolicy {
+        rules: VSCREEN_CONFLICT_DETECT_TABLE,
     }
-    VScreenConflictState::Clear
+    .decide([user_takeover_active, same_package])
+    .expect("VSCREEN_CONFLICT_DETECT_TABLE must be exhaustive and disjoint")
 }
 
 /// Evaluates `VSCREEN_CONFLICT_POLICY_TABLE` (pure zero-IO PDP).
@@ -852,31 +902,35 @@ pub fn evaluate_vscreen_conflict(
 ) -> VScreenConflictVerdict {
     let is_mutating = action.is_mutating_display();
     let row = appsdk_table_engine::find_rule(VSCREEN_CONFLICT_POLICY_TABLE, |r| {
-        r.conflict_state == conflict_state && r.is_mutating == is_mutating
+        logic::and(cmp::eq(r.conflict_state, conflict_state), cmp::eq(r.is_mutating, is_mutating))
     });
-    match row {
-        Ok(Some(rule)) => VScreenConflictVerdict {
-            decision: rule.decision,
-            conflict_paused: rule.conflict_paused,
-            should_proceed: rule.should_proceed,
-            notify_user: rule.notify_user,
-            reason: rule.reason.to_string(),
-        },
-        Ok(None) => VScreenConflictVerdict {
-            decision: MobilePolicyDecision::PauseNotify,
-            conflict_paused: true,
-            should_proceed: false,
-            notify_user: true,
-            reason: "vscreen_conflict_no_match".to_string(),
-        },
-        Err(code) => VScreenConflictVerdict {
+    row.map_or_else(
+        |code| VScreenConflictVerdict {
             decision: MobilePolicyDecision::PauseNotify,
             conflict_paused: true,
             should_proceed: false,
             notify_user: true,
             reason: format!("vscreen_conflict_table_error:{code}"),
         },
-    }
+        |opt| {
+            opt.map_or_else(
+                || VScreenConflictVerdict {
+                    decision: MobilePolicyDecision::PauseNotify,
+                    conflict_paused: true,
+                    should_proceed: false,
+                    notify_user: true,
+                    reason: "vscreen_conflict_no_match".to_string(),
+                },
+                |rule| VScreenConflictVerdict {
+                    decision: rule.decision,
+                    conflict_paused: rule.conflict_paused,
+                    should_proceed: rule.should_proceed,
+                    notify_user: rule.notify_user,
+                    reason: rule.reason.to_string(),
+                },
+            )
+        },
+    )
 }
 
 /// Request descriptor for `vscreen_request_json` (loopback `127.0.0.1:10087` or remote peer).
@@ -894,24 +948,23 @@ pub struct VScreenHttpRequest<'a> {
 
 fn sanitize_header_value(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+        .filter(|s| logic::and(logic::not(s.is_empty()), logic::not(s.contains(['\r', '\n']))))
 }
 
 /// Builds the full URL after validating scheme and path boundaries (Fail-Closed).
 pub fn build_vscreen_url(base_url: &str, path: &str) -> Result<String, String> {
     let base = base_url.trim().trim_end_matches('/');
-    if !base.starts_with("http://") && !base.starts_with("https://") {
-        return Err(format!("vscreen base_url must use http:// or https://: {base}"));
-    }
-    if base.contains(['\r', '\n', ' ']) {
-        return Err("vscreen base_url contains invalid control characters".to_string());
-    }
-    let clean_path = if path.starts_with('/') {
-        path
-    } else {
-        return Err(format!("vscreen path must start with '/': {path}"));
-    };
-    Ok(format!("{base}{clean_path}"))
+    let valid_scheme = logic::or(base.starts_with("http://"), base.starts_with("https://"));
+    valid_scheme
+        .then_some(())
+        .ok_or_else(|| format!("vscreen base_url must use http:// or https://: {base}"))?;
+    logic::not(base.contains(['\r', '\n', ' ']))
+        .then_some(())
+        .ok_or_else(|| "vscreen base_url contains invalid control characters".to_string())?;
+    path.starts_with('/')
+        .then_some(())
+        .ok_or_else(|| format!("vscreen path must start with '/': {path}"))?;
+    Ok(format!("{base}{path}"))
 }
 
 /// Stateless JSON HTTP helper targeting local `http://127.0.0.1:10087/vscreen/...`
@@ -922,30 +975,32 @@ pub async fn vscreen_request_json(
     req: &VScreenHttpRequest<'_>,
 ) -> Result<(u16, Value), String> {
     let url = build_vscreen_url(req.base_url, req.path)?;
-    let timeout_ms = if req.timeout_ms == 0 {
-        VSCREEN_DEFAULT_TIMEOUT_MS
-    } else {
-        req.timeout_ms.clamp(500, 60_000)
-    };
-    let mut builder = client
-        .request(req.method.clone(), &url)
-        .timeout(Duration::from_millis(timeout_ms));
-
-    if let Some(tok) = sanitize_header_value(req.token) {
-        builder = builder.header(VSCREEN_HEADER_TOKEN, tok);
-    }
-    if let Some(secret) = sanitize_header_value(req.cluster_secret) {
-        builder = builder.header(VSCREEN_HEADER_CLUSTER_SECRET, secret);
-    }
-    if let Some(bearer) = sanitize_header_value(req.bearer_token) {
-        builder = builder.bearer_auth(bearer);
-    }
-    if let Some(node_id) = sanitize_header_value(req.source_node_id) {
-        builder = builder.header("X-HA-Node-Id", node_id);
-    }
-    if let Some(body) = req.body {
-        builder = builder.json(body);
-    }
+    let timeout_ms = mux::mux2(
+        cmp::eq(req.timeout_ms, 0),
+        VSCREEN_DEFAULT_TIMEOUT_MS,
+        req.timeout_ms.clamp(500, 60_000),
+    );
+    let headers = [
+        (VSCREEN_HEADER_TOKEN, sanitize_header_value(req.token)),
+        (
+            VSCREEN_HEADER_CLUSTER_SECRET,
+            sanitize_header_value(req.cluster_secret),
+        ),
+        ("X-HA-Node-Id", sanitize_header_value(req.source_node_id)),
+    ];
+    let builder = headers.into_iter().fold(
+        client
+            .request(req.method.clone(), &url)
+            .timeout(Duration::from_millis(timeout_ms)),
+        |b, (name, opt_val)| opt_val.into_iter().fold(b, |b, v| b.header(name, v)),
+    );
+    let builder = sanitize_header_value(req.bearer_token)
+        .into_iter()
+        .fold(builder, |b, tok| b.bearer_auth(tok));
+    let builder = req
+        .body
+        .into_iter()
+        .fold(builder, |b, body| b.json(body));
 
     let resp = builder
         .send()
@@ -956,12 +1011,15 @@ pub async fn vscreen_request_json(
         .text()
         .await
         .map_err(|e| format!("vscreen response read failed ({url}): {e}"))?;
-    let parsed = if text.trim().is_empty() {
-        json!({ "ok": (200..300).contains(&status) })
-    } else {
-        serde_json::from_str::<Value>(&text)
-            .unwrap_or_else(|_| json!({ "ok": false, "error": text.trim() }))
-    };
+    let parsed = mux::mux2_lazy(
+        text.trim().is_empty(),
+        (status, text.as_str()),
+        |(st, _)| json!({ "ok": (200..300).contains(&st) }),
+        |(_, t)| {
+            serde_json::from_str::<Value>(t)
+                .unwrap_or_else(|_| json!({ "ok": false, "error": t.trim() }))
+        },
+    );
     Ok((status, parsed))
 }
 
@@ -969,7 +1027,7 @@ pub const ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL: &str = "http://127.0.0.1:10088";
 pub const ANDROID_BRIDGE_TOKEN_FILENAME: &str = "android-bridge-token";
 pub const ANDROID_BRIDGE_TOKEN_HEADER: &str = "X-HA-Android-Bridge-Token";
 
-// @table:protocols object=A11yActionClass module=mobile_device_op
+// @table:protocols object=A11yActionClass module=mobile_device_op dir=lookup
 pub const A11Y_ACTION_CLASS_TABLE: &[(&str, MobileActionClass)] = &[
     ("observe_tree", MobileActionClass::ObserveTree),
     ("find_elements", MobileActionClass::ObserveTree),
@@ -990,14 +1048,12 @@ pub const A11Y_ACTION_CLASS_TABLE: &[(&str, MobileActionClass)] = &[
 /// Classifies an Accessibility action through `A11Y_ACTION_CLASS_TABLE` (Fail-Closed).
 pub fn classify_a11y_action(action: &str) -> Result<MobileActionClass, String> {
     let key = action.trim().to_ascii_lowercase();
-    if key.is_empty() {
-        return Err("a11y action must not be empty".to_string());
-    }
-    match appsdk_table_engine::find_rule(A11Y_ACTION_CLASS_TABLE, |r| r.0 == key) {
-        Ok(Some(row)) => Ok(row.1),
-        Ok(None) => Err(format!("unsupported a11y action: {key}")),
-        Err(code) => Err(format!("a11y action table error: {code}")),
-    }
+    logic::not(key.is_empty())
+        .then_some(())
+        .ok_or_else(|| "a11y action must not be empty".to_string())?;
+    lut::lookup_value(A11Y_ACTION_CLASS_TABLE, &key.as_str())
+        .map_err(|code| format!("a11y action table error: {code}"))?
+        .ok_or_else(|| format!("unsupported a11y action: {key}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1017,18 +1073,11 @@ pub const ANDROID_SEARCH_ENGINE_TABLE: &[AndroidSearchEngineRow] = &[
 
 /// Resolves an Android on-device WebView search engine preset (defaults to `bing`).
 pub fn resolve_android_search_engine(engine: Option<&str>) -> Result<(&'static str, &'static str), String> {
-    let key = engine
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("bing")
-        .to_ascii_lowercase();
-    match appsdk_table_engine::find_rule(ANDROID_SEARCH_ENGINE_TABLE, |r| r.engine == key) {
-        Ok(Some(row)) => Ok((row.engine, row.url_template)),
-        Ok(None) => Err(format!(
-            "unsupported search engine '{key}'; use bing|duckduckgo|baidu|google"
-        )),
-        Err(code) => Err(format!("search engine table error: {code}")),
-    }
+    let key = parse_gate::first_non_empty_or(&[engine], "bing").to_ascii_lowercase();
+    appsdk_table_engine::find_rule(ANDROID_SEARCH_ENGINE_TABLE, |r| cmp::eq(r.engine, key.as_str()))
+        .map_err(|code| format!("search engine table error: {code}"))?
+        .map(|row| (row.engine, row.url_template))
+        .ok_or_else(|| format!("unsupported search engine '{key}'; use bing|duckduckgo|baidu|google"))
 }
 
 #[cfg(test)]

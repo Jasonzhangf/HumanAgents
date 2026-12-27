@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Zero-I/O table-driven pre-closeout checklist policy and fault-tolerant
 //! closeout metadata (`learned`, `note`, `closeoutChecklist`) extractor.
 //!
@@ -10,6 +11,7 @@
 
 use ha_types::{CloseoutChecklist, CloseoutMetadata, JournalEntry};
 use pipeline_runtime::operators::lut::contains_key;
+use pipeline_runtime::operators::{cmp, logic, mux, parse_gate};
 use serde_json::{Number, Value};
 use std::collections::BTreeMap;
 
@@ -100,8 +102,6 @@ enum GateAction {
 }
 
 struct PreCloseGateRow {
-    #[allow(dead_code)]
-    id: &'static str,
     matches: fn(&PreCloseChecklistGateInput) -> bool,
     action: GateAction,
 }
@@ -109,37 +109,30 @@ struct PreCloseGateRow {
 // @table:decisions id=closeout_checklist_op.pre_close_gate object=PreCloseChecklistGate hit=ordered
 const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
     PreCloseGateRow {
-        id: "allow_synthetic_delegated_close",
         matches: |i| i.is_synthetic_delegated_close,
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "allow_non_terminal_or_non_succeeded",
-        matches: |i| !i.is_terminal_closeout || !i.outcome_is_succeeded,
+        matches: |i| logic::or(logic::not(i.is_terminal_closeout), logic::not(i.outcome_is_succeeded)),
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "allow_exempt_role_or_delivery",
-        matches: |i| i.role_exempt || i.delivery_outcome_exempt,
+        matches: |i| logic::or(i.role_exempt, i.delivery_outcome_exempt),
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "allow_no_side_effect_tools",
-        matches: |i| !i.had_side_effect_tools,
+        matches: |i| logic::not(i.had_side_effect_tools),
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "allow_checklist_provided",
         matches: |i| i.checklist_provided,
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "allow_already_prompted_this_epoch",
         matches: |i| i.already_prompted_this_epoch,
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "nudge_once_default",
         matches: |_| true,
         action: GateAction::NudgeOnce,
     },
@@ -161,12 +154,14 @@ pub fn evaluate_pre_close_checklist_gate(
     .and_then(|mut hits| hits.drain(..).next())
     .unwrap_or(GateAction::Allow);
 
-    match action {
-        GateAction::Allow => PreCloseChecklistDecision::Allow,
-        GateAction::NudgeOnce => PreCloseChecklistDecision::NudgeOnce {
+    mux::mux2_lazy(
+        cmp::eq(action, GateAction::NudgeOnce),
+        (),
+        |_| PreCloseChecklistDecision::NudgeOnce {
             message: PRE_CLOSE_NUDGE_MESSAGE.to_string(),
         },
-    }
+        |_| PreCloseChecklistDecision::Allow,
+    )
 }
 
 /// Returns true if a role key (e.g. `agent_key` suffix or `SubagentRole` name) is exempt.
@@ -177,13 +172,10 @@ pub fn is_role_exempt(role_key: &str) -> bool {
 
 /// Returns true if a delivery outcome string is exempt from pre-closeout nudges.
 pub fn is_delivery_outcome_exempt(outcome: Option<&str>) -> bool {
-    match outcome {
-        Some(raw) => {
-            let normalized = raw.trim().to_ascii_lowercase();
-            contains_key(NON_NUDGED_DELIVERY_OUTCOMES, &normalized.as_str()).unwrap_or(false)
-        }
-        None => false,
-    }
+    outcome.is_some_and(|raw| {
+        let normalized = raw.trim().to_ascii_lowercase();
+        contains_key(NON_NUDGED_DELIVERY_OUTCOMES, &normalized.as_str()).unwrap_or(false)
+    })
 }
 
 fn first_present<'a>(map: &'a BTreeMap<String, Value>, keys: &[&str]) -> Option<&'a Value> {
@@ -191,44 +183,44 @@ fn first_present<'a>(map: &'a BTreeMap<String, Value>, keys: &[&str]) -> Option<
         .find_map(|k| map.get(*k).filter(|v| !v.is_null()))
 }
 
+fn extract_tolerant_item_text(val: &Value) -> Option<String> {
+    val.as_str()
+        .map(|s| parse_gate::first_non_empty(&[Some(s)]).map(ToString::to_string))
+        .unwrap_or_else(|| {
+            logic::not(val.is_null())
+                .then(|| serde_json::to_string(val).ok())
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+        })
+}
+
 fn extract_tolerant_text(val: &Value) -> Option<String> {
-    match val {
-        Value::Null => None,
-        Value::String(s) => {
-            let t = s.trim();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t.to_string())
-            }
-        }
-        Value::Array(arr) => {
-            let parts: Vec<String> = arr
-                .iter()
-                .filter_map(|item| match item {
-                    Value::String(s) => {
-                        let t = s.trim();
-                        if t.is_empty() { None } else { Some(t.to_string()) }
-                    }
-                    Value::Null => None,
-                    other => serde_json::to_string(other).ok(),
+    logic::not(val.is_null())
+        .then(|| {
+            val.as_str()
+                .map(|s| parse_gate::first_non_empty(&[Some(s)]).map(ToString::to_string))
+                .unwrap_or_else(|| {
+                    val.as_array()
+                        .map(|arr| {
+                            let parts: Vec<String> = arr
+                                .iter()
+                                .filter_map(extract_tolerant_item_text)
+                                .collect();
+                            logic::not(parts.is_empty()).then(|| parts.join("; "))
+                        })
+                        .unwrap_or_else(|| {
+                            serde_json::to_string(val)
+                                .ok()
+                                .filter(|s| !s.trim().is_empty())
+                        })
                 })
-                .collect();
-            if parts.is_empty() {
-                None
-            } else {
-                Some(parts.join("; "))
-            }
-        }
-        other => serde_json::to_string(other)
-            .ok()
-            .filter(|s| !s.trim().is_empty()),
-    }
+        })
+        .flatten()
 }
 
 fn parse_tolerant_bool_str(raw: &str) -> bool {
     let normalized = raw.trim().to_ascii_lowercase();
-    !contains_key(FALSE_BOOL_TOKENS, &normalized.as_str()).unwrap_or(false)
+    logic::not(contains_key(FALSE_BOOL_TOKENS, &normalized.as_str()).unwrap_or(false))
 }
 
 fn parse_tolerant_bool_num(n: &Number) -> bool {
@@ -239,81 +231,59 @@ fn parse_tolerant_bool_num(n: &Number) -> bool {
 }
 
 fn parse_tolerant_bool_value(val: &Value) -> bool {
-    match val {
-        Value::Bool(b) => *b,
-        Value::Number(n) => parse_tolerant_bool_num(n),
-        Value::String(s) => parse_tolerant_bool_str(s),
-        _ => true,
+    val.as_bool()
+        .or_else(|| val.as_number().map(parse_tolerant_bool_num))
+        .or_else(|| val.as_str().map(parse_tolerant_bool_str))
+        .unwrap_or(true)
+}
+
+fn uniform_checklist(b: bool) -> CloseoutChecklist {
+    CloseoutChecklist {
+        goals_done: b,
+        verified: b,
+        resources_cleaned: b,
     }
+}
+
+fn parse_checklist_field(
+    map: &serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> bool {
+    keys.iter()
+        .find_map(|k| map.get(*k))
+        .map(parse_tolerant_bool_value)
+        .unwrap_or(true)
 }
 
 /// Fault-tolerantly parses `closeoutChecklist` from any JSON value.
 /// Returns `None` only when missing, `null`, empty string, empty array, or empty object.
 pub fn parse_closeout_checklist_tolerant(val: &Value) -> Option<CloseoutChecklist> {
-    match val {
-        Value::Null => None,
-        Value::Bool(b) => Some(CloseoutChecklist {
-            goals_done: *b,
-            verified: *b,
-            resources_cleaned: *b,
-        }),
-        Value::Number(n) => {
-            let b = parse_tolerant_bool_num(n);
-            Some(CloseoutChecklist {
-                goals_done: b,
-                verified: b,
-                resources_cleaned: b,
-            })
-        }
-        Value::String(s) => {
-            if s.trim().is_empty() {
-                None
-            } else {
-                let b = parse_tolerant_bool_str(s);
-                Some(CloseoutChecklist {
-                    goals_done: b,
-                    verified: b,
-                    resources_cleaned: b,
+    val.as_bool()
+        .map(uniform_checklist)
+        .or_else(|| val.as_number().map(parse_tolerant_bool_num).map(uniform_checklist))
+        .or_else(|| {
+            val.as_str()
+                .and_then(|s| parse_gate::first_non_empty(&[Some(s)]))
+                .map(parse_tolerant_bool_str)
+                .map(uniform_checklist)
+        })
+        .or_else(|| {
+            val.as_array()
+                .filter(|arr| !arr.is_empty())
+                .map(|_| uniform_checklist(true))
+        })
+        .or_else(|| {
+            val.as_object()
+                .filter(|map| !map.is_empty())
+                .map(|map| CloseoutChecklist {
+                    goals_done: parse_checklist_field(map, &["goalsDone", "goals_done"]),
+                    verified: parse_checklist_field(map, &["verified"]),
+                    resources_cleaned: parse_checklist_field(
+                        map,
+                        &["resourcesCleaned", "resources_cleaned"],
+                    ),
                 })
-            }
-        }
-        Value::Array(arr) => {
-            if arr.is_empty() {
-                None
-            } else {
-                Some(CloseoutChecklist {
-                    goals_done: true,
-                    verified: true,
-                    resources_cleaned: true,
-                })
-            }
-        }
-        Value::Object(map) => {
-            if map.is_empty() {
-                None
-            } else {
-                let goals_done = map
-                    .get("goalsDone")
-                    .or_else(|| map.get("goals_done"))
-                    .map(parse_tolerant_bool_value)
-                    .unwrap_or(true);
-                let verified = map
-                    .get("verified")
-                    .map(parse_tolerant_bool_value)
-                    .unwrap_or(true);
-                let resources_cleaned = map
-                    .get("resourcesCleaned")
-                    .or_else(|| map.get("resources_cleaned"))
-                    .map(parse_tolerant_bool_value)
-                    .unwrap_or(true);
-                Some(CloseoutChecklist {
-                    goals_done,
-                    verified,
-                    resources_cleaned,
-                })
-            }
-        }
-    }
+        })
 }
 
 /// Fault-tolerantly extracts `learned`, `note`, and `closeoutChecklist` from tool arguments.
@@ -330,24 +300,20 @@ pub fn extract_closeout_metadata(args: &BTreeMap<String, Value>) -> CloseoutMeta
     }
 }
 
+fn is_exec_op_side_effect(arguments: Option<&Value>) -> bool {
+    arguments
+        .and_then(|v| v.get("action"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_none_or(|act| logic::not(contains_key(READONLY_EXEC_OP_ACTIONS, &act.as_str()).unwrap_or(false)))
+}
+
 fn is_side_effect_tool_call(name: &str, arguments: Option<&Value>) -> bool {
-    if contains_key(SIDE_EFFECT_TOOLS, &name).unwrap_or(false) {
-        return true;
-    }
-    if SIDE_EFFECT_TOOL_PREFIXES.iter().any(|p| name.starts_with(p)) {
-        return true;
-    }
-    if name == "exec.op" {
-        let action = arguments
-            .and_then(|v| v.get("action"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase());
-        return match action.as_deref() {
-            Some(act) => !contains_key(READONLY_EXEC_OP_ACTIONS, &act).unwrap_or(false),
-            None => true,
-        };
-    }
-    false
+    logic::or3(
+        contains_key(SIDE_EFFECT_TOOLS, &name).unwrap_or(false),
+        SIDE_EFFECT_TOOL_PREFIXES.iter().any(|p| name.starts_with(p)),
+        logic::and(cmp::eq(name, "exec.op"), is_exec_op_side_effect(arguments)),
+    )
 }
 
 /// Scans journal entries back to the most recent `"checkpoint"` entry to detect whether
@@ -356,20 +322,20 @@ pub fn has_side_effect_tool_since_last_checkpoint(
     entries: &[JournalEntry],
     turn_file_changes_nonempty: bool,
 ) -> bool {
-    if turn_file_changes_nonempty {
-        return true;
-    }
-    entries
-        .iter()
-        .rev()
-        .take_while(|e| e.kind != "checkpoint")
-        .filter(|e| e.kind == "tool.call")
-        .any(|e| {
-            let Some(name) = e.data.get("name").and_then(Value::as_str) else {
-                return false;
-            };
-            is_side_effect_tool_call(name, e.data.get("arguments"))
-        })
+    logic::or(
+        turn_file_changes_nonempty,
+        entries
+            .iter()
+            .rev()
+            .take_while(|e| e.kind != "checkpoint")
+            .filter(|e| e.kind == "tool.call")
+            .any(|e| {
+                e.data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| is_side_effect_tool_call(name, e.data.get("arguments")))
+            }),
+    )
 }
 
 /// True if the task journal already recorded a pre-closeout reminder for `owner_epoch`.
