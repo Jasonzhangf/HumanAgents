@@ -296,7 +296,9 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&jpath));
 
-        let _ = fs::remove_dir_all(&dir);
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 
     #[test]
@@ -323,6 +325,8 @@ mod tests {
         assert!(!entries.contains_key(&("t3".into(), "journal.jsonl".into())));
         assert!(entries.contains_key(&("t4".into(), "journal.jsonl".into())));
 
-        let _ = fs::remove_dir_all(&dir);
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 }

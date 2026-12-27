@@ -723,7 +723,7 @@ mod tests {
             "ha-preempt-eid-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        ha_store::ensure_dir_exists(&dir).unwrap();
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -808,7 +808,9 @@ mod tests {
             .iter()
             .any(|id| id == "eid-preempt-1"));
 
-        drop(std::fs::remove_dir_all(&dir));
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 }
 

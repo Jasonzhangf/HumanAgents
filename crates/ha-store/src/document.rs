@@ -159,16 +159,14 @@ impl IncrementalFileIdentity {
         }
     }
 
+    #[cfg(unix)]
     fn same_inode(&self, other: &Self) -> bool {
-        #[cfg(unix)]
-        {
-            self.dev == other.dev && self.ino == other.ino
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = other;
-            false
-        }
+        self.dev == other.dev && self.ino == other.ino
+    }
+
+    #[cfg(not(unix))]
+    fn same_inode(&self, _other: &Self) -> bool {
+        false
     }
 }
 
@@ -404,7 +402,9 @@ mod incremental_fold_tests {
         assert_eq!(*r4, vec![("z".into(), 7)]);
         assert_eq!(folded_entries.load(Ordering::SeqCst), 4);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 
     #[test]
@@ -438,7 +438,9 @@ mod incremental_fold_tests {
         .expect("missing file should initialize from T::default()");
         assert_eq!(created, 1);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 
     #[test]
@@ -485,7 +487,9 @@ mod incremental_fold_tests {
         let r2 = load(&cache);
         assert_eq!(*r2, vec![("a".into(), 10), ("b".into(), 20)]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
     }
 }
 

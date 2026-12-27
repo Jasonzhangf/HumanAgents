@@ -146,15 +146,11 @@ fn build_rehearsal_manifest(manifest: &PluginManifest, version_dir: &Path) -> Pl
 }
 
 fn cleanup_dir_best_effort(dir: &Path) {
-    if dir.exists() {
-        if let Err(err) = fs::remove_dir_all(dir) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[plugin-host][rehearsal] failed to remove dir {}: {err}",
-                    dir.display()
-                );
-            }
-        }
+    if let Err(err) = ha_store::remove_dir_all_if_exists(dir) {
+        eprintln!(
+            "[plugin-host][rehearsal] failed to remove dir {}: {err}",
+            dir.display()
+        );
     }
 }
 
@@ -175,8 +171,8 @@ pub async fn begin_rehearsal(
 
     let entry = host.registry.begin_rehearsal(plugin_id, version)?;
 
-    if let Err(err) = fs::create_dir_all(&workspace_dir)
-        .and_then(|()| fs::create_dir_all(&sessions_dir))
+    if let Err(err) = ha_store::ensure_dir_exists(&workspace_dir)
+        .and_then(|()| ha_store::ensure_dir_exists(&sessions_dir))
     {
         let failed_receipt = RehearsalReceipt {
             receipt_id: format!("rcpt-{plugin_id}-{version}-{}", now_ms()),
@@ -358,21 +354,35 @@ pub async fn begin_rehearsal(
     })
 }
 
+/// Inputs for completing an isolated plugin rehearsal session.
+#[derive(Debug, Clone, Copy)]
+pub struct CompleteRehearsalInput<'a> {
+    pub plugin_id: &'a str,
+    pub version: &'a str,
+    pub e2e_task_id: &'a str,
+    pub e2e_task_passed: bool,
+    pub error_count: u32,
+    pub latency_p95_ms: u64,
+    pub summary: &'a str,
+}
+
 /// Evaluates deterministic rehearsal gates, persists a version-bound `RehearsalReceipt`,
 /// transitions the plugin lifecycle via `PLUGIN_LIFECYCLE_TRANSITIONS`, and unbinds the
 /// isolated rehearsal route. On failure, stops the candidate sidecar and cleans its workspace;
 /// on pass, keeps the candidate sidecar warm for immediate `promote`.
-#[allow(clippy::too_many_arguments)]
 pub async fn complete_rehearsal(
     host: &PluginHost,
-    plugin_id: &str,
-    version: &str,
-    e2e_task_id: &str,
-    e2e_task_passed: bool,
-    error_count: u32,
-    latency_p95_ms: u64,
-    summary: &str,
+    input: CompleteRehearsalInput<'_>,
 ) -> Result<RehearsalOutcome, String> {
+    let CompleteRehearsalInput {
+        plugin_id,
+        version,
+        e2e_task_id,
+        e2e_task_passed,
+        error_count,
+        latency_p95_ms,
+        summary,
+    } = input;
     let manifest = host.registry.load_manifest(plugin_id, version)?;
     let is_sidecar = is_sidecar_transport(manifest.transport);
     let project_id = rehearsal_project_id(plugin_id, version);
