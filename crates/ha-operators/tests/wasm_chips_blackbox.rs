@@ -582,3 +582,82 @@ fn wire_encode_covers_four_protocol_headers_body_retention_and_anthropic_ttl() {
     assert_eq!(sys_arr[0]["text"], "Core\n\nGlobal AGENTS");
     assert_eq!(sys_arr[1]["text"], "## Role Instructions\nWorker body");
 }
+
+#[test]
+fn wire_encode_adapts_reasoning_effort_for_deepseek_and_responses_models() {
+    let encode_effort = |protocol: ProviderProtocol, model: &str, effort: Option<&str>| -> Value {
+        let req = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol,
+                base_url: "http://127.0.0.1:4444".into(),
+                api_key: None,
+                model: model.into(),
+                timeout_ms: Some(10_000),
+                first_response_timeout_ms: 10_000,
+                max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: effort.map(ToString::to_string),
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
+            },
+            messages: vec![ModelMessage {
+                role: MessageRole::User,
+                content: "hi".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }],
+            tools: Vec::new(),
+            stream: true,
+            cache_key: None,
+            session_id: None,
+            conversation_id: None,
+        };
+        let env = encode_wire_request_wasm(&req, None, None).expect("wire encode");
+        serde_json::from_str(env.body.get()).expect("valid json body")
+    };
+
+    // DeepSeek on Responses & OpenAiChat: off->none, low/medium/high preserved, xhigh->high, minimal->low.
+    for proto in [ProviderProtocol::Responses, ProviderProtocol::OpenAiChat] {
+        for model in [
+            "omlx.DeepSeek-V4.1-Flash-1214-abliterated-oQ4e-ngram-mtp",
+            "deepseek-v4.1-flash",
+        ] {
+            let field = |v: &Value| {
+                if proto == ProviderProtocol::Responses {
+                    v["reasoning"]["effort"].as_str().map(ToString::to_string)
+                } else {
+                    v["reasoning_effort"].as_str().map(ToString::to_string)
+                }
+            };
+            assert_eq!(field(&encode_effort(proto, model, Some("off"))).as_deref(), Some("none"));
+            assert_eq!(field(&encode_effort(proto, model, Some("low"))).as_deref(), Some("low"));
+            assert_eq!(field(&encode_effort(proto, model, Some("medium"))).as_deref(), Some("medium"));
+            assert_eq!(field(&encode_effort(proto, model, Some("high"))).as_deref(), Some("high"));
+            assert_eq!(field(&encode_effort(proto, model, Some("xhigh"))).as_deref(), Some("high"));
+            assert_eq!(field(&encode_effort(proto, model, Some("minimal"))).as_deref(), Some("low"));
+            assert_eq!(field(&encode_effort(proto, model, None)), None);
+        }
+    }
+
+    // Responses ChatGPT GPT-5.2+ / GPT-6 / Codex: off->none, minimal->minimal, xhigh->xhigh.
+    for model in ["gpt-5.4", "gpt-6.2-sol", "gpt-5.3-codex"] {
+        assert_eq!(encode_effort(ProviderProtocol::Responses, model, Some("off"))["reasoning"]["effort"], "none");
+        assert_eq!(encode_effort(ProviderProtocol::Responses, model, Some("minimal"))["reasoning"]["effort"], "minimal");
+        assert_eq!(encode_effort(ProviderProtocol::Responses, model, Some("low"))["reasoning"]["effort"], "low");
+        assert_eq!(encode_effort(ProviderProtocol::Responses, model, Some("medium"))["reasoning"]["effort"], "medium");
+        assert_eq!(encode_effort(ProviderProtocol::Responses, model, Some("high"))["reasoning"]["effort"], "high");
+        assert_eq!(encode_effort(ProviderProtocol::Responses, model, Some("xhigh"))["reasoning"]["effort"], "xhigh");
+    }
+
+    // GPT-5.1: off->none, minimal->minimal, xhigh degrades to high.
+    assert_eq!(encode_effort(ProviderProtocol::Responses, "gpt-5.1", Some("off"))["reasoning"]["effort"], "none");
+    assert_eq!(encode_effort(ProviderProtocol::Responses, "gpt-5.1", Some("minimal"))["reasoning"]["effort"], "minimal");
+    assert_eq!(encode_effort(ProviderProtocol::Responses, "gpt-5.1", Some("xhigh"))["reasoning"]["effort"], "high");
+
+    // o3: off omits reasoning entirely, xhigh degrades to high.
+    let o3_off = encode_effort(ProviderProtocol::Responses, "o3", Some("off"));
+    assert!(o3_off.get("reasoning").is_none(), "{o3_off}");
+    assert_eq!(encode_effort(ProviderProtocol::Responses, "o3", Some("xhigh"))["reasoning"]["effort"], "high");
+}

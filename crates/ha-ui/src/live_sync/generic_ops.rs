@@ -59,6 +59,19 @@ fn resolve_provider_kind(store: &UiV2AppStore, pid: &str, raw_kind: &str) -> Str
 }
 
 pub(crate) fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>) -> String {
+    serialize_role_routing_map_inner(map, false)
+}
+
+pub(crate) fn serialize_role_routing_map_with_effort(
+    map: &BTreeMap<String, RoleRoutingSlot>,
+) -> String {
+    serialize_role_routing_map_inner(map, true)
+}
+
+fn serialize_role_routing_map_inner(
+    map: &BTreeMap<String, RoleRoutingSlot>,
+    include_empty_effort: bool,
+) -> String {
     let mut out = String::from("{");
     for (idx, (role, slot)) in map.iter().enumerate() {
         when(idx > 0, || {
@@ -67,8 +80,8 @@ pub(crate) fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>
         out.push_str(&q(role));
         out.push_str(":{");
         let mut sep = false;
-        let mut push_kv = |k: &str, v: &str| {
-            let Some(()) = (!v.trim().is_empty()).then_some(()) else {
+        let mut push_kv = |k: &str, v: &str, allow_empty: bool| {
+            let Some(()) = (allow_empty || !v.trim().is_empty()).then_some(()) else {
                 return;
             };
             when(sep, || {
@@ -79,12 +92,12 @@ pub(crate) fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>
             out.push(':');
             out.push_str(&q(v.trim()));
         };
-        push_kv("provider", &slot.provider);
-        push_kv("model", &slot.model);
-        push_kv("effort", &slot.effort);
-        push_kv("failoverStrategy", &slot.failover_strategy);
-        push_kv("fallbackProvider", &slot.fallback_provider);
-        push_kv("fallbackModel", &slot.fallback_model);
+        push_kv("provider", &slot.provider, false);
+        push_kv("model", &slot.model, false);
+        push_kv("effort", &slot.effort, include_empty_effort);
+        push_kv("failoverStrategy", &slot.failover_strategy, false);
+        push_kv("fallbackProvider", &slot.fallback_provider, false);
+        push_kv("fallbackModel", &slot.fallback_model, false);
         out.push('}');
     }
     out.push('}');
@@ -1876,6 +1889,7 @@ pub fn on_generic_backend_op(
             store.provider_model.active_model = effective_model.clone();
         });
         store.provider_ui_picker_provider = pid.to_string();
+        store.sync_active_provider_model_from_scope();
         store.remote_flags.status_notice = Some(format!(
             "已切换至 {pid}{}",
             mux2_lazy(
@@ -1885,6 +1899,80 @@ pub fn on_generic_backend_op(
             )
         ));
         on_session_provider_changed(store, pid, &effective_model);
+    });
+    when(resource == "provider" && op == "set_session_effort", || {
+        let eff_raw = arg1.trim().to_ascii_lowercase();
+        let eff = mux2_lazy(
+            eff_raw == "default" || eff_raw == "inherit",
+            String::new,
+            || eff_raw.clone(),
+        );
+        let scope = store.resolve_active_provider_scope();
+        let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
+        let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
+        let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
+        let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
+        when(is_project || is_project_tm, || {
+            let role_key = mux2_lazy(is_project_tm, || "tech_master", || "explicit");
+            let ov = store
+                .project_provider_overrides
+                .entry(store.active_project_id.clone())
+                .or_default();
+            let slot = ov
+                .subagent_defaults
+                .entry(role_key.to_string())
+                .or_default();
+            slot.effort = eff.clone();
+        });
+        when(is_ceo || is_global_tm || (!is_project && !is_project_tm), || {
+            let role_key = mux2_lazy(
+                is_global_tm,
+                || "tech_master",
+                || mux2_lazy(is_ceo, || "ceo", || "explicit"),
+            );
+            let slot = store.role_routing.entry(role_key.to_string()).or_default();
+            slot.effort = eff.clone();
+        });
+        store.composer_effort_open = false;
+        store.sync_active_provider_model_from_scope();
+        let disp = crate::micro_chips::resolve_v2_effort_display(&eff);
+        store.remote_flags.status_notice = Some(format!("思考深度已设为：{}", disp.full_label));
+        crate::live_sync::actions::on_session_effort_changed(store);
+    });
+    when(resource == "provider" && op == "set_worker_effort", || {
+        let eff_raw = arg1.trim().to_ascii_lowercase();
+        let eff = mux2_lazy(
+            eff_raw == "default" || eff_raw == "inherit",
+            String::new,
+            || eff_raw.clone(),
+        );
+        let scope = store.resolve_active_provider_scope();
+        let is_project = matches!(
+            scope,
+            crate::store::UiV2ProviderScope::Project
+                | crate::store::UiV2ProviderScope::ProjectTechMaster
+        );
+        when(is_project, || {
+            let ov = store
+                .project_provider_overrides
+                .entry(store.active_project_id.clone())
+                .or_default();
+            let slot = ov
+                .subagent_defaults
+                .entry("worker".to_string())
+                .or_default();
+            slot.effort = eff.clone();
+        });
+        when(!is_project, || {
+            let slot = store.role_routing.entry("worker".to_string()).or_default();
+            slot.effort = eff.clone();
+        });
+        store.composer_effort_open = false;
+        store.sync_active_provider_model_from_scope();
+        let disp = crate::micro_chips::resolve_v2_effort_display(&eff);
+        store.remote_flags.status_notice =
+            Some(format!("Spawn Worker 思考深度已设为：{}", disp.full_label));
+        crate::live_sync::actions::on_worker_effort_changed(store);
     });
     when(resource == "provider" && op == "set_scoped_route", || {
         let scope = mux2_lazy(

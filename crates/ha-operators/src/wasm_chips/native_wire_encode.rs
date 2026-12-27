@@ -644,21 +644,37 @@ fn map_responses_reasoning_effort<'a>(
     model: &str,
     effort: &str,
 ) -> Option<&'a str> {
-    let supports_xhigh = if policy.responses_reasoning_model_patterns.is_empty() {
-        policy.protocol == WireProtocol::CodexResponses
-    } else {
-        let matched = match_model_pattern(model, &policy.responses_reasoning_model_patterns)?;
-        if !matched.enabled {
-            return None;
-        }
-        matched.supports_xhigh
-    };
+    let (supports_xhigh, supports_none, supports_minimal) =
+        if policy.responses_reasoning_model_patterns.is_empty() {
+            let is_codex = policy.protocol == WireProtocol::CodexResponses;
+            (is_codex, is_codex, is_codex)
+        } else {
+            let matched = match_model_pattern(model, &policy.responses_reasoning_model_patterns)?;
+            if !matched.enabled {
+                return None;
+            }
+            (
+                matched.supports_xhigh,
+                matched.supports_none,
+                matched.supports_minimal,
+            )
+        };
     let trimmed = effort.trim();
     let row = find_rule(&policy.responses_reasoning_rules, |r| {
         r.effort.eq_ignore_ascii_case(trimmed)
     })
     .ok()
     .flatten()?;
+    if supports_none {
+        if let Some(none_wire) = row.none_wire.as_deref() {
+            return Some(none_wire);
+        }
+    }
+    if supports_minimal {
+        if let Some(minimal_wire) = row.minimal_wire.as_deref() {
+            return Some(minimal_wire);
+        }
+    }
     if supports_xhigh {
         row.xhigh_wire.as_deref()
     } else {

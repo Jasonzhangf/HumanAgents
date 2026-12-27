@@ -382,6 +382,7 @@ pub struct ProviderPoolOption {
     pub enabled: bool,
     pub max_tokens: u64,
     pub models: Vec<String>,
+    pub effort: String,
     pub healthy: bool,
     pub quota_note: String,
 }
@@ -1331,6 +1332,7 @@ pub enum UiV2Action {
     },
     ToggleScopeMenu,
     ToggleComposerPlus,
+    ToggleComposerEffort,
     CloseTransientPopovers,
     RetryChatHistory,
     SetMobileExecTab {
@@ -1685,6 +1687,7 @@ impl UiV2Action {
             }),
             "toggle_scope_menu" => Ok(Self::ToggleScopeMenu),
             "toggle_composer_plus" => Ok(Self::ToggleComposerPlus),
+            "toggle_composer_effort" => Ok(Self::ToggleComposerEffort),
             "close_transient_popovers" => Ok(Self::CloseTransientPopovers),
             "retry_chat_history" => Ok(Self::RetryChatHistory),
             "set_mobile_exec_tab" => Ok(Self::SetMobileExecTab {
@@ -1724,6 +1727,7 @@ pub struct UiV2AppStore {
     pub session_seen_dirty: bool,
     pub scope_menu_open: bool,
     pub composer_plus_open: bool,
+    pub composer_effort_open: bool,
     pub active_drill_task_id: Option<String>,
     pub session_subview: String,
     pub active_worker_focus: String,
@@ -1913,6 +1917,7 @@ impl UiV2AppStore {
             session_seen_dirty: false,
             scope_menu_open: false,
             composer_plus_open: false,
+            composer_effort_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
             active_worker_focus: String::new(),
@@ -2400,6 +2405,7 @@ impl UiV2AppStore {
             session_seen_dirty: false,
             scope_menu_open: false,
             composer_plus_open: false,
+            composer_effort_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
             active_worker_focus: String::new(),
@@ -2701,12 +2707,69 @@ impl UiV2AppStore {
             ),
         };
         self.provider_model.project_override_enabled = is_proj_override;
+        let active_role_key = match scope {
+            UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster => {
+                "tech_master"
+            }
+            UiV2ProviderScope::Ceo => "ceo",
+            UiV2ProviderScope::Project | UiV2ProviderScope::Global => "explicit",
+        };
+        let clean_eff = |s: &str| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_ascii_lowercase())
+        };
+        let proj_role_effort = self
+            .project_provider_overrides
+            .get(&self.active_project_id)
+            .and_then(|ov| ov.subagent_defaults.get(active_role_key))
+            .and_then(|s| clean_eff(&s.effort));
+        let global_role_effort = self
+            .role_routing
+            .get(active_role_key)
+            .and_then(|s| clean_eff(&s.effort));
+        let explicit_effort = match scope {
+            UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster => {
+                proj_role_effort.clone()
+            }
+            UiV2ProviderScope::Ceo
+            | UiV2ProviderScope::GlobalTechMaster
+            | UiV2ProviderScope::Global => global_role_effort.clone(),
+        };
+        let built_in_role_effort = match active_role_key {
+            "explicit" | "implicit" | "ceo" | "tech_master" | "planner" => Some("high".to_string()),
+            "worker" | "auditor" | "reviewer" | "task_review" | "memory_review" => {
+                Some("medium".to_string())
+            }
+            _ => None,
+        };
+        let proj_worker_effort = self
+            .project_provider_overrides
+            .get(&self.active_project_id)
+            .and_then(|ov| ov.subagent_defaults.get("worker"))
+            .and_then(|s| clean_eff(&s.effort));
+        let global_worker_effort = self
+            .role_routing
+            .get("worker")
+            .and_then(|s| clean_eff(&s.effort));
+        let explicit_worker_effort = match scope {
+            UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster => {
+                proj_worker_effort.clone()
+            }
+            UiV2ProviderScope::Ceo
+            | UiV2ProviderScope::GlobalTechMaster
+            | UiV2ProviderScope::Global => global_worker_effort.clone(),
+        };
+        self.provider_model.worker_effort = explicit_worker_effort.clone().unwrap_or_default();
+        self.provider_model.effective_worker_effort = explicit_worker_effort
+            .or(global_worker_effort)
+            .unwrap_or_else(|| "medium".to_string());
         if let Some(opt) = self
             .provider_pool
             .iter()
             .find(|p| p.id == eff_pid || p.label == eff_pid)
         {
             self.provider_model.active_provider = opt.label.clone();
+            self.provider_model.active_protocol = opt.protocol.clone();
             self.provider_ui_picker_provider = opt.id.clone();
             if !eff_model.is_empty() {
                 self.provider_model.active_model = eff_model;
@@ -2715,11 +2778,21 @@ impl UiV2AppStore {
             }
             self.provider_model.quota_summary = opt.quota_note.clone();
             self.provider_model.quota_healthy = opt.healthy;
+            let prov_effort = clean_eff(&opt.effort);
+            self.provider_model.active_effort = explicit_effort.clone().unwrap_or_default();
+            self.provider_model.effective_effort = explicit_effort
+                .or(global_role_effort)
+                .or(prov_effort)
+                .or(built_in_role_effort)
+                .unwrap_or_default();
         } else if !eff_pid.is_empty() {
             let enabled_cnt = self.provider_pool.iter().filter(|p| p.enabled).count();
             if enabled_cnt == 0 && !self.live_hydrating {
                 self.provider_model.active_provider = "未配置 Provider".to_string();
                 self.provider_model.active_model = String::new();
+                self.provider_model.active_protocol = String::new();
+                self.provider_model.active_effort = String::new();
+                self.provider_model.effective_effort = String::new();
                 self.provider_model.quota_summary = "请在设置中添加并启用 Provider".to_string();
                 self.provider_model.quota_healthy = false;
             } else {
@@ -2727,14 +2800,28 @@ impl UiV2AppStore {
                 if !eff_model.is_empty() {
                     self.provider_model.active_model = eff_model;
                 }
+                self.provider_model.active_effort = explicit_effort.clone().unwrap_or_default();
+                self.provider_model.effective_effort = explicit_effort
+                    .or(global_role_effort)
+                    .or(built_in_role_effort)
+                    .unwrap_or_default();
             }
         } else if self.provider_pool.iter().filter(|p| p.enabled).count() == 0
             && !self.live_hydrating
         {
             self.provider_model.active_provider = "未配置 Provider".to_string();
             self.provider_model.active_model = String::new();
+            self.provider_model.active_protocol = String::new();
+            self.provider_model.active_effort = String::new();
+            self.provider_model.effective_effort = String::new();
             self.provider_model.quota_summary = "请在设置中添加并启用 Provider".to_string();
             self.provider_model.quota_healthy = false;
+        } else {
+            self.provider_model.active_effort = explicit_effort.clone().unwrap_or_default();
+            self.provider_model.effective_effort = explicit_effort
+                .or(global_role_effort)
+                .or(built_in_role_effort)
+                .unwrap_or_default();
         }
     }
 
@@ -4014,6 +4101,7 @@ impl UiV2AppStore {
     fn close_transient_popovers(&mut self) {
         self.scope_menu_open = false;
         self.composer_plus_open = false;
+        self.composer_effort_open = false;
         self.slash_menu_open = false;
         self.skill_menu_open = false;
         self.freshness_open = false;
@@ -5709,6 +5797,11 @@ impl UiV2AppStore {
                 let next = !self.composer_plus_open;
                 self.close_transient_popovers();
                 self.composer_plus_open = next;
+            }
+            UiV2Action::ToggleComposerEffort => {
+                let next = !self.composer_effort_open;
+                self.close_transient_popovers();
+                self.composer_effort_open = next;
             }
             UiV2Action::CloseTransientPopovers => {
                 self.close_transient_popovers();

@@ -23,7 +23,8 @@ use crate::provider_health_op::{
     DefaultProviderCandidateFact, ProviderHealthState,
 };
 use crate::provider_routing_op::{
-    map_agy_thinking_effort, resolve_effective_thinking_effort, resolve_model_for_provider_entry,
+    lookup_role_thinking_effort_policy, map_agy_thinking_effort,
+    resolve_effective_thinking_effort_with_fallback, resolve_model_for_provider_entry,
     resolve_next_fallback_provider_spec, resolve_role_default_config,
 };
 use crate::retry_op::{

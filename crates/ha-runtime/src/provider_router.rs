@@ -298,21 +298,51 @@ impl KernelRuntime {
         &self,
         default_provider: Option<String>,
         default_model: Option<String>,
+        ceo_slot_patch: Option<&ha_config::SubagentDefaultConfig>,
     ) -> Result<Value, KernelError> {
         let next_ceo = {
             let st = self.read_provider();
-            let global_def_prov = st
-                .default_provider_id
-                .as_deref()
-                .map(ha_config::canonical_provider_id);
-            let global_def_model = st.default_model_id.as_deref();
-            ha_operators::provider_routing_op::build_ceo_session_override_config(
-                st.subagent_defaults.get("ceo"),
-                global_def_prov,
-                global_def_model,
-                default_provider.as_deref(),
-                default_model.as_deref(),
-            )
+            let existing = st.subagent_defaults.get("ceo");
+            let mut cfg = if default_provider.is_some() || default_model.is_some() {
+                let global_def_prov = st
+                    .default_provider_id
+                    .as_deref()
+                    .map(ha_config::canonical_provider_id);
+                let global_def_model = st.default_model_id.as_deref();
+                ha_operators::provider_routing_op::build_ceo_session_override_config(
+                    existing,
+                    global_def_prov,
+                    global_def_model,
+                    default_provider.as_deref(),
+                    default_model.as_deref(),
+                )
+            } else {
+                existing.cloned().unwrap_or_default()
+            };
+            if let Some(patch) = ceo_slot_patch {
+                if let Some(raw_eff) = patch.effort.as_deref() {
+                    let trimmed = raw_eff.trim();
+                    cfg.effort = if trimmed.is_empty() {
+                        None
+                    } else {
+                        ha_operators::provider_routing_op::normalize_thinking_effort(Some(trimmed))
+                            .map(ToString::to_string)
+                    };
+                }
+                if let Some(raw_strategy) = patch.failover_strategy.as_deref() {
+                    let trimmed = raw_strategy.trim();
+                    cfg.failover_strategy = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
+                if let Some(raw_fb_prov) = patch.fallback_provider.as_deref() {
+                    let trimmed = raw_fb_prov.trim();
+                    cfg.fallback_provider = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
+                if let Some(raw_fb_model) = patch.fallback_model.as_deref() {
+                    let trimmed = raw_fb_model.trim();
+                    cfg.fallback_model = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
+            }
+            cfg
         };
         let mut ceo_only = BTreeMap::new();
         ceo_only.insert("ceo".to_string(), next_ceo.clone());
