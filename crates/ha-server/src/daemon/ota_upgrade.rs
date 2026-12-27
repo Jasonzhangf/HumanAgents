@@ -623,24 +623,6 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
     })
 }
 
-/// Acquires an OS-level exclusive RAII file lock protecting `<data_root>/releases/` during
-/// concurrent `stage_pending_release`, `apply_pending_release`, and `stage_and_activate_release*`.
-fn acquire_releases_lock(data_root: &Path) -> Result<std::fs::File, String> {
-    let dir = releases_dir(data_root);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create releases dir: {e}"))?;
-    let lock_path = dir.join(".stage.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| format!("failed to open releases lock {}: {e}", lock_path.display()))?;
-    file.lock()
-        .map_err(|e| format!("failed to lock releases lock {}: {e}", lock_path.display()))?;
-    Ok(file)
-}
-
 /// Stages a new daemon binary into `<data_root>/releases/<release_id>/humanagent-rs` and
 /// atomically rotates `previous` <- old `current` and `current` <- new binary.
 pub fn stage_and_activate_release(
@@ -648,7 +630,6 @@ pub fn stage_and_activate_release(
     source_binary: &Path,
     version_label: Option<&str>,
 ) -> Result<Value, String> {
-    let _release_lock = acquire_releases_lock(data_root)?;
     stage_and_activate_release_inner(data_root, source_binary, None, version_label, false)
 }
 
@@ -660,7 +641,6 @@ pub fn stage_and_activate_release_with_ui(
     source_ui_dir: Option<&Path>,
     version_label: Option<&str>,
 ) -> Result<Value, String> {
-    let _release_lock = acquire_releases_lock(data_root)?;
     stage_and_activate_release_inner(data_root, source_binary, source_ui_dir, version_label, false)
 }
 
@@ -858,9 +838,40 @@ pub fn detect_network_transport() -> NetworkTransportKind {
     NetworkTransportKind::WifiOrWired
 }
 
+static PENDING_STAGE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct PendingStageLockGuard {
+    // Field order matters: drop `_file` (unlocks OS flock) BEFORE releasing `_mutex_guard`.
+    _file: std::fs::File,
+    _mutex_guard: std::sync::MutexGuard<'static, ()>,
+}
+
+fn acquire_pending_stage_lock(data_root: &Path) -> Result<PendingStageLockGuard, String> {
+    let mutex_guard = PENDING_STAGE_MUTEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = releases_dir(data_root);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("failed to create releases dir {}: {e}", dir.display()))?;
+    let lock_path = dir.join(".pending.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open pending lock {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("failed to lock pending lock {}: {e}", lock_path.display()))?;
+    Ok(PendingStageLockGuard {
+        _file: file,
+        _mutex_guard: mutex_guard,
+    })
+}
+
 /// Stages a downloaded/built release into `<data_root>/releases/pending/<release_id>/` without
-/// touching the active daemon binary or interrupting running inference. Always supersedes and
-/// removes any older pending release so only the latest version is queued for user-chosen restart.
+/// touching the active daemon binary or interrupting running inference. Serialized across threads
+/// and processes via `PendingStageLockGuard` so concurrent stages never delete each other's
+/// active pending release directory.
 pub fn stage_pending_release(
     data_root: &Path,
     source_binary: &Path,
@@ -883,10 +894,10 @@ pub fn stage_pending_release(
         return Err(format!("source binary too small ({size_bytes} bytes)"));
     }
 
-    let _release_lock = acquire_releases_lock(data_root)?;
     let pending_root = releases_dir(data_root).join("pending");
     std::fs::create_dir_all(&pending_root)
         .map_err(|e| format!("failed to create pending releases dir: {e}"))?;
+    let _pending_lock = acquire_pending_stage_lock(data_root)?;
 
     let ver = version_label
         .map(str::trim)
@@ -975,11 +986,19 @@ pub fn stage_pending_release(
     manifest.updated_at = Some(ts);
     write_release_manifest(data_root, &manifest)?;
 
-    // Prune any older superseded pending directories so only the latest version remains staged.
+    // Prune any older superseded pending directories while protecting both this release
+    // and whatever `manifest.json` currently points to as the active pending release.
+    let active_id = read_release_manifest(data_root)
+        .pending_release
+        .map(|p| p.release_id);
     if let Ok(entries) = std::fs::read_dir(&pending_root) {
         for ent in entries.flatten() {
             let p = ent.path();
-            if p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some(release_id.as_str()) {
+            let dir_name = p.file_name().and_then(|n| n.to_str());
+            if p.is_dir()
+                && dir_name != Some(release_id.as_str())
+                && dir_name != active_id.as_deref()
+            {
                 if let Err(err) = std::fs::remove_dir_all(&p) {
                     if err.kind() != std::io::ErrorKind::NotFound {
                         eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", p.display());
@@ -1185,7 +1204,7 @@ pub fn apply_pending_release(
     ui_root: &Path,
     expected_release_id: &str,
 ) -> Result<Value, String> {
-    let _release_lock = acquire_releases_lock(data_root)?;
+    let _pending_lock = acquire_pending_stage_lock(data_root)?;
     let manifest = read_release_manifest(data_root);
     let Some(pending) = manifest.pending_release else {
         return Err("当前没有就绪的待更新版本，请重新确认更新。".to_string());
@@ -1266,7 +1285,14 @@ pub fn apply_pending_release(
     }
 
     let mut refreshed = read_release_manifest(data_root);
-    refreshed.pending_release = None;
+    if refreshed
+        .pending_release
+        .as_ref()
+        .map(|p| p.release_id.as_str())
+        == Some(expected_release_id)
+    {
+        refreshed.pending_release = None;
+    }
     refreshed.updated_at = Some(unix_now_string());
     write_release_manifest(data_root, &refreshed)?;
 
@@ -1822,46 +1848,63 @@ mod gc_tests {
     }
 
     #[test]
-    fn concurrent_stage_pending_release_serializes_without_losing_pending_dir() {
-        let base = temp_base("concurrent-stage");
+    fn concurrent_stage_pending_release_never_leaves_pending_dir_empty() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("ha-ota-concurrent-{}", std::process::id()));
+        if base.exists() {
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+        std::fs::create_dir_all(&base).unwrap();
         let bin_src = base.join("bin-src");
-        std::fs::write(&bin_src, vec![0x7fu8; 4096]).unwrap();
+        std::fs::write(&bin_src, vec![b'X'; 2048]).unwrap();
+        let ui_src = base.join("ui-src");
+        std::fs::create_dir_all(&ui_src).unwrap();
+        std::fs::write(ui_src.join("index.html"), b"<html>ota</html>").unwrap();
 
-        let mut handles = Vec::new();
-        for idx in 0..4u32 {
-            let root = base.clone();
-            let src = bin_src.clone();
+        let workers = 8usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+        for i in 0..workers {
+            let b = base.clone();
+            let bin = bin_src.clone();
+            let ui = ui_src.clone();
+            let bar = std::sync::Arc::clone(&barrier);
             handles.push(std::thread::spawn(move || {
+                bar.wait();
                 stage_pending_release(
-                    &root,
-                    &src,
-                    None,
-                    Some(&format!("0.1.0-race-{idx}")),
-                    Some("concurrency test"),
+                    &b,
+                    &bin,
+                    Some(&ui),
+                    Some(&format!("0.1.0-t{i}")),
+                    Some("concurrent test"),
                     "local_stage",
-                    Some(1_700_000_000 + u64::from(idx)),
+                    None,
                 )
             }));
         }
-        for handle in handles {
-            handle.join().expect("thread join").expect("stage succeeds");
+        for h in handles {
+            let res = h.join().expect("thread join");
+            assert!(res.is_ok(), "stage_pending_release failed: {res:?}");
         }
 
+        let listed = list_daemon_releases(&base);
+        assert_eq!(listed["pendingUpdateReady"], json!(true));
         let manifest = read_release_manifest(&base);
         let pending = manifest
             .pending_release
-            .expect("manifest must retain winning pending release");
-        assert!(
-            Path::new(&pending.binary_path).is_file(),
-            "winning pending binary must exist on disk: {}",
-            pending.binary_path
-        );
-        let pending_dirs: Vec<_> = std::fs::read_dir(releases_dir(&base).join("pending"))
+            .expect("pending_release must be present");
+        assert!(Path::new(&pending.binary_path).is_file());
+        assert!(pending
+            .ui_dir
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_dir()));
+        let dirs: Vec<String> = std::fs::read_dir(releases_dir(&base).join("pending"))
             .unwrap()
-            .filter_map(Result::ok)
+            .flatten()
             .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().to_str().map(ToString::to_string))
             .collect();
-        assert_eq!(pending_dirs.len(), 1, "only 1 pending release dir may remain");
+        assert_eq!(dirs, vec![pending.release_id]);
 
         if let Err(err) = std::fs::remove_dir_all(&base) {
             eprintln!("[test] cleanup {} failed: {err}", base.display());
