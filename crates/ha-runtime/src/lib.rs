@@ -207,6 +207,8 @@ pub(crate) struct RuntimeConfigState {
     pub(crate) memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     pub(crate) stats_timezone: String,
     pub(crate) self_source_repo_path: Option<String>,
+    pub(crate) rsi_auto_evolve_enabled: bool,
+    pub(crate) bedrock_tunables: ha_types::BedrockTunables,
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) policy_overrides: ha_operators::fsm::RuntimePolicyTableOverride,
     pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
@@ -357,6 +359,7 @@ pub struct KernelRuntime {
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub plugin_host: Arc<plugin_host::PluginHost>,
     pub upgrade_inbox: Arc<upgrade_inbox::UpgradeInboxStore>,
+    pub(crate) bedrock_tunables_handle: Arc<RwLock<ha_types::BedrockTunables>>,
     pub(crate) plugins: plugins::RuntimePluginRegistry,
     pub(crate) config_state: RwLock<RuntimeConfigState>,
     pub(crate) workspaces_state: RwLock<WorkspaceRegistryState>,
@@ -528,6 +531,10 @@ impl KernelRuntime {
                 chrono::Utc::now().timestamp_millis().max(0) as u64,
             ),
         );
+        let initial_bedrock_tunables = ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(
+            ha_types::BedrockTunables::default(),
+        );
+        let bedrock_tunables_handle = Arc::new(RwLock::new(initial_bedrock_tunables.clone()));
         let plugin_host = Arc::new(plugin_host::PluginHost::new(&config.data_root));
         let upgrade_inbox = Arc::new(upgrade_inbox::UpgradeInboxStore::new(&config.data_root));
         let runtime = Arc::new(Self {
@@ -539,6 +546,7 @@ impl KernelRuntime {
             connection_routes,
             plugin_host,
             upgrade_inbox,
+            bedrock_tunables_handle,
             plugins: plugins::RuntimePluginRegistry::new(),
             config_state: RwLock::new(RuntimeConfigState {
                 project_overrides: saved_overrides,
@@ -549,6 +557,8 @@ impl KernelRuntime {
                 memory_audit_trigger_mode: initial_memory_audit_trigger_mode,
                 stats_timezone: saved_stats_timezone,
                 self_source_repo_path: saved_self_source_repo_path,
+                rsi_auto_evolve_enabled: false,
+                bedrock_tunables: initial_bedrock_tunables,
                 safety_guard: initial_safety_guard,
                 policy_overrides: initial_policy_overrides,
                 power_mode: initial_power_mode,
@@ -856,6 +866,21 @@ impl KernelRuntime {
     }
     pub fn context_window_tokens(&self) -> usize {
         self.config.context_window_tokens
+    }
+    pub fn bedrock_tunables(&self) -> ha_types::BedrockTunables {
+        self.bedrock_tunables_handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    pub fn bedrock_tunables_handle(&self) -> Arc<RwLock<ha_types::BedrockTunables>> {
+        Arc::clone(&self.bedrock_tunables_handle)
+    }
+    pub fn sync_bedrock_tunables_handle(&self, next: &ha_types::BedrockTunables) {
+        *self
+            .bedrock_tunables_handle
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = next.clone();
     }
     pub fn max_concurrent_tasks(&self) -> usize {
         self.config.max_concurrent_tasks
