@@ -8,7 +8,8 @@ pub use crate::wasm_chips::budget::{
 use crate::retry_op::RetryError;
 use crate::wasm_chips::budget::{
     compute_budget_bounds_wasm, estimate_messages_tokens_wasm, estimate_text_tokens_wasm,
-    estimate_tools_tokens_wasm, eval_budget_wasm, ha_budget_policy, ha_thinking_reserve_tokens,
+    estimate_tools_tokens_wasm, eval_budget_wasm, ha_budget_policy_with_reserve,
+    ha_thinking_reserve_tokens, ha_thinking_reserve_tokens_with_tunables,
     model_message_to_budget_ref, BudgetEvalInputRef, BudgetMessageRef,
 };
 use ha_types::{ModelEndpointConfig, ModelMessage, ToolDefinition};
@@ -57,6 +58,7 @@ pub struct Budget {
     tools: usize,
     window_tokens: usize,
     threshold_percent: usize,
+    output_reserve_tokens: usize,
     thinking_reserve: usize,
     default_trigger: usize,
     default_limit: usize,
@@ -113,13 +115,14 @@ impl Budget {
                 fail_closed_on_reject: false,
             };
         }
-        ha_budget_policy(
+        ha_budget_policy_with_reserve(
             self.window_tokens,
             self.threshold_percent,
             self.thinking_reserve,
             interval_steps,
             keep_recent_steps,
             false,
+            self.output_reserve_tokens,
         )
     }
 
@@ -141,14 +144,49 @@ impl Budget {
         Self::for_window_with_threshold(window, threshold_percent, thinking, tools)
     }
 
+    pub fn new_with_tunables(
+        window: usize,
+        threshold_percent: usize,
+        endpoint: &ModelEndpointConfig,
+        tools: &[ToolDefinition],
+        tunables: &ha_types::ContextTunables,
+    ) -> Self {
+        let thinking = ha_thinking_reserve_tokens_with_tunables(endpoint, tunables);
+        Self::for_window_with_threshold_and_reserve(
+            window,
+            threshold_percent,
+            thinking,
+            tunables.output_reserve_tokens,
+            tools,
+        )
+    }
+
     pub fn for_window_with_threshold(
         window: usize,
         threshold_percent: usize,
         thinking: usize,
         tools: &[ToolDefinition],
     ) -> Self {
+        Self::for_window_with_threshold_and_reserve(window, threshold_percent, thinking, 4096, tools)
+    }
+
+    pub fn for_window_with_threshold_and_reserve(
+        window: usize,
+        threshold_percent: usize,
+        thinking: usize,
+        output_reserve_tokens: usize,
+        tools: &[ToolDefinition],
+    ) -> Self {
         let pct = threshold_percent.clamp(50, 95);
-        let policy = ha_budget_policy(window, pct, thinking, 0, 20, false);
+        let policy = ha_budget_policy_with_reserve(
+            window,
+            pct,
+            thinking,
+            0,
+            20,
+            false,
+            output_reserve_tokens,
+        );
         let (trigger, limit) = compute_budget_bounds_wasm(&policy)
             .expect("inference-budget-chip bounds calculation succeeds");
         let tools_cost = tool_tokens(tools);
@@ -158,6 +196,7 @@ impl Budget {
             tools: tools_cost,
             window_tokens: window.max(1),
             threshold_percent: pct,
+            output_reserve_tokens,
             thinking_reserve: thinking,
             default_trigger: trigger,
             default_limit: limit,
