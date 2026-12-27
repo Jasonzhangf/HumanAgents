@@ -160,9 +160,9 @@ fn checkpoint_op_l1_schema_exposes_proactive_compaction_and_param_descriptions()
         .iter()
         .find(|d| d.name == "checkpoint.op")
         .expect("checkpoint.op wire tool definition");
-    assert!(def.description.contains("Proactive compact"));
-    assert!(def.description.contains(">=45%"));
-    assert!(def.description.contains("retains project goal & recent steps"));
+    assert!(def.description.contains("Structured handoff"));
+    assert!(def.description.contains("lookup history"));
+    assert!(def.description.contains("trace/read inspect"));
 
     let props = def.parameters["properties"].as_object().expect("properties");
     for required_param in [
