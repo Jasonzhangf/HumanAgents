@@ -978,7 +978,7 @@
       "httpUiOps": 134,
       "modelTools": 138,
       "operations": 264,
-      "permissions": 216,
+      "permissions": 218,
       "toolDisplay": 126
     },
     "events": [
@@ -2223,11 +2223,19 @@
       },
       {
         "guard": "android_peer_auth_gate",
+        "path": "/api/android/storage/export-plan"
+      },
+      {
+        "guard": "android_peer_auth_gate",
         "path": "/api/android/device-security"
       },
       {
         "guard": "sandbox_peer_auth_gate",
         "path": "/api/android/sandbox/status"
+      },
+      {
+        "guard": "sandbox_peer_auth_gate",
+        "path": "/api/android/sandbox/plan"
       },
       {
         "guard": "sandbox_peer_auth_gate",
@@ -15397,6 +15405,13 @@
         "channel": "http_gateway",
         "effect": "allow",
         "guard": "android_peer_auth_gate",
+        "target": "/api/android/storage/export-plan"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "android_peer_auth_gate",
         "target": "/api/android/device-security"
       },
       {
@@ -15405,6 +15420,13 @@
         "effect": "allow",
         "guard": "sandbox_peer_auth_gate",
         "target": "/api/android/sandbox/status"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "sandbox_peer_auth_gate",
+        "target": "/api/android/sandbox/plan"
       },
       {
         "actor": "http_client",
