@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="f1e185af6b401f53" />
+  <meta name="ha-ui-build-id" content="f02e33aea0fb4745" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2150,6 +2150,12 @@
           agentChanged = true;
         }
       }
+      if (
+        typeof res.payload?.activeTechMasterMode === 'boolean'
+        && isInteractiveAgentKeyForMode(currentActiveAgentKey)
+      ) {
+        techMasterModeByAgent.set(currentActiveAgentKey, res.payload.activeTechMasterMode);
+      }
       if (uiUpdated || agentChanged) {
         ensureTechMasterToggle();
       }
@@ -2205,6 +2211,7 @@
       cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
       cb.addEventListener('change', () => {
         techMasterModeByAgent.set(currentActiveAgentKey, cb.checked);
+        dispatchAction({ act: 'set_tech_master_mode', enabled: cb.checked }, true);
       });
       const text = document.createElement('span');
       text.textContent = '技术大师';

@@ -1985,6 +1985,13 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                     req.subagent_defaults,
                 ) {
                     Ok(mut view) => {
+                        if let Some(ref ak) = sync_ak {
+                            if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {
+                                return super::json_ok_or_bad_request::<String>(Err(format!(
+                                    "全局路由配置已保存，但同步当前会话未结案任务失败：{e}"
+                                )));
+                            }
+                        }
                         if !warnings.is_empty() {
                             if let Some(obj) = view.as_object_mut() {
                                 obj.insert("warnings".into(), json!(warnings));

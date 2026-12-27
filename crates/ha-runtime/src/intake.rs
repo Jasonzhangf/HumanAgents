@@ -1572,7 +1572,7 @@ impl KernelRuntime {
             text,
             images,
             chosen_provider,
-            chosen_model: _chosen_model,
+            chosen_model,
             delivery_event_id,
             selected_mcp_servers,
             interactive_mode,
@@ -1798,6 +1798,12 @@ impl KernelRuntime {
                                 task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
                             }
                         }
+                        if task_input.provider_id.is_none() {
+                            task_input.provider_id = chosen_provider.clone();
+                        }
+                        if task_input.model_override.is_none() {
+                            task_input.model_override = chosen_model.clone();
+                        }
                         match self.execute_cross_project_dispatch_plan(
                             &plan.eff_agent_key,
                             &target_project_id,
@@ -1849,6 +1855,12 @@ impl KernelRuntime {
                             ) {
                                 task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
                             }
+                        }
+                        if task_input.provider_id.is_none() {
+                            task_input.provider_id = chosen_provider.clone();
+                        }
+                        if task_input.model_override.is_none() {
+                            task_input.model_override = chosen_model.clone();
                         }
                         let created = match self.create_task(
                             task_input,
@@ -1944,6 +1956,12 @@ impl KernelRuntime {
                             ) {
                                 task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
                             }
+                        }
+                        if task_input.provider_id.is_none() {
+                            task_input.provider_id = chosen_provider.clone();
+                        }
+                        if task_input.model_override.is_none() {
+                            task_input.model_override = chosen_model.clone();
                         }
                         match self.create_task(task_input, true, CreateTrustLevel::Internal) {
                             Ok(created) => {
