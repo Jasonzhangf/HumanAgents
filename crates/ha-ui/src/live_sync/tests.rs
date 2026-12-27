@@ -683,3 +683,221 @@
                 .collect::<Vec<_>>()
         );
     }
+
+    #[test]
+    fn tech_master_mode_auto_syncs_and_isolates_provider_model_scopes() {
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2Action,
+            UiV2ProviderScope,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_tm_1"), None);
+        store.pending_http_effects.clear();
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p1".into(),
+                label: "Provider One".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m1".into(), "m1-alt".into()],
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p2".into(),
+                label: "Provider Two".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m2".into(), "m2-tm".into()],
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p1".into();
+        store.default_model_id = "m1".into();
+        store.role_routing.insert(
+            "ceo".into(),
+            RoleRoutingSlot {
+                provider: "p1".into(),
+                model: "m1-alt".into(),
+                ..Default::default()
+            },
+        );
+        store.role_routing.insert(
+            "tech_master".into(),
+            RoleRoutingSlot {
+                provider: "p2".into(),
+                model: "m2".into(),
+                ..Default::default()
+            },
+        );
+
+        // 1. Project explicit toggles TechMaster ON -> inherits global tech_master (p2/m2).
+        store.active_project_id = "proj-tm".into();
+        store.active_agent_key = "proj-tm:explicit".into();
+        store.sync_active_provider_model_from_scope();
+        assert_eq!(store.resolve_active_provider_scope(), UiV2ProviderScope::Project);
+        assert_eq!(store.provider_model.active_provider, "Provider One");
+        assert_eq!(store.provider_model.active_model, "m1");
+
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_provider, "Provider Two");
+        assert_eq!(store.provider_model.active_model, "m2");
+        assert_eq!(store.provider_ui_picker_provider, "p2");
+
+        // 2. Project override for tech_master wins and survives toggle off/on.
+        store.project_provider_overrides.insert(
+            "proj-tm".into(),
+            ProjectProviderOverrideState {
+                default_provider: "p1".into(),
+                default_model: "m1".into(),
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p2".into(),
+                        model: "m2-tm".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store.sync_active_provider_model_from_scope();
+        assert_eq!(store.provider_model.active_provider, "Provider Two");
+        assert_eq!(store.provider_model.active_model, "m2-tm");
+
+        // Toggle OFF restores project normal model (p1/m1).
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: false })
+            .unwrap();
+        assert_eq!(store.provider_model.active_provider, "Provider One");
+        assert_eq!(store.provider_model.active_model, "m1");
+
+        // Switching directly to :tech_master agent also activates ProjectTechMaster scope.
+        store.active_agent_key = "proj-tm:tech_master".into();
+        store.sync_active_provider_model_from_scope();
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "m2-tm");
+
+        // Selecting a model in ProjectTechMaster writes ONLY subagent_defaults.tech_master
+        // and preserves project defaultProvider/defaultModel.
+        store.pending_http_effects.clear();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "p1",
+            "set_session_model",
+            "m1-alt",
+            "",
+            "",
+        );
+        let ov = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov.default_provider, "p1");
+        assert_eq!(ov.default_model, "m1");
+        assert_eq!(ov.subagent_defaults["tech_master"].provider, "p1");
+        assert_eq!(ov.subagent_defaults["tech_master"].model, "m1-alt");
+        let op_body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(op_body.contains("\"projectId\":\"proj-tm\""), "{op_body}");
+        assert!(op_body.contains("\"defaultProvider\":\"p1\""), "{op_body}");
+        assert!(op_body.contains("\"defaultModel\":\"m1\""), "{op_body}");
+        assert!(op_body.contains("\"tech_master\""), "{op_body}");
+        assert!(op_body.contains("\"m1-alt\""), "{op_body}");
+        assert!(
+            op_body.contains("\"syncOpenSessionAgentKey\":\"proj-tm:tech_master\""),
+            "{op_body}"
+        );
+
+        // Submitting prompt on proj-tm:explicit with tech_master mode sends agentMode + chosen providerId/modelOverride.
+        store.pending_http_effects.clear();
+        store.active_agent_key = "proj-tm:explicit".into();
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::SubmitPrompt {
+                text: "排查内核".into(),
+                mode: None,
+                agent_mode: None,
+            })
+            .unwrap();
+        let chat_body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(chat_body.contains("\"agentMode\":\"tech_master\""), "{chat_body}");
+        assert!(chat_body.contains("\"providerId\":\"p1\""), "{chat_body}");
+        assert!(chat_body.contains("\"modelOverride\":\"m1-alt\""), "{chat_body}");
+
+        // 3. CEO toggles TechMaster ON -> GlobalTechMaster (p2/m2), toggles OFF -> CEO (p1/m1-alt).
+        store.active_project_id = "global".into();
+        store.active_agent_key = "global:ceo".into();
+        store.sync_active_provider_model_from_scope();
+        assert_eq!(store.resolve_active_provider_scope(), UiV2ProviderScope::Ceo);
+        assert_eq!(store.provider_model.active_model, "m1-alt");
+
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::GlobalTechMaster
+        );
+        assert_eq!(store.provider_model.active_provider, "Provider Two");
+        assert_eq!(store.provider_model.active_model, "m2");
+
+        // Selecting a model in GlobalTechMaster writes ONLY role_routing.tech_master (no defaultProvider/routingScope).
+        store.pending_http_effects.clear();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "p2",
+            "set_session_model",
+            "m2-tm",
+            "",
+            "",
+        );
+        assert_eq!(store.role_routing["ceo"].provider, "p1");
+        assert_eq!(store.role_routing["ceo"].model, "m1-alt");
+        assert_eq!(store.role_routing["tech_master"].provider, "p2");
+        assert_eq!(store.role_routing["tech_master"].model, "m2-tm");
+        let global_op = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(global_op.contains("\"subagentDefaults\""), "{global_op}");
+        assert!(global_op.contains("\"tech_master\""), "{global_op}");
+        assert!(global_op.contains("\"m2-tm\""), "{global_op}");
+        assert!(
+            global_op.contains("\"syncOpenSessionAgentKey\":\"global:ceo\""),
+            "{global_op}"
+        );
+        assert!(!global_op.contains("\"defaultProvider\""), "{global_op}");
+        assert!(!global_op.contains("\"routingScope\""), "{global_op}");
+
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: false })
+            .unwrap();
+        assert_eq!(store.provider_model.active_provider, "Provider One");
+        assert_eq!(store.provider_model.active_model, "m1-alt");
+    }

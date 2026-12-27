@@ -717,8 +717,8 @@ const CLOSEOUT_CHECKLIST_PARAMS: &[ParamSpec] = &[
     opt("resourcesCleaned", Bool, "Created temp files, processes, worktrees, or ad-hoc resources are cleaned up (or true if none)."),
 ];
 const PLAN_STEP_PARAMS: &[ParamSpec] = &[
-    opt("id", Str, ""),
-    req("title", Str, ""),
+    opt("id", Str, "Optional stable step id (defaults to step-1..N)."),
+    req("title", Str, "Short imperative step title (2-8 words)."),
     req(
         "status",
         StrEnum(&[
@@ -730,7 +730,7 @@ const PLAN_STEP_PARAMS: &[ParamSpec] = &[
             "failed",
             "skipped",
         ]),
-        "",
+        "Step status (keep one in_progress).",
     ),
 ];
 const IMAGE_ATTACHMENT_PARAMS: &[ParamSpec] = &[
@@ -1217,9 +1217,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Execute a configured patrol job once on demand.", &[req("jobId", Str, "")])
         .with_group(G::Patrol).with_hot(R::NONE),
     kr_mut("plan.update", R::ALL, perm("all_agents", "live_task_only", SRC),
-        "Update live sub-step checklist and optional UI focus phrase.",
-        &[opt("taskId", Str, ""), opt("focus", Str, "Short plain-language live status phrase."), req("steps", ObjArray(PLAN_STEP_PARAMS), "")])
-        .with_group(G::Task).with_hot(R::NONE)
+        "Publish or update the live execution plan checklist shown directly in the user UI. Call upfront on 3+ step tasks and update as each step advances.",
+        &[
+            opt("taskId", Str, "Optional target taskId (defaults to current task)."),
+            opt("focus", Str, "Short plain-language live status phrase."),
+            req("steps", ObjArray(PLAN_STEP_PARAMS), "Ordered checklist of 3-8 steps; keep one in_progress and mark finished steps done."),
+        ])
+        .with_group(G::Task).expose(R::ALL)
         .with_l2("Example: plan.update(focus=\"Running tests\", steps=[{\"title\":\"Verify\",\"status\":\"in_progress\"}])."),
     kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read saved checkpoints, abandoned branches, or search/read journal traces in full.",
@@ -1629,7 +1633,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt_for("userReply", Str, "", R::USER_FACING),
             opt_for("needsUserCorrection", Bool, "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).", R::USER_FACING),
             opt_for("content", Str, "", R::SUB_REVIEWER),
-            opt("steps", ObjArray(PLAN_STEP_PARAMS), ""),
+            opt("focus", Str, "Short plain-language live status phrase."),
+            opt("steps", ObjArray(PLAN_STEP_PARAMS), "Ordered checklist of steps for action=\"plan\"."),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Task).expose(R::ALL),

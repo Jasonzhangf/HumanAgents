@@ -398,3 +398,162 @@ async fn project_override_sync_preserves_explicitly_pinned_task_override() {
     srv.abort();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn tech_master_role_override_syncs_open_tasks_and_chat_applies_chosen_model() {
+    let (base, rt, dir, srv) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Open unpinned task on proj-tm:tech_master stamped with old provider p1/m1.
+    let tm_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "open tm task".into(),
+                directive: "diagnose".into(),
+                project_id: Some("proj-tm".into()),
+                agent_key: Some("proj-tm:tech_master".into()),
+                initial_owner: Some("proj-tm:tech_master".into()),
+                provider_id: Some("p1".into()),
+                model_override: Some("m1".into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tm_tid = tm_task.snapshot.task_id.clone();
+
+    // Global [subagents.tech_master] update with syncOpenSessionAgentKey must sync open unpinned task.
+    let g_res: Value = client
+        .post(format!("{base}/api/op/provider/defaults"))
+        .json(&json!({
+            "op": "set_defaults",
+            "subagentDefaults": {
+                "tech_master": { "provider": "p2", "model": "m2" }
+            },
+            "syncOpenSessionAgentKey": "proj-tm:tech_master"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(g_res["ok"], true);
+    let tm_refreshed = rt.get_task(&tm_tid).unwrap().snapshot;
+    assert_eq!(tm_refreshed.provider_id, None);
+    let (ep, pid, _) = resolve_live_task_endpoint_via_chip(&rt, &tm_refreshed)
+        .await
+        .unwrap();
+    assert_eq!(pid, "p2");
+    assert_eq!(ep.model, "m2");
+
+    // Project-scoped tech_master override wins for TechMaster without changing normal explicit routing.
+    let p_res: Value = client
+        .post(format!("{base}/api/op/provider/defaults"))
+        .json(&json!({
+            "op": "set_defaults",
+            "projectId": "proj-tm",
+            "defaultProvider": "p1",
+            "defaultModel": "m1",
+            "subagentDefaults": {
+                "tech_master": { "provider": "p2", "model": "m2-alt" }
+            },
+            "syncOpenSessionAgentKey": "proj-tm:tech_master"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p_res["ok"], true);
+
+    let (tm_ep, tm_pid, _) = resolve_live_task_endpoint_via_chip(&rt, &tm_refreshed)
+        .await
+        .unwrap();
+    assert_eq!(tm_pid, "p2");
+    assert_eq!(tm_ep.model, "m2-alt");
+
+    // Normal proj-tm:explicit task still uses p1/m1.
+    let exp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "normal explicit".into(),
+                directive: "work".into(),
+                project_id: Some("proj-tm".into()),
+                agent_key: Some("proj-tm:explicit".into()),
+                initial_owner: Some("proj-tm:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let (exp_ep, exp_pid, _) = resolve_live_task_endpoint_via_chip(&rt, &exp_task.snapshot)
+        .await
+        .unwrap();
+    assert_eq!(exp_pid, "p1");
+    assert_eq!(exp_ep.model, "m1");
+
+    // Explicit interactive mode task resolves to tech_master's p2/m2-alt too.
+    let mode_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "explicit in tm mode".into(),
+                directive: "work".into(),
+                project_id: Some("proj-tm".into()),
+                agent_key: Some("proj-tm:explicit".into()),
+                initial_owner: Some("proj-tm:explicit".into()),
+                interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let (mode_ep, mode_pid, _) = resolve_live_task_endpoint_via_chip(&rt, &mode_task.snapshot)
+        .await
+        .unwrap();
+    assert_eq!(mode_pid, "p2");
+    assert_eq!(mode_ep.model, "m2-alt");
+
+    // POST /api/chat with agentMode=tech_master, providerId, and modelOverride persists and resolves chosen model.
+    let chat_res: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({
+            "agentKey": "proj-chat-tm:explicit",
+            "agentMode": "tech_master",
+            "providerId": "p1",
+            "modelOverride": "m1-alt",
+            "input": "排查路由"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let created_tid = chat_res["task"]["snapshot"]["taskId"]
+        .as_str()
+        .or_else(|| chat_res["task"]["taskId"].as_str())
+        .or_else(|| chat_res["taskId"].as_str())
+        .unwrap_or_else(|| panic!("chat taskId missing in response: {chat_res}"));
+    let created_snap = rt.get_task(created_tid).unwrap().snapshot;
+    assert_eq!(created_snap.provider_id.as_deref(), Some("p1"));
+    assert_eq!(created_snap.model_override.as_deref(), Some("m1-alt"));
+    let (chat_ep, chat_pid, _) = resolve_live_task_endpoint_via_chip(&rt, &created_snap)
+        .await
+        .unwrap();
+    assert_eq!(chat_pid, "p1");
+    assert_eq!(chat_ep.model, "m1-alt");
+
+    srv.abort();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

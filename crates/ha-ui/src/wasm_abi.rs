@@ -33,6 +33,7 @@ pub struct WasmUiPayload {
     pub active_session_id: Option<String>,
     pub active_center_tab: Option<String>,
     pub active_drill_task_id: Option<String>,
+    pub active_tech_master_mode: Option<bool>,
     pub drawer_kind: Option<DrawerKind>,
     pub panel_tab: Option<String>,
     pub settings_layer: Option<SettingsLayer>,
@@ -57,6 +58,7 @@ impl WasmUiPayload {
         self.active_session_id = Some(store.active_session_id.clone());
         self.active_center_tab = Some(store.active_center_tab.clone());
         self.active_drill_task_id = store.active_drill_task_id.clone();
+        self.active_tech_master_mode = Some(store.is_tech_master_mode_active());
         self
     }
 }
@@ -271,6 +273,14 @@ impl WasmUiResponse {
             comma(&mut out);
             out.push_str("\"ceoPulseDot\":");
             push_json_str(&mut out, dot_wire(dot));
+        }
+        if let Some(tm_mode) = p.active_tech_master_mode {
+            comma(&mut out);
+            out.push_str(if tm_mode {
+                "\"activeTechMasterMode\":true"
+            } else {
+                "\"activeTechMasterMode\":false"
+            });
         }
         if let Some(cnt) = p.pending_approvals {
             comma(&mut out);

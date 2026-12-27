@@ -272,6 +272,24 @@ button.group-item:hover{background:var(--surface-raised)}
 .v2-live-inline-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:color-mix(in srgb, var(--text) 72%, transparent)}
 .v2-live-inline-drill{font-size:11.5px;color:color-mix(in srgb, var(--text) 52%, transparent);padding:2px 6px;border-radius:5px;white-space:nowrap;flex-shrink:0}
 .v2-live-inline-drill:hover{color:var(--text);background:color-mix(in srgb, var(--text) 6%, transparent)}
+.v2-live-plan-card{margin:2px 0 6px;border:1px solid color-mix(in srgb, var(--text) 12%, transparent);border-radius:10px;background:color-mix(in srgb, var(--text) 2.5%, transparent);overflow:hidden}
+.v2-live-plan-head{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 10px;background:transparent;border:none;color:var(--text);text-align:left;cursor:pointer;transition:background 140ms ease}
+.v2-live-plan-head:hover{background:color-mix(in srgb, var(--text) 5%, transparent)}
+.v2-live-plan-title-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto}
+.v2-live-plan-title{font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;flex-shrink:0}
+.v2-live-plan-progress{font-size:11.5px;font-weight:600;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, var(--text) 14%, transparent);background:color-mix(in srgb, var(--text) 5%, transparent);color:color-mix(in srgb, var(--text) 78%, transparent);white-space:nowrap;flex-shrink:0}
+.v2-live-plan-active-hint{font-size:12px;color:color-mix(in srgb, var(--text) 64%, transparent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.v2-live-plan-list{list-style:none;margin:0;padding:4px 10px 8px;display:flex;flex-direction:column;gap:4px;border-top:1px solid color-mix(in srgb, var(--text) 8%, transparent)}
+.v2-live-plan-item{display:flex;align-items:center;gap:8px;padding:3px 4px;border-radius:6px;font-size:12.5px;line-height:1.4;color:color-mix(in srgb, var(--text) 78%, transparent)}
+.v2-live-plan-item.is-active{color:var(--text);font-weight:500;background:color-mix(in srgb, var(--text) 5%, transparent)}
+.v2-live-plan-item.is-done{color:color-mix(in srgb, var(--text) 58%, transparent)}
+.v2-live-plan-item.is-done .v2-live-plan-step-title{text-decoration:line-through;text-decoration-color:color-mix(in srgb, var(--text) 28%, transparent)}
+.v2-live-plan-item.is-fail{color:var(--status-danger)}
+.v2-live-plan-item.is-muted{color:color-mix(in srgb, var(--text) 46%, transparent)}
+.v2-live-plan-step-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v2-live-plan-step-status{font-size:11px;color:color-mix(in srgb, var(--text) 50%, transparent);white-space:nowrap;flex-shrink:0}
+.v2-live-plan-item.is-active .v2-live-plan-step-status{color:var(--text)}
+.v2-live-plan-item.is-fail .v2-live-plan-step-status{color:var(--status-danger)}
 .v2-live-thinking{border-left:1.5px solid color-mix(in srgb, var(--text) 14%, transparent);padding:1px 0 1px 11px;margin:2px 0 0 2px}
 .v2-live-thinking-head{display:flex;align-items:center;gap:6px;padding:2px 0;font-size:12.5px;font-weight:500;line-height:1.4;color:color-mix(in srgb, var(--text) 68%, transparent)}
 .v2-live-thinking-head .v2-live-step-svg{width:14px;height:14px}
@@ -3003,3 +3021,841 @@ mark{
 .v2-chat-history-collapse-btn{display:inline-flex;align-items:center;gap:4px;min-height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--edge-strong);background:var(--surface-raised);color:var(--text);font-size:11.5px;font-weight:600;cursor:pointer}
 .v2-chat-history-collapse-btn:hover{background:color-mix(in srgb,var(--text) 12%,var(--surface-raised));border-color:color-mix(in srgb,var(--text) 34%,transparent)}
 .ha-history-panel-bar{margin-bottom:10px}
+
+/* =====================================================================
+ * V2 Global Flat & Dense Layer (2026-12-26)
+ * Extends the sidebar flat-row language to every surface: neutral flat fills,
+ * no decorative shadows/gradients/accent selection bars, fuller type/icons,
+ * and tighter vertical rhythm across Session, Board, Stats, Workspaces,
+ * Settings, Context, search modals and popovers.
+ * ===================================================================== */
+.ha-ui-v2-shell[data-shell-tier]{
+  --ha-r-sm:6px;--ha-r-md:8px;--ha-r-lg:10px;--ha-r-xl:12px;--ha-pill:999px;
+  --ha-topbar-h:44px;
+  --ha-shadow-sheet:none;--ha-shadow-pop:none;
+}
+.ha-ui-v2-shell button:hover,.ha-ui-v2-shell a:hover,.ha-ui-v2-shell [role="button"]:hover{filter:none}
+@media (hover:hover) and (pointer:fine){
+  .ha-ui-v2-shell button:not(:disabled):hover,.ha-ui-v2-shell a:hover,.ha-ui-v2-shell [role="button"]:not([aria-disabled="true"]):hover{filter:none}
+}
+
+/* ---- Global selected / interactive states: flat neutral, no accent bars ---- */
+.ha-ui-v2-shell [aria-selected="true"],
+.ha-ui-v2-shell [aria-pressed="true"],
+.ha-ui-v2-shell .is-selected,
+.ha-ui-v2-shell .selected-proj > .proj-row,
+.ha-ui-v2-shell .tool-tab.active,
+.ha-ui-v2-shell .history-row.active,
+.ha-ui-v2-shell .agent-row.active,
+.ha-ui-v2-shell .sidebar-session-row.is-active,
+.ha-ui-v2-shell .chip-btn.is-selected,
+.ha-ui-v2-shell .pill-tab.is-active,
+.ha-ui-v2-shell .ha-space-index .agent-row.active,
+.ha-ui-v2-shell .ha-space-index .history-row.active{
+  background-color:color-mix(in srgb,var(--text) 8%,transparent);
+  border-color:transparent;color:var(--text);box-shadow:none;
+}
+.ha-ui-v2-shell .ha-space-index .proj-node.selected-proj > .proj-row,
+.ha-ui-v2-shell .ha-space-index .proj-node .proj-row:hover,
+.ha-ui-v2-shell .sb-ceo-row.is-active,
+.ha-ui-v2-shell .sb-ceo-row:hover,
+.ha-ui-v2-shell .session-view-tab.is-active,
+.ha-ui-v2-shell .session-worker-tab.is-active,
+.ha-ui-v2-shell .mobile-exec-tabs button.is-active,
+.ha-ui-v2-shell .mobile-exec-tabs button[aria-selected="true"],
+.ha-ui-v2-shell .group-item.is-selected,
+.ha-ui-v2-shell .ctx-request-node.is-selected,
+.ha-ui-v2-shell .ha-mirror-pill.is-active{
+  background:color-mix(in srgb,var(--text) 8%,transparent);
+  border-color:transparent;color:var(--text);box-shadow:none;
+}
+.ha-ui-v2-shell .ha-workspace-focus{
+  background:color-mix(in srgb,var(--text) 6%,transparent);border:none;color:var(--text);font-size:12px;padding:3px 7px;border-radius:6px;
+}
+.ha-ui-v2-shell .user-bubble,
+.ha-ui-v2-shell .msg.user.is-user-clean .msg-user-bubble,
+.ha-ui-v2-shell .msg-user-bubble{
+  background:color-mix(in srgb,var(--text) 7%,transparent);border:none;box-shadow:none;border-radius:9px;padding:8px 11px;font-size:14.5px;max-width:min(760px,86%);
+}
+.ha-ui-v2-shell .tool-tab,
+.ha-ui-v2-shell .session-view-tab{font-size:13px;padding:5px 9px;border-radius:6px}
+.ha-ui-v2-shell .proj-busy-badge.waiting{color:var(--text-muted);background:transparent;border:none}
+.ha-ui-v2-shell .ha-space-index .proj-node .proj-menu-btn:hover,
+.ha-ui-v2-shell .ws-root-btn:hover:not(:disabled),
+.ha-ui-v2-shell .sb-new-ws-btn:hover{border-color:transparent}
+
+/* ---- Shell / topbar ---- */
+.ha-ui-v2-shell .ha-top-bar-stack{border-bottom:1px solid color-mix(in srgb,var(--edge) 76%,transparent);background:var(--bg)}
+.ha-ui-v2-shell .ha-topbar-single{padding:0 10px;gap:6px}
+.ha-ui-v2-shell #btn-scope-trigger,.ha-ui-v2-shell .scope-trigger{height:30px;padding:0 6px;gap:5px;border-radius:6px}
+.ha-ui-v2-shell .scope-title{font-size:15px;font-weight:650}
+.ha-ui-v2-shell .scope-sub{font-size:12.5px}
+.ha-ui-v2-shell .scope-caret{width:15px;height:15px}
+.ha-ui-v2-shell .ha-topbar-single .top-corner-pill,
+.ha-ui-v2-shell .ha-topbar-single #header-right-actions .subtle-btn,
+.ha-ui-v2-shell .ha-topbar-single .subtle-btn.icon-only-btn{
+  width:32px;height:32px;min-width:32px;border:none;border-radius:7px;background:transparent;color:color-mix(in srgb,var(--text) 74%,transparent);padding:0;
+}
+.ha-ui-v2-shell .ha-topbar-single .top-corner-pill:hover,
+.ha-ui-v2-shell .ha-topbar-single #header-right-actions .subtle-btn:hover,
+.ha-ui-v2-shell .ha-topbar-single .subtle-btn.icon-only-btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ha-topbar-single .top-corner-pill svg,
+.ha-ui-v2-shell .ha-topbar-single #header-right-actions .subtle-btn svg{width:18px;height:18px}
+.ha-ui-v2-shell #ha-busy-pill,.ha-ui-v2-shell .busy-pill{
+  height:30px;padding:0 7px;border:none;border-radius:6px;background:transparent;font-size:12.5px;gap:5px;color:color-mix(in srgb,var(--text) 76%,transparent);
+}
+.ha-ui-v2-shell #ha-busy-pill:hover,.ha-ui-v2-shell .busy-pill:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.ha-ui-v2-shell .brake-all-btn{
+  width:auto !important;min-height:28px !important;padding:0 8px !important;gap:4px;
+  border:none;border-radius:6px;background:transparent;color:var(--status-danger);box-shadow:none;
+}
+.ha-ui-v2-shell .brake-all-btn:hover,.ha-ui-v2-shell .brake-all-btn.hot,
+.ha-ui-v2-shell .ha-space-index .brake-all-btn,
+.ha-ui-v2-shell .ha-space-index .brake-all-btn.hot{
+  background:color-mix(in srgb,var(--status-danger) 12%,transparent);border:none;color:var(--status-danger);border-radius:6px;
+}
+.ha-ui-v2-shell .brake-all-label{font-size:12px;font-weight:650}
+.ha-ui-v2-shell .brake-all-btn svg{width:16px;height:16px}
+.ha-ui-v2-shell .ota-restart-pill,.ha-ui-v2-shell #header-right-actions .ota-restart-pill{
+  border:none;border-radius:6px;background:transparent;color:var(--status-success);font-size:12.5px;font-weight:650;padding:4px 8px;min-height:28px;line-height:1.3;
+}
+.ha-ui-v2-shell .ota-restart-pill:hover{background:color-mix(in srgb,var(--status-success) 10%,transparent);color:var(--status-success)}
+.ha-ui-v2-shell .v2-center-back-btn{
+  min-height:30px;height:30px;padding:0 8px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:color-mix(in srgb,var(--text) 82%,transparent);font-size:13px;font-weight:600;
+}
+.ha-ui-v2-shell .v2-center-back-btn:hover{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text);border-color:transparent}
+.ha-ui-v2-shell .ha-center-panel-stage{padding:6px 14px 18px}
+.ha-ui-v2-shell .ha-stream-canvas{padding:4px 14px 14px}
+.ha-ui-v2-shell .ha-composer-dock,.ha-ui-v2-shell .ha-composer-zone{padding:6px 14px calc(8px + env(safe-area-inset-bottom,0px));border-top:1px solid color-mix(in srgb,var(--edge) 70%,transparent)}
+
+/* widen the main reading/input column so large screens don't waste side space */
+.ha-ui-v2-shell.v1-replica[data-shell-tier="foldable"] .chat-feed,
+.ha-ui-v2-shell.v1-replica[data-shell-tier="foldable"] .ha-composer-zone > *{max-width:800px}
+.ha-ui-v2-shell.v1-replica[data-shell-tier="desktop"] .chat-feed,
+.ha-ui-v2-shell.v1-replica[data-shell-tier="desktop"] .ha-composer-zone > *{max-width:860px}
+.ha-ui-v2-shell.v1-replica[data-shell-tier="wide"] .chat-feed,
+.ha-ui-v2-shell.v1-replica[data-shell-tier="wide"] .ha-composer-zone > *{max-width:900px}
+.ha-ui-v2-shell .stream-turn-block{max-width:100%;margin:0 auto 10px}
+.ha-ui-v2-shell .chat-feed{gap:7px;padding:2px 0 8px}
+.ha-ui-v2-shell .session-scroll{gap:8px}
+.ha-ui-v2-shell .md-body,.ha-ui-v2-shell .md-prose{line-height:1.56}
+.ha-ui-v2-shell .md-prose p,.ha-ui-v2-shell .md-body p{font-size:15px;line-height:1.56;margin:4px 0}
+.ha-ui-v2-shell .md-body p:last-child{margin-bottom:0}
+.ha-ui-v2-shell .md-body h1,.ha-ui-v2-shell .md-body h2,.ha-ui-v2-shell .md-body h3,.ha-ui-v2-shell .md-body h4{font-size:14.5px;margin:8px 0 3px}
+.ha-ui-v2-shell .md-body ul,.ha-ui-v2-shell .md-body ol{margin:3px 0 6px 18px}
+.ha-ui-v2-shell .md-body li{margin:2px 0}
+.ha-ui-v2-shell .md-body code,.ha-ui-v2-shell .md-prose code{font-size:12.5px}
+.ha-ui-v2-shell .md-body pre,.ha-ui-v2-shell .md-prose pre{font-size:12.5px;padding:8px 10px;border-radius:6px}
+.ha-ui-v2-shell .ai-h2{font-size:14.5px;margin:10px 0 5px}
+.ha-ui-v2-shell .msg{padding:7px 10px;border-radius:8px;font-size:14.5px;line-height:1.5}
+.ha-ui-v2-shell .msg.assistant{max-width:78%}
+.ha-ui-v2-shell .msg.system{font-size:12.5px;padding:2px 0}
+.ha-ui-v2-shell .msg.from-agent-msg{border:none;background:transparent}
+.ha-ui-v2-shell .msg.msg-task-conclusion,
+.ha-ui-v2-shell .msg.msg-task-conclusion.is-failed,
+.ha-ui-v2-shell .msg.msg-task-conclusion.is-stopped,
+.ha-ui-v2-shell .msg.msg-task-conclusion.is-blocked{
+  border-left:none;background:transparent;border-radius:0;padding:4px 0;
+}
+.ha-ui-v2-shell .task-conclusion-banner{background:transparent;border:none;padding:0;margin-bottom:4px;border-radius:0}
+.ha-ui-v2-shell .task-conclusion-stamp{border:none;background:transparent;padding:0;font-size:12px;font-weight:650;border-radius:0}
+.ha-ui-v2-shell .task-conclusion-footer{margin-top:8px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--text) 8%,transparent);font-size:12px;letter-spacing:0}
+.ha-ui-v2-shell .task-conclusion-summary{font-size:14px;line-height:1.56;margin-top:6px}
+.ha-ui-v2-shell .task-conclusion-task{font-size:21px;margin:6px 0 5px}
+.ha-ui-v2-shell .task-card,.ha-ui-v2-shell .task-card.active-run,.ha-ui-v2-shell .task-card.succeeded,
+.ha-ui-v2-shell .task-card.failed,.ha-ui-v2-shell .task-card.blocked,.ha-ui-v2-shell .task-card.selected-focus{
+  border:none;background:transparent;border-radius:7px;padding:3px 0;box-shadow:none;
+}
+.ha-ui-v2-shell .live-del-row,.ha-ui-v2-shell .tool-trace-box,.ha-ui-v2-shell .chain-box,.ha-ui-v2-shell .ctx-layer,.ha-ui-v2-shell .trace-item{
+  border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3.5%,transparent);box-shadow:none;
+}
+.ha-ui-v2-shell .live-del-row{padding:7px 9px;margin-bottom:5px}
+.ha-ui-v2-shell .tool-trace-box{margin:5px 0 7px}
+.ha-ui-v2-shell .tool-trace-head{padding:5px 8px;font-size:12.5px}
+.ha-ui-v2-shell .tool-trace-list{padding:3px 8px 7px;font-size:12.5px;border-top:1px solid color-mix(in srgb,var(--text) 5%,transparent)}
+.ha-ui-v2-shell .kind-micro-tag{font-size:12px}
+
+/* ---- Live stream / progress blocks ---- */
+.ha-ui-v2-shell .v2-live-inline-turn{
+  margin-bottom:7px;padding:5px 0;background:transparent;border:none;border-radius:0;box-shadow:none;
+}
+.ha-ui-v2-shell .v2-live-inline-turn .v2-live-inline-head{
+  gap:6px;margin-bottom:3px;padding-bottom:4px;border-bottom:1px solid color-mix(in srgb,var(--text) 7%,transparent);font-size:12.5px;
+}
+.ha-ui-v2-shell .v2-live-inline-turn .v2-live-inline-title{font-size:13.5px;font-weight:600}
+.ha-ui-v2-shell .v2-live-inline-turn .v2-live-inline-drill{font-size:12px;padding:2px 6px}
+.ha-ui-v2-shell .v2-live-inline-turn .v2-live-inline-telemetry{font-size:11.5px;gap:2px 5px}
+.ha-ui-v2-shell .v2-live-stream{padding:5px 0 1px;gap:3px}
+.ha-ui-v2-shell .v2-live-stream-elapsed-row{font-size:12.5px;gap:8px}
+.ha-ui-v2-shell .v2-live-stream-meta{font-size:12px;gap:4px}
+.ha-ui-v2-shell .v2-live-stream-head,.ha-ui-v2-shell .v2-live-inline-turn .v2-live-stream-head{
+  gap:6px;padding:4px 6px;min-height:26px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 3.5%,transparent);
+}
+.ha-ui-v2-shell .v2-live-stream-head:hover{background:color-mix(in srgb,var(--text) 7%,transparent);border-color:transparent}
+.ha-ui-v2-shell .v2-live-stream-title,.ha-ui-v2-shell .v2-live-inline-turn .v2-live-stream-title{font-size:13.5px;line-height:1.4}
+.ha-ui-v2-shell .v2-live-stream-icon,.ha-ui-v2-shell .v2-live-step-svg{width:17px;height:17px}
+.ha-ui-v2-shell .v2-live-stream-body{gap:2px;margin:1px 0 0 1px;padding:1px 0 1px 8px;border-left:1px solid color-mix(in srgb,var(--text) 10%,transparent)}
+.ha-ui-v2-shell .v2-live-stream .v2-live-step-row{padding:3px 6px;min-height:24px;gap:6px;font-size:13px;border-radius:5px}
+.ha-ui-v2-shell .v2-live-stream .v2-live-step-chevron{width:16px;height:16px;border:none;background:transparent;border-radius:4px;font-size:11px}
+.ha-ui-v2-shell .v2-live-stream details[open]>.v2-live-step-row .v2-live-step-chevron{background:transparent}
+.ha-ui-v2-shell .v2-live-stream .v2-live-step-detail{margin:1px 0 4px 22px;padding:6px 8px;font-size:12px;border-radius:4px;border-left:1px solid color-mix(in srgb,var(--text) 14%,transparent)}
+.ha-ui-v2-shell .v2-live-thinking{border-left-width:1px;padding:0 0 0 8px;margin:1px 0 0 1px}
+.ha-ui-v2-shell .v2-live-thinking-head{font-size:13px;padding:1px 0;gap:5px}
+.ha-ui-v2-shell .v2-live-thinking-body{font-size:13px;line-height:1.5}
+.ha-ui-v2-shell .v2-live-ask-step{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);padding:8px 9px;margin:4px 0 5px}
+.ha-ui-v2-shell .v2-live-ask-head{font-size:12.5px;gap:5px}
+.ha-ui-v2-shell .v2-live-ask-question{font-size:14px;line-height:1.55}
+.ha-ui-v2-shell .v2-live-ask-options{gap:4px;margin-top:6px}
+.ha-ui-v2-shell .v2-live-ask-option{border:none;background:color-mix(in srgb,var(--text) 6%,transparent);border-radius:6px;font-size:13px;padding:4px 9px}
+.ha-ui-v2-shell .v2-live-ask-option.is-selected{background:color-mix(in srgb,var(--text) 12%,transparent);border:none}
+.ha-ui-v2-shell .v2-live-ask-answer{font-size:13px;margin-top:5px}
+.ha-ui-v2-shell .v2-live-ask-error{font-size:13px;border-radius:6px;border-left-width:2px}
+
+/* ---- Session second layer: Orchestrator / Workers overview ---- */
+.ha-ui-v2-shell.v1-replica .session-view-toolbar{padding:5px 14px 0;min-height:32px;gap:6px}
+.ha-ui-v2-shell .session-view-tab{gap:5px;padding:4px 8px;font-size:12.5px}
+.ha-ui-v2-shell .session-view-count{font-size:11px;line-height:15px;padding:0 5px;background:color-mix(in srgb,var(--text) 7%,transparent)}
+.ha-ui-v2-shell .session-subview-scroll{padding:10px 14px 20px}
+.ha-ui-v2-shell .session-subview-inner{gap:8px;max-width:1120px}
+.ha-ui-v2-shell .session-subview-title{font-size:18px}
+.ha-ui-v2-shell .session-subview-desc{font-size:12.5px;margin-top:2px}
+.ha-ui-v2-shell .session-stat-grid{gap:6px}
+.ha-ui-v2-shell .session-stat-card{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3.5%,transparent);padding:8px 10px}
+.ha-ui-v2-shell .session-stat-label{font-size:12px;margin-bottom:3px;gap:4px}
+.ha-ui-v2-shell .session-stat-value{font-size:22px}
+.ha-ui-v2-shell .session-stat-value small{font-size:12px}
+.ha-ui-v2-shell .session-stat-note{font-size:11.5px;margin-top:2px}
+.ha-ui-v2-shell .session-stat-summary{border:none;border-radius:0;background:transparent;padding:2px 0;margin-bottom:4px;font-size:12.5px;gap:5px 9px}
+.ha-ui-v2-shell .session-worker-tabs{gap:4px;padding-bottom:6px;border-bottom:1px solid color-mix(in srgb,var(--text) 7%,transparent)}
+.ha-ui-v2-shell .session-worker-tab{border:none;border-radius:6px;padding:4px 8px;font-size:12px;max-width:240px;background:transparent}
+.ha-ui-v2-shell .session-worker-tab:hover{background:color-mix(in srgb,var(--text) 6%,transparent);border-color:transparent}
+.ha-ui-v2-shell .session-overview-list{gap:0}
+.ha-ui-v2-shell .session-overview-row{border:none;border-bottom:1px solid color-mix(in srgb,var(--text) 6%,transparent);border-radius:0;background:transparent;padding:6px 2px;gap:8px}
+.ha-ui-v2-shell .session-overview-row:hover{background:color-mix(in srgb,var(--text) 4%,transparent);border-color:transparent}
+.ha-ui-v2-shell .session-overview-title{font-size:13.5px;font-weight:600}
+.ha-ui-v2-shell .session-overview-note{font-size:12px}
+.ha-ui-v2-shell .session-overview-role{border:none;background:transparent;padding:0;font-size:11.5px;color:var(--text-muted)}
+.ha-ui-v2-shell .session-overview-status{font-size:11.5px}
+.ha-ui-v2-shell .session-focus-card{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3.5%,transparent);padding:9px 11px}
+.ha-ui-v2-shell .session-focus-title{font-size:14.5px}
+.ha-ui-v2-shell .session-focus-meta{font-size:12.5px;margin-top:2px}
+.ha-ui-v2-shell .session-focus-note{font-size:13px;line-height:1.55;margin-top:8px;padding-top:7px;border-top:1px solid color-mix(in srgb,var(--text) 7%,transparent)}
+.ha-ui-v2-shell .session-empty-overview{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3%,transparent);font-size:13px;padding:14px 10px}
+
+/* ---- Board ---- */
+.ha-ui-v2-shell .ha-board-page{gap:8px}
+.ha-ui-v2-shell .ha-board-head{align-items:center;gap:8px}
+.ha-ui-v2-shell .ha-board-title{font-size:20px;font-weight:680}
+.ha-ui-v2-shell .ha-board-sub{font-size:12.5px;margin-top:2px}
+.ha-ui-v2-shell .ha-board-live,.ha-ui-v2-shell .ha-board-stat{
+  border:none;border-radius:0;background:transparent;padding:2px 0;gap:5px;font-size:12.5px;color:var(--text-muted);
+}
+.ha-ui-v2-shell .ha-board-live svg,.ha-ui-v2-shell .ha-board-stat svg{width:14px;height:14px}
+.ha-ui-v2-shell .ha-board-stats{gap:12px}
+.ha-ui-v2-shell .ha-board-grid{gap:8px}
+.ha-ui-v2-shell .ha-board-lane{border:none;border-radius:0;background:transparent;padding:0;gap:5px}
+.ha-ui-v2-shell .ha-board-lane-head{
+  gap:5px;font-size:13px;font-weight:650;padding:0 2px 4px;border-bottom:1px solid color-mix(in srgb,var(--text) 8%,transparent);
+}
+.ha-ui-v2-shell .ha-board-lane-count{margin-left:auto;padding:0 2px;border-radius:0;background:transparent;font-size:11.5px}
+.ha-ui-v2-shell .ha-board-cards{gap:5px}
+.ha-ui-v2-shell .ha-board-card{
+  gap:4px;padding:8px 9px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);transition:background-color 120ms ease;
+}
+.ha-ui-v2-shell .ha-board-card:hover{background:color-mix(in srgb,var(--text) 7%,transparent);border-color:transparent}
+.ha-ui-v2-shell .ha-board-card-title{font-size:13.5px;font-weight:620;line-height:1.4}
+.ha-ui-v2-shell .ha-board-card-desc{font-size:12px;line-height:1.45}
+.ha-ui-v2-shell .ha-board-card-foot{gap:5px;margin-top:1px}
+.ha-ui-v2-shell .ha-board-role{padding:0;border:none;background:transparent;border-radius:0;font-size:11.5px;font-weight:600;color:var(--text-muted)}
+.ha-ui-v2-shell .ha-board-status,.ha-ui-v2-shell .ha-board-worker-badge{font-size:11.5px;gap:4px}
+.ha-ui-v2-shell .ha-board-empty{padding:10px 8px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3%,transparent);font-size:12.5px}
+@media (max-width:599px){
+  .ha-ui-v2-shell .ha-center-panel-stage{padding:6px 10px 16px}
+  .ha-ui-v2-shell .ha-board-grid{gap:8px}
+}
+
+/* ---- Usage statistics ---- */
+.ha-ui-v2-shell .stats-page{gap:8px;max-width:1060px;padding:0 0 16px}
+.ha-ui-v2-shell .stats-head{gap:6px}
+.ha-ui-v2-shell .stats-title{font-size:19px}
+.ha-ui-v2-shell .stats-back-btn,.ha-ui-v2-shell .stats-refresh-btn{
+  height:30px;padding:0 10px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text);font-size:13px;
+}
+.ha-ui-v2-shell .stats-back-btn:hover,.ha-ui-v2-shell .stats-refresh-btn:hover{background:color-mix(in srgb,var(--text) 10%,transparent);border-color:transparent}
+.ha-ui-v2-shell .stats-source-pill{height:auto;padding:0 2px;border:none;border-radius:0;background:transparent;font-size:12.5px;gap:5px}
+.ha-ui-v2-shell .stats-filter-bar{gap:6px}
+.ha-ui-v2-shell .stats-pill-group{padding:0;gap:2px;border:none;border-radius:0;background:transparent}
+.ha-ui-v2-shell .stats-pill{height:30px;padding:0 10px;border-radius:6px;font-size:13px}
+.ha-ui-v2-shell .stats-pill.is-active{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text);font-weight:650}
+.ha-ui-v2-shell .stats-kpi-grid{gap:6px}
+.ha-ui-v2-shell .stats-kpi-card{padding:8px 10px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);gap:2px}
+.ha-ui-v2-shell .stats-kpi-label{font-size:12.5px;gap:4px}
+.ha-ui-v2-shell .stats-kpi-value{font-size:21px}
+.ha-ui-v2-shell .stats-kpi-sub{font-size:12px}
+.ha-ui-v2-shell .stats-trend-card{padding:9px 10px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);gap:7px}
+.ha-ui-v2-shell .stats-section-head{font-size:13.5px;gap:6px}
+.ha-ui-v2-shell .stats-bars{height:100px;gap:6px}
+.ha-ui-v2-shell .stats-bar-fill{max-width:22px;border-radius:2px 2px 0 0}
+.ha-ui-v2-shell .stats-bar-lbl{font-size:11px}
+.ha-ui-v2-shell .stats-tab-strip{gap:4px;padding-bottom:1px}
+.ha-ui-v2-shell .stats-tab-btn{height:28px;padding:0 9px;border:none;border-radius:6px;background:transparent;font-size:12.5px}
+.ha-ui-v2-shell .stats-tab-btn.is-active{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text);border-color:transparent;font-weight:650}
+.ha-ui-v2-shell .stats-empty-card{padding:14px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3%,transparent);font-size:13.5px}
+.ha-ui-v2-shell .hairline-table{border:none;border-radius:7px;font-size:13.5px;background:color-mix(in srgb,var(--text) 3%,transparent)}
+.ha-ui-v2-shell .hairline-table th{background:transparent;font-size:12.5px;font-weight:600;padding:5px 9px}
+.ha-ui-v2-shell .hairline-table td{padding:5px 9px;border-bottom:1px solid color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .hairline-table th,.ha-ui-v2-shell .hairline-table td{text-align:left}
+
+/* ---- Workspaces directory picker ---- */
+.ha-ui-v2-shell .group-box.ws-picker-shell{
+  display:flex;flex-direction:column;gap:7px;padding:0;margin-bottom:0;border:none;border-radius:0;background:transparent;box-shadow:none;
+}
+.ha-ui-v2-shell .ws-panel-top-bar{gap:6px;margin-bottom:6px}
+.ha-ui-v2-shell .ws-picker-bar{gap:6px}
+.ha-ui-v2-shell .ws-picker-roots{gap:4px}
+.ha-ui-v2-shell .ws-root-btn{
+  padding:5px 9px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:12.5px;font-weight:550;
+}
+.ha-ui-v2-shell .ws-root-btn:hover:not(:disabled){background:color-mix(in srgb,var(--text) 10%,transparent);border-color:transparent}
+.ha-ui-v2-shell .ws-breadcrumbs{
+  gap:1px;padding:4px 7px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 4%,transparent);font-size:12.5px;
+}
+.ha-ui-v2-shell .ws-crumb-btn{padding:2px 4px;border-radius:4px}
+.ha-ui-v2-shell .ws-crumb-muted{font-size:12.5px}
+.ha-ui-v2-shell .mono-input{
+  min-height:34px;margin-top:3px;padding:6px 9px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 4%,transparent);font-size:14px;
+}
+.ha-ui-v2-shell .mono-input:focus{background:color-mix(in srgb,var(--text) 6%,transparent);border-color:transparent;box-shadow:none;outline:none}
+.ha-ui-v2-shell .ws-dir-list{
+  border:none;border-radius:0;background:transparent;max-height:min(420px,48dvh);
+}
+.ha-ui-v2-shell .ws-dir-row{padding:2px 5px;border-bottom:1px solid color-mix(in srgb,var(--text) 5%,transparent);gap:6px}
+.ha-ui-v2-shell .ws-dir-row:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+.ha-ui-v2-shell .ws-dir-open-btn{gap:6px;padding:5px 4px;font-size:14.5px;font-weight:520}
+.ha-ui-v2-shell .ws-dir-open-btn .ha-ic{color:var(--text-muted)}
+.ha-ui-v2-shell .ws-dir-open-btn .ha-ic svg{width:18px;height:18px}
+.ha-ui-v2-shell .ws-dir-chevron{font-size:15px}
+.ha-ui-v2-shell .ws-dir-add-btn{
+  padding:4px 8px;border:none;border-radius:6px;background:transparent;color:color-mix(in srgb,var(--text) 68%,transparent);font-size:12.5px;font-weight:600;
+}
+.ha-ui-v2-shell .ws-dir-add-btn:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);border-color:transparent}
+.ha-ui-v2-shell .ws-dir-add-primary{
+  padding:5px 10px;border:none;border-radius:6px;background:var(--text);color:var(--bg);font-size:13px;font-weight:650;
+}
+.ha-ui-v2-shell .ws-dir-add-primary:hover{opacity:.88}
+.ha-ui-v2-shell .ws-dir-added-pill{padding:2px 4px;border:none;border-radius:0;background:transparent;color:var(--status-success);font-size:12px}
+.ha-ui-v2-shell .ws-picker-footer{gap:6px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--text) 8%,transparent)}
+.ha-ui-v2-shell .ws-picker-foot-row{gap:6px}
+.ha-ui-v2-shell .ws-picker-foot-row .mono-input{margin-top:0}
+.ha-ui-v2-shell .ws-jump-btn{
+  flex:0 0 auto;height:34px;padding:0 12px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text);font-size:13px;font-weight:600;
+}
+.ha-ui-v2-shell .ws-submit-btn,.ha-ui-v2-shell .mini-pill-action.is-primary{
+  background:var(--text);color:var(--bg);border:none;border-radius:6px;font-size:13px;font-weight:650;
+}
+.ha-ui-v2-shell .ws-submit-btn{padding:6px 12px}
+.ha-ui-v2-shell .ws-dir-error{font-size:13px;padding:8px 4px}
+
+/* ---- Sidebar remaining flat-dense polish ---- */
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .sb-top{padding:8px 10px 6px;gap:6px}
+.ha-ui-v2-shell .ha-sessions-sidebar .brand{gap:7px;font-size:15px;font-weight:680}
+.ha-ui-v2-shell .ha-sessions-sidebar .brand-mark{width:26px;height:26px;border-radius:6px;font-size:14px;font-weight:800}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-search-wrap{padding:0 8px 8px;gap:5px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-search-btn{
+  height:32px;padding:0 8px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 5%,transparent);font-size:13px;gap:6px;
+}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-search-btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);border-color:transparent;color:var(--text)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-search-btn svg,.ha-ui-v2-shell .ha-sessions-sidebar .sb-new-btn svg{width:17px;height:17px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-new-btn{
+  width:32px;height:32px;flex-basis:32px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 5%,transparent);color:color-mix(in srgb,var(--text) 78%,transparent);
+}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-new-btn:hover{background:color-mix(in srgb,var(--text) 9%,transparent);border-color:transparent;color:var(--text)}
+.ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar > .sb-scroll{padding:2px 6px 12px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-pin{margin-bottom:2px;gap:3px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-row{padding:6px 7px;gap:6px;border-radius:6px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-row:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-row.is-active{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-ic svg{width:18px;height:18px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-title{font-size:14px;font-weight:650;line-height:1.25}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-sub{font-size:12px;line-height:1.3}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-section-label{padding:6px 6px 3px;font-size:12px;gap:4px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-new-ws-btn{
+  padding:2px 6px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 7%,transparent);color:color-mix(in srgb,var(--text) 80%,transparent);font-size:12px;font-weight:600;line-height:16px;
+}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-new-ws-btn:hover{background:color-mix(in srgb,var(--text) 11%,transparent);border-color:transparent;color:var(--text)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-new-ws-btn svg{width:14px;height:14px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-foot{padding:6px 8px calc(8px + env(safe-area-inset-bottom,0px));gap:4px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-quick-grid{gap:3px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-quick-chip{
+  height:28px;padding:0 4px;border:none;border-radius:6px;background:transparent;color:color-mix(in srgb,var(--text) 72%,transparent);font-size:12px;font-weight:550;gap:3px;
+}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-quick-chip:hover{background:color-mix(in srgb,var(--text) 8%,transparent);border-color:transparent;color:var(--text)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-account-row{padding:3px 4px;gap:4px;border-radius:6px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-account-row .icon-only-btn{width:28px;height:28px;min-width:28px;border:none;background:transparent;color:var(--text-muted);border-radius:6px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-account-row .icon-only-btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-account-row .icon-only-btn svg{width:18px;height:18px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-node-info{gap:6px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-node-info .dot.live{width:8px;height:8px;box-shadow:none;animation:none}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-node-name{font-size:13px;font-weight:600}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-node-sub{font-size:11.5px}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-ceo-ic,.ha-ui-v2-shell .ha-sessions-sidebar .sb-search-btn .ha-ic{color:color-mix(in srgb,var(--text) 68%,transparent)}
+
+/* ---- Settings drawer & generic grouped forms ---- */
+.ha-ui-v2-shell .ha-adaptive-drawer{border-radius:0;box-shadow:none}
+.ha-ui-v2-shell .ha-adaptive-drawer.is-right-overlay{width:min(440px,90vw);border-left:1px solid var(--edge);box-shadow:none}
+.ha-ui-v2-shell .ha-adaptive-drawer.is-bottom-open{border-radius:14px 14px 0 0;box-shadow:none}
+.ha-ui-v2-shell .drawer-grabber-head{
+  padding:10px 12px;min-height:44px;font-size:15px;font-weight:650;line-height:1.3;border-bottom:1px solid color-mix(in srgb,var(--text) 8%,transparent);background:var(--surface);
+}
+.ha-ui-v2-shell .drawer-grabber-head .subtle-btn.icon-only-btn{width:28px;height:28px;min-width:28px;border:none;background:transparent;color:var(--text-muted);border-radius:6px}
+.ha-ui-v2-shell .drawer-grabber-head .subtle-btn.icon-only-btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.ha-ui-v2-shell .drawer-grabber-head svg{width:16px;height:16px}
+.ha-ui-v2-shell .drawer-scroll-body{padding:9px 12px 12px}
+.ha-ui-v2-shell .v2-settings-home{gap:9px;padding:2px 0 12px}
+.ha-ui-v2-shell .v2-settings-section{gap:4px}
+.ha-ui-v2-shell .v2-settings-section-title{padding:0 2px;font-size:12.5px;font-weight:650;letter-spacing:.01em}
+.ha-ui-v2-shell .v2-settings-list{border:none;border-radius:0;background:transparent;overflow:visible}
+.ha-ui-v2-shell .v2-settings-row{
+  min-height:46px;padding:7px 4px;gap:8px;border:none;border-bottom:1px solid color-mix(in srgb,var(--text) 6%,transparent);border-radius:0;
+}
+.ha-ui-v2-shell .v2-settings-row:last-child{border-bottom:none}
+.ha-ui-v2-shell .v2-settings-row:hover{background:color-mix(in srgb,var(--text) 4%,transparent)}
+.ha-ui-v2-shell .v2-settings-row-icon{width:28px;height:28px;flex:0 0 28px;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.ha-ui-v2-shell .v2-settings-row-icon svg{width:19px;height:19px}
+.ha-ui-v2-shell .v2-settings-row-body{gap:1px}
+.ha-ui-v2-shell .v2-settings-row-title{font-size:14.5px;font-weight:600;line-height:1.25}
+.ha-ui-v2-shell .v2-settings-row-sub{font-size:12.5px;line-height:1.3}
+.ha-ui-v2-shell .v2-settings-row-meta{font-size:12px;gap:4px;max-width:44%}
+.ha-ui-v2-shell .v2-settings-chevron{font-size:17px}
+.ha-ui-v2-shell .v2-settings-subhead{padding:4px 0 8px;margin-bottom:6px;border-bottom:1px solid color-mix(in srgb,var(--text) 8%,transparent);gap:8px}
+.ha-ui-v2-shell .v2-settings-back-btn{min-height:30px;padding:0 9px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text);font-size:13px}
+.ha-ui-v2-shell .v2-settings-subhead-title{font-size:15px}
+.ha-ui-v2-shell .v2-settings-subbody{gap:7px;padding-bottom:12px}
+.ha-ui-v2-shell .group-box,.ha-ui-v2-shell .chain-box{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3%,transparent);margin-bottom:6px}
+.ha-ui-v2-shell .group-item{padding:7px 10px;gap:8px;font-size:13.5px;border-bottom:1px solid color-mix(in srgb,var(--text) 5%,transparent)}
+.ha-ui-v2-shell .group-item:last-child{border-bottom:none}
+.ha-ui-v2-shell .group-item.is-selected{background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .settings-sec-label{margin:9px 2px 4px;font-size:12.5px;gap:6px}
+.ha-ui-v2-shell .mono-field-row{padding:8px 10px;border-bottom:1px solid color-mix(in srgb,var(--text) 5%,transparent)}
+.ha-ui-v2-shell .v2-form-stack{gap:9px}
+.ha-ui-v2-shell .v2-form-grid-2{gap:8px}
+.ha-ui-v2-shell .v2-form-label{font-size:13px}
+.ha-ui-v2-shell .v2-form-hint{font-size:12px}
+.ha-ui-v2-shell .v2-form-actions{gap:6px;margin-top:2px}
+.ha-ui-v2-shell .v2-form-actions .mini-pill-action{min-height:34px;padding:6px 12px;font-size:13px}
+.ha-ui-v2-shell .v2-prov-pool-url{font-size:12px}
+
+/* ---- Global button / chip / pill language ---- */
+.ha-ui-v2-shell .chip-btn,.ha-ui-v2-shell .mini-pill-action,.ha-ui-v2-shell .pill-tab,
+.ha-ui-v2-shell .subtle-btn,.ha-ui-v2-shell .deliv-mini-btn,.ha-ui-v2-shell .settings-tier-btn{
+  border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 6%,transparent);
+  color:color-mix(in srgb,var(--text) 82%,transparent);font-size:12.5px;padding:5px 10px;
+}
+.ha-ui-v2-shell .chip-btn:hover,.ha-ui-v2-shell .mini-pill-action:hover,.ha-ui-v2-shell .pill-tab:hover,
+.ha-ui-v2-shell .subtle-btn:hover,.ha-ui-v2-shell .deliv-mini-btn:hover,.ha-ui-v2-shell .settings-tier-btn:hover{
+  background:color-mix(in srgb,var(--text) 10%,transparent);border-color:transparent;color:var(--text);
+}
+.ha-ui-v2-shell .settings-tier-btn{padding:7px 9px;border-radius:6px;font-size:13px}
+.ha-ui-v2-shell .settings-tier-btn.is-active,.ha-ui-v2-shell .pill-tab.is-active{
+  background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text);border:none;font-weight:650;
+}
+.ha-ui-v2-shell .chip-btn.is-danger{border:none;color:var(--status-danger);background:color-mix(in srgb,var(--status-danger) 8%,transparent)}
+.ha-ui-v2-shell .text-link-mini{font-size:12.5px}
+.ha-ui-v2-shell .dotted-btn{font-size:13.5px}
+
+/* ---- Composer ---- */
+.ha-ui-v2-shell .composer{
+  gap:4px;padding:8px 10px 6px;border:none;border-radius:10px;background:color-mix(in srgb,var(--text) 4%,transparent);box-shadow:none;
+}
+.ha-ui-v2-shell .composer:focus-within{box-shadow:none;border:none;background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .composer textarea{
+  padding:4px 4px;font-size:14.5px;line-height:1.5;min-height:44px;max-height:min(180px,30dvh);
+}
+.ha-ui-v2-shell .composer-toolbar{padding-top:4px;border-top:none;gap:4px 6px}
+.ha-ui-v2-shell .composer-toolbar-left,.ha-ui-v2-shell .composer-toolbar-right{gap:4px}
+.ha-ui-v2-shell .composer-icon-btn,.ha-ui-v2-shell .comp-plus,.ha-ui-v2-shell #btn-composer-plus{
+  width:28px;height:28px;border:none;border-radius:6px;background:transparent;color:color-mix(in srgb,var(--text) 72%,transparent);
+}
+.ha-ui-v2-shell .composer-icon-btn:hover,.ha-ui-v2-shell .comp-plus:hover,.ha-ui-v2-shell #btn-composer-plus:hover,
+.ha-ui-v2-shell .comp-plus.is-open,.ha-ui-v2-shell #btn-composer-plus[aria-expanded="true"]{
+  background:color-mix(in srgb,var(--text) 8%,transparent);border:none;color:var(--text);
+}
+.ha-ui-v2-shell .composer-icon-btn svg,.ha-ui-v2-shell .comp-plus svg,.ha-ui-v2-shell #btn-composer-plus svg{width:17px;height:17px}
+.ha-ui-v2-shell .composer-select,.ha-ui-v2-shell .composer-provider-picker-btn{
+  border:none;border-radius:6px;background-color:transparent;padding:4px 22px 4px 7px;font-size:13px;line-height:19px;max-width:min(220px,44vw);
+}
+.ha-ui-v2-shell .composer-select:hover,.ha-ui-v2-shell .composer-select:focus{background-color:color-mix(in srgb,var(--text) 6%,transparent);border-color:transparent}
+.ha-ui-v2-shell .composer-context-ring{width:28px;height:28px;flex-basis:28px}
+.ha-ui-v2-shell .composer-context-ring-svg{width:28px;height:28px}
+.ha-ui-v2-shell .composer-context-ring-num{font-size:10px}
+.ha-ui-v2-shell .composer-more-btn{padding:4px 7px;font-size:12.5px;border-radius:6px}
+.ha-ui-v2-shell .composer-advanced{gap:5px;padding-top:4px;margin-top:2px;border-top:1px solid color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .composer-advanced > .composer-alt-mode-btn{font-size:12px;padding:2px 7px}
+.ha-ui-v2-shell .composer-ctx-pill{padding:3px 7px;border:none;background:color-mix(in srgb,var(--text) 5%,transparent);font-size:12px;gap:4px}
+.ha-ui-v2-shell .composer-send-btn{width:30px;height:30px;border-radius:999px;background:var(--text);color:var(--bg)}
+.ha-ui-v2-shell .composer-send-btn:hover{background:var(--text);color:var(--bg);opacity:.88}
+.ha-ui-v2-shell .composer-send-btn svg{width:17px;height:17px}
+.ha-ui-v2-shell .composer-stop-btn{width:30px;height:30px;border:none;background:transparent;color:var(--status-danger)}
+.ha-ui-v2-shell .composer-stop-btn:hover{background:color-mix(in srgb,var(--status-danger) 10%,transparent)}
+.ha-ui-v2-shell #ha-composer-input:focus{box-shadow:none;border-color:transparent;outline:none}
+.ha-ui-v2-shell .scope-whisper-pill{padding:3px 9px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 5%,transparent);font-size:12px}
+.ha-ui-v2-shell .ha-composer-zone{position:relative}
+
+/* ---- Popovers & modals ---- */
+.ha-ui-v2-shell #ha-scope-menu,.ha-ui-v2-shell .scope-menu,
+.ha-ui-v2-shell #ha-composer-plus-pop,.ha-ui-v2-shell .popover,
+.ha-ui-v2-shell .v2-task-dock-popover,.ha-ui-v2-shell .v2-msg-more-menu,
+.ha-ui-v2-shell .slash-popup,.ha-ui-v2-shell .ha-freshness-panel,
+.ha-ui-v2-shell .ws-modal-dialog,.ha-ui-v2-shell .ha-v2-confirm-card,
+.ha-ui-v2-shell .ha-danger-card,.ha-ui-v2-shell .modal-card,.ha-ui-v2-shell .dialog-card{
+  border:1px solid var(--edge);border-radius:10px;box-shadow:none;background:var(--surface);
+}
+.ha-ui-v2-shell #ha-composer-plus-pop,.ha-ui-v2-shell .popover{padding:8px;gap:6px}
+.ha-ui-v2-shell #ha-scope-menu,.ha-ui-v2-shell .scope-menu{padding:5px;gap:1px;border-radius:8px}
+.ha-ui-v2-shell .pop-title{font-size:12px;padding:0 3px}
+.ha-ui-v2-shell .cap-grid{gap:4px}
+.ha-ui-v2-shell .cap-tile{padding:7px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 4%,transparent);gap:2px}
+.ha-ui-v2-shell .cap-tile:hover{background:color-mix(in srgb,var(--text) 7%,transparent);border-color:transparent}
+.ha-ui-v2-shell .cap-tile-lbl{font-size:13px}
+.ha-ui-v2-shell .cap-tile-sub{font-size:11.5px}
+.ha-ui-v2-shell .pop-row{font-size:13px;padding:6px 7px;border-radius:6px}
+.ha-ui-v2-shell .pop-row:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
+
+/* ---- Global search modal ---- */
+.ha-ui-v2-shell #ha-global-search-modal{padding:44px 12px 12px}
+.ha-ui-v2-shell #ha-global-search-modal .modal-card{border-radius:10px}
+.ha-ui-v2-shell .search-input-row{padding:9px 12px;gap:8px;border-bottom:1px solid color-mix(in srgb,var(--text) 7%,transparent)}
+.ha-ui-v2-shell .search-input-row input{font-size:15px}
+.ha-ui-v2-shell .search-input-ic svg{width:18px;height:18px}
+.ha-ui-v2-shell .search-loading-tag{font-size:12px}
+.ha-ui-v2-shell .search-filters{padding:6px 12px;gap:4px;border-bottom:1px solid color-mix(in srgb,var(--text) 7%,transparent);background:transparent}
+.ha-ui-v2-shell .filter-chip{
+  height:26px;padding:0 8px;border:none;border-radius:6px;background:transparent;font-size:12.5px;gap:3px;
+}
+.ha-ui-v2-shell .filter-chip:hover{background:color-mix(in srgb,var(--text) 6%,transparent);border-color:transparent}
+.ha-ui-v2-shell .filter-chip.is-active{background:color-mix(in srgb,var(--text) 9%,transparent);border:none;color:var(--text);font-weight:600}
+.ha-ui-v2-shell .search-results{padding:6px;gap:2px}
+.ha-ui-v2-shell .search-hit{padding:7px 8px;border-radius:6px;gap:2px}
+.ha-ui-v2-shell .search-hit:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .search-hit-title{font-size:14px;gap:5px}
+.ha-ui-v2-shell .search-hit-proj,.ha-ui-v2-shell .search-hit-badge{
+  padding:1px 5px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:11px;
+}
+.ha-ui-v2-shell .search-hit-badge.is-live{color:var(--status-success);border:none}
+.ha-ui-v2-shell .search-hit-snippet{font-size:12.5px;line-height:1.45}
+.ha-ui-v2-shell .search-hit-meta{font-size:11.5px}
+.ha-ui-v2-shell .search-empty{font-size:13.5px;padding:18px 10px}
+
+/* ---- Context drawer / tree & layer detail ---- */
+.ha-ui-v2-shell .ctx-inspect{gap:7px}
+.ha-ui-v2-shell .ctx-inspect-head{font-size:13px;gap:6px}
+.ha-ui-v2-shell .ctx-inspect-title{font-size:13.5px;font-weight:650}
+.ha-ui-v2-shell .ctx-inspect-meta{font-size:11.5px}
+.ha-ui-v2-shell .ctx-request-frame{
+  gap:6px;padding:0;border:none;border-radius:0;background:transparent;box-shadow:none;
+}
+.ha-ui-v2-shell .ctx-request-frame>.ctx-inspect-head{margin-bottom:0;padding-bottom:5px;border-bottom:1px solid color-mix(in srgb,var(--text) 8%,transparent)}
+.ha-ui-v2-shell .ctx-budget-card{
+  gap:5px;padding:8px 9px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);
+}
+.ha-ui-v2-shell .ctx-budget-title{font-size:12.5px;font-weight:650}
+.ha-ui-v2-shell .ctx-budget-used{font-size:14px}
+.ha-ui-v2-shell .ctx-budget-pct{font-size:12px}
+.ha-ui-v2-shell .ctx-budget-source{padding:0 5px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:11.5px}
+.ha-ui-v2-shell .ctx-budget-bar{height:4px;border-radius:0;background:color-mix(in srgb,var(--text) 10%,transparent)}
+.ha-ui-v2-shell .ctx-budget-bar i{border-radius:0}
+.ha-ui-v2-shell .ctx-budget-segs{gap:3px}
+.ha-ui-v2-shell .ctx-budget-seg{
+  gap:1px;padding:4px 7px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 4%,transparent);
+}
+.ha-ui-v2-shell .ctx-budget-seg-head{font-size:12.5px;gap:5px}
+.ha-ui-v2-shell .ctx-budget-seg-val{font-size:11.5px}
+.ha-ui-v2-shell .ctx-budget-seg-note{font-size:11.5px;line-height:1.35}
+.ha-ui-v2-shell .ctx-treemap{
+  gap:3px;padding:0;border:none;border-radius:0;background:transparent;
+}
+.ha-ui-v2-shell .ctx-treemap-cell{
+  gap:1px;padding:4px 8px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);
+}
+.ha-ui-v2-shell .ctx-treemap-cell:hover{background:color-mix(in srgb,var(--text) 9%,transparent);border-color:transparent}
+.ha-ui-v2-shell .ctx-treemap-cell.is-lifetime{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.ha-ui-v2-shell .ctx-treemap-cell.is-task,.ha-ui-v2-shell .ctx-treemap-cell.is-history{background:color-mix(in srgb,var(--text) 5.5%,transparent)}
+.ha-ui-v2-shell .ctx-treemap-cell.is-turn{background:color-mix(in srgb,var(--text) 4%,transparent);border:none}
+.ha-ui-v2-shell .ctx-treemap-cell.is-other{background:color-mix(in srgb,var(--text) 5%,transparent)}
+.ha-ui-v2-shell .ctx-treemap-row{gap:5px}
+.ha-ui-v2-shell .ctx-treemap-name{font-size:13.5px;font-weight:600;line-height:1.3}
+.ha-ui-v2-shell .ctx-treemap-size{font-size:11.5px}
+.ha-ui-v2-shell .ctx-treemap-pct{font-size:11px;min-width:36px}
+.ha-ui-v2-shell .ctx-treemap-summary{font-size:11.5px;line-height:1.3}
+.ha-ui-v2-shell .ctx-treemap-empty,.ha-ui-v2-shell .ctx-empty-line{border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 3.5%,transparent);font-size:12.5px;padding:10px}
+.ha-ui-v2-shell .ctx-layer-list,.ha-ui-v2-shell .ctx-request-list{gap:3px}
+.ha-ui-v2-shell .ctx-layer-node,.ha-ui-v2-shell .ctx-request-node{
+  border:none;border-radius:0;background:transparent;border-bottom:1px solid color-mix(in srgb,var(--text) 6%,transparent);
+}
+.ha-ui-v2-shell .ctx-layer-head,.ha-ui-v2-shell .ctx-request-head{padding:5px 2px;font-size:13px;gap:6px;line-height:1.35}
+.ha-ui-v2-shell .ctx-layer-head::before,.ha-ui-v2-shell .ctx-request-head::before{font-size:10px}
+.ha-ui-v2-shell .ctx-layer-order,.ha-ui-v2-shell .ctx-request-num,
+.ha-ui-v2-shell .ctx-layer-role,.ha-ui-v2-shell .ctx-request-phase{font-size:11.5px}
+.ha-ui-v2-shell .ctx-layer-bytes,.ha-ui-v2-shell .ctx-request-meta{font-size:11.5px}
+.ha-ui-v2-shell .ctx-badge{padding:1px 5px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:11px;line-height:1.5}
+.ha-ui-v2-shell .ctx-layer-body,.ha-ui-v2-shell .ctx-request-body{padding:0 2px 7px;border-top:1px solid color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .ctx-layer-summary{font-size:12.5px;padding:5px 0 2px;line-height:1.45}
+.ha-ui-v2-shell .ctx-layer-summary-inline{font-size:11.5px}
+.ha-ui-v2-shell .ctx-layer-detail-btn{padding:2px 6px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:11.5px}
+.ha-ui-v2-shell .ctx-layer-content,.ha-ui-v2-shell .ctx-msg-content{
+  margin:4px 0 0;padding:6px 8px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 4%,transparent);font-size:12px;line-height:1.45;
+}
+.ha-ui-v2-shell .ctx-request-usage,.ha-ui-v2-shell .ctx-request-hint{font-size:11.5px;padding:4px 0 0}
+.ha-ui-v2-shell .ctx-sub-title{margin:7px 0 4px;font-size:12.5px}
+.ha-ui-v2-shell .ctx-msg-node,.ha-ui-v2-shell .ctx-tool-node{
+  margin:2px 0;border:none;border-bottom:1px solid color-mix(in srgb,var(--text) 5%,transparent);border-radius:0;background:transparent;
+}
+.ha-ui-v2-shell .ctx-msg-head{padding:4px 2px;font-size:12px;gap:6px}
+.ha-ui-v2-shell .ctx-msg-index{font-size:11px}
+.ha-ui-v2-shell .ctx-msg-tokens{font-size:11px}
+.ha-ui-v2-shell .ctx-msg-preview{font-size:11.5px}
+.ha-ui-v2-shell .ctx-live-msg-head .ctx-msg-tokens{font-size:11px}
+.ha-ui-v2-shell .ctx-live-msg-head .ctx-msg-preview{font-size:12px}
+.ha-ui-v2-shell .ctx-budget-strip{padding:5px 8px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 4%,transparent);font-size:11.5px}
+.ha-ui-v2-shell .ctx-role-stat{padding:2px 6px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 5%,transparent);font-size:11px}
+.ha-ui-v2-shell .ctx-life-badge{padding:0 4px;border:none;border-radius:3px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:10.5px;line-height:1.5}
+.ha-ui-v2-shell .ctx-life-badge.is-lifetime{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ctx-life-badge.is-turn{border:none}
+.ha-ui-v2-shell .ctx-layer-group{gap:4px}
+.ha-ui-v2-shell .ctx-group-head{padding:1px 0;gap:5px}
+.ha-ui-v2-shell .ctx-group-title{font-size:13px}
+.ha-ui-v2-shell .ctx-group-meta{font-size:11.5px}
+.ha-ui-v2-shell .ctx-group-body{gap:4px}
+.ha-ui-v2-shell .ctx-live-context{gap:5px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--text) 8%,transparent)}
+.ha-ui-v2-shell .ctx-live-msg .ctx-msg-head.ctx-live-msg-head{padding:5px 4px;gap:2px 6px}
+.ha-ui-v2-shell .ctx-relation-flow{padding:5px 7px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 3.5%,transparent);font-size:11.5px;gap:4px}
+.ha-ui-v2-shell .ctx-flow-chip{padding:1px 5px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:11px}
+.ha-ui-v2-shell .ctx-flow-arrow{font-size:12px}
+.ha-ui-v2-shell .ctx-treemap-live{justify-content:flex-start;gap:4px;padding:5px 7px;border:none}
+.ha-ui-v2-shell .ctx-live-step-pane{gap:2px}
+.ha-ui-v2-shell .ctx-live-step-main{
+  gap:2px;padding:5px 7px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 4%,transparent);
+}
+.ha-ui-v2-shell .ctx-live-step-main:hover{background:color-mix(in srgb,var(--text) 7%,transparent);border-color:transparent}
+.ha-ui-v2-shell .ctx-live-step-meta{font-size:11px;gap:5px}
+.ha-ui-v2-shell .ctx-live-step-preview{font-size:12px;line-height:1.4}
+.ha-ui-v2-shell .ctx-live-step-diff{font-size:11px}
+.ha-ui-v2-shell .ctx-live-step-nav{gap:4px}
+.ha-ui-v2-shell .ctx-live-step-btn{padding:2px 6px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:11.5px}
+.ha-ui-v2-shell .ctx-live-step-btn:hover:not(:disabled){background:color-mix(in srgb,var(--text) 10%,transparent)}
+.ha-ui-v2-shell .ctx-live-step-counter{font-size:11px}
+.ha-ui-v2-shell .ctx-detail-drawer{
+  gap:7px;padding:12px 14px 16px;border-left:1px solid var(--edge);box-shadow:none;
+}
+.ha-ui-v2-shell .ctx-detail-head{gap:8px}
+.ha-ui-v2-shell .ctx-detail-title{font-size:15px;font-weight:650}
+.ha-ui-v2-shell .ctx-detail-meta{gap:4px 5px;font-size:12px}
+.ha-ui-v2-shell .ctx-detail-meta span{padding:1px 6px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .ctx-detail-summary{font-size:13px;line-height:1.5}
+.ha-ui-v2-shell .ctx-detail-content{
+  padding:8px 10px;border:none;border-radius:5px;background:color-mix(in srgb,var(--text) 4%,transparent);font-size:12.5px;line-height:1.45;
+}
+
+/* ---- Freshness, toasts, misc overlays ---- */
+.ha-ui-v2-shell button.ha-global-freshness{
+  border:none;border-radius:6px;background:transparent;padding:4px 6px;font-size:12.5px;gap:4px;
+}
+.ha-ui-v2-shell button.ha-global-freshness:hover{background:color-mix(in srgb,var(--text) 6%,transparent);border-color:transparent}
+.ha-ui-v2-shell button.ha-global-freshness[data-freshness="degraded"],
+.ha-ui-v2-shell button.ha-global-freshness[data-freshness="offline"]{background:transparent;border:none}
+.ha-ui-v2-shell .ha-global-freshness .fresh-caret{font-size:10px}
+.ha-ui-v2-shell .ha-freshness-panel{padding:8px 10px;gap:6px}
+.ha-ui-v2-shell .ha-freshness-row{font-size:12px}
+.ha-ui-v2-shell .ha-v2-confirm-card,.ha-ui-v2-shell .ha-danger-card{padding:14px;border-radius:10px}
+.ha-ui-v2-shell .ha-v2-confirm-toast{
+  padding:8px 12px;border:none;border-radius:7px;background:var(--surface-raised);font-size:13px;box-shadow:none;
+}
+.ha-ui-v2-shell .ha-client-update-banner{
+  padding:8px 10px;border:none;border-radius:8px;background:var(--surface-raised);font-size:13px;box-shadow:none;
+}
+.ha-ui-v2-shell .ha-client-update-banner button{min-height:32px;padding:0 10px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 7%,transparent);font-size:12.5px}
+.ha-ui-v2-shell .ha-client-update-banner button.is-primary{background:var(--text);color:var(--bg)}
+.ha-ui-v2-shell .v2-task-dock-popover{padding:9px;gap:6px;border-radius:8px}
+.ha-ui-v2-shell .v2-task-mini-card{border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 3.5%,transparent);padding:6px 7px;gap:6px}
+.ha-ui-v2-shell .v2-task-mini-card:hover{background:color-mix(in srgb,var(--text) 6%,transparent);border-color:transparent}
+.ha-ui-v2-shell .v2-task-avatar{border:none;background:color-mix(in srgb,var(--text) 5%,transparent);border-radius:6px}
+.ha-ui-v2-shell .v2-task-role-chip,.ha-ui-v2-shell .v2-task-child-count{border:none;background:color-mix(in srgb,var(--text) 6%,transparent);border-radius:3px;font-size:10.5px}
+.ha-ui-v2-shell .v2-task-mini-title{font-size:13px}
+.ha-ui-v2-shell .v2-task-mini-status{font-size:11px}
+.ha-ui-v2-shell .v2-task-ticker{font-size:11.5px}
+.ha-ui-v2-shell .v2-chat-history-body{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 3%,transparent);padding:4px 8px}
+.ha-ui-v2-shell .v2-chat-history-toggle{font-size:13px}
+.ha-ui-v2-shell .v2-chat-history-panel-link{font-size:12px}
+.ha-ui-v2-shell .v2-chat-history-collapse-btn{border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:12px;min-height:26px}
+.ha-ui-v2-shell .v2-diag-details{font-size:12px}
+.ha-ui-v2-shell .v2-diag-details .v2-diag-line{font-size:11.5px}
+.ha-ui-v2-shell .mobile-exec-tabs{padding:2px;border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);gap:2px;margin-bottom:7px}
+.ha-ui-v2-shell .mobile-exec-tabs button{height:30px;border-radius:5px;font-size:13px;padding:0 9px}
+.ha-ui-v2-shell .mobile-exec-preview{border:none;border-radius:7px}
+.ha-ui-v2-shell .mobile-exec-browser-hit{border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 4%,transparent);padding:7px 8px}
+.ha-ui-v2-shell .mobile-exec-browser-hit:hover{background:color-mix(in srgb,var(--text) 7%,transparent);border-color:transparent}
+
+/* ---- Semantic status dots: flat, no glow rings ---- */
+.ha-ui-v2-shell .dot.live,.ha-ui-v2-shell .dot.unread,.ha-ui-v2-shell .dot.alert,
+.ha-ui-v2-shell .dot.alert.is-pulsing,.ha-ui-v2-shell .dot.wait,
+.ha-ui-v2-shell .ha-space-index .dot.live,.ha-ui-v2-shell .ha-space-index .dot.wait,
+.ha-ui-v2-shell .ha-space-index .dot.alert,.ha-ui-v2-shell .ha-space-index .dot.unread,
+.ha-ui-v2-shell .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.live,
+.ha-ui-v2-shell .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.alert,
+.ha-ui-v2-shell .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.wait,
+.ha-ui-v2-shell .ha-space-index .ws-flat-list > .proj-node > .proj-row .dot.unread,
+.ha-ui-v2-shell .rt-dot.live,.ha-ui-v2-shell .rt-dot.waiting{
+  box-shadow:none;
+}
+.ha-ui-v2-shell .dot.unread{animation:none}
+
+/* ---- Sidebar session/badge residual flat-dense cleanup ---- */
+.ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar .proj-node{
+  margin:0 0 2px;padding:0;border:none;border-radius:0;background:transparent;
+}
+.ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar .proj-node + .proj-node{padding-top:0;border-top:none}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-list{padding:0;gap:2px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row{
+  display:flex;align-items:center;flex-wrap:nowrap;gap:4px;width:100%;min-height:36px;padding:3px 4px;
+  border:none;border-radius:6px;background:transparent;box-shadow:none;color:color-mix(in srgb,var(--text) 76%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row:hover{
+  background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-node.selected-proj > .proj-row{
+  background:color-mix(in srgb,var(--text) 9%,transparent);border:none;box-shadow:none;color:var(--text);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-title{display:flex;align-items:center;gap:0;min-width:0;flex:1 1 auto}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-left{gap:4px;flex:0 1 auto}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-name{
+  font-size:14px;font-weight:650;letter-spacing:-0.01em;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-folder-icon{
+  width:17px;height:17px;flex:0 0 17px;color:color-mix(in srgb,var(--text) 84%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-folder-icon svg{width:17px;height:17px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row .caret-btn{
+  display:inline-flex;align-items:center;justify-content:center;width:17px;height:24px;min-width:17px;flex:0 0 17px;
+  font-size:11px;color:color-mix(in srgb,var(--text) 72%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row-right{
+  gap:4px;flex:0 0 auto;max-width:none;overflow:visible;margin-left:auto;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-busy-badge{
+  flex:0 0 auto;max-width:none;padding:0;border:none;border-radius:0;background:transparent;
+  font-size:11px;font-weight:600;color:var(--text-muted);overflow:visible;text-overflow:clip;line-height:1.3;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-busy-badge .dot{
+  width:7px;height:7px;min-width:7px;min-height:7px;box-shadow:none;animation:none;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-menu-btn{
+  width:24px;height:24px;min-width:24px;min-height:24px;border:none;border-radius:6px;
+}
+@media (hover:hover) and (pointer:fine){
+  .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row .proj-menu-btn{display:none}
+  .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row:hover .proj-menu-btn,
+  .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-row:focus-within .proj-menu-btn{display:inline-flex}
+}
+@media (hover:none),(pointer:coarse){
+  .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-menu-btn{width:32px;height:32px;min-width:32px;min-height:32px}
+}
+.ha-ui-v2-shell[data-shell-tier="compact"] .ha-space-index.ha-sessions-sidebar .proj-menu-btn{
+  width:32px;height:32px;min-width:32px;min-height:32px;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-new-session-btn{
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 24px;width:24px;height:24px;
+  padding:0;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);
+  color:color-mix(in srgb,var(--text) 72%,transparent);font-size:0;font-weight:600;line-height:1;overflow:hidden;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-new-session-btn::after{
+  content:"+";font-size:16px;font-weight:600;line-height:1;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-new-session-btn:hover{
+  background:color-mix(in srgb,var(--text) 12%,transparent);border-color:transparent;color:var(--text);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .ws-pending-badge{
+  padding:1px 5px;border:none;border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent);
+  color:var(--status-waiting);font-size:11px;line-height:15px;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-local-search{
+  height:28px;padding:0 7px;margin:2px 2px 4px 12px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 4%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-local-search:focus-within{
+  border:none;background:color-mix(in srgb,var(--text) 6%,transparent);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-local-search input{font-size:13px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-local-search-ic svg{width:15px;height:15px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-list{
+  margin:2px 0 4px 4px;padding-left:0;gap:1px;border-left:none;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-row{
+  gap:2px;padding:5px 7px;border-radius:6px;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-row:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-row.is-selected{
+  background:color-mix(in srgb,var(--text) 8%,transparent);box-shadow:none;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-main{gap:6px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-title{font-size:13.5px;font-weight:550}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-foot{gap:5px;padding-left:0}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-sub{font-size:11.5px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge{
+  gap:4px;padding:0;border:none;border-radius:0;background:transparent;
+  font-size:11.5px;line-height:1.3;color:var(--text-muted);
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge.is-live,
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge.is-wait{
+  border:none;background:transparent;
+  color:color-mix(in srgb,var(--status-success) 78%,var(--text));
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge.is-wait{
+  color:color-mix(in srgb,var(--status-waiting) 78%,var(--text));
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .worker-badge .dot{width:6px;height:6px;min-width:6px;min-height:6px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-history-group{margin:1px 0 3px 8px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-history-head{padding:3px 5px 1px;font-size:11.5px;letter-spacing:.02em}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .sess-expand-btn{
+  padding:4px 7px;margin-top:2px;border-radius:5px;font-size:12px;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-empty{font-size:11.5px}
+.ha-ui-v2-shell .msg-channel-pill{
+  padding:1px 6px;border:none;border-radius:4px;font-size:11.5px;
+  background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text);
+}
+.ha-ui-v2-shell .msg-channel-pill.is-self{background:color-mix(in srgb,var(--text) 10%,transparent);border:none}
+.ha-ui-v2-shell .msg-channel-sub,.ha-ui-v2-shell .msg-channel-time{font-size:11.5px}
+.ha-ui-v2-shell .v2-msg-action-time{font-size:11.5px}
+.ha-ui-v2-shell .v2-sess-chip{border:none;border-radius:6px;background:transparent}
+.ha-ui-v2-shell .v2-sess-chip.is-active{border:none;background:color-mix(in srgb,var(--text) 8%,transparent)}
+.ha-ui-v2-shell .v2-sess-chip-btn{font-size:12.5px;padding:3px 7px}
+.ha-ui-v2-shell .v2-sess-chip-create{
+  padding:3px 8px;border:none;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:12.5px;
+}
+.ha-ui-v2-shell .v2-sess-chip-create:hover{background:color-mix(in srgb,var(--text) 10%,transparent);border-color:transparent}
+.ha-ui-v2-shell .v2-sess-arch{font-size:12px}
+.ha-ui-v2-shell .kbd-hint{font-size:11px}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .sb-ceo-row.is-active{
+  background:color-mix(in srgb,var(--text) 7%,transparent);
+}
+.ha-ui-v2-shell .ha-sessions-sidebar .proj-mini-add{
+  width:24px;height:24px;border-radius:5px;color:color-mix(in srgb,var(--text) 60%,transparent);
+}
+.ha-ui-v2-shell .ha-sessions-sidebar .proj-mini-add:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
+.ha-ui-v2-shell .ha-sessions-sidebar .sb-node-info .dot.live{width:7px;height:7px}
+
+/* ---- Mobile compact adjustments that preserve density & touch clarity ---- */
+@media (max-width:599px){
+  .ha-ui-v2-shell .ha-composer-zone{padding:6px 8px calc(8px + env(safe-area-inset-bottom,0px))}
+  .ha-ui-v2-shell .ha-stream-canvas{padding:4px 10px 12px}
+  .ha-ui-v2-shell .ha-topbar-single{padding:0 8px}
+  .ha-ui-v2-shell .ha-sessions-sidebar .sb-quick-chip{min-height:32px;height:32px}
+  .ha-ui-v2-shell .ha-sessions-sidebar .sb-top{padding:8px 8px 6px}
+  .ha-ui-v2-shell .ha-sessions-sidebar .sb-search-wrap{padding:0 6px 7px}
+  .ha-ui-v2-shell .ha-sessions-sidebar .sb-search-btn{font-size:13px}
+  .ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar > .sb-scroll{padding:2px 5px 8px}
+  .ha-ui-v2-shell .ha-composer-toolbar{gap:4px}
+  .ha-ui-v2-shell .ha-board-lane-head{font-size:13px}
+}
+@media (max-height:520px){
+  .ha-ui-v2-shell.v1-replica .ha-space-index.ha-sessions-sidebar > .sb-scroll{padding-bottom:64px}
+}

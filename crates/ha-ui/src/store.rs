@@ -358,7 +358,9 @@ pub struct ProjectProviderOverrideState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiV2ProviderScope {
     Project,
+    ProjectTechMaster,
     Ceo,
+    GlobalTechMaster,
     Global,
 }
 
@@ -366,6 +368,7 @@ pub enum UiV2ProviderScope {
 pub struct UiV2ProviderScopeRule {
     pub has_non_global_project: bool,
     pub is_ceo_session: bool,
+    pub is_tech_master_active: bool,
     pub scope: UiV2ProviderScope,
 }
 
@@ -374,21 +377,49 @@ pub const UI_V2_PROVIDER_SCOPE_TABLE: &[UiV2ProviderScopeRule] = &[
     UiV2ProviderScopeRule {
         has_non_global_project: true,
         is_ceo_session: false,
+        is_tech_master_active: false,
         scope: UiV2ProviderScope::Project,
     },
     UiV2ProviderScopeRule {
         has_non_global_project: true,
         is_ceo_session: true,
+        is_tech_master_active: false,
         scope: UiV2ProviderScope::Project,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: true,
+        is_ceo_session: false,
+        is_tech_master_active: true,
+        scope: UiV2ProviderScope::ProjectTechMaster,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: true,
+        is_ceo_session: true,
+        is_tech_master_active: true,
+        scope: UiV2ProviderScope::ProjectTechMaster,
     },
     UiV2ProviderScopeRule {
         has_non_global_project: false,
         is_ceo_session: true,
+        is_tech_master_active: false,
         scope: UiV2ProviderScope::Ceo,
     },
     UiV2ProviderScopeRule {
         has_non_global_project: false,
+        is_ceo_session: true,
+        is_tech_master_active: true,
+        scope: UiV2ProviderScope::GlobalTechMaster,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: false,
         is_ceo_session: false,
+        is_tech_master_active: true,
+        scope: UiV2ProviderScope::GlobalTechMaster,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: false,
+        is_ceo_session: false,
+        is_tech_master_active: false,
         scope: UiV2ProviderScope::Global,
     },
 ];
@@ -1115,6 +1146,9 @@ pub enum UiV2Action {
         data_base64: String,
     },
     ClearImages,
+    SetTechMasterMode {
+        enabled: bool,
+    },
     SubmitPrompt {
         text: String,
         mode: Option<String>,
@@ -1428,6 +1462,12 @@ impl UiV2Action {
                 data_base64: str_field("data_base64"),
             }),
             "clear_images" => Ok(Self::ClearImages),
+            "set_tech_master_mode" => Ok(Self::SetTechMasterMode {
+                enabled: v
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            }),
             "submit_prompt" => Ok(Self::SubmitPrompt {
                 text: str_field("text"),
                 mode: v
@@ -1710,6 +1750,7 @@ pub struct UiV2AppStore {
     pub cordis_graph: Option<CordisGraphVm>,
     pub bedrock_health: Option<BedrockHealthVm>,
     pub bedrock_tunables_json: String,
+    pub tech_master_mode_agents: std::collections::BTreeSet<String>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -1886,6 +1927,7 @@ impl UiV2AppStore {
             cordis_graph: None,
             bedrock_health: None,
             bedrock_tunables_json: String::new(),
+            tech_master_mode_agents: std::collections::BTreeSet::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2363,6 +2405,7 @@ impl UiV2AppStore {
             cordis_graph: None,
             bedrock_health: None,
             bedrock_tunables_json: String::new(),
+            tech_master_mode_agents: std::collections::BTreeSet::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2396,6 +2439,31 @@ impl UiV2AppStore {
             .count()
     }
 
+    pub fn is_tech_master_mode_active(&self) -> bool {
+        let ak = self.active_agent_key.trim();
+        if ak.ends_with(":tech_master") {
+            return true;
+        }
+        let is_interactive = ak == self.ceo_agent_key
+            || ak.eq_ignore_ascii_case("global:ceo")
+            || ak.ends_with(":explicit");
+        is_interactive && self.tech_master_mode_agents.contains(ak)
+    }
+
+    pub fn resolved_active_provider_id_and_model(&self) -> Option<(String, String)> {
+        let opt = self.provider_pool.iter().find(|p| {
+            p.id == self.provider_model.active_provider
+                || p.label == self.provider_model.active_provider
+        })?;
+        let raw_model = self.provider_model.active_model.trim();
+        let model = if !raw_model.is_empty() && raw_model != "加载中..." {
+            raw_model.to_string()
+        } else {
+            opt.models.first().cloned().unwrap_or_default()
+        };
+        Some((opt.id.clone(), model))
+    }
+
     pub fn resolve_active_provider_scope(&self) -> UiV2ProviderScope {
         let has_non_global_project = !self.active_project_id.trim().is_empty()
             && !self.active_project_id.eq_ignore_ascii_case("global");
@@ -2403,9 +2471,11 @@ impl UiV2AppStore {
             && (self.active_agent_key == self.ceo_agent_key
                 || self.active_agent_key.eq_ignore_ascii_case("global:ceo"))
             || self.active_project_id.eq_ignore_ascii_case("global");
+        let is_tech_master_active = self.is_tech_master_mode_active();
         appsdk_table_engine::find_rule(UI_V2_PROVIDER_SCOPE_TABLE, |r| {
             r.has_non_global_project == has_non_global_project
                 && r.is_ceo_session == is_ceo_session
+                && r.is_tech_master_active == is_tech_master_active
         })
         .expect("unique UI_V2_PROVIDER_SCOPE_TABLE rule")
         .expect("UI_V2_PROVIDER_SCOPE_TABLE is exhaustive")
@@ -2413,10 +2483,31 @@ impl UiV2AppStore {
     }
 
     /// Synchronizes `provider_model.{active_provider, active_model, quota_*, project_override_enabled}`
-    /// from the current session scope (project override, CEO override, or global default)
-    /// without ever mutating `default_provider_id` / `default_model_id`.
+    /// from the current session scope (project override, project/global TechMaster role override,
+    /// CEO override, or global default) without ever mutating `default_provider_id` / `default_model_id`.
     pub fn sync_active_provider_model_from_scope(&mut self) {
         let scope = self.resolve_active_provider_scope();
+        let resolve_role_global_base = |role_key: &str| -> (String, String, bool) {
+            let slot = self.role_routing.get(role_key);
+            let role_prov = slot
+                .map(|c| c.provider.trim())
+                .filter(|s| !s.is_empty());
+            let pid = role_prov
+                .map(ToString::to_string)
+                .unwrap_or_else(|| self.default_provider_id.clone());
+            let model = slot
+                .map(|c| c.model.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    if pid == self.default_provider_id {
+                        self.default_model_id.clone()
+                    } else {
+                        String::new()
+                    }
+                });
+            (pid, model, role_prov.is_none())
+        };
         let (eff_pid, eff_model, is_proj_override) = match scope {
             UiV2ProviderScope::Project => {
                 if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
@@ -2444,24 +2535,45 @@ impl UiV2AppStore {
                     )
                 }
             }
-            UiV2ProviderScope::Ceo => {
-                let ceo = self.role_routing.get("ceo");
-                let pid = ceo
-                    .map(|c| c.provider.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| self.default_provider_id.clone());
-                let model = ceo
-                    .map(|c| c.model.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        if pid == self.default_provider_id {
-                            self.default_model_id.clone()
+            UiV2ProviderScope::ProjectTechMaster => {
+                let (g_pid, g_model, global_tm_inherits_prov) =
+                    resolve_role_global_base("tech_master");
+                if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
+                    let has_any = !ov.default_provider.is_empty()
+                        || !ov.default_model.is_empty()
+                        || !ov.subagent_defaults.is_empty();
+                    let (base_pid, base_model) = if !ov.default_provider.is_empty() {
+                        (ov.default_provider.clone(), ov.default_model.clone())
+                    } else if !ov.default_model.is_empty()
+                        && (global_tm_inherits_prov || g_pid == self.default_provider_id)
+                    {
+                        (g_pid, ov.default_model.clone())
+                    } else {
+                        (g_pid, g_model)
+                    };
+                    if let Some(p_tm) = ov.subagent_defaults.get("tech_master") {
+                        let p_prov = p_tm.provider.trim();
+                        let p_model = p_tm.model.trim();
+                        if !p_prov.is_empty() {
+                            (p_prov.to_string(), p_model.to_string(), has_any)
+                        } else if !p_model.is_empty() {
+                            (base_pid, p_model.to_string(), has_any)
                         } else {
-                            String::new()
+                            (base_pid, base_model, has_any)
                         }
-                    });
+                    } else {
+                        (base_pid, base_model, has_any)
+                    }
+                } else {
+                    (g_pid, g_model, false)
+                }
+            }
+            UiV2ProviderScope::Ceo => {
+                let (pid, model, _) = resolve_role_global_base("ceo");
+                (pid, model, false)
+            }
+            UiV2ProviderScope::GlobalTechMaster => {
+                let (pid, model, _) = resolve_role_global_base("tech_master");
                 (pid, model, false)
             }
             UiV2ProviderScope::Global => (
@@ -2477,6 +2589,7 @@ impl UiV2AppStore {
             .find(|p| p.id == eff_pid || p.label == eff_pid)
         {
             self.provider_model.active_provider = opt.label.clone();
+            self.provider_ui_picker_provider = opt.id.clone();
             if !eff_model.is_empty() {
                 self.provider_model.active_model = eff_model;
             } else if let Some(first_m) = opt.models.first() {
@@ -4259,6 +4372,8 @@ impl UiV2AppStore {
                     if !was_open {
                         self.folds.open(fold_key);
                     }
+                } else if fold_key.starts_with("live_plan:") {
+                    self.folds.toggle_or(&fold_key, true);
                 } else if fold_key.starts_with("live_stream:") {
                     self.folds.toggle_or(&fold_key, false);
                 } else if fold_key.starts_with("live_thinking:") {
@@ -4457,10 +4572,29 @@ impl UiV2AppStore {
                             ov.default_model = next_model.clone();
                             self.provider_model.project_override_enabled = true;
                         }
+                        UiV2ProviderScope::ProjectTechMaster => {
+                            let pid = self.active_project_id.clone();
+                            let ov = self.project_provider_overrides.entry(pid).or_default();
+                            let tm = ov
+                                .subagent_defaults
+                                .entry("tech_master".to_string())
+                                .or_default();
+                            tm.provider = next_id.clone();
+                            tm.model = next_model.clone();
+                            self.provider_model.project_override_enabled = true;
+                        }
                         UiV2ProviderScope::Ceo => {
                             let ceo = self.role_routing.entry("ceo".to_string()).or_default();
                             ceo.provider = next_id.clone();
                             ceo.model = next_model.clone();
+                        }
+                        UiV2ProviderScope::GlobalTechMaster => {
+                            let tm = self
+                                .role_routing
+                                .entry("tech_master".to_string())
+                                .or_default();
+                            tm.provider = next_id.clone();
+                            tm.model = next_model.clone();
                         }
                         UiV2ProviderScope::Global => {
                             self.default_provider_id = next_id.clone();
@@ -4507,10 +4641,29 @@ impl UiV2AppStore {
                             ov.default_model = next_m.clone();
                             self.provider_model.project_override_enabled = true;
                         }
+                        UiV2ProviderScope::ProjectTechMaster => {
+                            let proj_id = self.active_project_id.clone();
+                            let ov = self.project_provider_overrides.entry(proj_id).or_default();
+                            let tm = ov
+                                .subagent_defaults
+                                .entry("tech_master".to_string())
+                                .or_default();
+                            tm.provider = pid.clone();
+                            tm.model = next_m.clone();
+                            self.provider_model.project_override_enabled = true;
+                        }
                         UiV2ProviderScope::Ceo => {
                             let ceo = self.role_routing.entry("ceo".to_string()).or_default();
                             ceo.provider = pid.clone();
                             ceo.model = next_m.clone();
+                        }
+                        UiV2ProviderScope::GlobalTechMaster => {
+                            let tm = self
+                                .role_routing
+                                .entry("tech_master".to_string())
+                                .or_default();
+                            tm.provider = pid.clone();
+                            tm.model = next_m.clone();
                         }
                         UiV2ProviderScope::Global => {
                             self.default_model_id = next_m.clone();
@@ -4527,7 +4680,11 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::ToggleProjectOverride => {
-                if self.resolve_active_provider_scope() == UiV2ProviderScope::Project {
+                let scope = self.resolve_active_provider_scope();
+                if matches!(
+                    scope,
+                    UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster
+                ) {
                     let proj_id = self.active_project_id.clone();
                     if self.provider_model.project_override_enabled {
                         self.project_provider_overrides.remove(&proj_id);
@@ -4546,8 +4703,17 @@ impl UiV2AppStore {
                             .unwrap_or_else(|| self.default_provider_id.clone());
                         let cur_model = self.provider_model.active_model.clone();
                         let ov = self.project_provider_overrides.entry(proj_id).or_default();
-                        ov.default_provider = cur_pid.clone();
-                        ov.default_model = cur_model.clone();
+                        if scope == UiV2ProviderScope::ProjectTechMaster {
+                            let tm = ov
+                                .subagent_defaults
+                                .entry("tech_master".to_string())
+                                .or_default();
+                            tm.provider = cur_pid.clone();
+                            tm.model = cur_model.clone();
+                        } else {
+                            ov.default_provider = cur_pid.clone();
+                            ov.default_model = cur_model.clone();
+                        }
                         self.provider_model.project_override_enabled = true;
                         live_sync::on_session_provider_changed(self, &cur_pid, &cur_model);
                     }
@@ -4702,6 +4868,20 @@ impl UiV2AppStore {
             UiV2Action::ClearImages => {
                 self.pending_images.clear();
             }
+            UiV2Action::SetTechMasterMode { enabled } => {
+                let ak = self.active_agent_key.trim().to_string();
+                let is_interactive = ak == self.ceo_agent_key
+                    || ak.eq_ignore_ascii_case("global:ceo")
+                    || ak.ends_with(":explicit");
+                if is_interactive {
+                    if enabled {
+                        self.tech_master_mode_agents.insert(ak);
+                    } else {
+                        self.tech_master_mode_agents.remove(&ak);
+                    }
+                    self.sync_active_provider_model_from_scope();
+                }
+            }
             UiV2Action::SubmitPrompt { text, mode, agent_mode } => {
                 let clean = text.trim();
                 if clean.is_empty() && self.pending_images.is_empty() {
@@ -4728,7 +4908,8 @@ impl UiV2AppStore {
                 } else {
                     base_text.to_string()
                 };
-                let tech_master_mode = agent_mode.as_deref() == Some("tech_master")
+                let tech_master_mode = (agent_mode.as_deref() == Some("tech_master")
+                    || self.tech_master_mode_agents.contains(&self.active_agent_key))
                     && (self.active_agent_key == "global:ceo"
                         || self.active_agent_key.ends_with(":explicit"));
                 let active_ak = self.active_agent_key.clone();

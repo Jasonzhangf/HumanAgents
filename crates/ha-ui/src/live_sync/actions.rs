@@ -50,6 +50,16 @@ pub fn on_prompt_submitted(
     body.push_str(&q(mode_val));
     body.push_str(",\"input\":");
     body.push_str(&q(prompt_body));
+    when(!prompt_body.trim_start().starts_with('/'), || {
+        on_some(store.resolved_active_provider_id_and_model(), |(pid, model)| {
+            body.push_str(",\"providerId\":");
+            body.push_str(&q(&pid));
+            when(!model.is_empty(), || {
+                body.push_str(",\"modelOverride\":");
+                body.push_str(&q(&model));
+            });
+        });
+    });
     when(store.pending_ingress_transfer.as_ref().is_some_and(|p| p.agent_key == ak && p.target_session_id == store.active_session_id.trim()), || {
         body.push_str(",\"confirmTransferIngress\":true");
     });
@@ -396,12 +406,86 @@ pub fn on_provider_defaults_changed(store: &mut UiV2AppStore, provider_id: &str,
     );
 }
 
+pub fn on_project_tech_master_override_synced(store: &mut UiV2AppStore, project_id: &str) {
+    let Some(()) = (!(!store.live_sync_enabled || project_id.trim().is_empty())).then_some(()) else { return; };
+    let pid = project_id.trim();
+    let ak = mux2_lazy(
+        store.active_agent_key.trim().is_empty(),
+        || format!("{pid}:explicit"),
+        || store.active_agent_key.clone(),
+    );
+    let mut parts = vec![format!("\"projectId\":{}", q(pid))];
+    on_some(store.project_provider_overrides.get(pid), |ov| {
+        when(!ov.default_provider.trim().is_empty(), || {
+            parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
+        });
+        when(!ov.default_model.trim().is_empty(), || {
+            parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
+        });
+        when(!ov.default_fallback_provider.trim().is_empty(), || {
+            parts.push(format!("\"defaultFallbackProvider\":{}", q(ov.default_fallback_provider.trim())));
+        });
+        when(!ov.default_fallback_model.trim().is_empty(), || {
+            parts.push(format!("\"defaultFallbackModel\":{}", q(ov.default_fallback_model.trim())));
+        });
+        when(!ov.default_failover_strategy.trim().is_empty(), || {
+            parts.push(format!("\"defaultFailoverStrategy\":{}", q(ov.default_failover_strategy.trim())));
+        });
+        let sub_json = super::generic_ops::serialize_role_routing_map(&ov.subagent_defaults);
+        parts.push(format!("\"subagentDefaults\":{sub_json}"));
+    });
+    parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(&ak)));
+    let extra = parts.join(",");
+    push_op_json(
+        store,
+        "op:provider.set_defaults",
+        "provider",
+        "defaults",
+        "set_defaults",
+        &extra,
+    );
+}
+
 pub fn on_session_provider_changed(store: &mut UiV2AppStore, provider_id: &str, model: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let scope = store.resolve_active_provider_scope();
+    let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
+    let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
+    when(is_project_tm, || {
+        let pid = store.active_project_id.clone();
+        on_project_tech_master_override_synced(store, &pid);
+    });
+    let Some(()) = (!is_project_tm).then_some(()) else { return; };
+    when(is_global_tm, || {
+        let ak = mux2_lazy(
+            store.active_agent_key.trim().is_empty(),
+            || store.ceo_agent_key.clone(),
+            || store.active_agent_key.clone(),
+        );
+        let mut tm_only = std::collections::BTreeMap::new();
+        tm_only.insert(
+            "tech_master".to_string(),
+            store.role_routing.get("tech_master").cloned().unwrap_or_default(),
+        );
+        let sub_json = super::generic_ops::serialize_role_routing_map(&tm_only);
+        let extra = format!(
+            "\"subagentDefaults\":{sub_json},\"syncOpenSessionAgentKey\":{}",
+            q(&ak)
+        );
+        push_op_json(
+            store,
+            "op:provider.set_defaults",
+            "provider",
+            "defaults",
+            "set_defaults",
+            &extra,
+        );
+    });
+    let Some(()) = (!is_global_tm).then_some(()) else { return; };
+
     let mut extra = format!("\"defaultProvider\":{}", q(provider_id));
     let clean_m = model.trim();
     when(!clean_m.is_empty() && clean_m != "加载中...", || { extra.push_str(&format!(",\"defaultModel\":{}", q(clean_m))); });
-    let scope = store.resolve_active_provider_scope();
     let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
     let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
     when(is_project, || {
@@ -1371,6 +1455,33 @@ pub fn ingest_sse_event(
                     store.live_tasks_hydrated = true;
                     let _merged = store.sse_store.upsert_task_snapshot(None, snap);
                     recompute_project_task_counts(store);
+                });
+            },
+        );
+        on_some(
+            val.get("planSteps")
+                .or_else(|| val.get("plan_steps"))
+                .map(|_| &val)
+                .or_else(|| {
+                    val.get("data").filter(|d| {
+                        d.get("planSteps").is_some() || d.get("plan_steps").is_some()
+                    })
+                }),
+            |holder| {
+                let ev_tid = inline_task_id
+                    .as_deref()
+                    .or_else(|| str_or(&val, "taskId", "task_id"))
+                    .or_else(|| str_or(holder, "taskId", "task_id"));
+                on_some(ev_tid, |tid| {
+                    let steps = parse_plan_steps_value(holder);
+                    let detail_steps: Vec<(String, String)> = steps
+                        .iter()
+                        .map(|s| (plan_step_status_str(s.status).to_string(), s.title.clone()))
+                        .collect();
+                    let _updated = store.sse_store.update_task_plan_steps(tid, steps);
+                    on_some(store.task_details.get_mut(tid), |detail| {
+                        detail.plan_steps = detail_steps;
+                    });
                 });
             },
         );
