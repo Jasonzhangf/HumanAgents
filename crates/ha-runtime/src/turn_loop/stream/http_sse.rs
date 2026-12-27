@@ -685,7 +685,12 @@ impl KernelRuntime {
                         check_delegations && self.has_pending_timer(task_id),
                     );
                     turn.tried_provider_count = tried_providers.len();
-                    let initial_plan = ha_operators::fsm::evaluate_turn_model_output(
+                    let max_empty_response_retries = self
+                        .bedrock_tunables()
+                        .turn_loop
+                        .max_empty_response_retries
+                        .min(u8::MAX as usize) as u8;
+                    let initial_plan = ha_operators::fsm::turn_fsm_op::evaluate_turn_model_output_with_tunables(
                         turn,
                         &ha_operators::fsm::TurnModelOutputContext {
                             output_facts,
@@ -693,13 +698,21 @@ impl KernelRuntime {
                             has_text: !text.trim().is_empty(),
                             is_ceo_emergency_pool,
                         },
+                        max_empty_response_retries,
                     );
                     let (dec, cand) = match initial_plan {
                         TurnStepDecision::TryFailoverOnEmptyResponse => {
                             let cand = crate::provider_router::resolve_next_fallback_via_chip(self, snap, tried_providers)
                                 .await?;
                             let tried = cand.as_ref().map(|(_, pid, _)| tried_providers.contains(pid));
-                            (TurnStepDecision::empty_lookup_result(turn, tried), cand)
+                            (
+                                TurnStepDecision::empty_lookup_result_with_max(
+                                    turn,
+                                    tried,
+                                    max_empty_response_retries,
+                                ),
+                                cand,
+                            )
                         }
                         d => (d, None),
                     };
@@ -1101,7 +1114,19 @@ impl KernelRuntime {
                 Ok(ControlFlow::Break(()))
             }
             CheckpointRotationAction::CommitSummary => {
-                let rot = pending_rotation.take().expect("pending_rotation verified Some");
+                let mut rot = pending_rotation.take().expect("pending_rotation verified Some");
+                let ctx_tunables = self.bedrock_tunables().context;
+                let summary_limits = ha_operators::fsm::compaction_hygiene_op::SummaryCompactionLimits {
+                    tool_result_threshold_chars: ctx_tunables.summary_tool_result_threshold_chars,
+                    tool_result_head_chars: ctx_tunables.summary_tool_result_head_chars,
+                    tool_result_tail_chars: ctx_tunables.summary_tool_result_tail_chars,
+                    max_summary_omissions: ctx_tunables.max_summary_omissions,
+                };
+                ha_operators::fsm::compaction_hygiene_op::apply_summary_compaction_limits_to_span(
+                    &mut rot.compacted_span,
+                    ctx_tunables.recent_quote_max_chars,
+                    summary_limits,
+                );
                 match self.commit_rotated_checkpoint_and_rebuild_context(
                     super::super::context::RotatedCheckpointCommitParams {
                         task_id,
@@ -1177,8 +1202,16 @@ impl KernelRuntime {
         err: RetryError,
     ) -> Result<ControlFlow<()>, String> {
         let pre_error_kind = ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
+        let turn_loop_tunables = self.bedrock_tunables().turn_loop;
         let needs_backup = turn
-            .error_plan(pre_error_kind, err.retryable, snap.is_design_member(), *abort_rx.borrow())
+            .error_plan_with_tunables(
+                pre_error_kind,
+                err.retryable,
+                snap.is_design_member(),
+                *abort_rx.borrow(),
+                turn_loop_tunables.max_transient_retries,
+                turn_loop_tunables.transient_retries_before_failover,
+            )
             .needs_backup();
         let fb_candidate = if needs_backup {
             let exclude: Vec<String> = tried_providers.iter().cloned().collect();

@@ -136,10 +136,16 @@ impl KernelRuntime {
                 return;
             }
         };
-        if let Err(err) = self.store.ensure_hierarchical_checkpoint_index(
+        let ckpt_batch_size = self
+            .bedrock_tunables()
+            .storage_and_boot
+            .checkpoint_index_batch_size;
+        if let Err(err) = self.store.ensure_hierarchical_checkpoint_index_with_tunables(
             id,
             0,
             self.config.context_window_tokens,
+            ckpt_batch_size,
+            self.config.compact_threshold_percent as u8,
         ) {
             eprintln!("checkpoint index {id}: {err}");
         }
@@ -167,5 +173,84 @@ impl KernelRuntime {
             ),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_index_batch_size_tunable_controls_layer_creation() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-ckpt-batch-")
+            .tempdir_in(temp_root)
+            .expect("create tempdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Batch Tunable Test".into(),
+                    directive: "Verify batch_size tunable".into(),
+                    project_id: None,
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(DEFAULT_CEO_AGENT_KEY.into()),
+                    agent_key: Some(DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid_real = created.snapshot.task_id;
+        for i in 0..3u32 {
+            commit_checkpoint(
+                &rt.store,
+                &tid_real,
+                CommitCheckpointInput {
+                    outcome: "progress".into(),
+                    summary: format!("ckpt-{i}"),
+                    turn_count: (i + 1) as u64,
+                    compressed: Some(CompressedCheckpoint {
+                        summary: format!("ckpt-{i}"),
+                        purpose: Some("test".into()),
+                        process: Some("step".into()),
+                        result: Some("ok".into()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
+                    }),
+                    recovery_state: None,
+                },
+            )
+            .expect("commit checkpoint");
+        }
+        assert_eq!(
+            rt.store.rebuild_task_snapshot(&tid_real).unwrap().checkpoints.len(),
+            3
+        );
+
+        let layers_default = rt
+            .store
+            .ensure_hierarchical_checkpoint_index_with_tunables(&tid_real, 0, 100_000, 100, 75)
+            .expect("default batch size");
+        assert!(layers_default.is_empty(), "3 checkpoints < batch_size 100");
+
+        let layers_small = rt
+            .store
+            .ensure_hierarchical_checkpoint_index_with_tunables(&tid_real, 0, 100_000, 2, 75)
+            .expect("small batch size");
+        assert_eq!(layers_small.len(), 1, "3 checkpoints with batch_size 2 creates 1 layer");
+        assert_eq!(layers_small[0].checkpoint_ids.len(), 2);
     }
 }

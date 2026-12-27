@@ -34,7 +34,7 @@ pub use registry::{PluginRegistry, PromotePluginOutcome};
 pub use rehearsal::{
     begin_rehearsal, complete_rehearsal, list_rehearsal_receipts, promote_plugin_with_drain,
     rehearsal_project_id, rehearsal_sessions_dir, rehearsal_workspace_dir,
-    rollback_plugin_with_drain, RehearsalOutcome, RehearsalSession,
+    rollback_plugin_with_drain, CompleteRehearsalInput, RehearsalOutcome, RehearsalSession,
 };
 pub use routing::ResolvedPluginSlot;
 pub use sidecar::{SidecarHost, SidecarSlotKey};
@@ -326,13 +326,15 @@ impl PluginHost {
     ) -> Result<RehearsalOutcome, String> {
         rehearsal::complete_rehearsal(
             self,
-            plugin_id,
-            version,
-            e2e_task_id,
-            e2e_task_passed,
-            error_count,
-            latency_p95_ms,
-            summary,
+            rehearsal::CompleteRehearsalInput {
+                plugin_id,
+                version,
+                e2e_task_id,
+                e2e_task_passed,
+                error_count,
+                latency_p95_ms,
+                summary,
+            },
         )
         .await
     }

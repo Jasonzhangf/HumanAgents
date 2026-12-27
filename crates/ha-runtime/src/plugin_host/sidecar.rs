@@ -106,15 +106,11 @@ impl SidecarInstance {
             }
         }
         if let Some(ref sock) = self.socket_path {
-            if sock.exists() {
-                if let Err(err) = std::fs::remove_file(sock) {
-                    if err.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!(
-                            "[plugin-host] failed to remove UDS socket {}: {err}",
-                            sock.display()
-                        );
-                    }
-                }
+            if let Err(err) = ha_store::remove_file_if_exists(sock) {
+                eprintln!(
+                    "[plugin-host] failed to remove UDS socket {}: {err}",
+                    sock.display()
+                );
             }
         }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -270,7 +266,7 @@ impl SidecarHost {
                 let sock_path = match socket_path_override {
                     Some(p) => p,
                     None => {
-                        std::fs::create_dir_all(&self.socket_dir).map_err(|e| {
+                        ha_store::ensure_dir_exists(&self.socket_dir).map_err(|e| {
                             format!(
                                 "failed to create sidecar socket dir {}: {e}",
                                 self.socket_dir.display()
@@ -281,15 +277,13 @@ impl SidecarHost {
                     }
                 };
                 if let Some(parent) = sock_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| {
+                    ha_store::ensure_dir_exists(parent).map_err(|e| {
                         format!("failed to create socket parent {}: {e}", parent.display())
                     })?;
                 }
-                if sock_path.exists() {
-                    std::fs::remove_file(&sock_path).map_err(|e| {
-                        format!("failed to remove stale socket {}: {e}", sock_path.display())
-                    })?;
-                }
+                ha_store::remove_file_if_exists(&sock_path).map_err(|e| {
+                    format!("failed to remove stale socket {}: {e}", sock_path.display())
+                })?;
                 cmd.arg("--socket")
                     .arg(&sock_path)
                     .env("HA_PLUGIN_SOCKET", &sock_path)
@@ -473,15 +467,11 @@ impl SidecarHost {
             }
         }
         if let Some(ref sock) = instance.socket_path {
-            if sock.exists() {
-                if let Err(err) = std::fs::remove_file(sock) {
-                    if err.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!(
-                            "[plugin-host] failed to remove UDS socket {}: {err}",
-                            sock.display()
-                        );
-                    }
-                }
+            if let Err(err) = ha_store::remove_file_if_exists(sock) {
+                eprintln!(
+                    "[plugin-host] failed to remove UDS socket {}: {err}",
+                    sock.display()
+                );
             }
         }
 

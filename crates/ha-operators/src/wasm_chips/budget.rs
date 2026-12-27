@@ -182,6 +182,20 @@ pub struct BudgetStepPlan {
     pub message: Option<String>,
 }
 
+type ThinkingBudgetSelector = fn(&ha_types::ContextTunables) -> Option<usize>;
+
+const ANTHROPIC_THINKING_BUDGET_SELECTORS: &[(&str, ThinkingBudgetSelector)] = &[
+    ("off", |_| None),
+    ("none", |_| None),
+    ("disabled", |_| None),
+    ("low", |t| Some(t.thinking_budget_low)),
+    ("medium", |t| Some(t.thinking_budget_medium)),
+    ("med", |t| Some(t.thinking_budget_medium)),
+    ("high", |t| Some(t.thinking_budget_high)),
+    ("max", |t| Some(t.thinking_budget_max)),
+    ("xhigh", |t| Some(t.thinking_budget_max)),
+];
+
 pub(crate) const ANTHROPIC_THINKING_BUDGET_RULES: &[(&str, Option<u64>)] = &[
     ("off", None),
     ("none", None),
@@ -194,8 +208,11 @@ pub(crate) const ANTHROPIC_THINKING_BUDGET_RULES: &[(&str, Option<u64>)] = &[
     ("xhigh", Some(32768)),
 ];
 
-/// HumanAgent cold thinking token reserve table for Anthropic Claude models.
-pub fn ha_thinking_reserve_tokens(endpoint: &ModelEndpointConfig) -> usize {
+/// HumanAgent cold thinking token reserve table for Anthropic Claude models using `ContextTunables`.
+pub fn ha_thinking_reserve_tokens_with_tunables(
+    endpoint: &ModelEndpointConfig,
+    tunables: &ha_types::ContextTunables,
+) -> usize {
     if endpoint.protocol != ProviderProtocol::Anthropic
         || !endpoint.model.to_ascii_lowercase().contains("claude")
     {
@@ -205,13 +222,42 @@ pub fn ha_thinking_reserve_tokens(endpoint: &ModelEndpointConfig) -> usize {
         return 0;
     };
     let trimmed = effort.trim();
-    appsdk_table_engine::find_rule(ANTHROPIC_THINKING_BUDGET_RULES, |r| {
+    appsdk_table_engine::find_rule(ANTHROPIC_THINKING_BUDGET_SELECTORS, |r| {
         r.0.eq_ignore_ascii_case(trimmed)
     })
     .ok()
     .flatten()
-    .and_then(|r| r.1)
-    .map_or(0, |b| b as usize)
+    .and_then(|r| (r.1)(tunables))
+    .unwrap_or(0)
+}
+
+/// HumanAgent cold thinking token reserve table for Anthropic Claude models.
+pub fn ha_thinking_reserve_tokens(endpoint: &ModelEndpointConfig) -> usize {
+    ha_thinking_reserve_tokens_with_tunables(endpoint, &ha_types::ContextTunables::default())
+}
+
+pub fn ha_budget_policy_with_reserve(
+    window_tokens: usize,
+    threshold_percent: usize,
+    thinking_reserve_tokens: usize,
+    rotation_interval_steps: usize,
+    keep_recent_steps: usize,
+    fail_closed_on_reject: bool,
+    output_reserve_tokens: usize,
+) -> BudgetPolicyTable {
+    BudgetPolicyTable {
+        window_tokens: window_tokens.max(1),
+        threshold_percent: threshold_percent.clamp(50, 95),
+        output_reserve_tokens,
+        thinking_reserve_tokens,
+        rotation_interval_steps,
+        keep_recent_steps,
+        per_message_overhead: 16,
+        image_tokens: 2048,
+        reject_code: "context.budget".to_string(),
+        reject_prefix: None,
+        fail_closed_on_reject,
+    }
 }
 
 pub fn ha_budget_policy(
@@ -222,19 +268,15 @@ pub fn ha_budget_policy(
     keep_recent_steps: usize,
     fail_closed_on_reject: bool,
 ) -> BudgetPolicyTable {
-    BudgetPolicyTable {
-        window_tokens: window_tokens.max(1),
-        threshold_percent: threshold_percent.clamp(50, 95),
-        output_reserve_tokens: 4096,
+    ha_budget_policy_with_reserve(
+        window_tokens,
+        threshold_percent,
         thinking_reserve_tokens,
         rotation_interval_steps,
         keep_recent_steps,
-        per_message_overhead: 16,
-        image_tokens: 2048,
-        reject_code: "context.budget".to_string(),
-        reject_prefix: None,
         fail_closed_on_reject,
-    }
+        default_output_reserve(),
+    )
 }
 
 pub fn model_message_to_budget_ref(msg: &ModelMessage) -> BudgetMessageRef<'_> {

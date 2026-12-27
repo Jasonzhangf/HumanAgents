@@ -2,10 +2,6 @@
 use ha_types::{MessageRole, ModelMessage};
 use std::path::Path;
 
-pub(crate) const KEEP_RECENT_TOOL_MESSAGES: usize = 4;
-pub(crate) const FOLD_SINGLE_TOOL_MIN_CHARS: usize = 1_500;
-pub(crate) const FOLD_BATCH_TRIGGER_CHARS: usize = 28_000;
-pub(crate) const FOLD_PREVIEW_MAX_CHARS: usize = 240;
 const FOLDED_TOOL_PREFIX: &str = "[folded tool output ";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -19,6 +19,26 @@ pub const RECENT_QUOTE_MAX_CHARS: usize = 12_000;
 
 const OMIT_NOTICE_MARKER: &str = "已省略以适配摘要窗口";
 
+/// Tunable bounds for summary tool-result truncation and oldest-span omission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryCompactionLimits {
+    pub tool_result_threshold_chars: usize,
+    pub tool_result_head_chars: usize,
+    pub tool_result_tail_chars: usize,
+    pub max_summary_omissions: usize,
+}
+
+impl Default for SummaryCompactionLimits {
+    fn default() -> Self {
+        Self {
+            tool_result_threshold_chars: SUMMARY_TOOL_RESULT_THRESHOLD_CHARS,
+            tool_result_head_chars: SUMMARY_TOOL_RESULT_HEAD_CHARS,
+            tool_result_tail_chars: SUMMARY_TOOL_RESULT_TAIL_CHARS,
+            max_summary_omissions: MAX_SUMMARY_OMISSIONS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionPressureDisposition {
     AllowSummary,
@@ -213,9 +233,10 @@ fn build_tool_result_map(span_messages: &[ModelMessage]) -> BTreeMap<&str, &Mode
         .collect()
 }
 
-fn render_single_step_block(
+fn render_single_step_block_with_limits(
     msg: &ModelMessage,
     results: &BTreeMap<&str, &ModelMessage>,
+    limits: SummaryCompactionLimits,
 ) -> Option<String> {
     let is_user = cmp::eq(msg.role, MessageRole::User);
     let is_assistant = cmp::eq(msg.role, MessageRole::Assistant);
@@ -247,18 +268,18 @@ fn render_single_step_block(
                                     serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_string());
                                 let cut_args = cut_middle_chars(
                                     &args_json,
-                                    SUMMARY_TOOL_RESULT_THRESHOLD_CHARS,
-                                    SUMMARY_TOOL_RESULT_HEAD_CHARS,
-                                    SUMMARY_TOOL_RESULT_TAIL_CHARS,
+                                    limits.tool_result_threshold_chars,
+                                    limits.tool_result_head_chars,
+                                    limits.tool_result_tail_chars,
                                 );
                                 let call_line = format!("[Tool call] {}({})", tc.name, cut_args);
                                 let res_lines: Vec<String> = res_opt
                                     .map(|r| {
                                         let body = cut_middle_chars(
                                             r.content.trim(),
-                                            SUMMARY_TOOL_RESULT_THRESHOLD_CHARS,
-                                            SUMMARY_TOOL_RESULT_HEAD_CHARS,
-                                            SUMMARY_TOOL_RESULT_TAIL_CHARS,
+                                            limits.tool_result_threshold_chars,
+                                            limits.tool_result_head_chars,
+                                            limits.tool_result_tail_chars,
                                         );
                                         vec![format!("[Tool result] {body}")]
                                     })
@@ -276,16 +297,86 @@ fn render_single_step_block(
     )
 }
 
+/// Drops oldest tool-pair-safe message groups up to `max_omissions` times while `should_stop`
+/// returns `false`. Returns the total number of omitted messages.
+pub fn omit_oldest_tool_pair_safe_messages_with_max<F>(
+    messages: &mut Vec<ModelMessage>,
+    frozen_len: usize,
+    summary_end: &mut usize,
+    max_omissions: usize,
+    should_stop: F,
+) -> usize
+where
+    F: Fn(&[ModelMessage]) -> bool,
+{
+    let fold_res = (0..max_omissions).try_fold(0usize, |total_dropped, _| {
+        mux::mux2_lazy(
+            should_stop(messages.as_slice()),
+            total_dropped,
+            Err,
+            |acc| {
+                let dropped = omit_oldest_tool_pair_safe_messages(messages, frozen_len, summary_end);
+                mux::mux2_lazy(
+                    cmp::eq(dropped, 0),
+                    acc,
+                    Err,
+                    |a| Ok(a.saturating_add(dropped)),
+                )
+            },
+        )
+    });
+    fold_res.unwrap_or_else(|stopped_total| stopped_total)
+}
+
+/// Applies tunable summary tool-result truncation and bounded oldest-span omission directly
+/// to a compacted message span before checkpoint quote composition.
+/// Returns the total number of omitted messages.
+pub fn apply_summary_compaction_limits_to_span(
+    span: &mut Vec<ModelMessage>,
+    max_quote_chars: usize,
+    limits: SummaryCompactionLimits,
+) -> usize {
+    span.iter_mut().for_each(|msg| {
+        let is_tool = cmp::eq(msg.role, MessageRole::Tool);
+        mux::mux2_lazy(
+            is_tool,
+            msg,
+            |m| {
+                m.content = cut_middle_chars(
+                    &m.content,
+                    limits.tool_result_threshold_chars,
+                    limits.tool_result_head_chars,
+                    limits.tool_result_tail_chars,
+                );
+            },
+            |_| {},
+        );
+    });
+    let mut summary_end = span.len();
+    omit_oldest_tool_pair_safe_messages_with_max(
+        span,
+        0,
+        &mut summary_end,
+        limits.max_summary_omissions,
+        |msgs| {
+            render_recent_messages_quote_pure_with_limits(msgs, usize::MAX, limits)
+                .is_none_or(|quote| cmp::le(quote.chars().count(), max_quote_chars))
+        },
+    )
+}
+
 /// Renders the newest whole dialogue/tool steps from `span_messages` as a compact
-/// `<recent-messages>` block, skipping system messages and failed tool calls.
-pub fn render_recent_messages_quote_pure(
+/// `<recent-messages>` block using explicit compaction limits, skipping system messages
+/// and failed tool calls.
+pub fn render_recent_messages_quote_pure_with_limits(
     span_messages: &[ModelMessage],
     max_chars: usize,
+    limits: SummaryCompactionLimits,
 ) -> Option<String> {
     let results = build_tool_result_map(span_messages);
     let blocks: Vec<String> = span_messages
         .iter()
-        .filter_map(|msg| render_single_step_block(msg, &results))
+        .filter_map(|msg| render_single_step_block_with_limits(msg, &results, limits))
         .collect();
 
     let (kept_rev, _used) = blocks.iter().rev().fold(
@@ -311,6 +402,42 @@ pub fn render_recent_messages_quote_pure(
     })
 }
 
+/// Renders the newest whole dialogue/tool steps from `span_messages` as a compact
+/// `<recent-messages>` block, skipping system messages and failed tool calls.
+pub fn render_recent_messages_quote_pure(
+    span_messages: &[ModelMessage],
+    max_chars: usize,
+) -> Option<String> {
+    render_recent_messages_quote_pure_with_limits(
+        span_messages,
+        max_chars,
+        SummaryCompactionLimits::default(),
+    )
+}
+
+/// Composes checkpoint text with a `<recent-messages>` quote using explicit compaction limits
+/// when it fits under `budget_trigger`. Falls back to half-size quote once, then plain summary text.
+pub fn compose_checkpoint_result_with_recent_quote_with_limits<F>(
+    summary_text: &str,
+    span_messages: &[ModelMessage],
+    max_quote_chars: usize,
+    budget_trigger: usize,
+    limits: SummaryCompactionLimits,
+    estimate_tokens: F,
+) -> String
+where
+    F: Fn(&str) -> usize,
+{
+    let try_compose = |cap: usize| -> Option<String> {
+        let quote = render_recent_messages_quote_pure_with_limits(span_messages, cap, limits)?;
+        let candidate = format!("{}\n\n{quote}", summary_text.trim());
+        cmp::lt(estimate_tokens(&candidate), budget_trigger).then_some(candidate)
+    };
+    try_compose(max_quote_chars)
+        .or_else(|| try_compose(max_quote_chars / 2))
+        .unwrap_or_else(|| summary_text.to_string())
+}
+
 /// Composes checkpoint text with a `<recent-messages>` quote when it fits under `budget_trigger`.
 /// Falls back to half-size quote once, then plain summary text.
 pub fn compose_checkpoint_result_with_recent_quote<F>(
@@ -323,12 +450,91 @@ pub fn compose_checkpoint_result_with_recent_quote<F>(
 where
     F: Fn(&str) -> usize,
 {
-    let try_compose = |cap: usize| -> Option<String> {
-        let quote = render_recent_messages_quote_pure(span_messages, cap)?;
-        let candidate = format!("{}\n\n{quote}", summary_text.trim());
-        cmp::lt(estimate_tokens(&candidate), budget_trigger).then_some(candidate)
-    };
-    try_compose(max_quote_chars)
-        .or_else(|| try_compose(max_quote_chars / 2))
-        .unwrap_or_else(|| summary_text.to_string())
+    compose_checkpoint_result_with_recent_quote_with_limits(
+        summary_text,
+        span_messages,
+        max_quote_chars,
+        budget_trigger,
+        SummaryCompactionLimits::default(),
+        estimate_tokens,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_msg(role: MessageRole, content: &str, tool_call_id: Option<&str>) -> ModelMessage {
+        ModelMessage {
+            role,
+            content: content.to_string(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: tool_call_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn custom_summary_tool_result_limits_alter_rendered_quote_and_span() {
+        let call = ha_types::ToolCall {
+            call_id: "c1".to_string(),
+            name: "read_file".to_string(),
+            arguments: BTreeMap::new(),
+        };
+        let mut assistant = mk_msg(MessageRole::Assistant, "reading", None);
+        assistant.tool_calls.push(call);
+        let tool_body = "H".repeat(80) + &"M".repeat(200) + &"T".repeat(40);
+        let tool_msg = mk_msg(MessageRole::Tool, &tool_body, Some("c1"));
+        let span = vec![assistant, tool_msg];
+
+        let default_quote = render_recent_messages_quote_pure(&span, 10_000).unwrap();
+        assert!(!default_quote.contains("characters omitted"));
+
+        let tight = SummaryCompactionLimits {
+            tool_result_threshold_chars: 100,
+            tool_result_head_chars: 30,
+            tool_result_tail_chars: 15,
+            max_summary_omissions: 1,
+        };
+        let tight_quote = render_recent_messages_quote_pure_with_limits(&span, 10_000, tight).unwrap();
+        assert!(tight_quote.contains("characters omitted"));
+        assert!(tight_quote.contains(&"H".repeat(30)));
+        assert!(tight_quote.contains(&"T".repeat(15)));
+
+        let mut span_copy = span.clone();
+        let dropped = apply_summary_compaction_limits_to_span(&mut span_copy, 10_000, tight);
+        assert_eq!(dropped, 0);
+        assert!(span_copy[1].content.contains("characters omitted"));
+    }
+
+    #[test]
+    fn max_summary_omissions_bounds_oldest_span_dropping() {
+        let base_span: Vec<ModelMessage> = (0..6)
+            .map(|i| mk_msg(MessageRole::User, &format!("msg-{i}-{}", "X".repeat(100)), None))
+            .collect();
+
+        let mut span_zero = base_span.clone();
+        let dropped_zero = apply_summary_compaction_limits_to_span(
+            &mut span_zero,
+            250,
+            SummaryCompactionLimits {
+                max_summary_omissions: 0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(dropped_zero, 0);
+        assert_eq!(span_zero.len(), base_span.len());
+
+        let mut span_one = base_span;
+        let dropped_one = apply_summary_compaction_limits_to_span(
+            &mut span_one,
+            250,
+            SummaryCompactionLimits {
+                max_summary_omissions: 1,
+                ..Default::default()
+            },
+        );
+        assert!(dropped_one > 0);
+        assert!(span_one[0].content.contains(OMIT_NOTICE_MARKER));
+    }
 }

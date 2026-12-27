@@ -461,17 +461,23 @@ pub(crate) fn op_upgrade_request(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let evidence_refs = ctx.args.opt_str_vec("evidenceRefs");
     let category = ctx.args.opt_trimmed("category");
 
+    let category_overrides = ctx
+        .rt
+        .bedrock_tunables()
+        .plugin_host
+        .upgrade_target_category_overrides;
     let (record, created) = ctx
         .rt
         .upgrade_inbox
-        .submit_request(
-            ctx.holder,
+        .submit_request_with_overrides(crate::upgrade_inbox::SubmitUpgradeRequest {
+            reporter: ctx.holder,
             target_plugin,
             summary,
             desired_capability,
-            &evidence_refs,
-            category,
-        )
+            evidence_refs: &evidence_refs,
+            category_hint: category,
+            category_overrides: &category_overrides,
+        })
         .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
     ok_payload(json!({
         "ok": true,

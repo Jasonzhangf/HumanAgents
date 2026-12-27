@@ -366,24 +366,6 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn reduce_single_tool_result(
-    call: &ToolCall,
-    tr: &ha_types::ToolResult,
-    duration_ms: u128,
-    round_model_timing: &Value,
-    trace_path_display: &str,
-) -> ReducedToolRecord {
-    reduce_single_tool_result_with_tunables(
-        call,
-        tr,
-        duration_ms,
-        round_model_timing,
-        trace_path_display,
-        &ha_types::ContextTunables::default(),
-    )
-}
-
 
 impl KernelRuntime {
     fn record_tool_call(
@@ -1254,21 +1236,39 @@ impl KernelRuntime {
             let operation = ha_config::lookup_op_contract(&call.name)
                 .map_or(call.name.as_str(), |row| row.name);
             let canonical_args = ha_operators::fsm::canonicalize_tool_arguments(&call.arguments);
-            if let Some(reminder) = ha_operators::fsm::evaluate_repeat_tool_call(
-                &mut state.repeat_tool_chain,
-                operation,
-                &canonical_args,
-                tr.ok,
-            ) {
+            if let Some(reminder) =
+                ha_operators::fsm::repeat_tool_guard_op::evaluate_repeat_tool_call_with_thresholds(
+                    &mut state.repeat_tool_chain,
+                    operation,
+                    &canonical_args,
+                    tr.ok,
+                    bedrock_tunables
+                        .turn_loop
+                        .repeat_tool_gentle_threshold
+                        .min(u32::MAX as usize) as u32,
+                    bedrock_tunables
+                        .turn_loop
+                        .repeat_tool_detailed_threshold
+                        .min(u32::MAX as usize) as u32,
+                )
+            {
                 repeat_tool_reminder = Some(reminder);
             }
             if let Some(explore_reminder) =
-                ha_operators::fsm::evaluate_worker_readonly_exploration_streak(
+                ha_operators::fsm::repeat_tool_guard_op::evaluate_worker_readonly_exploration_streak_with_thresholds(
                     &mut state.readonly_exploration_state,
                     snap.policy_subagent_role(),
                     snap.is_design_member(),
                     operation,
                     tr.ok,
+                    bedrock_tunables
+                        .turn_loop
+                        .worker_readonly_gentle_threshold
+                        .min(u32::MAX as usize) as u32,
+                    bedrock_tunables
+                        .turn_loop
+                        .worker_readonly_detailed_threshold
+                        .min(u32::MAX as usize) as u32,
                 )
             {
                 repeat_tool_reminder = Some(match repeat_tool_reminder {
@@ -1414,18 +1414,27 @@ impl KernelRuntime {
                     can_proactive_save: tool_policy.allowed_names.contains(&"checkpoint.save"),
                 }
             });
-            let footer = ha_operators::fsm::repeat_tool_guard_op::format_tool_round_execution_footer_with_context_and_offsets(
-                &slot_name,
-                &now_local,
-                &now_utc,
-                role,
-                snap.policy_subagent_role(),
-                snap.is_design_member(),
-                state.turn_tool_calls_used,
-                swarm_slot_tag.as_deref(),
-                watermark,
-                bedrock_tunables.context.context_watermark_suggest_offset_percent,
-                bedrock_tunables.context.context_watermark_urgent_offset_percent,
+            let footer = ha_operators::fsm::repeat_tool_guard_op::format_tool_round_execution_footer_from_params(
+                &ha_operators::fsm::repeat_tool_guard_op::ToolRoundFooterParams {
+                    slot_name: &slot_name,
+                    local_rfc3339: &now_local,
+                    utc_rfc3339: &now_utc,
+                    role,
+                    subagent_role: snap.policy_subagent_role(),
+                    is_design_agent: snap.is_design_member(),
+                    turn_steps_used: state.turn_tool_calls_used,
+                    swarm_slot_tag: swarm_slot_tag.as_deref(),
+                    watermark,
+                    suggest_offset_percent: bedrock_tunables
+                        .context
+                        .context_watermark_suggest_offset_percent,
+                    urgent_offset_percent: bedrock_tunables
+                        .context
+                        .context_watermark_urgent_offset_percent,
+                    role_step_reminder_threshold: bedrock_tunables
+                        .turn_loop
+                        .role_step_reminder_threshold,
+                },
             );
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");

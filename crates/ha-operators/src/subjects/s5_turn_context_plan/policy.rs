@@ -13,8 +13,49 @@ pub struct TurnContextPolicyTable {
     pub diagnosis_anomaly_cap: usize,
     pub diagnosis_runnable_cap: usize,
     pub rotation_short_summary_chars: usize,
+    pub history_recent: usize,
+    pub history_detail_chars: usize,
+    pub history_title_chars: usize,
+    pub history_summary_chars: usize,
+    pub inbox_limit: usize,
+    pub intake_recent: usize,
+    pub intake_tasks: usize,
+    pub abandoned_branches_cap: usize,
+    pub max_summary_omissions: usize,
     pub auxiliary_excerpt_ladder: &'static [usize],
     pub legacy_wake_notice: &'static str,
+}
+
+impl TurnContextPolicyTable {
+    pub const fn history_policy(&self) -> crate::context_op::layers::HistoryPolicy {
+        crate::context_op::layers::HistoryPolicy {
+            recent: self.history_recent,
+            detail_chars: self.history_detail_chars,
+            title_chars: self.history_title_chars,
+            summary_chars: self.history_summary_chars,
+        }
+    }
+}
+
+/// Constructs a `TurnContextPolicyTable` directly from hot-reloadable `ContextTunables`.
+pub fn turn_context_policy_from_tunables(t: &ha_types::ContextTunables) -> TurnContextPolicyTable {
+    TurnContextPolicyTable {
+        recent_inputs_cap: t.recent_inputs_cap,
+        diagnosis_anomaly_cap: t.diagnosis_anomaly_cap,
+        diagnosis_runnable_cap: t.diagnosis_runnable_cap,
+        rotation_short_summary_chars: t.rotation_short_summary_chars,
+        history_recent: t.history_recent,
+        history_detail_chars: t.history_detail_chars,
+        history_title_chars: t.history_title_chars,
+        history_summary_chars: t.history_summary_chars,
+        inbox_limit: t.inbox_limit,
+        intake_recent: t.intake_recent,
+        intake_tasks: t.intake_tasks,
+        abandoned_branches_cap: t.abandoned_branches_cap,
+        max_summary_omissions: t.max_summary_omissions,
+        auxiliary_excerpt_ladder: DEFAULT_AUXILIARY_EXCERPT_LADDER,
+        legacy_wake_notice: LEGACY_WAKE_NOTICE,
+    }
 }
 
 /// Default auxiliary summary excerpt character ladder when rotation summary exceeds auxiliary window.
@@ -29,6 +70,15 @@ pub const DEFAULT_TURN_CONTEXT_POLICY_TABLE: TurnContextPolicyTable = TurnContex
     diagnosis_anomaly_cap: 10,
     diagnosis_runnable_cap: 8,
     rotation_short_summary_chars: 240,
+    history_recent: HISTORY.recent,
+    history_detail_chars: HISTORY.detail_chars,
+    history_title_chars: HISTORY.title_chars,
+    history_summary_chars: HISTORY.summary_chars,
+    inbox_limit: crate::context_op::layers::INBOX_LIMIT,
+    intake_recent: crate::context_op::layers::INTAKE_RECENT,
+    intake_tasks: crate::context_op::layers::INTAKE_TASKS,
+    abandoned_branches_cap: crate::context_op::MAX_ABANDONED_BRANCHES_IN_PROMPT,
+    max_summary_omissions: crate::fsm::MAX_SUMMARY_OMISSIONS,
     auxiliary_excerpt_ladder: DEFAULT_AUXILIARY_EXCERPT_LADDER,
     legacy_wake_notice: LEGACY_WAKE_NOTICE,
 };
@@ -242,6 +292,15 @@ impl TurnLayout {
         snap: &'a TaskSnapshot,
         messages: &mut [ModelMessage],
     ) -> Option<&'a str> {
+        self.fold_history_with_policy(snap, messages, &DEFAULT_TURN_CONTEXT_POLICY_TABLE)
+    }
+
+    pub fn fold_history_with_policy<'a>(
+        &self,
+        snap: &'a TaskSnapshot,
+        messages: &mut [ModelMessage],
+        policy: &TurnContextPolicyTable,
+    ) -> Option<&'a str> {
         // A rotated prefix already contains just an index and the current handoff.
         // The stream loop's original snapshot predates that handoff.
         let skip_fold = logic::or(self.has_handoff, self.frozen_len == 0);
@@ -252,7 +311,12 @@ impl TurnLayout {
         let Some(()) = target.content.contains("## 历史对话引用").then_some(()) else {
             return None;
         };
-        let (id, history) = folded_history(&snap.checkpoints, self.history_boundary)?;
+        let hp = policy.history_policy();
+        let (id, history) = crate::context_op::folded_history_with_policy(
+            &snap.checkpoints,
+            self.history_boundary,
+            &hp,
+        )?;
         target.content = history;
         Some(id)
     }

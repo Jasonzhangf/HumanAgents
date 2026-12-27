@@ -1,0 +1,37 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/bc-context-chip-20261226",
+  "phase": "bug_bound",
+  "bug_id": "BUG-proj-787818a8-0189",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/history.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/layers.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/policy.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/prefix.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/step_budget.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs",
+    "crates/ha-operators/src/wasm_chips/budget.rs",
+    "crates/ha-runtime/src/turn_loop/context.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-bc-context cargo test -p ha-operators --test bedrock_context_assembly_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "Budget` consider using one of the following associated functions:\n      Budget::new\n      Budget::new_with_threshold\n      Budget::for_window_with_threshold\n   --> crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs:130:5\n    |\n130 |       pub fn new(window: usize, endpoint: &ModelEndpointConfig, tools: &[ToolDefinition]) -> Self {\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n134 | /     pub fn new_with_threshold(\n135 | |         window: usize,\n136 | |         threshold_percent: usize,\n137 | |         endpoint: &ModelEndpointConfig,\n138 | |         tools: &[ToolDefinition],\n139 | |     ) -> Self {\n    | |_____________^\n...\n144 | /     pub fn for_window_with_threshold(\n145 | |         window: usize,\n146 | |         threshold_percent: usize,\n147 | |         thinking: usize,\n148 | |         tools: &[ToolDefinition],\n149 | |     ) -> Self {\n    | |_____________^\n\nSome errors have detailed explanations: E0277, E0432, E0560, E0599.\nFor more information about an error, try `rustc --explain E0277`.\nerror: could not compile `ha-operators` (test \"bedrock_context_assembly_whitebox\") due to 8 previous errors\n",
+    "ran_at": "2026-12-27T06:02:24Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-bc-context cargo test -p ha-runtime --test bedrock_context_assembly_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": " `Budget` consider using one of the following associated functions:\n      Budget::new\n      Budget::new_with_threshold\n      Budget::for_window_with_threshold\n   --> crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs:130:5\n    |\n130 |       pub fn new(window: usize, endpoint: &ModelEndpointConfig, tools: &[ToolDefinition]) -> Self {\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n...\n134 | /     pub fn new_with_threshold(\n135 | |         window: usize,\n136 | |         threshold_percent: usize,\n137 | |         endpoint: &ModelEndpointConfig,\n138 | |         tools: &[ToolDefinition],\n139 | |     ) -> Self {\n    | |_____________^\n...\n144 | /     pub fn for_window_with_threshold(\n145 | |         window: usize,\n146 | |         threshold_percent: usize,\n147 | |         thinking: usize,\n148 | |         tools: &[ToolDefinition],\n149 | |     ) -> Self {\n    | |_____________^\n\nSome errors have detailed explanations: E0277, E0432, E0560, E0599.\nFor more information about an error, try `rustc --explain E0277`.\nerror: could not compile `ha-runtime` (test \"bedrock_context_assembly_blackbox\") due to 5 previous errors\n",
+    "ran_at": "2026-12-27T06:03:08Z"
+  },
+  "whitebox_green": null,
+  "blackbox_green": null,
+  "netlist_summary": null,
+  "updated_at": "2026-12-27T06:03:41Z",
+  "bug_bound_at": "2026-12-27T06:03:41Z"
+}
