@@ -132,6 +132,7 @@ impl Drop for SidecarInstance {
 pub struct SidecarHost {
     socket_dir: PathBuf,
     slots: RwLock<BTreeMap<SidecarSlotKey, Arc<SidecarInstance>>>,
+    tunables: Arc<RwLock<ha_types::BedrockTunables>>,
 }
 
 impl SidecarHost {
@@ -139,7 +140,24 @@ impl SidecarHost {
         Self {
             socket_dir: socket_dir.into(),
             slots: RwLock::new(BTreeMap::new()),
+            tunables: Arc::new(RwLock::new(ha_types::BedrockTunables::default())),
         }
+    }
+
+    pub fn attach_tunables_handle(&mut self, handle: Arc<RwLock<ha_types::BedrockTunables>>) {
+        self.tunables = handle;
+    }
+
+    pub fn set_tunables(&self, next: &ha_types::BedrockTunables) {
+        *self.tunables.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    }
+
+    fn plugin_tunables(&self) -> ha_types::PluginHostTunables {
+        self.tunables
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .plugin_host
+            .clone()
     }
 
     pub fn running_slots(&self) -> Vec<(String, String)> {
@@ -217,7 +235,14 @@ impl SidecarHost {
             .env("HA_PLUGIN_PROTOCOL", manifest.protocol_version.to_string())
             .kill_on_drop(true);
 
-        let health_timeout = Duration::from_millis(manifest.health_timeout_ms.max(50));
+        let p_tun = self.plugin_tunables();
+        let health_timeout_ms = if manifest.health_timeout_ms > 0 {
+            manifest.health_timeout_ms
+        } else {
+            p_tun.default_health_timeout_ms
+        };
+        let health_timeout = Duration::from_millis(health_timeout_ms.max(50));
+        let uds_poll_interval = Duration::from_millis(p_tun.sidecar_uds_poll_interval_ms.max(5));
         let (child, reader, writer, socket_path): (
             Child,
             Box<dyn AsyncRead + Unpin + Send>,
@@ -274,7 +299,13 @@ impl SidecarHost {
                 let mut child = cmd
                     .spawn()
                     .map_err(|e| format!("failed to spawn UDS sidecar {}: {e}", program.display()))?;
-                let stream = wait_for_uds_connect(&mut child, &sock_path, health_timeout).await?;
+                let stream = wait_for_uds_connect(
+                    &mut child,
+                    &sock_path,
+                    health_timeout,
+                    uds_poll_interval,
+                )
+                .await?;
                 let (read_half, write_half) = tokio::io::split(stream);
                 (
                     child,
@@ -405,12 +436,15 @@ impl SidecarHost {
         }
 
         let remaining_inflight = instance.in_flight.load(Ordering::Acquire);
+        let shutdown_timeout = Duration::from_millis(
+            self.plugin_tunables().sidecar_shutdown_rpc_timeout_ms.max(50),
+        );
         // Best-effort graceful shutdown RPC before terminating the subprocess.
         if let Err(err) = send_rpc_on_instance(
             &instance,
             "plugin.shutdown",
             json!({ "reason": "graceful_drain" }),
-            Duration::from_millis(250),
+            shutdown_timeout,
         )
         .await
         {
@@ -474,6 +508,7 @@ async fn wait_for_uds_connect(
     child: &mut Child,
     sock_path: &Path,
     timeout: Duration,
+    poll_interval: Duration,
 ) -> Result<UnixStream, String> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -503,7 +538,7 @@ async fn wait_for_uds_connect(
                 sock_path.display()
             ));
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(poll_interval).await;
     }
 }
 

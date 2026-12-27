@@ -1272,34 +1272,13 @@ impl KernelRuntime {
     /// key `"rsiAutoEvolveEnabled"`). Defaults strictly to `false` so autonomous evolution
     /// never starts until explicitly enabled by a human operator.
     pub fn is_rsi_auto_evolve_enabled(&self) -> bool {
-        let path = self.config.data_root.join("runtime-settings.json");
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|val| val.get("rsiAutoEvolveEnabled").and_then(Value::as_bool))
-            .unwrap_or(false)
+        self.read_rsi_auto_evolve_setting()
     }
 
-    /// Atomically updates `"rsiAutoEvolveEnabled"` in `runtime-settings.json`.
+    /// Atomically updates `"rsiAutoEvolveEnabled"` in `runtime-settings.json` via the
+    /// unified `RuntimeSettingsDocument` helper.
     pub fn set_rsi_auto_evolve_enabled(&self, enabled: bool) -> Result<bool, String> {
-        let path = self.config.data_root.join("runtime-settings.json");
-        let mut settings = if path.is_file() {
-            let raw = std::fs::read_to_string(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-            serde_json::from_str::<Value>(&raw)
-                .map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?
-        } else {
-            json!({})
-        };
-        let obj = settings
-            .as_object_mut()
-            .ok_or_else(|| format!("{} must be a JSON object", path.display()))?;
-        obj.insert("rsiAutoEvolveEnabled".to_string(), Value::Bool(enabled));
-        let encoded = serde_json::to_string_pretty(&settings)
-            .map_err(|e| format!("failed to serialize runtime-settings.json: {e}"))?;
-        ha_types::atomic_fs::atomic_write_bytes(&path, encoded.as_bytes())
-            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
-        Ok(enabled)
+        self.write_rsi_auto_evolve_setting(enabled)
     }
 
     pub fn maybe_trigger_daily_tech_master_retrospective(

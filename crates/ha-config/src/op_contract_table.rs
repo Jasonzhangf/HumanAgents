@@ -2368,6 +2368,8 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("runtime.set_busy_input_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op("runtime.set_memory_audit_trigger_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op("runtime.set_self_source_repo", "human_ui_only", &[opt("selfSourceRepoPath", Str, "")]),
+    http_op("runtime.set_bedrock_tunables", "human_ui_only", &[opt("tunables", AnyObj, "")]),
+    http_op("runtime.reload_settings", "human_ui_only", &[]),
     http_op(
         "runtime.resolve_startup_gate",
         "human_ui_only",

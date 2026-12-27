@@ -19,7 +19,6 @@ use chrono::Utc;
 use ha_operators::fsm::{is_sidecar_transport, validate_plugin_manifest};
 use ha_types::{
     PluginEntryState, PluginManifest, PluginTransport, RehearsalReceipt, SidecarHealthReply,
-    DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -478,10 +477,24 @@ pub async fn promote_plugin_with_drain_and_gate1(
         return Ok(outcome);
     };
 
-    let drain_timeout_ms = host
-        .registry
-        .load_manifest(plugin_id, version)
-        .map_or(DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, |m| m.drain_timeout_ms);
+    let p_tun = host.tunables().plugin_host;
+    let manifest_opt = host.registry.load_manifest(plugin_id, version).ok();
+    let drain_timeout_ms = manifest_opt
+        .as_ref()
+        .map_or(p_tun.default_drain_timeout_ms, |m| m.drain_timeout_ms);
+    let contract_ver = manifest_opt
+        .as_ref()
+        .map(|m| m.protocol_version.to_string())
+        .unwrap_or_else(|| ha_types::PLUGIN_PROTOCOL_VERSION.to_string());
+    let draining_fibers = match host.mount_or_upgrade_global_fiber(plugin_id, version, &contract_ver) {
+        Ok(ids) => ids,
+        Err(err) => {
+            eprintln!(
+                "[plugin-host][rehearsal] global fiber upgrade warning for {plugin_id}@{version}: {err}"
+            );
+            Vec::new()
+        }
+    };
     if let Some(ref prev_ver) = previous_active {
         if prev_ver != version {
             host.sidecar
@@ -489,6 +502,11 @@ pub async fn promote_plugin_with_drain_and_gate1(
                 .await?;
             let prev_ws = rehearsal_workspace_dir(host.data_root(), plugin_id, prev_ver);
             cleanup_dir_best_effort(&prev_ws);
+        }
+    }
+    for old_fid in draining_fibers {
+        if let Err(err) = host.cordis.dispose_fiber(&old_fid) {
+            eprintln!("[plugin-host][rehearsal] dispose draining global fiber {old_fid}: {err}");
         }
     }
     let observing_entry = host.registry.complete_plugin_drain(plugin_id)?;
@@ -521,15 +539,26 @@ pub async fn rollback_plugin_with_drain(
                     .spawn_sidecar(&manifest, &version_dir, None)
                     .await?;
             }
+            if let Err(err) = host.mount_or_upgrade_global_fiber(
+                plugin_id,
+                lkg_ver,
+                &manifest.protocol_version.to_string(),
+            ) {
+                eprintln!(
+                    "[plugin-host][rehearsal] rollback global fiber restore warning for {plugin_id}@{lkg_ver}: {err}"
+                );
+            }
         }
     }
+    host.dispose_global_fibers_for_plugin(plugin_id, rolled_back.lkg_version.as_deref());
 
+    let default_drain_ms = host.tunables().plugin_host.default_drain_timeout_ms;
     if let Some(ref failed_ver) = failed_active {
         if rolled_back.lkg_version.as_deref() != Some(failed_ver.as_str()) {
             let drain_timeout_ms = host
                 .registry
                 .load_manifest(plugin_id, failed_ver)
-                .map_or(DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, |m| m.drain_timeout_ms);
+                .map_or(default_drain_ms, |m| m.drain_timeout_ms);
             if let Err(drain_err) = host
                 .sidecar
                 .drain_and_stop(
