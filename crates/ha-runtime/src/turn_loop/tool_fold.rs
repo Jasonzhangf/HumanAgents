@@ -109,7 +109,8 @@ pub(crate) fn fold_old_tool_outputs_amortized(
         .map(|tc| (tc.call_id.clone(), tc.name.clone()))
         .collect();
     for (idx, orig_chars) in eligible {
-        let existing_spill = extract_existing_spill_path(&messages[idx].content);
+        let existing_spill =
+            extract_existing_spill_path(&messages[idx].content).filter(|p| Path::new(p).is_file());
         let spill_path = match existing_spill {
             Some(path) => path,
             None => {
@@ -123,7 +124,7 @@ pub(crate) fn fold_old_tool_outputs_amortized(
                     messages[idx].tool_call_id.as_deref().unwrap_or(""),
                     idx,
                 );
-                let target = spill_dir.join(format!("{safe_task}-fold-{call_seg}.txt"));
+                let target = spill_dir.join(format!("{safe_task}-{call_seg}.txt"));
                 if let Err(err) = ha_store::write_file_atomic(&target, &messages[idx].content) {
                     eprintln!(
                         "[ha-runtime][tool-fold] spill write failed for {task_id} ({}): {err}",
@@ -280,7 +281,7 @@ mod tests {
                     "original spilled body"
                 );
             } else {
-                let fold_path = spill_dir.join(format!("task-batch-fold-old-{i}.txt"));
+                let fold_path = spill_dir.join(format!("task-batch-old-{i}.txt"));
                 assert!(m.content.contains(&fold_path.display().to_string()));
                 assert_eq!(
                     std::fs::read_to_string(&fold_path).expect("read written spill"),
@@ -340,5 +341,46 @@ mod tests {
         assert_eq!(layout.token_cursor.running_tokens, 0);
         let tokens_after = budget.tokens(&msgs);
         assert!(tokens_after < tokens_before / 2, "before={tokens_before} after={tokens_after}");
+    }
+
+    #[test]
+    fn missing_existing_spill_path_is_rematerialized_under_canonical_name() {
+        let tmp = TempRoot::new("tool-fold-remat");
+        let spill_dir = tmp.0.join(".ha-tmp").join("spills");
+        ha_store::ensure_dir_exists(&spill_dir).expect("create spill dir");
+        let stale_path = spill_dir.join("gone-missing.txt");
+        let mut msgs: Vec<ModelMessage> = (0..14)
+            .map(|i| {
+                if i == 0 {
+                    tool_msg(
+                        "old-stale",
+                        format!(
+                            "完整输出已落盘: {}\n{}",
+                            stale_path.display(),
+                            "S".repeat(3_500)
+                        ),
+                    )
+                } else {
+                    tool_msg(&format!("c-{i}"), "T".repeat(3_500))
+                }
+            })
+            .collect();
+
+        let report = fold_old_tool_outputs_amortized("task-remat", &spill_dir, 0, &mut msgs);
+        assert_eq!(report.folded_count, 10);
+        let canonical = spill_dir.join("task-remat-old-stale.txt");
+        assert!(canonical.is_file(), "canonical spill must be materialized");
+        let expected_ptr = format!("full_output={}]", canonical.display());
+        assert!(
+            msgs[0].content.contains(&expected_ptr),
+            "folded header must point to canonical spill, got: {}",
+            msgs[0].content
+        );
+        assert!(
+            !msgs[0]
+                .content
+                .contains(&format!("full_output={}]", stale_path.display())),
+            "folded header must not point to missing stale spill"
+        );
     }
 }
