@@ -15,8 +15,9 @@ use super::{
 };
 use ha_operators::ota_op::{
     evaluate_post_upgrade_watchdog, is_startup_crash_loop_disaster,
-    select_disaster_recovery_target, DisasterRollbackState, PostUpgradeWatchdogDecision,
-    DISASTER_CRASH_THRESHOLD, DISASTER_CRASH_WINDOW_SECS, POST_UPGRADE_WATCHDOG_WINDOW_SECS,
+    resolve_previous_rollback_reason, select_disaster_recovery_target, DisasterRollbackState,
+    PostUpgradeWatchdogDecision, DISASTER_CRASH_THRESHOLD, DISASTER_CRASH_WINDOW_SECS,
+    POST_UPGRADE_WATCHDOG_WINDOW_SECS,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -614,15 +615,11 @@ pub fn rollback_daemon_release_with_options(
     manifest.current_release_id = new_cur_id.clone();
     manifest.previous_release_id = old_cur_id.clone();
     let ts = unix_now_string();
-    let fallback_reason = if reason == "manual_lkg_rollback" {
-        "manual_previous_rollback"
-    } else {
-        reason
-    };
+    let fallback_reason = resolve_previous_rollback_reason(reason);
     manifest.rollback_state = Some(DisasterRollbackState {
         active: true,
         rolled_back_at: Some(ts.clone()),
-        reason: Some(fallback_reason.into()),
+        reason: Some(fallback_reason.clone()),
         from_release_id: old_cur_id.clone(),
         from_binary_path: old_current_target.as_ref().map(|p| p.display().to_string()),
         from_ui_dir: old_ui_dir.as_ref().map(|p| p.display().to_string()),

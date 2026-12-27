@@ -1431,7 +1431,11 @@ providerId = "rcc-10000"
             reloaded.safe_backup_provider.summary_tag().as_deref(),
             Some("edge-qwen/omlx/Qwen4-35B-A3B-oQ8e-mtp")
         );
-        let _ = fs::remove_dir_all(&dir);
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("cleanup {} failed: {err}", dir.display());
+            }
+        }
     }
 }
 

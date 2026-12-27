@@ -1,11 +1,18 @@
+// @chip:circuit-pure
 //! Zero-IO pure policy tables and wire schemas for Dual-Runtime Immortal Guardian.
 //!
 //! Covers canary parallelism selection (memory-adaptive serial mode on low-RAM nodes),
 //! per-request versioned dispatch routing (`X-HA-Runtime-Target`), Commit-Confirmed
-//! probation adjudication, and deterministic fallback chains (`Committed -> LKG -> Bedrock`).
+//! probation adjudication, watchdog circuit-breaker / crash-window / backoff step logic,
+//! and deterministic fallback chains (`Committed -> LKG -> Bedrock`).
 
-use pipeline_runtime::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
+use pipeline_runtime::operators::{
+    flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT},
+    lut, mux, parse_gate, timer,
+};
 use serde::{Deserialize, Serialize};
+
+pub use pipeline_runtime::operators::timer::{CircuitBreakerOut, CircuitBreakerState, CircuitState};
 
 /// Canonical runtime slot managed by Guardian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,14 +24,18 @@ pub enum GuardianSlot {
     Lkg,
 }
 
+// @table:protocols id=guardian_op.slot_labels direction=ui
+const GUARDIAN_SLOT_LABEL_TABLE: &[(GuardianSlot, &'static str)] = &[
+    (GuardianSlot::Active, "active"),
+    (GuardianSlot::Candidate, "candidate"),
+    (GuardianSlot::Bedrock, "bedrock"),
+    (GuardianSlot::Lkg, "lkg"),
+];
+
 impl GuardianSlot {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Candidate => "candidate",
-            Self::Bedrock => "bedrock",
-            Self::Lkg => "lkg",
-        }
+        lut::map_key_or(GUARDIAN_SLOT_LABEL_TABLE, &self, "active")
+            .expect("GUARDIAN_SLOT_LABEL_TABLE must be conflict-free")
     }
 }
 
@@ -46,39 +57,26 @@ pub enum GuardianCanaryMode {
     Serial,
 }
 
-/// Pure threshold rule row for [`GUARDIAN_CANARY_MODE_TABLE`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GuardianCanaryModeRule {
-    pub min_avail_mem_mb: u64,
-    pub max_avail_mem_mb: Option<u64>,
-    pub mode: GuardianCanaryMode,
-}
-
 pub const GUARDIAN_SERIAL_CANARY_THRESHOLD_MB: u64 = 512;
 
-// @table:decisions object=GuardianCanaryMode module=guardian_op
-pub const GUARDIAN_CANARY_MODE_TABLE: &[GuardianCanaryModeRule] = &[
-    GuardianCanaryModeRule {
-        min_avail_mem_mb: 0,
-        max_avail_mem_mb: Some(GUARDIAN_SERIAL_CANARY_THRESHOLD_MB - 1),
-        mode: GuardianCanaryMode::Serial,
+// @table:decisions id=guardian_op.canary_mode hit=unique object=GuardianCanaryMode
+pub const GUARDIAN_CANARY_MODE_TABLE: &[lut::RangeBucketRow<u64, GuardianCanaryMode>] = &[
+    lut::RangeBucketRow {
+        min_incl: Some(0),
+        max_excl: Some(GUARDIAN_SERIAL_CANARY_THRESHOLD_MB),
+        out: GuardianCanaryMode::Serial,
     },
-    GuardianCanaryModeRule {
-        min_avail_mem_mb: GUARDIAN_SERIAL_CANARY_THRESHOLD_MB,
-        max_avail_mem_mb: None,
-        mode: GuardianCanaryMode::Parallel,
+    lut::RangeBucketRow {
+        min_incl: Some(GUARDIAN_SERIAL_CANARY_THRESHOLD_MB),
+        max_excl: None,
+        out: GuardianCanaryMode::Parallel,
     },
 ];
 
 /// Selects `Serial` canary mode when host available memory is strictly below 512 MiB.
 pub fn resolve_guardian_canary_mode(avail_mem_mb: u64) -> GuardianCanaryMode {
-    appsdk_table_engine::find_rule(GUARDIAN_CANARY_MODE_TABLE, |r| {
-        avail_mem_mb >= r.min_avail_mem_mb
-            && r.max_avail_mem_mb.is_none_or(|max| avail_mem_mb <= max)
-    })
-    .expect("GUARDIAN_CANARY_MODE_TABLE must be conflict-free")
-    .map(|r| r.mode)
-    .unwrap_or(GuardianCanaryMode::Serial)
+    lut::range_bucket_lut(GUARDIAN_CANARY_MODE_TABLE, avail_mem_mb)
+        .unwrap_or(GuardianCanaryMode::Serial)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,11 +86,17 @@ pub enum HeaderRouteKind {
     Bedrock,
 }
 
-// @table:decisions object=GuardianRouteHeader module=guardian_op
+// @table:protocols id=guardian_op.route_headers direction=req_in
 pub const GUARDIAN_ROUTE_HEADER_TABLE: &[(&str, HeaderRouteKind)] = &[
     ("active", HeaderRouteKind::Active),
     ("candidate", HeaderRouteKind::Candidate),
     ("bedrock", HeaderRouteKind::Bedrock),
+];
+
+const HEADER_ROUTE_BUILDERS: &[(HeaderRouteKind, fn() -> GuardianTargetRoute)] = &[
+    (HeaderRouteKind::Active, || GuardianTargetRoute::Active),
+    (HeaderRouteKind::Candidate, || GuardianTargetRoute::Candidate),
+    (HeaderRouteKind::Bedrock, || GuardianTargetRoute::Bedrock),
 ];
 
 /// Resolves inbound request routing from path and optional `X-HA-Runtime-Target` header.
@@ -100,25 +104,272 @@ pub fn resolve_guardian_request_route(
     path: &str,
     target_header: Option<&str>,
 ) -> GuardianTargetRoute {
-    if path.starts_with("/api/guardian/") || path == "/api/guardian" {
-        return GuardianTargetRoute::GuardianLocal;
-    }
-    let Some(raw) = target_header.map(str::trim).filter(|s| !s.is_empty()) else {
-        return GuardianTargetRoute::Active;
-    };
-    let lower = raw.to_ascii_lowercase();
-    if let Some((_, kind)) = appsdk_table_engine::find_rule(GUARDIAN_ROUTE_HEADER_TABLE, |&(k, _)| {
-        k == lower
+    let is_local = path.starts_with("/api/guardian/") || path == "/api/guardian";
+    mux::mux2_lazy(
+        is_local,
+        target_header,
+        |_| GuardianTargetRoute::GuardianLocal,
+        |hdr| {
+            parse_gate::first_non_empty(&[hdr])
+                .map(|raw| {
+                    let lower = raw.to_ascii_lowercase();
+                    lut::lookup_value(GUARDIAN_ROUTE_HEADER_TABLE, &lower.as_str())
+                        .expect("GUARDIAN_ROUTE_HEADER_TABLE must be conflict-free")
+                        .and_then(|kind| {
+                            lut::lookup_value(HEADER_ROUTE_BUILDERS, &kind)
+                                .expect("HEADER_ROUTE_BUILDERS must be conflict-free")
+                        })
+                        .map(|build| build())
+                        .unwrap_or_else(|| GuardianTargetRoute::NamedRelease(raw.to_string()))
+                })
+                .unwrap_or(GuardianTargetRoute::Active)
+        },
+    )
+}
+
+// @table:protocols id=guardian_op.rollback_targets direction=req_in
+const GUARDIAN_ROLLBACK_TARGET_TABLE: &[(&str, GuardianFailureAction)] = &[
+    ("bedrock", GuardianFailureAction::FallbackToBedrock),
+    ("lkg", GuardianFailureAction::RollbackToLkg),
+    ("committed", GuardianFailureAction::RollbackToCommitted),
+];
+
+/// Resolves an explicit rollback target header/argument via `GUARDIAN_ROLLBACK_TARGET_TABLE`.
+pub fn resolve_guardian_rollback_target(
+    requested_target: Option<&str>,
+) -> Option<GuardianFailureAction> {
+    parse_gate::first_non_empty(&[requested_target]).and_then(|raw| {
+        let lower = raw.to_ascii_lowercase();
+        lut::lookup_value(GUARDIAN_ROLLBACK_TARGET_TABLE, &lower.as_str())
+            .expect("GUARDIAN_ROLLBACK_TARGET_TABLE must be conflict-free")
     })
-    .expect("GUARDIAN_ROUTE_HEADER_TABLE must be conflict-free")
-    {
-        return match kind {
-            HeaderRouteKind::Active => GuardianTargetRoute::Active,
-            HeaderRouteKind::Candidate => GuardianTargetRoute::Candidate,
-            HeaderRouteKind::Bedrock => GuardianTargetRoute::Bedrock,
-        };
+}
+
+/// Declarative watchdog policy thresholds sunk from the supervisor shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuardianWatchdogPolicy {
+    pub health_consecutive_fail_limit: u32,
+    pub crash_window_secs: u64,
+    pub crash_limit_in_window: usize,
+    pub circuit_open_timeout_ms: u64,
+}
+
+pub const GUARDIAN_WATCHDOG_POLICY: GuardianWatchdogPolicy = GuardianWatchdogPolicy {
+    health_consecutive_fail_limit: 3,
+    crash_window_secs: 60,
+    crash_limit_in_window: 3,
+    circuit_open_timeout_ms: 10_000,
+};
+
+pub const GUARDIAN_HEALTH_CONSECUTIVE_FAIL_LIMIT: u32 =
+    GUARDIAN_WATCHDOG_POLICY.health_consecutive_fail_limit;
+pub const GUARDIAN_CRASH_WINDOW_SECS: u64 = GUARDIAN_WATCHDOG_POLICY.crash_window_secs;
+pub const GUARDIAN_CRASH_LIMIT_IN_WINDOW: usize = GUARDIAN_WATCHDOG_POLICY.crash_limit_in_window;
+
+pub const GUARDIAN_HEALTH_BREAKER_CONFIG: timer::CircuitBreakerConfig =
+    timer::CircuitBreakerConfig {
+        failure_threshold: GUARDIAN_HEALTH_CONSECUTIVE_FAIL_LIMIT as u8,
+        success_threshold: 1,
+        open_timeout_ms: GUARDIAN_WATCHDOG_POLICY.circuit_open_timeout_ms,
+    };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardianCrashAction {
+    RestartActive,
+    Rollback,
+}
+
+// @table:decisions id=guardian_op.retry_backoff hit=unique object=GuardianCrashAction
+pub const GUARDIAN_RETRY_BACKOFF_TABLE: &[timer::RetryBackoffRow<GuardianCrashAction>] = &[
+    timer::RetryBackoffRow {
+        min_attempt: 1,
+        max_attempt: Some(2),
+        action: GuardianCrashAction::RestartActive,
+        base_delay_ms: 250,
+        multiplier_num: 2,
+        multiplier_den: 1,
+        max_delay_ms: 1_000,
+    },
+    timer::RetryBackoffRow {
+        min_attempt: 3,
+        max_attempt: None,
+        action: GuardianCrashAction::Rollback,
+        base_delay_ms: 0,
+        multiplier_num: 1,
+        multiplier_den: 1,
+        max_delay_ms: 0,
+    },
+];
+
+// @table:decisions id=guardian_op.crash_action hit=unique object=GuardianCrashAction
+/// Fact order: `[in_probation, crash_limit_hit]`
+pub const GUARDIAN_CRASH_ACTION_TABLE: &[FlagRow<GuardianCrashAction, 2>] = &[
+    FlagRow { when: [IS, ANY], out: GuardianCrashAction::Rollback },
+    FlagRow { when: [NOT, IS], out: GuardianCrashAction::Rollback },
+    FlagRow { when: [NOT, NOT], out: GuardianCrashAction::RestartActive },
+];
+
+/// Fixed-window crash counter register advanced strictly by `timer::fixed_window_quota_step`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuardianCrashWindowState {
+    pub window_start_ms: u64,
+    pub count: u64,
+}
+
+/// Pure output of recording one Active process exit/crash event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuardianCrashStepOutcome {
+    pub next_window: GuardianCrashWindowState,
+    pub crashes_in_window: u64,
+    pub limit_hit: bool,
+    pub action: GuardianCrashAction,
+    pub retry_delay_ms: u64,
+}
+
+/// Initial closed health circuit-breaker state for Active runtime monitoring.
+pub const fn initial_guardian_health_breaker() -> timer::CircuitBreakerState {
+    timer::CircuitBreakerState {
+        phase: timer::CircuitState::Closed,
+        failure_streak: 0,
+        success_streak: 0,
+        opened_at_ms: None,
     }
-    GuardianTargetRoute::NamedRelease(raw.to_string())
+}
+
+/// Advances Guardian's consecutive health-failure circuit breaker by one probe sample.
+pub fn step_guardian_health_tick(
+    breaker: timer::CircuitBreakerState,
+    health_ok: bool,
+    now_ms: u64,
+) -> timer::CircuitBreakerOut {
+    let event = mux::mux2(
+        health_ok,
+        timer::CircuitBreakerEvent::Success,
+        timer::CircuitBreakerEvent::Failure,
+    );
+    timer::circuit_breaker_step(breaker, GUARDIAN_HEALTH_BREAKER_CONFIG, event, now_ms)
+}
+
+/// Advances the fixed-window crash counter and computes the crash action and retry backoff.
+pub fn step_guardian_crash_window(
+    window: GuardianCrashWindowState,
+    in_probation: bool,
+    now_ms: u64,
+) -> GuardianCrashStepOutcome {
+    let window_ms = GUARDIAN_CRASH_WINDOW_SECS.saturating_mul(1_000);
+    let quota = timer::fixed_window_quota_step(
+        now_ms,
+        window.window_start_ms,
+        window_ms,
+        window.count,
+        GUARDIAN_CRASH_LIMIT_IN_WINDOW as u64,
+        1,
+    );
+    let limit_hit = !quota.allowed || quota.remaining == 0;
+    let crashes_in_window = quota
+        .next_count
+        .saturating_add(mux::mux2(quota.allowed, 0, 1));
+    let attempt = u32::try_from(crashes_in_window.max(1)).unwrap_or(u32::MAX);
+    let retry_out = timer::retry_backoff_fold(GUARDIAN_RETRY_BACKOFF_TABLE, attempt)
+        .unwrap_or(timer::RetryBackoffOut {
+            action: GuardianCrashAction::Rollback,
+            delay_ms: 0,
+        });
+    let action = FlagRowPolicy {
+        rules: GUARDIAN_CRASH_ACTION_TABLE,
+    }
+    .decide([in_probation, limit_hit])
+    .expect("GUARDIAN_CRASH_ACTION_TABLE must be disjoint and exhaustive");
+    GuardianCrashStepOutcome {
+        next_window: GuardianCrashWindowState {
+            window_start_ms: quota.next_window_start_ms,
+            count: quota.next_count,
+        },
+        crashes_in_window,
+        limit_hit,
+        action,
+        retry_delay_ms: retry_out.delay_ms,
+    }
+}
+
+/// Pure decision returned by [`evaluate_guardian_watchdog_tick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardianWatchdogOutcome {
+    Continue,
+    CommitProbation,
+    Rollback {
+        target: Option<&'static str>,
+        reason: &'static str,
+    },
+}
+
+// @table:decisions id=guardian_op.watchdog_rollback_reason hit=unique object=GuardianWatchdogOutcome
+/// Fact order: `[in_probation, rss_exceeded, health_fail_limit_hit]`
+pub const GUARDIAN_WATCHDOG_ROLLBACK_REASON_TABLE: &[FlagRow<&'static str, 3>] = &[
+    FlagRow { when: [IS, IS, ANY], out: "probation_rss_limit_exceeded" },
+    FlagRow { when: [IS, NOT, ANY], out: "probation_health_failed" },
+    FlagRow { when: [NOT, IS, ANY], out: "steady_state_rss_limit_exceeded" },
+    FlagRow { when: [NOT, NOT, IS], out: "steady_state_health_failed" },
+    FlagRow { when: [NOT, NOT, NOT], out: "" },
+];
+
+const PROBATION_OUTCOME_CODE_TABLE: &[(GuardianProbationDecision, u8)] = &[
+    (GuardianProbationDecision::Continue, 0),
+    (GuardianProbationDecision::Commit, 1),
+    (GuardianProbationDecision::RollbackToPrevious, 2),
+    (GuardianProbationDecision::FallbackToBedrock, 3),
+];
+
+/// Evaluates one periodic watchdog tick across both probation and steady-state modes.
+pub fn evaluate_guardian_watchdog_tick(
+    in_probation: bool,
+    healthy_elapsed_ok: bool,
+    crash_limit_hit: bool,
+    health_fail_limit_hit: bool,
+    rss_exceeded: bool,
+) -> GuardianWatchdogOutcome {
+    let decision = evaluate_guardian_probation(
+        in_probation,
+        healthy_elapsed_ok,
+        crash_limit_hit,
+        health_fail_limit_hit,
+        rss_exceeded,
+    );
+    let reason = FlagRowPolicy {
+        rules: GUARDIAN_WATCHDOG_ROLLBACK_REASON_TABLE,
+    }
+    .decide([in_probation, rss_exceeded, health_fail_limit_hit])
+    .expect("GUARDIAN_WATCHDOG_ROLLBACK_REASON_TABLE must be disjoint and exhaustive");
+    let code = lut::map_key_or(PROBATION_OUTCOME_CODE_TABLE, &decision, 0)
+        .expect("PROBATION_OUTCOME_CODE_TABLE must be conflict-free");
+    let steady_rollback = !in_probation && (health_fail_limit_hit || rss_exceeded);
+    mux::priority_mux(
+        [
+            (code == 1, GuardianWatchdogOutcome::CommitProbation),
+            (
+                code == 2,
+                GuardianWatchdogOutcome::Rollback {
+                    target: None,
+                    reason,
+                },
+            ),
+            (
+                code == 3,
+                GuardianWatchdogOutcome::Rollback {
+                    target: Some("bedrock"),
+                    reason: "probation_fallback_bedrock",
+                },
+            ),
+            (
+                steady_rollback,
+                GuardianWatchdogOutcome::Rollback {
+                    target: None,
+                    reason,
+                },
+            ),
+        ],
+        GuardianWatchdogOutcome::Continue,
+    )
 }
 
 /// Commit-Confirmed Phase B probation adjudication result.
@@ -226,31 +477,30 @@ pub struct GuardianEventRecord {
     pub stderr_tail: Option<String>,
 }
 
+fn is_config_toml_line_valid(line: &str) -> bool {
+    let is_section = line.starts_with('[')
+        && line.ends_with(']')
+        && !line
+            .get(1..line.len().saturating_sub(1))
+            .unwrap_or("")
+            .trim()
+            .is_empty();
+    let is_kv = line
+        .split_once('=')
+        .is_some_and(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty());
+    is_section || is_kv
+}
+
 /// Pure lightweight validator for `config.toml` used by Guardian before booting Active.
 /// Rejects empty files or any non-empty, non-comment line that is neither `[section]` nor `key = value`.
 pub fn is_config_toml_valid(raw: &str) -> bool {
-    let mut saw_meaningful = false;
-    for raw_line in raw.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        saw_meaningful = true;
-        if line.starts_with('[') && line.ends_with(']') {
-            let name = line[1..line.len() - 1].trim();
-            if name.is_empty() {
-                return false;
-            }
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            return false;
-        };
-        if k.trim().is_empty() || v.trim().is_empty() {
-            return false;
-        }
-    }
-    saw_meaningful
+    let mut meaningful = raw
+        .lines()
+        .map(|raw_line| raw_line.split('#').next().unwrap_or("").trim())
+        .filter(|line| !line.is_empty())
+        .peekable();
+    let has_meaningful = meaningful.peek().is_some();
+    has_meaningful && meaningful.all(is_config_toml_line_valid)
 }
 
 /// Public snapshot served by `GET /api/guardian/status`.
@@ -408,5 +658,93 @@ mod tests {
         assert!(!is_config_toml_valid("INVALID_TOML_GARBAGE"));
         assert!(!is_config_toml_valid("[serve]\nport =\n"));
         assert!(!is_config_toml_valid("[]\nport = 10086\n"));
+    }
+
+    #[test]
+    fn watchdog_health_breaker_and_crash_window_step_deterministically() {
+        let mut breaker = initial_guardian_health_breaker();
+        let o1 = step_guardian_health_tick(breaker, false, 1_000);
+        assert!(o1.allowed);
+        let o2 = step_guardian_health_tick(o1.state, false, 2_000);
+        assert!(o2.allowed);
+        let o3 = step_guardian_health_tick(o2.state, false, 3_000);
+        assert!(!o3.allowed);
+        assert_eq!(o3.state.phase, CircuitState::Open);
+        breaker = step_guardian_health_tick(initial_guardian_health_breaker(), true, 4_000).state;
+        assert_eq!(breaker.failure_streak, 0);
+
+        let w0 = GuardianCrashWindowState::default();
+        let c1 = step_guardian_crash_window(w0, false, 1_000);
+        assert_eq!(c1.crashes_in_window, 1);
+        assert!(!c1.limit_hit);
+        assert_eq!(c1.action, GuardianCrashAction::RestartActive);
+        assert_eq!(c1.retry_delay_ms, 250);
+
+        let c2 = step_guardian_crash_window(c1.next_window, false, 10_000);
+        assert_eq!(c2.crashes_in_window, 2);
+        assert!(!c2.limit_hit);
+        assert_eq!(c2.action, GuardianCrashAction::RestartActive);
+        assert_eq!(c2.retry_delay_ms, 500);
+
+        let c3 = step_guardian_crash_window(c2.next_window, false, 20_000);
+        assert_eq!(c3.crashes_in_window, 3);
+        assert!(c3.limit_hit);
+        assert_eq!(c3.action, GuardianCrashAction::Rollback);
+
+        let prob_crash = step_guardian_crash_window(w0, true, 1_000);
+        assert_eq!(prob_crash.action, GuardianCrashAction::Rollback);
+
+        let after_window = step_guardian_crash_window(c3.next_window, false, 65_000);
+        assert_eq!(after_window.crashes_in_window, 1);
+        assert!(!after_window.limit_hit);
+        assert_eq!(after_window.action, GuardianCrashAction::RestartActive);
+    }
+
+    #[test]
+    fn watchdog_tick_and_rollback_target_tables() {
+        assert_eq!(
+            resolve_guardian_rollback_target(Some(" BEDROCK ")),
+            Some(GuardianFailureAction::FallbackToBedrock)
+        );
+        assert_eq!(
+            resolve_guardian_rollback_target(Some("lkg")),
+            Some(GuardianFailureAction::RollbackToLkg)
+        );
+        assert_eq!(
+            resolve_guardian_rollback_target(Some("committed")),
+            Some(GuardianFailureAction::RollbackToCommitted)
+        );
+        assert_eq!(resolve_guardian_rollback_target(Some("unknown")), None);
+        assert_eq!(resolve_guardian_rollback_target(None), None);
+
+        assert_eq!(
+            evaluate_guardian_watchdog_tick(true, true, false, false, false),
+            GuardianWatchdogOutcome::CommitProbation
+        );
+        assert_eq!(
+            evaluate_guardian_watchdog_tick(true, false, false, false, true),
+            GuardianWatchdogOutcome::Rollback {
+                target: None,
+                reason: "probation_rss_limit_exceeded",
+            }
+        );
+        assert_eq!(
+            evaluate_guardian_watchdog_tick(false, false, false, true, false),
+            GuardianWatchdogOutcome::Rollback {
+                target: None,
+                reason: "steady_state_health_failed",
+            }
+        );
+        assert_eq!(
+            evaluate_guardian_watchdog_tick(false, false, false, false, true),
+            GuardianWatchdogOutcome::Rollback {
+                target: None,
+                reason: "steady_state_rss_limit_exceeded",
+            }
+        );
+        assert_eq!(
+            evaluate_guardian_watchdog_tick(false, false, false, false, false),
+            GuardianWatchdogOutcome::Continue
+        );
     }
 }

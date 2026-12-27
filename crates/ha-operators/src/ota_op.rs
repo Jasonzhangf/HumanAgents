@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use pipeline_runtime::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
-use pipeline_runtime::operators::parse_gate;
+use pipeline_runtime::operators::{identity, parse_gate};
 
 /// Canonical update trigger modes supported by HumanAgent's multi-machine OTA architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +552,19 @@ pub fn evaluate_lkg_promotion(
     .eligibility
 }
 
+// @table:protocols id=ota_op.previous_rollback_reason_aliases direction=internal
+pub const PREVIOUS_ROLLBACK_REASON_ALIASES: &[identity::AliasRow] = &[identity::AliasRow {
+    alias: "manual_lkg_rollback",
+    canonical: "manual_previous_rollback",
+}];
+
+/// Maps an LKG rollback reason to its `previous`-symlink fallback reason via
+/// `PREVIOUS_ROLLBACK_REASON_ALIASES`. Unknown reasons pass through unchanged.
+pub fn resolve_previous_rollback_reason(reason: &str) -> String {
+    identity::canonical_key(reason, PREVIOUS_ROLLBACK_REASON_ALIASES)
+        .unwrap_or_else(|_| reason.to_string())
+}
+
 /// Inserts a verified LKG backup at the front (newest first), deduplicates by `release_id`,
 /// keeps at most `max_backups` (default 2), and returns evicted entries for disk cleanup.
 pub fn insert_lkg_backup_bounded(
@@ -914,6 +927,22 @@ mod tests {
         assert!(CONTROL_PLANE_SNAPSHOT_FILES
             .iter()
             .all(|p| !p.starts_with("tasks/")));
+    }
+
+    #[test]
+    fn previous_rollback_reason_alias_table_maps_and_passes_through() {
+        assert_eq!(
+            resolve_previous_rollback_reason("manual_lkg_rollback"),
+            "manual_previous_rollback"
+        );
+        assert_eq!(
+            resolve_previous_rollback_reason("  MANUAL_LKG_ROLLBACK "),
+            "manual_previous_rollback"
+        );
+        assert_eq!(
+            resolve_previous_rollback_reason("crash_loop_disaster"),
+            "crash_loop_disaster"
+        );
     }
 }
 
