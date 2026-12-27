@@ -361,6 +361,40 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                     .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
                 plan.task_input.parent_wake_policy = Some(parsed);
             }
+            let caller_profile = ha_operators::fsm::resolve_role_profile_id(
+                ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+                ctx.snap.policy_subagent_role(),
+                ctx.snap.is_design_member(),
+                false,
+            );
+            if caller_profile == ha_operators::fsm::RoleProfileId::TechMasterRole
+                && !plan.mint_cross_project_ticket
+                && plan.task_input.provider_id.is_none()
+                && plan.task_input.model_override.is_none()
+            {
+                let resolved_tm_model = crate::provider_router::admit_provider_select(
+                    ctx.rt,
+                    ha_types::ProviderSelectMode::TaskTurn,
+                    Some(ctx.snap),
+                    Some(ctx.holder),
+                    None,
+                    None,
+                    true,
+                    true,
+                    false,
+                )
+                .ok()
+                .filter(|admitted| !admitted.selected_provider_id.trim().is_empty())
+                .map(|admitted| (Some(admitted.selected_provider_id), admitted.selected_model))
+                .or_else(|| {
+                    (ctx.snap.provider_id.is_some() || ctx.snap.model_override.is_some())
+                        .then(|| (ctx.snap.provider_id.clone(), ctx.snap.model_override.clone()))
+                });
+                if let Some((tm_provider, tm_model)) = resolved_tm_model {
+                    plan.task_input.provider_id = tm_provider;
+                    plan.task_input.model_override = tm_model;
+                }
+            }
             for bid in &plan.auto_reopen_bug_ids {
                 ctx.rt
                     .reopen_bug(

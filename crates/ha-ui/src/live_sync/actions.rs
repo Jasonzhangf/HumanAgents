@@ -1635,6 +1635,17 @@ pub fn ingest_sse_event(
             let ev_sid = str_or(&val, "sessionId", "session_id")
                 .or_else(|| val.get("data").and_then(|d| str_or(d, "sessionId", "session_id")));
             let ev_ak_missing = ev_ak.is_none();
+            on_some(
+                ev_ak.filter(|ak| *ak != store.active_agent_key),
+                |other_ak| {
+                    let enc = urlencode_component(other_ak);
+                    push_get_effect(
+                        store,
+                        &format!("agent_sessions:{other_ak}"),
+                        &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+                    );
+                },
+            );
             let target_ak = ev_ak
                 .and_then(|ak| (ak == store.active_agent_key).then(|| ak.to_string()))
                 .or_else(|| ev_ak_missing.then(|| store.active_agent_key.clone()));

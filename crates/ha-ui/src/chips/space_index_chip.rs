@@ -27,6 +27,8 @@ const HISTORY_COLLAPSED_LIMIT: usize = 5;
 pub struct SessionRowVm {
     pub session_id: String,
     pub agent_key: String,
+    pub is_tech_master: bool,
+    pub updated_at: String,
     pub title: String,
     pub preview: String,
     pub is_active: bool,
@@ -177,9 +179,13 @@ fn session_rows_for_agent(
                 preview_short,
             );
             let is_search_highlight = highlight_sid == Some(s.session_id.as_str());
+            let is_tech_master =
+                ha_types::ConsoleAgentRole::from_agent_key(agent_key) == ha_types::ConsoleAgentRole::TechMaster;
             SessionRowVm {
                 session_id: s.session_id,
                 agent_key: agent_key.to_string(),
+                is_tech_master,
+                updated_at: s.updated_at,
                 title: mux::mux2_owned(
                     s.title.trim().is_empty(),
                     "主会话".to_string(),
@@ -440,6 +446,18 @@ fn render_session_worker_badge(row: &SessionRowVm) -> String {
     )
 }
 
+fn session_row_rank(r: &SessionRowVm) -> u8 {
+    mux::mux2(
+        r.dot_cls == "alert",
+        4u8,
+        mux::mux2(
+            r.dot_cls == "live",
+            3u8,
+            mux::mux2(r.has_unreviewed, 2u8, mux::mux2(!r.is_history, 1u8, 0u8)),
+        ),
+    )
+}
+
 fn session_row_html(row: &SessionRowVm) -> String {
     let esc_sid = escape_html(&row.session_id);
     let esc_agent = escape_html(&row.agent_key);
@@ -447,15 +465,38 @@ fn session_row_html(row: &SessionRowVm) -> String {
     let selected_cls = mux::mux2(row.is_active, " is-selected", "");
     let hit_cls = mux::mux2(row.is_search_highlight, " is-search-hit", "");
     let aria_current = mux::mux2(row.is_active, "true", "false");
-    let preview_html = mux::mux2_lazy(
-        row.preview.is_empty(),
+    let icon_html = mux::mux2_lazy(
+        row.is_tech_master,
         (),
-        |_| String::from("交互 Agent"),
-        |_| format!("交互 Agent · {}", escape_html(&row.preview)),
+        |_| {
+            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+            format!(r#"<span class="session-ic" aria-hidden="true">{tm_ic}</span>"#)
+        },
+        |_| String::new(),
+    );
+    let preview_html = mux::mux2_lazy(
+        row.is_tech_master,
+        (),
+        |_| {
+            mux::mux2_lazy(
+                row.preview.is_empty(),
+                (),
+                |_| String::from("TechMaster · 升级官"),
+                |_| format!("TechMaster · {}", escape_html(&row.preview)),
+            )
+        },
+        |_| {
+            mux::mux2_lazy(
+                row.preview.is_empty(),
+                (),
+                |_| String::from("交互 Agent"),
+                |_| format!("交互 Agent · {}", escape_html(&row.preview)),
+            )
+        },
     );
     let worker_badge = render_session_worker_badge(row);
     format!(
-        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main"><span class="dot {dot}" aria-hidden="true"></span><span class="session-title">{esc_title}</span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
+        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main"><span class="dot {dot}" aria-hidden="true"></span>{icon_html}<span class="session-title">{esc_title}</span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
         dot = row.dot_cls,
     )
 }
@@ -465,6 +506,8 @@ fn session_matches_query(row: &SessionRowVm, query_lower: &str) -> bool {
         || row.title.to_lowercase().contains(query_lower)
         || row.preview.to_lowercase().contains(query_lower)
         || row.session_id.to_lowercase().contains(query_lower)
+        || (row.is_tech_master
+            && ("techmaster".contains(query_lower) || "升级官".contains(query_lower)))
 }
 
 fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
@@ -598,11 +641,17 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 r#"<div class="proj-local-search"><span class="proj-local-search-ic" aria-hidden="true">{search_ic}</span><input type="text" data-project-local-search="{esc_id}" placeholder="筛选 {esc_name} 会话…" value="{esc_q}" aria-label="筛选 {esc_name} 会话" />{clear_btn}</div>"#
             ));
 
-            let filtered: Vec<&SessionRowVm> = proj
+            let mut filtered: Vec<&SessionRowVm> = proj
                 .sessions
                 .iter()
+                .chain(proj.tech_master_sessions.iter())
                 .filter(|r| session_matches_query(r, &local_q_lower))
                 .collect();
+            filtered.sort_by(|a, b| {
+                session_row_rank(b)
+                    .cmp(&session_row_rank(a))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+            });
             let online: Vec<&SessionRowVm> = filtered.iter().copied().filter(|r| !r.is_history).collect();
             let history: Vec<&SessionRowVm> = filtered.iter().copied().filter(|r| r.is_history).collect();
 
@@ -1635,5 +1684,68 @@ mod tests {
         assert!(!html.contains("TechMaster · 升级官"), "{html}");
         assert!(!html.contains(":tech_master"), "{html}");
         assert!(html.contains(r#"data-create-chat-session="routecodex:explicit""#), "{html}");
+    }
+
+    #[test]
+    fn self_source_project_lists_all_tech_master_sessions_in_conversation_list() {
+        let mut store = UiV2AppStore::new(1280);
+        store.projects.iter_mut().for_each(|p| p.is_self_source = p.id == "humanagent");
+        store.sessions_by_agent.insert(
+            "humanagent:tech_master".to_string(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".to_string(),
+                    title: "升级官主会话".to_string(),
+                    is_main: true,
+                    is_sub_session: false,
+                    updated_at: "2026-12-26T09:00:00Z".to_string(),
+                    last_message_preview: "初始化".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "sess-remote-tm".to_string(),
+                    title: "另一台机器开的升级会话".to_string(),
+                    is_main: false,
+                    is_sub_session: false,
+                    updated_at: "2026-12-26T10:00:00Z".to_string(),
+                    last_message_preview: "升级调度排查".to_string(),
+                    accepts_external_ingress: true,
+                    has_live_task: true,
+                    archived: false,
+                },
+            ],
+        );
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "humanagent".into(),
+            })
+            .unwrap();
+        let html = render_space_index_chip(&store).unwrap();
+        let list_start = html
+            .find(r#"<div class="session-list">"#)
+            .expect("session-list must exist");
+        let list_html = &html[list_start..];
+        assert!(
+            list_html.contains(r#"data-select-chat-session="sess-remote-tm""#),
+            "remote TechMaster session missing from conversation list: {list_html}"
+        );
+        assert!(
+            list_html.contains(r#"data-chat-agent-key="humanagent:tech_master""#),
+            "remote TechMaster agentKey missing: {list_html}"
+        );
+        assert!(list_html.contains("另一台机器开的升级会话"), "{list_html}");
+        assert!(list_html.contains("TechMaster · 升级调度排查"), "{list_html}");
+
+        store
+            .project_local_search
+            .insert("humanagent".to_string(), "techmaster".to_string());
+        let filtered_html = render_space_index_chip(&store).unwrap();
+        let flist_start = filtered_html
+            .find(r#"<div class="session-list">"#)
+            .expect("filtered session-list must exist");
+        let flist_html = &filtered_html[flist_start..];
+        assert!(flist_html.contains("sess-remote-tm"), "{flist_html}");
     }
 }

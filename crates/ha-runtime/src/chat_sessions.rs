@@ -443,13 +443,17 @@ impl KernelRuntime {
             });
         }
         let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
+        let self_tm_key = self.self_source_tech_master_agent_key();
         let mut agent_keys: Vec<String> = {
             let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
             let mut set: HashSet<String> = ledger
                 .sessions
                 .values()
                 .filter(|r| pid_filter.is_none_or(|p| r.project_id == p))
-                .filter(|r| !ha_types::ConsoleAgentRole::is_retired_standalone_agent_key(&r.agent_key))
+                .filter(|r| {
+                    !ha_types::ConsoleAgentRole::is_retired_standalone_agent_key(&r.agent_key)
+                        || self_tm_key.as_deref() == Some(r.agent_key.as_str())
+                })
                 .map(|r| r.agent_key.clone())
                 .collect();
             if pid_filter.is_none_or(ha_types::is_global_project) {
@@ -465,6 +469,12 @@ impl KernelRuntime {
                 let exp = format!("{pid}:explicit");
                 if !agent_keys.contains(&exp) {
                     agent_keys.push(exp);
+                }
+                if self_tm_key.as_deref() == Some(format!("{pid}:tech_master").as_str()) {
+                    let tm = format!("{pid}:tech_master");
+                    if !agent_keys.contains(&tm) {
+                        agent_keys.push(tm);
+                    }
                 }
             }
         }

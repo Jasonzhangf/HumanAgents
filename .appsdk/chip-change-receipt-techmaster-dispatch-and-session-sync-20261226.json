@@ -1,0 +1,69 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/red-repro-tm-dispatch-20261226",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0004",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/dispatch_policy_op/swarm_role.rs",
+    "crates/ha-operators/src/fsm/repeat_tool_guard_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/create_admission.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib self_source_project_lists_all_tech_master_sessions_in_conversation_list",
+    "exit_code": 101,
+    "stdout_tail": "client\" title=\"系统设置\" aria-label=\"系统设置\"><span class=\"ha-ic\" data-icon=\"sys_gear\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.0\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"/><circle cx=\"12\" cy=\"12\" r=\"3.2\"/></svg></span></button></div></div></aside>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    chips::space_index_chip::tests::self_source_project_lists_all_tech_master_sessions_in_conversation_list\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 112 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "angf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\nwarning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1519:4\n     |\n1519 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2301:4\n     |\n2301 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3080:4\n     |\n3080 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.44s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/red-repro-target/debug/deps/ha_ui-b73888d58e25537b)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-27T08:10:56Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test tech_master_interactive_mode_blackbox tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model ... FAILED\n\nfailures:\n\n---- tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model stdout ----\n\nthread 'tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model' (177398046) panicked at crates/ha-runtime/tests/tech_master_interactive_mode_blackbox.rs:568:9:\nassertion `left == right` failed\n  left: None\n right: Some(\"provider-tm\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "kio-util v0.7.20\n   Compiling hyper-util v0.1.21\n   Compiling tokio-rustls v0.26.6\n   Compiling hyper-rustls v0.27.10\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling icu_provider v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 00s\n     Running tests/tech_master_interactive_mode_blackbox.rs (/Volumes/extension/tmp/humanagent/red-repro-target/debug/deps/tech_master_interactive_mode_blackbox-9d61a86dfe874cba)\nerror: test failed, to rerun pass `-p ha-runtime --test tech_master_interactive_mode_blackbox`\n",
+    "ran_at": "2026-12-27T08:11:59Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib self_source_project_lists_all_tech_master_sessions_in_conversation_list",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest chips::space_index_chip::tests::self_source_project_lists_all_tech_master_sessions_in_conversation_list ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "warning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1519:4\n     |\n1519 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2301:4\n     |\n2301 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3080:4\n     |\n3080 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_ui-b73888d58e25537b)\n",
+    "ran_at": "2026-12-27T08:12:18Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test tech_master_interactive_mode_blackbox tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.22s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running tests/tech_master_interactive_mode_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/tech_master_interactive_mode_blackbox-9d61a86dfe874cba)\n",
+    "ran_at": "2026-12-27T08:12:18Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 601,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 166,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 494,
+    "permissions": 271,
+    "sealed_refs": 8,
+    "indexed_files": 277,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T08:12:22Z",
+  "bug_bound_at": "2026-12-27T08:12:08Z",
+  "verified_at": "2026-12-27T08:12:22Z"
+}

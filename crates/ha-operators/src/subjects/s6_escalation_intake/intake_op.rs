@@ -681,6 +681,8 @@ pub fn evaluate_user_fifo_ack(facts: UserFifoAckFacts) -> Result<UserFifoAckActi
 
 pub fn can_steer(agent: &CanonicalAgentKey, task: &TaskSnapshot) -> bool {
     task.agent_key.as_deref() == Some(agent.canonical.as_str())
+        && task.subagent_role.is_none()
+        && task.parent_task_id.is_none()
         && fsm::evaluate_task_transition(task, TaskOp::Steer, &TaskOpContext::default()).is_ok()
 }
 

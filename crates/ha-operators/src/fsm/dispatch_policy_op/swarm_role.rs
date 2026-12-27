@@ -155,7 +155,7 @@ pub const SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE: &[SameProjectSwarmRoleAdmissi
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
         requested_role: Some(Some(RequestedSwarmRole::Lead)),
-        verdict: SameProjectSwarmRoleVerdict::RejectImplicitNestedLead,
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Worker),
     },
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
@@ -607,6 +607,51 @@ mod q2_two_hop_flattening_tests {
                     "missing rule for caller_class={caller_class:?} role={requested_role:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn tech_master_non_worker_dispatches_workers_even_for_lead_and_leaves_stay_blocked() {
+        for (caller_holder, caller_sub) in [
+            ("demo:tech_master", None),
+            ("demo:explicit", Some(SubagentRole::TechMaster)),
+        ] {
+            for raw_role in [None, Some("worker"), Some("lead")] {
+                let route = evaluate_swarm_role_and_target_admission(
+                    caller_holder,
+                    caller_sub,
+                    false,
+                    Some("demo"),
+                    None,
+                    raw_role,
+                )
+                .expect("non-worker TechMaster must dispatch worker");
+                assert_eq!(
+                    route,
+                    SwarmTopologyRoute::SameProjectSpawnSubagent {
+                        project_id: "demo".to_string(),
+                        assignee_agent_key: "demo:tech_master".to_string(),
+                        subagent_role: SubagentRole::Worker,
+                    },
+                    "caller={caller_holder} sub={caller_sub:?} raw_role={raw_role:?}"
+                );
+            }
+        }
+
+        for leaf_sub in [SubagentRole::Worker, SubagentRole::TechMaster] {
+            let err = evaluate_swarm_role_and_target_admission(
+                "demo:implicit",
+                Some(leaf_sub),
+                false,
+                Some("demo"),
+                None,
+                Some("worker"),
+            )
+            .expect_err("leaf subagent must remain blocked from spawning workers");
+            assert!(
+                err.contains("无权") || err.contains("RoleToolNotAllowed"),
+                "unexpected leaf error for {leaf_sub:?}: {err}"
+            );
         }
     }
 }

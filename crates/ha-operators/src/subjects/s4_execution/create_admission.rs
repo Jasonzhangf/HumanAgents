@@ -408,6 +408,8 @@ fn control_plane_reuse_route(
             && !t.is_design_member()
             && !t.is_memory_background()
             && !t.is_system_wakeup_or_diagnostic()
+            && t.subagent_role.is_none()
+            && t.parent_task_id.is_none()
             && t.agent_key.as_deref() == Some(target_key)
             && cmp::eq(t.interactive_mode, inp.interactive_mode)
             && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
