@@ -1,0 +1,28 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-memory-global-load-and-ceo-review-20261226",
+  "phase": "bug_bound",
+  "bug_id": "BUG-proj-787818a8-0187",
+  "root_cause_layer": "cold_table",
+  "covered_files": [],
+  "whitebox_repro": {
+    "cmd": "cargo test --offline -p ha-operators --test memory_global_load_and_ceo_review_whitebox -- --quiet",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "Request` does not have this field\n    |\n    = note: all struct fields are already assigned\n\nerror[E0609]: no field `should_auto_approve` on type `CompletedMemoryReviewPlan`\n   --> crates/ha-operators/tests/memory_global_load_and_ceo_review_whitebox.rs:260:23\n    |\n260 |     assert!(auto_plan.should_auto_approve);\n    |                       ^^^^^^^^^^^^^^^^^^^ unknown field\n    |\n    = note: available fields are: `memory_id`, `should_auto_reject`, `advice_status`, `verdict_code`, `reason`, `close_journal_data`\n\nerror[E0609]: no field `should_auto_approve` on type `CompletedMemoryReviewPlan`\n   --> crates/ha-operators/tests/memory_global_load_and_ceo_review_whitebox.rs:289:26\n    |\n289 |     assert!(!manual_plan.should_auto_approve);\n    |                          ^^^^^^^^^^^^^^^^^^^ unknown field\n    |\n    = note: available fields are: `memory_id`, `should_auto_reject`, `advice_status`, `verdict_code`, `reason`, `close_journal_data`\n\nSome errors have detailed explanations: E0061, E0560, E0599, E0609.\nFor more information about an error, try `rustc --explain E0061`.\nerror: could not compile `ha-operators` (test \"memory_global_load_and_ceo_review_whitebox\") due to 10 previous errors\n",
+    "ran_at": "2026-12-27T03:00:18Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test --offline -p ha-runtime --test memory_global_load_and_ceo_review_blackbox -- --quiet",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "l-load-and-ceo-review-20261226/crates/ha-runtime)\n   Compiling tokio v1.54.1\n   Compiling hyper v1.13.0\n   Compiling tokio-rustls v0.26.6\n   Compiling tower v0.5.3\n   Compiling tokio-util v0.7.20\n   Compiling tower-http v0.6.11\n   Compiling hyper-util v0.1.21\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-memory-global-load-and-ceo-review-20261226/crates/ha-operators)\n   Compiling tempfile v3.27.0\nerror[E0624]: method `chat_path` is private\n    --> crates/ha-runtime/tests/memory_global_load_and_ceo_review_blackbox.rs:125:21\n     |\n 125 |         .append(&rt.chat_path(Some(&explicit_key)), \"chat.message\", msg)\n     |                     ^^^^^^^^^ private method\n     |\n    ::: crates/ha-runtime/src/projection.rs:1354:5\n     |\n1354 |     pub(crate) fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {\n     |     ------------------------------------------------------------------ private method defined here\n\nFor more information about this error, try `rustc --explain E0624`.\nerror: could not compile `ha-runtime` (test \"memory_global_load_and_ceo_review_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-27T03:01:27Z"
+  },
+  "whitebox_green": null,
+  "blackbox_green": null,
+  "netlist_summary": null,
+  "updated_at": "2026-12-27T03:01:27Z",
+  "bug_bound_at": "2026-12-27T03:01:27Z"
+}

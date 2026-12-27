@@ -215,7 +215,7 @@ pub enum GoalUpdateExecutionStep {
     BuildSoftReconcileReceipt,
 }
 
-// @table:decisions object=GoalUpdateExecutionDag module=execution_dag_op
+/// Ordered execution steps for goal update soft reconciliation.
 pub const GOAL_UPDATE_EXECUTION_DAG_STEPS: &[GoalUpdateExecutionStep] = &[
     GoalUpdateExecutionStep::AuthorizeGoalUpdate,
     GoalUpdateExecutionStep::PersistGoalPatch,
