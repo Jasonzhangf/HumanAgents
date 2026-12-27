@@ -145,7 +145,12 @@ fn session_rows_for_agent(
             let pending = mux::mux2(
                 is_global_scope,
                 0,
-                store.count_pending_approvals_for_session(project_id, &s.session_id, is_main),
+                store.count_pending_approvals_for_session(
+                    project_id,
+                    agent_key,
+                    &s.session_id,
+                    is_main,
+                ),
             );
             let has_live = s.has_live_task
                 || store.session_has_live_execution(agent_key, &s.session_id)
@@ -496,7 +501,7 @@ fn session_row_html(row: &SessionRowVm) -> String {
     );
     let worker_badge = render_session_worker_badge(row);
     format!(
-        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main"><span class="dot {dot}" aria-hidden="true"></span>{icon_html}<span class="session-title">{esc_title}</span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
+        r#"<button type="button" class="session-row{selected_cls}{hit_cls}" data-select-chat-session="{esc_sid}" data-chat-agent-key="{esc_agent}" data-nav="session" aria-current="{aria_current}"><span class="session-main">{icon_html}<span class="session-title">{esc_title}</span><span class="dot {dot}" aria-hidden="true"></span></span><span class="session-foot"><span class="session-sub">{preview_html}</span>{worker_badge}</span></button>"#,
         dot = row.dot_cls,
     )
 }
@@ -590,7 +595,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 let exp_cls = mux::mux2(exp_active, " is-selected", "");
                 let tm_cls = mux::mux2(tm_active, " is-selected", "");
                 let exp_dot = mux::mux2(
-                    proj.pending_count > 0,
+                    proj.sessions.iter().any(|s| s.pending_count > 0),
                     "alert",
                     mux::mux2(
                         proj.sessions.iter().any(|s| s.dot_cls == "live"),
@@ -620,7 +625,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
                 let plus_ic = render_icon_svg(IconId::ActPlus, 11, DotSemantic::None);
                 sessions_html.push_str(&format!(
-                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="dot {exp_dot}" aria-hidden="true"></span><span class="session-title">交互 Agent</span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="dot {tm_dot}" aria-hidden="true"></span><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
+                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="session-title">交互 Agent</span><span class="dot {exp_dot}" aria-hidden="true"></span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span><span class="dot {tm_dot}" aria-hidden="true"></span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
                 ));
             });
             let local_q = proj.local_query.trim();
@@ -1604,6 +1609,29 @@ mod tests {
         assert!(p_recent2.is_expanded && p_recent2.unreviewed_count == 1);
         let html2 = emit_project_node_html(p_recent2);
         assert!(html2.contains("has-unread") && html2.contains(r#"dot unread"#) && html2.contains("已完成"));
+        let session_main_start = html2
+            .find(r#"<span class="session-main">"#)
+            .expect("session-main rendered");
+        let session_main_slice = &html2[session_main_start..];
+        let unread_title_pos = session_main_slice
+            .find(r#"<span class="session-title">"#)
+            .expect("session-title rendered");
+        let unread_dot_pos = session_main_slice
+            .find(r#"<span class="dot unread""#)
+            .expect("unread dot rendered");
+        assert!(
+            unread_title_pos < unread_dot_pos,
+            "session title must appear before right-aligned status dot: {session_main_slice}"
+        );
+        let live_row_html = session_row_html(&SessionRowVm {
+            dot_cls: "live",
+            ..sub2.clone()
+        });
+        assert!(
+            live_row_html.find(r#"<span class="session-title">"#).unwrap()
+                < live_row_html.find(r#"<span class="dot live""#).unwrap(),
+            "live session title must appear before right-aligned status dot: {live_row_html}"
+        );
 
         // Manually collapsing a project with unreviewed completion keeps the blue folder badge visible.
         store.folds.close("space_proj:p-recent");
@@ -1747,5 +1775,84 @@ mod tests {
             .expect("filtered session-list must exist");
         let flist_html = &filtered_html[flist_start..];
         assert!(flist_html.contains("sess-remote-tm"), "{flist_html}");
+    }
+
+    #[test]
+    fn tech_master_live_worker_on_main_does_not_leak_to_explicit_main_session() {
+        let mut store = UiV2AppStore::new(1280);
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.projects.iter_mut().for_each(|p| p.is_self_source = p.id == "humanagent");
+        store.sessions_by_agent.insert(
+            "humanagent:explicit".to_string(),
+            vec![ChatSessionSummary {
+                session_id: "main".to_string(),
+                title: "空闲交互主会话".to_string(),
+                is_main: true,
+                is_sub_session: false,
+                updated_at: "2026-12-27T03:00:00Z".to_string(),
+                last_message_preview: "旧结论".to_string(),
+                accepts_external_ingress: false,
+                has_live_task: false,
+                archived: false,
+            }],
+        );
+        store.sessions_by_agent.insert(
+            "humanagent:tech_master".to_string(),
+            vec![ChatSessionSummary {
+                session_id: "main".to_string(),
+                title: "TechMaster 升级主会话".to_string(),
+                is_main: true,
+                is_sub_session: false,
+                updated_at: "2026-12-27T09:00:00Z".to_string(),
+                last_message_preview: "接入契约已确认".to_string(),
+                accepts_external_ingress: true,
+                has_live_task: true,
+                archived: false,
+            }],
+        );
+        let mk_task = |tid: &str, parent: Option<&str>, role: Option<ha_types::SubagentRole>| {
+            serde_json::from_value::<ha_types::TaskSnapshot>(serde_json::json!({
+                "taskId": tid,
+                "projectId": "humanagent",
+                "agentKey": "humanagent:tech_master",
+                "currentOwner": "humanagent:tech_master",
+                "ownerEpoch": 1,
+                "creatorId": "humanagent:tech_master",
+                "parentTaskId": parent,
+                "subagentRole": role,
+                "sessionId": "main",
+                "title": tid,
+                "directive": "d",
+                "status": "running",
+                "createdAt": "2026-12-27T08:00:00Z",
+                "updatedAt": "2026-12-27T09:00:00Z",
+            }))
+            .expect("valid task snapshot")
+        };
+        store.sse_store.upsert_task_snapshot(None, mk_task("task-tm-root", None, None));
+        store.sse_store.upsert_task_snapshot(
+            None,
+            mk_task(
+                "task-tm-w1",
+                Some("task-tm-root"),
+                Some(ha_types::SubagentRole::Worker),
+            ),
+        );
+
+        let vm = project_space_index_vm(&store).unwrap();
+        let proj = vm.projects.iter().find(|p| p.id == "humanagent").unwrap();
+        let exp = proj.sessions.iter().find(|s| s.session_id == "main").unwrap();
+        let tm = proj.tech_master_sessions.iter().find(|s| s.session_id == "main").unwrap();
+        assert_eq!(tm.worker_count, 1);
+        assert_eq!(tm.dot_cls, "live");
+        assert!(tm.is_tech_master);
+        assert_eq!(exp.worker_count, 0, "TechMaster worker must NOT leak to 交互 Agent");
+        assert_eq!(exp.dot_cls, "idle", "Idle 交互 Agent must NOT turn green from TechMaster worker");
+        assert!(!exp.is_tech_master);
+
+        let html = emit_project_node_html(proj);
+        assert!(html.contains("TechMaster · 接入契约已确认") && html.contains("1 worker"), "{html}");
+        assert!(html.contains("交互 Agent · 旧结论") && html.contains("0 workers"), "{html}");
     }
 }

@@ -3157,7 +3157,7 @@ impl UiV2AppStore {
             .tasks()
             .values()
             .filter(|t| {
-                self.task_belongs_to_project(t, project_id)
+                self.task_belongs_to_session(t, endpoint_agent_key, project_id, session_id)
                     && self.is_task_actually_working(t)
                     && (t.parent_task_id.is_some()
                         || t.subagent_role.is_some()
@@ -3174,17 +3174,26 @@ impl UiV2AppStore {
     pub fn count_pending_approvals_for_session(
         &self,
         project_id: &str,
+        endpoint_agent_key: &str,
         session_id: &str,
         is_main: bool,
     ) -> usize {
         let target_sid = ha_types::normalize_session_id(Some(session_id));
+        let endpoint_is_tm = ha_types::ConsoleAgentRole::from_agent_key(endpoint_agent_key)
+            == ha_types::ConsoleAgentRole::TechMaster;
         self.approvals_for_project(project_id)
             .into_iter()
             .filter(|it| {
                 if let Some(task) = self.sse_store.get_task(&it.id) {
-                    self.resolve_task_session_id(task) == target_sid
+                    self.task_belongs_to_session(task, endpoint_agent_key, project_id, session_id)
+                        && self.resolve_task_session_id(task) == target_sid
                 } else {
-                    is_main
+                    let approval_is_tm =
+                        ha_types::ConsoleAgentRole::from_agent_key(&it.origin_initiator)
+                            == ha_types::ConsoleAgentRole::TechMaster
+                            || ha_types::ConsoleAgentRole::from_agent_key(&it.issued_by)
+                                == ha_types::ConsoleAgentRole::TechMaster;
+                    is_main && approval_is_tm == endpoint_is_tm
                 }
             })
             .count()
