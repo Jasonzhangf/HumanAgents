@@ -1022,20 +1022,9 @@ impl KernelRuntime {
                 ha_operators::context_op::format_user_triggered_skills_block(&refs)
             };
 
-        let subagent_memory_index: Option<String> = if policy_subagent_role.is_some()
-            && !snap.directive.contains("<project-memory-index")
-        {
-            snap.project_id
-                .as_deref()
-                .and_then(|pid| self.build_compact_project_memory_index_for_subagent(pid))
-        } else {
-            None
-        };
-
         let staged_snap_owned = if !snap.images.is_empty()
             || subagent_boot_briefing.is_some()
             || default_mcp_header.is_some()
-            || subagent_memory_index.is_some()
         {
             let mut next = snap.clone();
             if !snap.images.is_empty() {
@@ -1054,12 +1043,6 @@ impl KernelRuntime {
                     next.directive.push_str("\n\n");
                 }
                 next.directive.push_str(&briefing);
-            }
-            if let Some(mem_idx) = subagent_memory_index {
-                if !next.directive.is_empty() {
-                    next.directive.push_str("\n\n");
-                }
-                next.directive.push_str(&mem_idx);
             }
             if let Some(mcp_hdr) = default_mcp_header {
                 if !next.directive.is_empty() {

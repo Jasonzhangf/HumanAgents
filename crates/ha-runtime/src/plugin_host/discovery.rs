@@ -56,14 +56,42 @@ impl SidecarPluginDiscovery {
         })
     }
 
-    /// Scans `<plugins_root>/<id>/versions/<ver>/plugin.manifest.json` and returns all valid
-    /// Sidecar plugin manifests sorted deterministically by `(plugin_id, version)`.
-    pub fn discover_installed(host: &PluginHost) -> Result<Vec<DiscoveredSidecarPlugin>, String> {
+    /// Loads and validates a single Sidecar `plugin.manifest.json` from disk, returning
+    /// `Ok(None)` for Track-B non-sidecar transports (`DeclarativeBundle`, `WasmSandbox`).
+    pub fn try_load_sidecar_manifest_at(
+        manifest_path: &Path,
+    ) -> Result<Option<DiscoveredSidecarPlugin>, String> {
+        let raw = fs::read_to_string(manifest_path)
+            .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
+        let manifest: PluginManifest = serde_json::from_str(&raw)
+            .map_err(|e| format!("failed to parse {}: {e}", manifest_path.display()))?;
+        if !is_sidecar_transport(manifest.transport) {
+            return Ok(None);
+        }
+        validate_plugin_manifest(&manifest)?;
+        let version_dir = manifest_path
+            .parent()
+            .ok_or_else(|| format!("manifest {} has no parent directory", manifest_path.display()))?
+            .to_path_buf();
+        Ok(Some(DiscoveredSidecarPlugin {
+            manifest,
+            version_dir,
+            manifest_path: manifest_path.to_path_buf(),
+        }))
+    }
+
+    /// Scans `<plugins_root>/<id>/versions/<ver>/plugin.manifest.json`, silently skips Track-B
+    /// non-sidecar bundles (`DeclarativeBundle`, `WasmSandbox`), and returns valid Sidecar
+    /// manifests sorted deterministically by `(plugin_id, version)` plus any per-manifest errors.
+    pub fn discover_installed_with_errors(
+        host: &PluginHost,
+    ) -> Result<(Vec<DiscoveredSidecarPlugin>, Vec<String>), String> {
         let root = host.plugins_dir();
         if !root.is_dir() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let mut found = Vec::new();
+        let mut errors = Vec::new();
         let plugin_entries = fs::read_dir(root)
             .map_err(|e| format!("failed to read plugins dir {}: {e}", root.display()))?;
         for plugin_entry in plugin_entries {
@@ -87,7 +115,11 @@ impl SidecarPluginDiscovery {
                 if !manifest_path.is_file() {
                     continue;
                 }
-                found.push(Self::load_manifest_at(&manifest_path)?);
+                match Self::try_load_sidecar_manifest_at(&manifest_path) {
+                    Ok(Some(plugin)) => found.push(plugin),
+                    Ok(None) => {}
+                    Err(err) => errors.push(err),
+                }
             }
         }
         found.sort_by(|a, b| {
@@ -96,6 +128,17 @@ impl SidecarPluginDiscovery {
                 .cmp(&b.manifest.plugin_id)
                 .then_with(|| a.manifest.version.cmp(&b.manifest.version))
         });
+        Ok((found, errors))
+    }
+
+    /// Scans `<plugins_root>/<id>/versions/<ver>/plugin.manifest.json` and returns all valid
+    /// Sidecar plugin manifests sorted deterministically by `(plugin_id, version)`.
+    /// Non-sidecar Track-B transports (`DeclarativeBundle`, `WasmSandbox`) are skipped cleanly.
+    pub fn discover_installed(host: &PluginHost) -> Result<Vec<DiscoveredSidecarPlugin>, String> {
+        let (found, errors) = Self::discover_installed_with_errors(host)?;
+        if let Some(first_err) = errors.into_iter().next() {
+            return Err(first_err);
+        }
         Ok(found)
     }
 
@@ -116,9 +159,10 @@ impl SidecarPluginDiscovery {
         host: &PluginHost,
     ) -> Result<SidecarDiscoveryReport, String> {
         let state = host.registry.load_state()?;
-        let discovered = Self::discover_installed(host)?;
+        let (discovered, discovery_errors) = Self::discover_installed_with_errors(host)?;
         let mut report = SidecarDiscoveryReport {
             discovered: discovered.len(),
+            errors: discovery_errors,
             ..Default::default()
         };
         let running = host.sidecar.running_slots();

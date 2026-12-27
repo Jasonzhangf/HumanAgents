@@ -1200,3 +1200,67 @@ fn registry_rejects_immutable_overwrite_and_prunes_old_versions_keeping_active_l
     assert!(host.registry.version_dir("ret-tool", "4.0.0").is_dir());
     assert!(host.registry.version_dir("ret-tool", "5.0.0").is_dir());
 }
+
+#[tokio::test]
+async fn sidecar_discovery_skips_declarative_bundle_without_error_while_strict_load_rejects() {
+    use crate::plugin_host::SidecarPluginDiscovery;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = PluginHost::new(tmp.path());
+
+    let decl_manifest = PluginManifest {
+        plugin_id: "override.skill.web-search".to_string(),
+        version: "v0004".to_string(),
+        kind: PluginKind::Skill,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::DeclarativeBundle,
+        entrypoint: "SKILL.md".to_string(),
+        args: Vec::new(),
+        capabilities: Vec::new(),
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry
+        .stage_plugin_bundle(&decl_manifest, Some(&[("SKILL.md", b"# web search")]))
+        .expect("stage declarative bundle");
+
+    let sidecar_manifest = PluginManifest {
+        plugin_id: "ha-plugin-demo-sidecar".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::Tool,
+        risk_tier: PluginRiskTier::Medium,
+        transport: PluginTransport::SidecarStdio,
+        entrypoint: "/bin/echo".to_string(),
+        args: Vec::new(),
+        capabilities: vec!["demo.ping".to_string()],
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry
+        .stage_plugin_bundle(&sidecar_manifest, None)
+        .expect("stage sidecar bundle");
+
+    let decl_manifest_path = host
+        .registry
+        .version_dir("override.skill.web-search", "v0004")
+        .join("plugin.manifest.json");
+    let strict_err = SidecarPluginDiscovery::load_manifest_at(&decl_manifest_path)
+        .expect_err("strict load_manifest_at must still reject non-sidecar transport");
+    assert!(strict_err.contains("non-sidecar transport"), "{strict_err}");
+
+    let discovered =
+        SidecarPluginDiscovery::discover_installed(&host).expect("discover skips declarative");
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].manifest.plugin_id, "ha-plugin-demo-sidecar");
+
+    let report = SidecarPluginDiscovery::discover_and_start_active(&host)
+        .await
+        .expect("discover_and_start_active succeeds");
+    assert_eq!(report.discovered, 1);
+    assert!(report.errors.is_empty(), "unexpected errors: {:?}", report.errors);
+}

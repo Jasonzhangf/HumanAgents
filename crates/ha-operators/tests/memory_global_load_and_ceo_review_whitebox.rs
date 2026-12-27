@@ -9,7 +9,8 @@ use ha_operators::subjects::s8_knowledge_design::{
     s8_memory_settlement, MemorySettlementRequest, DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
-    build_daily_project_memory_audit_plan_pure, compose_explicit_persona_and_user_prompt_pure,
+    build_daily_project_memory_audit_plan_pure, build_user_correction_memory_analysis_plan_pure,
+    compose_explicit_persona_and_user_prompt_pure, format_memory_index_catalog_pure,
     plan_complete_memory_independent_review_pure, DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
 };
 use ha_types::{
@@ -55,6 +56,7 @@ fn persona_and_approved_preferences_load_for_all_roles_with_frontstage_scoped_so
             role,
             Some(soul),
             Some(user),
+            "/data/memory/USER.md",
             Some(proactive),
             Some(&approved_prefs),
             "/data/memory/user-preferences.md",
@@ -63,9 +65,16 @@ fn persona_and_approved_preferences_load_for_all_roles_with_frontstage_scoped_so
         assert!(rendered.contains("frontstage-soul-marker"));
         assert!(rendered.contains("proactive-frontstage-only"));
         assert!(rendered.contains("user-md-standing-rule"));
+        assert!(rendered.contains("/data/memory/USER.md"));
         assert!(rendered.contains("偏好规则 01"));
+        assert!(rendered.contains("偏好规则 25"));
         assert!(rendered.contains("user-preferences.md"));
-        assert!(rendered.contains("- L"), "two-tier TOC must include 1-based line numbers: {rendered}");
+        assert!(rendered.contains("read_file"));
+        assert!(rendered.contains("- L"), "index-only catalog must include 1-based line numbers: {rendered}");
+        assert!(
+            !rendered.contains("长期有效的用户纠偏说明文本，用于触发两级目录索引"),
+            "user-preferences.md body prose must not be dumped into prompt: {rendered}"
+        );
     }
 
     for role in [
@@ -78,6 +87,7 @@ fn persona_and_approved_preferences_load_for_all_roles_with_frontstage_scoped_so
             role,
             Some(soul),
             Some(user),
+            "/data/memory/USER.md",
             Some(proactive),
             Some(&approved_prefs),
             "/data/memory/user-preferences.md",
@@ -92,9 +102,55 @@ fn persona_and_approved_preferences_load_for_all_roles_with_frontstage_scoped_so
             "role {role:?} must not load proactive-preferences.md"
         );
         assert!(rendered.contains("user-md-standing-rule"));
+        assert!(rendered.contains("/data/memory/USER.md"));
         assert!(rendered.contains("偏好规则 01"));
         assert!(rendered.contains("user-preferences.md"));
+        assert!(
+            !rendered.contains("长期有效的用户纠偏说明文本，用于触发两级目录索引"),
+            "user-preferences.md body prose must not be dumped into prompt: {rendered}"
+        );
     }
+}
+
+#[test]
+fn skills_style_index_catalog_never_dumps_body_even_for_small_docs() {
+    let small_approved = "<!-- mem:mem-1 -->\n- [已审批] 简洁全局铁律: BODY_MUST_NOT_BE_DUMPED_APPROVED。\n";
+    let rendered = format_memory_index_catalog_pure(
+        small_approved,
+        "/data/memory/global-memory.md",
+        "全局扩展记忆 (global-memory.md)",
+        40,
+    )
+    .expect("small approved doc must still render an index");
+    assert!(rendered.contains("简洁全局铁律"));
+    assert!(rendered.contains("- L2:"));
+    assert!(rendered.contains("/data/memory/global-memory.md"));
+    assert!(rendered.contains("read_file"));
+    assert!(!rendered.contains("BODY_MUST_NOT_BE_DUMPED_APPROVED"));
+
+    let small_heading = "# 专题标题\n\nBODY_MUST_NOT_BE_DUMPED_HEADING\n";
+    let rendered_h = format_memory_index_catalog_pure(
+        small_heading,
+        "/data/memory/projects/proj-x.md",
+        "项目记忆 (proj-x)",
+        40,
+    )
+    .expect("heading doc must render an index");
+    assert!(rendered_h.contains("# 专题标题"));
+    assert!(rendered_h.contains("- L1:"));
+    assert!(!rendered_h.contains("BODY_MUST_NOT_BE_DUMPED_HEADING"));
+
+    let small_plain = "<!-- meta -->\n纯文本第一行索引标题\nBODY_MUST_NOT_BE_DUMPED_PLAIN\n";
+    let rendered_p = format_memory_index_catalog_pure(
+        small_plain,
+        "/data/memory/projects/proj-plain.md",
+        "项目记忆 (proj-plain)",
+        40,
+    )
+    .expect("plain doc must fall back to first non-comment line");
+    assert!(rendered_p.contains("纯文本第一行索引标题"));
+    assert!(rendered_p.contains("- L2:"));
+    assert!(!rendered_p.contains("BODY_MUST_NOT_BE_DUMPED_PLAIN"));
 }
 
 #[test]
@@ -288,4 +344,48 @@ fn ceo_delegated_auto_approve_fsm_settlement_and_review_verdict() {
     .unwrap();
     assert!(!manual_plan.should_auto_approve);
     assert_eq!(manual_plan.advice_status, "recommend_approve");
+}
+
+#[test]
+fn user_correction_memory_analysis_plan_includes_signals_and_five_questions() {
+    let signals = vec!["- 怎么又让我手动登录，明明有固定脚本！".to_string()];
+    let plan = build_user_correction_memory_analysis_plan_pure(
+        "task-src-1234567890",
+        "proj-93fbbb9c",
+        "xingchi-auto",
+        "proj-93fbbb9c:explicit",
+        "user.reply",
+        "检查账号签到状态",
+        &signals,
+        Some("我马上按自动登录脚本修正。"),
+        Some("/tmp/xingchi-auto"),
+        "abc12345",
+    );
+    assert_eq!(plan.memory_agent_key, "global:memory");
+    assert_eq!(plan.project_id, "proj-93fbbb9c");
+    assert_eq!(plan.dispatch_purpose.kind, DispatchPurposeKind::MemoryAudit);
+    assert_eq!(
+        plan.dispatch_purpose.source_task_id.as_deref(),
+        Some("task-src-1234567890")
+    );
+    assert_eq!(
+        plan.dispatch_purpose.target_id.as_deref(),
+        Some("user_correction:task-src-1234567890:abc12345")
+    );
+    assert!(plan.task_title.contains("用户情绪与纠偏即时复盘"));
+    assert!(plan.directive.contains("怎么又让我手动登录"));
+    assert!(plan.directive.contains("我马上按自动登录脚本修正"));
+    for q in [
+        "为什么用户现在这次表达了这个情绪",
+        "值得学习或巩固",
+        "有什么需要修改的",
+        "是否需要沉淀记下来",
+        "应该记在哪里",
+    ] {
+        assert!(
+            plan.directive.contains(q),
+            "analysis directive missing question fragment `{q}`: {}",
+            plan.directive
+        );
+    }
 }

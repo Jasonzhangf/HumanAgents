@@ -83,6 +83,7 @@ fn maybe_nudge_pre_close_checklist(
         delivery_outcome_exempt,
         had_side_effect_tools,
         has_open_browser: ledger.has_open_browser(),
+        has_open_worktree: !ledger.open_worktrees.is_empty(),
         has_soft_unverifiable_resources: ledger.has_soft_unverifiable(),
         retention_noted,
         checklist_provided: closeout.closeout_checklist.is_some(),
@@ -293,6 +294,14 @@ fn close_task(
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             ctx.rt
                 .schedule_post_close_background_hooks(s.clone(), outcome.to_string());
+            if crate::dispatch::parse_needs_user_correction_flag(&ctx.call.arguments) {
+                drop(ctx.rt.trigger_user_correction_memory_analysis(
+                    &s,
+                    ctx.holder,
+                    "task.close",
+                    Some(effective_user_delivery),
+                ));
+            }
             ctx.rt.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
             ctx.rt.notify_dag_reevaluation(tid, "task_closed");
             ctx.rt.drain_queue();
@@ -545,6 +554,14 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt.cancel_timers_for_task(ctx.task_id);
         ctx.rt
             .cancel_managed_exec_for_task(ctx.task_id, "任务轮次已交回/进入验收/终态，终止托管命令");
+    }
+    if crate::dispatch::parse_needs_user_correction_flag(&ctx.call.arguments) {
+        drop(ctx.rt.trigger_user_correction_memory_analysis(
+            &committed,
+            ctx.holder,
+            "turn.end",
+            (!admitted.user_summary.is_empty()).then_some(admitted.user_summary.as_str()),
+        ));
     }
     ok_payload(build_turn_end_ack_json_pure(
         &admitted, actual_returned_to.as_deref(), submitted_delivery.as_ref(), peer_handoff_receipt,

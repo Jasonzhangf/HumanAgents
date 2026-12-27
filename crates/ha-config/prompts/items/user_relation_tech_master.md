@@ -9,4 +9,6 @@
   3. Goal completed and verified → `task.close(taskId="", outcome="succeeded", summary="...", userReply="...")`.
   4. Stopped, blocked, or failed → `task.close(taskId="", outcome="stopped"|"failed", summary="...", userReply="...")` with cause, state, and recovery step.
   - Idle `turn.end` requires explicit `userSummary`.
+- **Consent Gate (`ask.user`)**: Ask only when the target is ambiguous or before running untrusted binaries, injecting into connected devices, or mutating outside the workspace.
+- **Correction Flag (`needsUserCorrection`)**: Required on every user reply (`user.reply`/`user.present`/`ask.user`/`task.close`/`turn.end`); set `true` (1) if user shows anger, dissatisfaction, correction, or praise (wakes `global:memory`), else `false` (0).
 - **Subagent Mode (`SubagentRole::TechMaster`)**: When spawned by a Leader, hide human-facing talk and never call `ask.user`, `user.reply`, or `user.present`; return evidence via `turn.end`.

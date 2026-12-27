@@ -3330,6 +3330,10 @@
               "multiSelect": {
                 "type": "boolean"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "openQuestions": {
                 "type": "string"
               },
@@ -3356,7 +3360,8 @@
               }
             },
             "required": [
-              "options"
+              "options",
+              "needsUserCorrection"
             ],
             "type": "object"
           },
@@ -10505,6 +10510,11 @@
               },
               "dependencyRequirements": {
                 "additionalProperties": {
+                  "enum": [
+                    "submitted",
+                    "accepted",
+                    "verified"
+                  ],
                   "type": "string"
                 },
                 "description": "Optional taskId -> submitted|accepted|verified map.",
@@ -10639,6 +10649,11 @@
               },
               "dependencyRequirements": {
                 "additionalProperties": {
+                  "enum": [
+                    "submitted",
+                    "accepted",
+                    "verified"
+                  ],
                   "type": "string"
                 },
                 "type": "object"
@@ -11220,6 +11235,10 @@
                 "description": "Optional reusable lesson to save in checkpoint.",
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "note": {
                 "description": "Optional handoff or cleanup note to save in checkpoint.",
                 "type": "string"
@@ -11243,7 +11262,8 @@
               }
             },
             "required": [
-              "summary"
+              "summary",
+              "needsUserCorrection"
             ],
             "type": "object"
           },
@@ -11373,6 +11393,10 @@
                   "replace"
                 ],
                 "type": "string"
+              },
+              "needsUserCorrection": {
+                "description": "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).",
+                "type": "boolean"
               },
               "outcome": {
                 "enum": [
@@ -12837,6 +12861,10 @@
                 "description": "Optional reusable lesson to save in checkpoint.",
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "note": {
                 "description": "Optional handoff or cleanup note to save in checkpoint.",
                 "type": "string"
@@ -12892,7 +12920,8 @@
             },
             "required": [
               "outcome",
-              "summary"
+              "summary",
+              "needsUserCorrection"
             ],
             "type": "object"
           },
@@ -13135,11 +13164,20 @@
         "id": "user.habits_read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
+          "description": "Read always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/ (auto-created if absent).",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
-            "properties": {},
+            "properties": {
+              "target": {
+                "description": "Target file: user (default, USER.md) or memory (memory.md).",
+                "enum": [
+                  "user",
+                  "memory"
+                ],
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "permission": {
@@ -13163,13 +13201,13 @@
         "id": "user.habits_save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
+          "description": "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
-                "description": "Rule or habit entry to save.",
+                "description": "Rule or core memory entry to save.",
                 "type": "string"
               },
               "mode": {
@@ -13182,6 +13220,14 @@
               },
               "section": {
                 "description": "Optional section heading (without ##).",
+                "type": "string"
+              },
+              "target": {
+                "description": "Target file: user (default, USER.md) or memory (memory.md).",
+                "enum": [
+                  "user",
+                  "memory"
+                ],
                 "type": "string"
               }
             },
@@ -13363,10 +13409,17 @@
               "message": {
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "title": {
                 "type": "string"
               }
             },
+            "required": [
+              "needsUserCorrection"
+            ],
             "type": "object"
           },
           "permission": {
@@ -13448,6 +13501,10 @@
               "message": {
                 "type": "string"
               },
+              "needsUserCorrection": {
+                "description": "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).",
+                "type": "boolean"
+              },
               "table": {
                 "type": "object"
               },
@@ -13458,6 +13515,9 @@
                 "type": "string"
               }
             },
+            "required": [
+              "needsUserCorrection"
+            ],
             "type": "object"
           },
           "permission": {
