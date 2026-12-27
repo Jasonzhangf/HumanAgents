@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="c5b775909edd4b18" />
+  <meta name="ha-ui-build-id" content="b4ef38fdb6bbe9eb" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -53,7 +53,10 @@
     let lastBgRenderAt = 0;
     let pendingDeferredDiff = null;
     let lastSyncedCeoFloatingKey = '';
-    let lastReplacedHistoryUrl = '';
+    const ROUTE_PUSH_ACTS = new Set(['select_project', 'select_session', 'select_chat_session', 'create_chat_session', 'drill_task', 'exit_drill', 'open_panel', 'route']);
+    let pendingHistoryPush = false;
+    let historyReplaying = false;
+    let routeBootstrapped = false;
     let composerMenuWasOpen = false;
     let lastJumpPillVisible = null;
     let streamScrollRaf = 0;
@@ -2038,6 +2041,68 @@
     }
 
     let lastNotifiedPendingCount = 0;
+    function canonicalRouteUrl(payload, scene) {
+      const ak = (payload && typeof payload.activeAgentKey === 'string') ? payload.activeAgentKey.trim() : '';
+      if (!ak) return '';
+      const isCeo = scene === 'ceo_origin_home' || ak === 'global:ceo' || !payload.activeProjectId;
+      const pid = isCeo ? 'global' : String(payload.activeProjectId);
+      const urlObj = new URL(window.location.href);
+      const params = urlObj.searchParams;
+      params.set('project', pid);
+      params.set('agent', ak);
+      const sid = String(payload.activeSessionId || '').trim();
+      if (sid) params.set('session', sid); else params.delete('session');
+      const panel = String(payload.activeCenterTab || '').trim();
+      if (panel && panel !== 'session') params.set('panel', panel); else params.delete('panel');
+      const task = String(payload.activeDrillTaskId || '').trim();
+      if (task) params.set('task', task); else params.delete('task');
+      return `${urlObj.pathname}?${params.toString()}${urlObj.hash || ''}`;
+    }
+
+    function syncHistoryFromWasmResponse(res, allowPush) {
+      if (!routeBootstrapped) return;
+      if (!res || !res.ok || !res.payload) return;
+      if (typeof window.history?.pushState !== 'function' || typeof window.history?.replaceState !== 'function') return;
+      const nextUrl = canonicalRouteUrl(res.payload, res.scene);
+      if (!nextUrl) return;
+      const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
+      if (nextUrl === curUrl) return;
+      if (allowPush && !historyReplaying) {
+        window.history.pushState({ haRoute: true }, '', nextUrl);
+      } else {
+        window.history.replaceState({ haRoute: true }, '', nextUrl);
+      }
+    }
+
+    function applyRouteFromLocation(searchOverride) {
+      const rawSearch = searchOverride === undefined ? (window.location.search || '') : String(searchOverride || '');
+      const params = new URLSearchParams(rawSearch);
+      const agent = String(params.get('agent') || '').trim();
+      const project = String(params.get('project') || '').trim();
+      const session = String(params.get('session') || '').trim();
+      const panel = String(params.get('panel') || '').trim();
+      const task = String(params.get('task') || '').trim();
+      if (!agent && !project && !session && !panel && !task) {
+        if (routeBootstrapped) processWasmResponse(callWasm({ cmd: 'render_shell_diff' }), false, true);
+        return false;
+      }
+      const prevReplay = historyReplaying;
+      historyReplaying = true;
+      try {
+        if (agent) dispatchAction({ act: 'select_session', agent_key: agent });
+        else if (project) dispatchAction({ act: 'select_project', project_id: project });
+        if (session) {
+          const effAgent = agent || currentActiveAgentKey || '';
+          dispatchAction({ act: 'select_chat_session', agent_key: effAgent, session_id: session });
+        }
+        if (panel) dispatchAction({ act: 'open_panel', panel_tab: panel });
+        if (task) dispatchAction({ act: 'drill_task', task_id: task });
+      } finally {
+        historyReplaying = prevReplay;
+      }
+      return true;
+    }
+
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
       if (res.payload.sessionSeenAt && typeof res.payload.sessionSeenAt === 'object') {
@@ -2088,23 +2153,9 @@
       if (uiUpdated || agentChanged) {
         ensureTechMasterToggle();
       }
-      if (typeof window.history?.replaceState === 'function' && typeof res.payload.activeAgentKey === 'string' && res.payload.activeAgentKey) {
-        const ak = res.payload.activeAgentKey;
-        const pid = (res.scene === 'ceo_origin_home' || ak === 'global:ceo' || !res.payload.activeProjectId)
-          ? 'global'
-          : res.payload.activeProjectId;
-        const urlObj = new URL(window.location.href);
-        urlObj.searchParams.set('project', pid);
-        urlObj.searchParams.set('agent', ak);
-        const nextUrl = `${urlObj.pathname}?${urlObj.searchParams.toString()}${urlObj.hash || ''}`;
-        const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
-        if (nextUrl !== lastReplacedHistoryUrl && nextUrl !== curUrl) {
-          lastReplacedHistoryUrl = nextUrl;
-          window.history.replaceState(null, '', nextUrl);
-        } else {
-          lastReplacedHistoryUrl = curUrl;
-        }
-      }
+      const allowHistoryPush = pendingHistoryPush && isUserAction;
+      pendingHistoryPush = false;
+      syncHistoryFromWasmResponse(res, allowHistoryPush);
       if (res.payload.sseUrl) ensureSseConnected(res.payload.sseUrl);
       if (Array.isArray(res.payload.httpEffects)) {
         for (const ef of res.payload.httpEffects) {
@@ -2200,13 +2251,18 @@
         if (includeShell) scheduleShellDiffRender(urgentHttp);
         return out;
       }
-      const res = callWasm({
-        cmd: 'dispatch_action',
-        action,
-        include_shell_html: false,
-        include_shell_diff: Boolean(includeShell),
-      });
-      return processWasmResponse(res, false, true);
+      pendingHistoryPush = !historyReplaying && ROUTE_PUSH_ACTS.has(String(action && action.act || ''));
+      try {
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action,
+          include_shell_html: false,
+          include_shell_diff: Boolean(includeShell),
+        });
+        return processWasmResponse(res, false, true);
+      } finally {
+        pendingHistoryPush = false;
+      }
     }
 
     function attachImageFile(file) {
@@ -4108,8 +4164,9 @@
       void pollOtaStatusOnce(true);
     }
     async function bootUiV2() {
+      const bootSearch = window.location.search || '';
       await startUiBuildWatcher();
-      const params = new URLSearchParams(window.location.search || '');
+      const params = new URLSearchParams(bootSearch);
       const hasExplicitDaemonParam = params.has('daemon');
       if (hasExplicitDaemonParam) {
         saveUrl(params.get('daemon'));
@@ -4150,13 +4207,13 @@
       }
       startOtaStatusWatcher();
       startLiveConnectionWatchdog();
-      const initAgent = String(params.get('agent') || '').trim();
-      const initProj = String(params.get('project') || '').trim();
-      if (initAgent) {
-        dispatchAction({ act: 'select_session', agent_key: initAgent }, true);
-      } else if (initProj) {
-        dispatchAction({ act: 'select_project', project_id: initProj }, true);
-      }
+      window.addEventListener('popstate', () => {
+        if (!wasmExports) return;
+        applyRouteFromLocation();
+      });
+      applyRouteFromLocation(bootSearch);
+      routeBootstrapped = true;
+      processWasmResponse(callWasm({ cmd: 'render_shell_diff' }), false, true);
       setInterval(tickLiveTimers, 1000);
       document.addEventListener('focusin', (ev) => {
         const el = ev.target;

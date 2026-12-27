@@ -128,6 +128,53 @@ stateDiagram-v2
     M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
     M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
     M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
+    [*] --> M_DynamicPlugin_S_Pending
+    [*] --> M_DynamicPlugin_S_Staged
+    M_DynamicPlugin_S_Pending --> M_DynamicPlugin_S_Loading: "DynamicPlugin.StartLoad"
+    M_DynamicPlugin_S_Pending --> M_DynamicPlugin_S_Unloading: "DynamicPlugin.BeginUnload"
+    M_DynamicPlugin_S_Pending --> M_DynamicPlugin_S_Disposed: "DynamicPlugin.Dispose"
+    M_DynamicPlugin_S_Pending --> M_DynamicPlugin_S_Failed: "DynamicPlugin.Fail"
+    M_DynamicPlugin_S_Loading --> M_DynamicPlugin_S_Active: "DynamicPlugin.Activate"
+    M_DynamicPlugin_S_Loading --> M_DynamicPlugin_S_Unloading: "DynamicPlugin.BeginUnload"
+    M_DynamicPlugin_S_Loading --> M_DynamicPlugin_S_Failed: "DynamicPlugin.Fail"
+    M_DynamicPlugin_S_Active --> M_DynamicPlugin_S_Draining: "DynamicPlugin.BeginDrain"
+    M_DynamicPlugin_S_Active --> M_DynamicPlugin_S_Unloading: "DynamicPlugin.BeginUnload"
+    M_DynamicPlugin_S_Active --> M_DynamicPlugin_S_Failed: "DynamicPlugin.Fail"
+    M_DynamicPlugin_S_Active --> M_DynamicPlugin_S_Pending: "DynamicPlugin.ResetPending"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Unloading: "DynamicPlugin.BeginUnload"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Disposed: "DynamicPlugin.Dispose"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Failed: "DynamicPlugin.Fail"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Pending: "DynamicPlugin.ResetPending"
+    M_DynamicPlugin_S_Unloading --> M_DynamicPlugin_S_Disposed: "DynamicPlugin.Dispose"
+    M_DynamicPlugin_S_Unloading --> M_DynamicPlugin_S_Failed: "DynamicPlugin.Fail"
+    M_DynamicPlugin_S_Disposed --> M_DynamicPlugin_S_Pending: "DynamicPlugin.ResetPending"
+    M_DynamicPlugin_S_Failed --> M_DynamicPlugin_S_Unloading: "DynamicPlugin.BeginUnload"
+    M_DynamicPlugin_S_Failed --> M_DynamicPlugin_S_Disposed: "DynamicPlugin.Dispose"
+    M_DynamicPlugin_S_Failed --> M_DynamicPlugin_S_Pending: "DynamicPlugin.ResetPending"
+    M_DynamicPlugin_S_Staged --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
+    M_DynamicPlugin_S_Staged --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_Rehearsing --> M_DynamicPlugin_S_ReadyToPromote: "DynamicPlugin.RehearsalPassed"
+    M_DynamicPlugin_S_Rehearsing --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.RehearsalFailed"
+    M_DynamicPlugin_S_Rehearsing --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_Draining: "DynamicPlugin.Promote"
+    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
+    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
+    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Observing: "DynamicPlugin.DrainCompleted"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.TripCircuit"
+    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_Lkg: "DynamicPlugin.ConfirmLkg"
+    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.TripCircuit"
+    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
+    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
+    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
+    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.TripCircuit"
+    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_RolledBack --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
+    M_DynamicPlugin_S_RolledBack --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
+    M_DynamicPlugin_S_Quarantined --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
     [*] --> M_DesignRound_S_Authoring
     [*] --> M_DesignRound_S_Failed
     M_DesignRound_S_Authoring --> M_DesignRound_S_Reviewing: "DesignRound.BeginReview"
@@ -284,31 +331,6 @@ stateDiagram-v2
     M_PlanStep_S_Done --> [*]
     M_PlanStep_S_Removed --> [*]
     M_PlanStep_S_Skipped --> [*]
-    [*] --> M_DynamicPlugin_S_Staged
-    M_DynamicPlugin_S_Staged --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
-    M_DynamicPlugin_S_Staged --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_Rehearsing --> M_DynamicPlugin_S_ReadyToPromote: "DynamicPlugin.RehearsalPassed"
-    M_DynamicPlugin_S_Rehearsing --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.RehearsalFailed"
-    M_DynamicPlugin_S_Rehearsing --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_Draining: "DynamicPlugin.Promote"
-    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
-    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
-    M_DynamicPlugin_S_ReadyToPromote --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Observing: "DynamicPlugin.DrainCompleted"
-    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
-    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.TripCircuit"
-    M_DynamicPlugin_S_Draining --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_Lkg: "DynamicPlugin.ConfirmLkg"
-    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.TripCircuit"
-    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
-    M_DynamicPlugin_S_Observing --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
-    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.Rollback"
-    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_RolledBack: "DynamicPlugin.TripCircuit"
-    M_DynamicPlugin_S_Lkg --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_RolledBack --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
-    M_DynamicPlugin_S_RolledBack --> M_DynamicPlugin_S_Quarantined: "DynamicPlugin.Quarantine"
-    M_DynamicPlugin_S_Quarantined --> M_DynamicPlugin_S_Rehearsing: "DynamicPlugin.BeginRehearsal"
     [*] --> M_RepeatToolTransition_S_Track
     M_RepeatToolTransition_S_Exclude --> M_RepeatToolTransition_S_Exclude: "RepeatToolTransition.(false, false)"
     M_RepeatToolTransition_S_Exclude --> M_RepeatToolTransition_S_Exclude: "RepeatToolTransition.(false, true)"
@@ -460,6 +482,16 @@ stateDiagram-v2
     M_TurnLoop_S_Aborted --> [*]
     M_TurnLoop_S_Done --> [*]
     M_TurnLoop_S_Failed --> [*]
+    [*] --> M_UpgradeInbox_S_PendingApproval
+    M_UpgradeInbox_S_PendingApproval --> M_UpgradeInbox_S_PendingApproval: "UpgradeInbox.AttachTriage"
+    M_UpgradeInbox_S_PendingApproval --> M_UpgradeInbox_S_Approved: "UpgradeInbox.Approve"
+    M_UpgradeInbox_S_PendingApproval --> M_UpgradeInbox_S_Rejected: "UpgradeInbox.Reject"
+    M_UpgradeInbox_S_Approved --> M_UpgradeInbox_S_InProgress: "UpgradeInbox.StartWork"
+    M_UpgradeInbox_S_Approved --> M_UpgradeInbox_S_Completed: "UpgradeInbox.Complete"
+    M_UpgradeInbox_S_InProgress --> M_UpgradeInbox_S_RehearsalPassed: "UpgradeInbox.MarkRehearsalPassed"
+    M_UpgradeInbox_S_InProgress --> M_UpgradeInbox_S_Completed: "UpgradeInbox.Complete"
+    M_UpgradeInbox_S_InProgress --> M_UpgradeInbox_S_PendingApproval: "UpgradeInbox.Reject"
+    M_UpgradeInbox_S_RehearsalPassed --> M_UpgradeInbox_S_Completed: "UpgradeInbox.Complete"
     [*] --> M_CheckpointCursor_S_Active
     [*] --> M_CheckpointCursor_S_Unknown
     M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_Active: "CheckpointCursor.InspectTree"
@@ -1677,6 +1709,7 @@ flowchart TD
     OBJ_TechMasterEvolution[("TechMasterEvolution")]
     OBJ_HotOverrideAsset[("HotOverrideAsset")]
     OBJ_DynamicPlugin[("DynamicPlugin")]
+    OBJ_UpgradeInbox[("UpgradeInbox")]
     OBJ_ConnectionRouteState[("ConnectionRouteState")]
     OBJ_Workspace -->|"scopes"| OBJ_Bug
     OBJ_Workspace -->|"scopes"| OBJ_Ticket
@@ -2019,6 +2052,11 @@ flowchart LR
     ACT_human -->|"http_api"| PERM_human_http_api__plugin__
     PERM_human_http_api__plugin__ -->|"allow"| TGT_plugin__
     ACT_human(["human"])
+    PERM_human_http_api__upgrade__{"human:http_api->upgrade.*"}
+    TGT_upgrade__[("upgrade.*")]
+    ACT_human -->|"http_api"| PERM_human_http_api__upgrade__
+    PERM_human_http_api__upgrade__ -->|"allow"| TGT_upgrade__
+    ACT_human(["human"])
     PERM_human_http_api__mcp__{"human:http_api->mcp.*"}
     TGT_mcp__[("mcp.*")]
     ACT_human -->|"http_api"| PERM_human_http_api__mcp__
@@ -2084,6 +2122,11 @@ flowchart LR
     ACT_human -->|"http_query"| PERM_human_http_query__agent__
     PERM_human_http_query__agent__ -->|"allow"| TGT_agent__
     ACT_human(["human"])
+    PERM_human_http_query__bedrock__{"human:http_query->bedrock.*"}
+    TGT_bedrock__[("bedrock.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__bedrock__
+    PERM_human_http_query__bedrock__ -->|"allow"| TGT_bedrock__
+    ACT_human(["human"])
     PERM_human_http_query__chat__{"human:http_query->chat.*"}
     TGT_chat__[("chat.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__chat__
@@ -2134,6 +2177,11 @@ flowchart LR
     ACT_human -->|"http_query"| PERM_human_http_query__plugin__
     PERM_human_http_query__plugin__ -->|"allow"| TGT_plugin__
     ACT_human(["human"])
+    PERM_human_http_query__upgrade__{"human:http_query->upgrade.*"}
+    TGT_upgrade__[("upgrade.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__upgrade__
+    PERM_human_http_query__upgrade__ -->|"allow"| TGT_upgrade__
+    ACT_human(["human"])
     PERM_human_http_query__project__{"human:http_query->project.*"}
     TGT_project__[("project.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__project__
@@ -2178,6 +2226,11 @@ flowchart LR
     TGT_zterm__[("zterm.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__zterm__
     PERM_human_http_query__zterm__ -->|"allow"| TGT_zterm__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__android__{"any:kernel_tool->android.*"}
+    TGT_android__[("android.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__android__
+    PERM_any_kernel_tool__android__ -->|"allow"| TGT_android__
     ACT_any(["any"])
     PERM_any_kernel_tool__approval__{"any:kernel_tool->approval.*"}
     TGT_approval__[("approval.*")]
@@ -2298,6 +2351,11 @@ flowchart LR
     TGT_plugin__[("plugin.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__plugin__
     PERM_any_kernel_tool__plugin__ -->|"allow"| TGT_plugin__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__upgrade__{"any:kernel_tool->upgrade.*"}
+    TGT_upgrade__[("upgrade.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__upgrade__
+    PERM_any_kernel_tool__upgrade__ -->|"allow"| TGT_upgrade__
     ACT_any(["any"])
     PERM_any_kernel_tool__policy__{"any:kernel_tool->policy.*"}
     TGT_policy__[("policy.*")]
@@ -3203,6 +3261,21 @@ flowchart LR
     TGT_Target[("Target")]
     ACT_Actor -->|"*"| PERM____deny
     PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
     PCIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_TaskAncestryWalkerChip
@@ -3215,6 +3288,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
     PCIRC_S5ToolBatchBudgetAndFileChangeChip["S5ToolBatchBudgetAndFileChangeChip (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3253,6 +3327,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3280,6 +3355,8 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_SharedTaskCardProjectionChip
     PERM_human_http_api__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
     PERM_human_http_query__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PCIRC_S11ExecutionGraph["S11ExecutionGraph (Pure)"]
+    PERM____deny -->|allows| PCIRC_S11ExecutionGraph
     PCIRC_S11BugViewProjection["S11BugViewProjection (Pure)"]
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11BugViewProjection
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S11BugViewProjection
@@ -3287,6 +3364,7 @@ flowchart LR
     PERM_human_http_api__bug__ -->|allows| PCIRC_S11BugViewProjection
     PCIRC_S11LiveToolStepPlan["S11LiveToolStepPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3325,6 +3403,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3480,6 +3559,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCloseTurn
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S4TaskCloseTurn
     PCIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4TaskCreateAdmission
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCreateAdmission
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCreateAdmission
     PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskCreateAdmission
@@ -3489,7 +3569,12 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskCreateAdmission
     PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCreateAdmission
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCreateAdmission
+    PCIRC_S4DeadUpstreamAuditDispatch["S4DeadUpstreamAuditDispatch (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4DeadUpstreamAuditDispatch
+    PCIRC_S4DeadUpstreamCleanupHandoff["S4DeadUpstreamCleanupHandoff (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4DeadUpstreamCleanupHandoff
     PCIRC_S4TaskMutation["S4TaskMutation (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4TaskMutation
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskMutation
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskMutation
     PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskMutation
@@ -3500,6 +3585,7 @@ flowchart LR
     PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskMutation
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskMutation
     PCIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskCloseSettlementPlan
@@ -3510,7 +3596,10 @@ flowchart LR
     PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PCIRC_S2StorageRetentionSweepPlan["S2StorageRetentionSweepPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S2StorageRetentionSweepPlan
     PCIRC_S4SwarmTaskSpawn["S4SwarmTaskSpawn (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4SwarmTaskSpawn
@@ -3521,6 +3610,7 @@ flowchart LR
     PERM_human_http_api__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_human_http_query__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
     PCIRC_S4TaskWakeup["S4TaskWakeup (Pure)"]
+    PERM____deny -->|allows| PCIRC_S4TaskWakeup
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskWakeup
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskWakeup
     PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskWakeup
@@ -3532,6 +3622,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskWakeup
     PCIRC_S5ToolSandboxPlan["S5ToolSandboxPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3570,6 +3661,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3674,6 +3766,7 @@ flowchart LR
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5CascadeCloseChildrenPlan
     PCIRC_S5StreamStepRoute["S5StreamStepRoute (Pure)"]
     PERM____deny -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3712,6 +3805,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3863,10 +3957,12 @@ flowchart LR
     PERM_human_http_api__system__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__task__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_api__upgrade__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__agent__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__bedrock__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3884,6 +3980,7 @@ flowchart LR
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__upgrade__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S5StreamStepRoute
     PCIRC_S5TaskPathReviewTierPlan["S5TaskPathReviewTierPlan (Pure)"]
@@ -3900,6 +3997,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_S5TaskPathReviewTierPlan
     PCIRC_S5ToolExecGate["S5ToolExecGate (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolExecGate
@@ -3938,6 +4036,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S5ToolExecGate
@@ -3949,6 +4048,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S6ApprovalResolutionPlan
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S6ApprovalResolutionPlan
     PCIRC_S6ChatIntakeRoute["S6ChatIntakeRoute (Pure)"]
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3987,6 +4087,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4138,10 +4239,12 @@ flowchart LR
     PERM_human_http_api__system__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__task__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_api__upgrade__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__agent__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__bedrock__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4159,6 +4262,7 @@ flowchart LR
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__upgrade__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S6ChatIntakeRoute
     PCIRC_S8MemorySettlement["S8MemorySettlement (Pure)"]
@@ -4176,6 +4280,7 @@ flowchart LR
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PERM_law_memory_no_fs_write_memory__agent -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PCIRC_S9ClusterRoute["S9ClusterRoute (Pure)"]
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S9ClusterRoute
@@ -4214,6 +4319,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_S9ClusterRoute
@@ -4365,10 +4471,12 @@ flowchart LR
     PERM_human_http_api__system__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__task__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_api__upgrade__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__agent__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__bedrock__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S9ClusterRoute
@@ -4386,6 +4494,7 @@ flowchart LR
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__upgrade__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S9ClusterRoute
     PCIRC_UiV2TaskActionStripChip["UiV2TaskActionStripChip (Pure)"]
@@ -4400,6 +4509,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_UiV2TaskActionStripChip
     PCIRC_UiV2ToolTraceFoldChip["UiV2ToolTraceFoldChip (Pure)"]
     PERM____deny -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
@@ -4438,6 +4548,7 @@ flowchart LR
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__tool__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__upgrade__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__vdag__ -->|allows| PCIRC_UiV2ToolTraceFoldChip

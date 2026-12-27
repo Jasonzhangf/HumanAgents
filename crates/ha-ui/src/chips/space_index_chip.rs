@@ -267,7 +267,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         let upgrade_pending_count = mux::mux2(proj.is_self_source, upgrade_pending_global, 0);
         let name = store.project_display_name(Some(&proj.id), None);
         let fold_key = format!("space_proj:{}", proj.id);
-        let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
+        let is_selected = store.scene != PrimaryScene::CeoOriginHome
             && store.active_project_id == proj.id;
         let has_live_execution = store.project_has_live_execution(&proj.id)
             || worker_count > 0
@@ -1510,13 +1510,13 @@ mod tests {
         );
         store.sync_session_completion_watermarks();
 
-        // Idle (even if selected without manual open) and 48h-old folders stay collapsed;
-        // live task shows green breathing dot and expands.
+        // The currently selected project always stays expanded so its active session cannot vanish;
+        // other idle folders and 48h-old folders stay collapsed; live task shows green dot and expands.
         let vm1 = project_space_index_vm(&store).unwrap();
         let p_idle = vm1.projects.iter().find(|p| p.id == "p-idle").unwrap();
         let p_recent1 = vm1.projects.iter().find(|p| p.id == "p-recent").unwrap();
         let p_old = vm1.projects.iter().find(|p| p.id == "p-old").unwrap();
-        assert!(!p_idle.is_expanded);
+        assert!(p_idle.is_selected && p_idle.is_expanded);
         assert!(!p_old.is_expanded && p_old.unreviewed_count == 0);
         assert!(p_recent1.is_expanded && p_recent1.has_live_execution);
         assert_eq!(
@@ -1560,7 +1560,10 @@ mod tests {
         let vm3 = project_space_index_vm(&store).unwrap();
         let p_recent3 = vm3.projects.iter().find(|p| p.id == "p-recent").unwrap();
         assert_eq!(p_recent3.unreviewed_count, 0);
-        assert!(!p_recent3.is_expanded, "cleared project collapses by default on next open");
+        assert!(
+            p_recent3.is_selected && p_recent3.is_expanded,
+            "selecting a session keeps its project folder expanded so the active row stays visible"
+        );
         assert_eq!(
             p_recent3.sessions.iter().find(|s| s.session_id == "sub-1").unwrap().dot_cls,
             "idle"
