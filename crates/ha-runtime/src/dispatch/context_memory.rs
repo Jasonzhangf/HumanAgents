@@ -2086,7 +2086,16 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         title,
         &full_content,
     );
-    ok_payload(json!({ "proposed": true, "entry": entry }))
+    let ceo_review = ctx
+        .rt
+        .request_memory_independent_review(&entry.id, true)
+        .ok()
+        .flatten();
+    ok_payload(json!({
+        "proposed": true,
+        "entry": entry,
+        "ceoDelegatedReview": ceo_review,
+    }))
 }
 
 pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {

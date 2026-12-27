@@ -1701,3 +1701,128 @@ pub(crate) fn hydrate_android_browser_op(store: &mut UiV2AppStore, val: &Value) 
             )
         });
 }
+
+pub(crate) fn hydrate_plugin_list(store: &mut UiV2AppStore, val: &Value) {
+    on_some(
+        val.get("rsiAutoEvolveEnabled").and_then(Value::as_bool),
+        |enabled| {
+            store.rsi_auto_evolve_enabled = enabled;
+        },
+    );
+    let mut sidecar_health: std::collections::BTreeMap<(String, String), (bool, u64)> =
+        std::collections::BTreeMap::new();
+    on_some(val.get("runningSidecars").and_then(Value::as_array), |arr| {
+        for item in arr {
+            let pid = item.get("pluginId").and_then(Value::as_str).unwrap_or("");
+            let ver = item.get("version").and_then(Value::as_str).unwrap_or("");
+            let healthy = item.get("healthy").and_then(Value::as_bool).unwrap_or(false);
+            let in_flight = item.get("inFlight").and_then(Value::as_u64).unwrap_or(0);
+            when(!pid.is_empty() && !ver.is_empty(), || {
+                sidecar_health.insert((pid.to_string(), ver.to_string()), (healthy, in_flight));
+            });
+        }
+    });
+    on_some(val.get("plugins").and_then(Value::as_object), |map| {
+        let mut items = Vec::with_capacity(map.len());
+        for (pid, entry) in map {
+            let active_version = entry
+                .get("activeVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let health_pair = sidecar_health.get(&(pid.clone(), active_version.clone()));
+            let staged_versions = entry
+                .get("stagedVersions")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            items.push(crate::store::DynamicPluginItem {
+                plugin_id: entry
+                    .get("pluginId")
+                    .and_then(Value::as_str)
+                    .unwrap_or(pid.as_str())
+                    .to_string(),
+                kind: entry.get("kind").and_then(Value::as_str).unwrap_or("").to_string(),
+                risk_tier: entry
+                    .get("riskTier")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                status: entry
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("staged")
+                    .to_string(),
+                active_version,
+                lkg_version: entry
+                    .get("lkgVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                staged_versions,
+                consecutive_failures: entry
+                    .get("consecutiveFailures")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32,
+                sidecar_healthy: health_pair.map(|p| p.0),
+                in_flight: health_pair.map_or(0, |p| p.1),
+            });
+        }
+        store.dynamic_plugins = items;
+    });
+}
+
+pub(crate) fn hydrate_plugin_receipts(store: &mut UiV2AppStore, val: &Value) {
+    on_some(val.get("receipts").and_then(Value::as_array), |arr| {
+        let mut items = Vec::with_capacity(arr.len());
+        for rec in arr {
+            let det_ok = rec
+                .get("deterministicChecksPassed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let e2e_ok = rec
+                .get("e2eTaskPassed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let crash_count = rec.get("crashCount").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let error_count = rec.get("errorCount").and_then(Value::as_u64).unwrap_or(0) as u32;
+            items.push(crate::store::PluginReceiptItem {
+                receipt_id: rec
+                    .get("receiptId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                plugin_id: rec
+                    .get("pluginId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                version: rec
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                rehearsal_task_id: rec
+                    .get("rehearsalTaskId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                passed: det_ok && e2e_ok && crash_count == 0 && error_count == 0,
+                crash_count,
+                error_count,
+                latency_p95_ms: rec.get("latencyP95Ms").and_then(Value::as_u64).unwrap_or(0),
+                summary: rec
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        store.plugin_receipts = items;
+    });
+}

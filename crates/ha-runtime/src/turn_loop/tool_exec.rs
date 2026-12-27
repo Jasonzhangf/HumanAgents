@@ -861,9 +861,37 @@ impl KernelRuntime {
                                 semantic: None,
                             })
                     });
+                let task_project_id = snap
+                    .project_id
+                    .as_deref()
+                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
                 let tr = if let Some(cached_tr) = cached_idempotent {
                     used_kernel_tool = true;
                     cached_tr
+                } else if let Some(plugin_res) = self
+                    .plugin_host
+                    .try_execute_tool_for_project(
+                        task_project_id,
+                        &call.name,
+                        &args_json,
+                        task_id,
+                        role_label,
+                        snap.workspace_cwd.as_deref(),
+                    )
+                    .await
+                {
+                    used_hot_tool = true;
+                    let (ok, output) = match plugin_res {
+                        Ok(out) => (true, out),
+                        Err(msg) => (false, msg),
+                    };
+                    ha_types::ToolResult {
+                        call_id: call.call_id.clone(),
+                        name: call.name.clone(),
+                        ok,
+                        output,
+                        semantic: None,
+                    }
                 } else if let Some(hot_res) = self.try_execute_hot_tool_override(
                     &call.name,
                     &args_json,

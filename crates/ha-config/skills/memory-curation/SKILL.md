@@ -13,8 +13,8 @@ user-invocable: false
 - `~/.humanagent/memory/`：`user-preferences.md`、`global-memory.md`、`projects/*.md`、`pending.jsonl`、`stream/`。
 - `~/.humanagent/ontology/` 与 `~/.humanagent/sessions/` 与 `memory/` 平行；`~/.humanagent/backups/daily/YYYY-MM-DD/` 保留 30 天快照。
 
-## 2. 高价值抽象准入（`memory.propose_approval`）
-只提炼**缺失且可长期复用**的规则，按三段式提交（触发条件 / 共有行为 / 根因与边界）：
+## 2. 高价值抽象准入（`memory.propose_approval` → CEO 代审默认入库）
+只提炼**缺失且可长期复用**的规则，按三段式提交（触发条件 / 共有行为 / 根因与边界）；提案自动进入 CEO 代审，通过即默认自动入库，用户事后可在已入库记忆中剔除或修改：
 - **Tier-1**：经代码核实的 Ontology 边界、唯一 owner、核心不变量；用户对记忆 Agent 与项目工作的关注/排斥画像。
 - **Tier-2**：跨任务复用的工程方法与防踩坑规则；已证实痛苦教训的防复发约束。
 - **严禁提交**：单次任务/票号/PR/commit 流水账、`[启动诊断]`、巡检状态汇报、重复条目或违背已审批偏好的内容。无高价值结论时直接 `turn.end`。

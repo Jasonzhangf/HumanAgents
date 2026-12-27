@@ -913,6 +913,8 @@ pub fn ingest_http_response(
     when(tag == "memory", || hydrate_pending_memories(store, &val));
     when(tag == "memory_stored", || hydrate_stored_memories(store, &val));
     when(tag == "ota_status", || hydrate_ota_status(store, &val));
+    when(tag == "plugin_list", || hydrate_plugin_list(store, &val));
+    when(tag == "plugin_receipts", || hydrate_plugin_receipts(store, &val));
     when(tag == "safety_guard", || hydrate_safety_guard(store, &val));
     when(tag == "put:safety_guard", || {
         hydrate_safety_guard(store, &val);
@@ -1039,6 +1041,20 @@ pub fn ingest_http_response(
     });
     when(tag.starts_with("op:vault."), || {
         push_get_effect(store, "vault_list", "vault/list")
+    });
+    when(tag.starts_with("op:plugin."), || {
+        on_some(
+            val.get("rsiAutoEvolveEnabled").and_then(Value::as_bool),
+            |enabled| {
+                store.rsi_auto_evolve_enabled = enabled;
+            },
+        );
+        push_get_effect(store, "plugin_list", "api/query/plugin.list");
+        push_get_effect(
+            store,
+            "plugin_receipts",
+            "api/query/plugin.rehearsal_receipts?limit=20",
+        );
     });
     when(tag.starts_with("op:memory."), || {
         push_get_effect(store, "memory", "api/memory/pending");

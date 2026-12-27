@@ -598,7 +598,15 @@ fn q_hot_override_status((st, _q): ResourceQueryCall) -> QueryFuture {
 
 fn q_plugin_list((st, _q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || match st.runtime.plugin_host.status_json() {
-        Ok(v) => v,
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert(
+                    "rsiAutoEvolveEnabled".to_string(),
+                    json!(st.runtime.is_rsi_auto_evolve_enabled()),
+                );
+            }
+            v
+        }
         Err(err) => json!({ "ok": false, "error": err }),
     })
 }

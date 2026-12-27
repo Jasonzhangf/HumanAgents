@@ -43,6 +43,7 @@ pub struct MemorySettlementRequest {
     pub memory_id: String,
     pub approved: bool,
     pub is_human_actor: bool,
+    pub is_ceo_delegated: bool,
     pub entry: Option<Box<MemoryEntry>>,
 }
 
@@ -51,6 +52,7 @@ pub struct MemorySettlementRequest {
 pub struct ValidatedMemorySettlement {
     pub memory: MemorySettlementRef,
     pub approved: bool,
+    pub is_human_actor: bool,
     pub next_status: MemoryApprovalStatus,
     pub entry: Option<MemoryEntry>,
 }
@@ -77,6 +79,7 @@ pub const MEMORY_SETTLEMENT_TARGET_TABLE: &[MemorySettlementTargetRule] = &[
 pub struct MemorySettlementLedgerRule {
     pub approved: bool,
     pub is_meta_reflection: Option<bool>,
+    pub is_human_actor: Option<bool>,
     pub ledger_event_kind: &'static str,
     pub track_reflection: bool,
 }
@@ -86,18 +89,28 @@ pub const MEMORY_SETTLEMENT_LEDGER_TABLE: &[MemorySettlementLedgerRule] = &[
     MemorySettlementLedgerRule {
         approved: true,
         is_meta_reflection: None,
+        is_human_actor: None,
         ledger_event_kind: "memory.approved",
         track_reflection: false,
     },
     MemorySettlementLedgerRule {
         approved: false,
         is_meta_reflection: Some(true),
+        is_human_actor: None,
         ledger_event_kind: "memory.removed",
         track_reflection: false,
     },
     MemorySettlementLedgerRule {
         approved: false,
         is_meta_reflection: Some(false),
+        is_human_actor: Some(false),
+        ledger_event_kind: "memory.removed",
+        track_reflection: false,
+    },
+    MemorySettlementLedgerRule {
+        approved: false,
+        is_meta_reflection: Some(false),
+        is_human_actor: Some(true),
         ledger_event_kind: "memory.removed",
         track_reflection: true,
     },
@@ -123,15 +136,16 @@ fn resolve_memory_next_status(
     memory: &MemorySettlementRef,
     req: &MemorySettlementRequest,
 ) -> Result<MemoryApprovalStatus, String> {
+    let is_authorized_approver = logic::or(req.is_human_actor, req.is_ceo_delegated);
     let Some(entry) = req.entry.as_ref() else {
         let disallowed = logic::and3(
             policy.require_human_for_missing_entry_approval,
             req.approved,
-            logic::not(req.is_human_actor),
+            logic::not(is_authorized_approver),
         );
         let Some(()) = logic::not(disallowed).then_some(()) else {
             return Err(
-                "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
+                "[MemoryApprovalFSM 拒绝] 未经授权的后台 Agent 禁止直接触发 HumanApprove 落盘（请走 CEO 代审通道或人类终审）。"
                     .to_string(),
             );
         };
@@ -148,16 +162,26 @@ fn resolve_memory_next_status(
             entry.id.trim()
         ));
     };
-    let op = mux::mux2(
-        req.approved,
+    let approve_op = mux::mux2(
+        req.is_human_actor,
         MemoryApprovalOp::HumanApprove,
-        MemoryApprovalOp::HumanReject,
+        mux::mux2(
+            req.is_ceo_delegated,
+            MemoryApprovalOp::CeoDelegatedApprove,
+            MemoryApprovalOp::HumanApprove,
+        ),
     );
+    let reject_op = mux::mux2(
+        req.is_human_actor,
+        MemoryApprovalOp::HumanReject,
+        MemoryApprovalOp::ReviewAutoReject,
+    );
+    let op = mux::mux2(req.approved, approve_op, reject_op);
     evaluate_memory_approval_transition(entry, op, req.is_human_actor)
 }
 
 /// Step 1 (`s8_memory_settlement`): parses `MemorySettlementRef` and validates the transition
-/// via `evaluate_memory_approval_transition` (human-only approval enforcement).
+/// via `evaluate_memory_approval_transition` (human or CEO-delegated approval authority).
 fn validate_memory_approval_transition(
     policy: &S8MemorySettlementPolicyTable,
     req: MemorySettlementRequest,
@@ -171,6 +195,7 @@ fn validate_memory_approval_transition(
     Ok(ValidatedMemorySettlement {
         memory,
         approved: req.approved,
+        is_human_actor: req.is_human_actor,
         next_status,
         entry: req.entry.map(|b| *b),
     })
@@ -197,7 +222,9 @@ fn resolve_memory_settlement_plan(
         .is_some_and(|e| is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title));
 
     let ledger_rule = appsdk_table_engine::find_rule(policy.ledger_rules, |r| {
-        r.approved == validated.approved && m_opt(r.is_meta_reflection, is_meta_reflection)
+        r.approved == validated.approved
+            && m_opt(r.is_meta_reflection, is_meta_reflection)
+            && m_opt(r.is_human_actor, validated.is_human_actor)
     })
     .map_err(str::to_string)?
     .ok_or_else(|| "MEMORY_SETTLEMENT_LEDGER_TABLE missing rule".to_string())?;

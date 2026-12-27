@@ -44,6 +44,7 @@ pub struct MemoryApprovalPolicyTable {
     pub core_memory_toc_max_items: usize,
     pub soul_max_chars: usize,
     pub user_max_chars: usize,
+    pub approved_user_preferences_head_bytes: usize,
     pub proactive_max_chars: usize,
     pub context_stream_take: usize,
 }
@@ -56,7 +57,8 @@ pub const DEFAULT_MEMORY_APPROVAL_POLICY_TABLE: MemoryApprovalPolicyTable =
         core_memory_head_bytes: 1000,
         core_memory_toc_max_items: 40,
         soul_max_chars: 4000,
-        user_max_chars: 4000,
+        user_max_chars: 8000,
+        approved_user_preferences_head_bytes: 2000,
         proactive_max_chars: 2000,
         context_stream_take: 24,
     };
@@ -190,6 +192,7 @@ pub fn build_daily_project_memory_audit_plan_pure(
     recent_closed_summaries: &[String],
     workspace_cwd: Option<&str>,
     git_diff_summary: Option<&str>,
+    recent_user_signals: &[String],
 ) -> DailyProjectMemoryAuditPlan {
     let marker = format!("[每日记忆审计:{day_key}]");
     let task_title = format!("{marker} {project_name} 全项目记忆与流程审计");
@@ -204,13 +207,21 @@ pub fn build_daily_project_memory_audit_plan_pure(
         .filter(|s| !s.is_empty())
         .map(|s| format!("\n\n代码仓库自上次记忆审计以来的 git diff 摘要：\n{s}"))
         .unwrap_or_default();
+    let user_signal_block = mux::mux2_owned(
+        recent_user_signals.is_empty(),
+        String::new(),
+        format!(
+            "\n\n[近期用户会话与纠偏信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
+            recent_user_signals.join("\n")
+        ),
+    );
     let scope_note = mux::mux2(
         is_global_project(project_id),
-        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作 Skill",
-        "本项目记忆（`project_memory`）、关联的跨项目协作规律与本项目/全局 ERP Skill",
+        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作规范",
+        "本项目记忆（`project_memory`）、用户偏好（`user_preference`）与跨项目通用规则",
     );
     let directive = format!(
-        "[每日定时触发 · 全项目记忆与 ERP 流程审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内待扫描的已结案任务摘要：\n{closed_block}{git_diff_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 先结合上述 `git diff` 变化与近期已结案任务，核查{scope_note}是否存在新增、冲突或过时规则（可按需运行只读 `git diff` 核对具体改动），仅当发现长期可复用的缺失规律或 Skill 摩擦改进时，调用 `memory.propose_approval` 提交人工审批；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值审批项）。"
+        "[每日定时触发 · 全项目记忆审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内待扫描的已结案任务摘要：\n{closed_block}{git_diff_block}{user_signal_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 先结合上述 `git diff` 变化、近期用户会话与纠偏信号及已结案任务，核查{scope_note}是否存在新增、冲突或过时规则，仅当发现长期可复用的缺失规律或用户纠偏时，调用 `memory.propose_approval` 提交 CEO 代审（通过即默认自动入库，用户事后可剔除或修改）；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值记忆项）。"
     );
     DailyProjectMemoryAuditPlan {
         marker,
@@ -302,9 +313,14 @@ pub fn format_two_tier_memory_doc_pure(
         .filter_map(|(idx, line)| {
             let ltrim = line.trim();
             let is_entry = ltrim.starts_with('#')
+                || ltrim.starts_with("- [已审批]")
+                || ltrim.starts_with("* [已审批]")
                 || (ltrim.contains("](")
                     && (ltrim.starts_with('-') || ltrim.starts_with('*')));
-            is_entry.then(|| format!("- L{}: {ltrim}", head_lines + idx + 1))
+            is_entry.then(|| {
+                let clipped: String = ltrim.chars().take(140).collect();
+                format!("- L{}: {clipped}", head_lines + idx + 1)
+            })
         })
         .collect();
     let keep = toc_max_items.max(1);
@@ -324,33 +340,43 @@ pub fn format_two_tier_memory_doc_pure(
 }
 
 /// Pure persona + user reference prompt composer driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
+/// - `SOUL.md` and `proactive-preferences.md` are strictly frontstage-only (`Ceo` / `Explicit`).
+/// - `USER.md` and approved `user-preferences.md` load globally across ALL roles.
 pub fn compose_explicit_persona_and_user_prompt_pure(
     policy: &MemoryApprovalPolicyTable,
     role: ConsoleAgentRole,
     raw_soul: Option<&str>,
     raw_user: Option<&str>,
     raw_proactive: Option<&str>,
+    raw_approved_preferences: Option<&str>,
+    approved_preferences_path: &str,
 ) -> Option<String> {
-    lookup_memory_persona_role_policy(role)
-        .inject_soul_and_user_persona
-        .then(|| {
-            let soul = raw_soul.and_then(|s| clip_markdown_chars_pure(s, policy.soul_max_chars));
-            let user =
-                raw_user.and_then(|s| clip_markdown_chars_pure(s, policy.user_max_chars));
-            let proactive = raw_proactive
-                .and_then(|s| clip_markdown_chars_pure(s, policy.proactive_max_chars));
-            let user = proactive
-                .map(|p| {
-                    let section = format!("## Proactive & Notification Preferences\n{p}");
-                    user
-                        .as_ref()
-                        .map(|existing| format!("{existing}\n\n{section}"))
-                        .unwrap_or(section)
-                })
-                .or(user);
-            build_persona_and_user_reference_message(soul.as_deref(), user.as_deref())
-        })
+    let include_frontstage = lookup_memory_persona_role_policy(role).inject_soul_and_user_persona;
+    let soul = include_frontstage
+        .then_some(raw_soul)
         .flatten()
+        .and_then(|s| clip_markdown_chars_pure(s, policy.soul_max_chars));
+    let user_md = raw_user.and_then(|s| clip_markdown_chars_pure(s, policy.user_max_chars));
+    let approved_prefs = raw_approved_preferences.and_then(|s| {
+        format_two_tier_memory_doc_pure(
+            s,
+            approved_preferences_path,
+            "已入库用户偏好 (user-preferences.md)",
+            policy.approved_user_preferences_head_bytes,
+            policy.core_memory_toc_max_items,
+        )
+    });
+    let proactive = include_frontstage
+        .then_some(raw_proactive)
+        .flatten()
+        .and_then(|s| clip_markdown_chars_pure(s, policy.proactive_max_chars))
+        .map(|p| format!("## Proactive & Notification Preferences\n{p}"));
+    let parts: Vec<String> = [user_md, approved_prefs, proactive]
+        .into_iter()
+        .flatten()
+        .collect();
+    let combined_user = (!parts.is_empty()).then(|| parts.join("\n\n"));
+    build_persona_and_user_reference_message(soul.as_deref(), combined_user.as_deref())
 }
 
 
@@ -439,11 +465,21 @@ pub fn plan_memory_independent_review_pure(
         .to_string();
     let reviewer_key = reviewer_agent_for_project(&pid);
     let scope_label = lookup_memory_scope_spec(entry.scope.clone()).audit_label;
+    let mode_header = mux::mux2(
+        auto_reject,
+        "[记忆提案 CEO 代审 · 默认审计通过即自动入库]",
+        "[记忆提案独立审计 · 只读 Reviewer]",
+    );
+    let mode_note = mux::mux2(
+        auto_reject,
+        "本轮为 CEO 代审模式：`VERDICT: APPROVE` 将直接默认自动入库落盘（用户事后可在已入库记忆中随时剔除或修改）；`VERDICT: REJECT` 将自动拒绝。",
+        "请严格按四项标准执行只读核查：",
+    );
     let directive = format!(
-        "[记忆提案独立审计 · 只读 Reviewer]\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，建议直接批准入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
+        "{mode_header}\n            {mode_note}\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，CEO 代审模式下直接自动入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
         entry.title, entry.content
     );
-    let auto_suffix = mux::mux2(auto_reject, "（开启自动拒绝）", "");
+    let auto_suffix = mux::mux2(auto_reject, "（CEO 代审：通过即默认自动入库）", "");
     let initial_reason = format!("已并发派发独立 Reviewer 核查{auto_suffix}...");
     Some(IndependentMemoryReviewPlan {
         memory_id: id.to_string(),
@@ -471,6 +507,7 @@ pub fn plan_memory_independent_review_pure(
 pub struct CompletedMemoryReviewPlan {
     pub memory_id: String,
     pub should_auto_reject: bool,
+    pub should_auto_approve: bool,
     pub advice_status: &'static str,
     pub verdict_code: &'static str,
     pub reason: String,
@@ -520,9 +557,10 @@ pub fn plan_complete_memory_independent_review_pure(
             Value::String("framework-memory-reviewer".into()),
         );
         CompletedMemoryReviewPlan {
-        memory_id: mem_id,
-        should_auto_reject: rule.should_auto_reject,
-        advice_status: rule.advice_status,
+            memory_id: mem_id,
+            should_auto_reject: rule.should_auto_reject,
+            should_auto_approve: rule.should_auto_approve,
+            advice_status: rule.advice_status,
             verdict_code: rule.verdict_code,
             reason,
             close_journal_data,

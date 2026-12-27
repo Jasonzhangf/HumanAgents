@@ -107,6 +107,7 @@ fn s8_memory_settlement_routes_present_entries_to_standard_doc_and_missing_to_sk
                 memory_id: "mem-1".into(),
                 approved: true,
                 is_human_actor: true,
+                is_ceo_delegated: false,
                 entry: Some(Box::new(entry)),
             },
         )
@@ -120,6 +121,7 @@ fn s8_memory_settlement_routes_present_entries_to_standard_doc_and_missing_to_sk
                 memory_id: "mem-missing".into(),
                 approved: false,
                 is_human_actor: true,
+                is_ceo_delegated: false,
                 entry: None,
             },
         )

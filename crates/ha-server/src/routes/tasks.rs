@@ -860,24 +860,14 @@ pub async fn get_agent_debug_context(
         .rev()
         .collect();
 
-    let is_subagent = latest
-        .as_ref()
-        .is_some_and(|t| t.snapshot.subagent_role.is_some());
-    let persona_prompt = if is_subagent {
-        String::new()
-    } else {
-        st.runtime
-            .build_explicit_persona_and_user_prompt(computed.proj.role)
-            .unwrap_or_default()
-    };
-    let memory_prompt = if is_subagent {
-        String::new()
-    } else {
-        st.runtime.build_scoped_core_memory_prompt(
-            computed.proj.role,
-            latest.as_ref().and_then(|t| t.snapshot.project_id.as_deref()),
-        )
-    };
+    let persona_prompt = st
+        .runtime
+        .build_explicit_persona_and_user_prompt(computed.proj.role)
+        .unwrap_or_default();
+    let memory_prompt = st.runtime.build_scoped_core_memory_prompt(
+        computed.proj.role,
+        latest.as_ref().and_then(|t| t.snapshot.project_id.as_deref()),
+    );
     let directive_text = latest
         .as_ref()
         .map(|t| t.snapshot.directive.clone())
@@ -914,9 +904,9 @@ pub async fn get_agent_debug_context(
         { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": system_prompt.len(), "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": system_prompt },
         { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
         { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools_tokens * 4, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
-        { "order": 4, "layer": "Persona (SOUL/USER)", "role": "persona", "bytes": persona_prompt.len(), "summary": if persona_prompt.is_empty() { "未加载" } else { "SOUL.md -> USER.md" }, "content": persona_prompt },
+        { "order": 4, "layer": "Persona (SOUL/USER)", "role": "persona", "bytes": persona_prompt.len(), "summary": if persona_prompt.is_empty() { "未加载" } else { "USER.md / user-preferences.md" }, "content": persona_prompt },
         { "order": 5, "layer": "Directive (当前任务指令)", "role": "directive", "bytes": directive_text.len(), "summary": directive_title, "content": directive_text },
-        { "order": 6, "layer": "Memory (核心记忆)", "role": "memory", "bytes": memory_prompt.len(), "summary": if memory_prompt.is_empty() { "未加载" } else { "memory.md" }, "content": memory_prompt },
+        { "order": 6, "layer": "Memory (核心记忆)", "role": "memory", "bytes": memory_prompt.len(), "summary": if memory_prompt.is_empty() { "未加载" } else { "global-memory.md / project memory" }, "content": memory_prompt },
         { "order": 7, "layer": "Checkpoints (append-only)", "role": "checkpoints", "bytes": history.len(), "summary": format!("{ckpt_count} checkpoints"), "content": history },
         { "order": 8, "layer": "Active (当前活动轮次)", "role": "live", "bytes": 0, "summary": directive_title, "content": latest.as_ref().map(|t| format!("task={}", t.snapshot.task_id)).unwrap_or_default() },
         { "order": 9, "layer": "CheckpointPointer (尾部指针)", "role": "pointer", "bytes": pointer_content.len(), "summary": active_ckpt_id.clone().unwrap_or_else(|| "无活跃交接".into()), "content": pointer_content },

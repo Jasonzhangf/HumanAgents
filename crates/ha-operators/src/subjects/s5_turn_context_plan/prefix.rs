@@ -275,22 +275,15 @@ fn compose_frozen_prefix_and_handoff(
     let (prefix_rules, _) = turn_sections();
     let mut layers = Layers::default();
     layers.put(Layer::System, ctx.static_system_prompt.clone(), vec![]);
-    mux::mux2_lazy(
-        cmp::is_none(&ctx.snap.subagent_role),
-        (ctx, &mut layers),
-        |(c, ly)| {
-            c.memory_prompt
-                .as_deref()
-                .and_then(build_memory_reference_message)
-                .into_iter()
-                .for_each(|message| ly.put(Layer::Memory, message, vec![]));
-            c.persona_prompt
-                .as_ref()
-                .into_iter()
-                .for_each(|persona| ly.put(Layer::Persona, persona.clone(), vec![]));
-        },
-        |_| {},
-    );
+    ctx.memory_prompt
+        .as_deref()
+        .and_then(build_memory_reference_message)
+        .into_iter()
+        .for_each(|message| layers.put(Layer::Memory, message, vec![]));
+    ctx.persona_prompt
+        .as_ref()
+        .into_iter()
+        .for_each(|persona| layers.put(Layer::Persona, persona.clone(), vec![]));
     let candidate_folded_seq = mux::mux2(
         logic::not(resolved.has_candidate_tail),
         ctx.cached_live
