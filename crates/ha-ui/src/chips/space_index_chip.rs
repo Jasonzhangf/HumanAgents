@@ -659,40 +659,6 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                 let tm_ak = format!("{}:tech_master", proj.id);
                 let esc_exp_ak = escape_html(&explicit_ak);
                 let esc_tm_ak = escape_html(&tm_ak);
-                let exp_sid = proj
-                    .sessions
-                    .first()
-                    .map(|s| s.session_id.as_str())
-                    .unwrap_or(ha_types::DEFAULT_MAIN_SESSION_ID);
-                let tm_sid = proj
-                    .tech_master_sessions
-                    .first()
-                    .map(|s| s.session_id.as_str())
-                    .unwrap_or(ha_types::DEFAULT_MAIN_SESSION_ID);
-                let esc_exp_sid = escape_html(exp_sid);
-                let esc_tm_sid = escape_html(tm_sid);
-                let exp_active = proj.sessions.iter().any(|s| s.is_active);
-                let tm_active = proj.tech_master_sessions.iter().any(|s| s.is_active);
-                let exp_cls = mux::mux2(exp_active, " is-selected", "");
-                let tm_cls = mux::mux2(tm_active, " is-selected", "");
-                let exp_dot = mux::mux2(
-                    proj.sessions.iter().any(|s| s.pending_count > 0),
-                    "alert",
-                    mux::mux2(
-                        proj.sessions.iter().any(|s| s.dot_cls == "live"),
-                        "live",
-                        "idle",
-                    ),
-                );
-                let tm_dot = mux::mux2(
-                    proj.upgrade_pending_count > 0,
-                    "alert",
-                    mux::mux2(
-                        proj.tech_master_sessions.iter().any(|s| s.dot_cls == "live"),
-                        "live",
-                        "idle",
-                    ),
-                );
                 let tm_badge = mux::mux2_lazy(
                     proj.upgrade_pending_count > 0,
                     proj.upgrade_pending_count,
@@ -703,10 +669,10 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
                     },
                     |_| String::new(),
                 );
-                let tm_ic = render_icon_svg(IconId::AgentTechMaster, 17, DotSemantic::None);
-                let plus_ic = render_icon_svg(IconId::ActPlus, 15, DotSemantic::None);
+                let tm_ic = render_icon_svg(IconId::AgentTechMaster, 14, DotSemantic::None);
+                let plus_ic = render_icon_svg(IconId::ActPlus, 14, DotSemantic::None);
                 sessions_html.push_str(&format!(
-                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="session-title">交互 Agent</span><span class="dot {exp_dot}" aria-hidden="true"></span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span><span class="dot {tm_dot}" aria-hidden="true"></span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
+                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><button type="button" class="sb-role-create-btn" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}<span>交互 Agent</span></button><button type="button" class="sb-role-create-btn" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{tm_ic}<span>+ TechMaster</span></button>{tm_badge}</div>"#
                 ));
             });
             let local_q = proj.local_query.trim();
@@ -1779,17 +1745,35 @@ mod tests {
             status: "completed".to_string(),
             ..crate::store::UpgradeInboxItemVm::default()
         });
+        store.sessions_by_agent.insert(
+            "humanagent:tech_master".to_string(),
+            vec![ChatSessionSummary {
+                session_id: "sess-tm-1".to_string(),
+                title: "升级官主会话".to_string(),
+                is_main: true,
+                is_sub_session: false,
+                updated_at: "2026-12-27T09:00:00Z".to_string(),
+                last_message_preview: "升级任务".to_string(),
+                accepts_external_ingress: true,
+                has_live_task: true,
+                archived: false,
+            }],
+        );
         store
             .apply_action(crate::store::UiV2Action::SelectProject {
                 project_id: "humanagent".into(),
             })
             .unwrap();
         let html = render_space_index_chip(&store).unwrap();
-        assert!(html.contains("TechMaster · 升级官"), "{html}");
-        assert!(html.contains(r#"data-chat-agent-key="humanagent:explicit""#), "{html}");
-        assert!(html.contains(r#"data-chat-agent-key="humanagent:tech_master""#), "{html}");
+        assert!(html.contains("+ TechMaster"), "{html}");
+        assert!(html.contains(r#"data-create-chat-session="humanagent:explicit""#), "{html}");
         assert!(html.contains(r#"data-create-chat-session="humanagent:tech_master""#), "{html}");
         assert!(html.contains("1 待批"), "{html}");
+        assert_eq!(
+            html.matches(r#"data-select-chat-session="sess-tm-1""#).count(),
+            1,
+            "TechMaster session must appear exactly once in sidebar (no duplicate quick-entry row): {html}"
+        );
         // Non-source projects must NOT render a tech_master entry
         assert!(!html.contains("routecodex:tech_master"), "{html}");
         assert!(!html.contains("zterm:tech_master"), "{html}");
@@ -1805,7 +1789,7 @@ mod tests {
             })
             .unwrap();
         let html = render_space_index_chip(&store).unwrap();
-        assert!(!html.contains("TechMaster · 升级官"), "{html}");
+        assert!(!html.contains("+ TechMaster"), "{html}");
         assert!(!html.contains(":tech_master"), "{html}");
         assert!(html.contains(r#"data-create-chat-session="routecodex:explicit""#), "{html}");
     }
