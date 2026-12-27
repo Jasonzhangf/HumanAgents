@@ -783,3 +783,50 @@ async fn list_sessions_scope_keeps_active_self_source_tech_master_and_hides_reti
         "project-scoped query for self-source project must include {tm_a}"
     );
 }
+
+#[tokio::test]
+async fn unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit_overrides() {
+    let guard = TempDirGuard::new("ha-tm-checkout-fallback");
+    let fake_ha = guard.0.join("humanagent-checkout");
+    let other_repo = guard.0.join("other-repo");
+    for rel in ["crates/ha-runtime", "crates/ha-server", "crates/ha-ui"] {
+        std::fs::create_dir_all(fake_ha.join(rel)).unwrap();
+        std::fs::write(fake_ha.join(rel).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    }
+    std::fs::create_dir_all(&other_repo).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(guard.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = std::sync::Arc::new(ha_runtime::KernelRuntime::new(cfg, true));
+    let ws_other = rt.create_workspace_with_machine("Other", &other_repo.display().to_string(), None, None);
+    let ws_ha = rt.create_workspace_with_machine("HumanAgent", &fake_ha.display().to_string(), None, None);
+    let pid_other = ws_other.projects[0].id.clone();
+    let pid_ha = ws_ha.projects[0].id.clone();
+
+    // Without explicit selfSourceRepoPath, checkout fallback must detect the HumanAgent repo
+    // even when the binary was built from a different worktree path.
+    assert_eq!(rt.self_source_project_id().as_deref(), Some(pid_ha.as_str()));
+    assert_eq!(
+        rt.self_source_tech_master_agent_key().as_deref(),
+        Some(format!("{pid_ha}:tech_master").as_str())
+    );
+    let reg = rt.list_workspaces();
+    let p_ha = reg.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_ha).unwrap();
+    let p_other = reg.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_other).unwrap();
+    assert!(p_ha.is_self_source);
+    assert!(!p_other.is_self_source);
+    assert!(p_ha.agents.iter().any(|a| a.key == format!("{pid_ha}:tech_master")));
+
+    // Explicit selfSourceRepoPath must stay Fail-Closed and override checkout fallback.
+    rt.set_self_source_repo_path(Some(&other_repo.display().to_string()))
+        .unwrap();
+    assert_eq!(rt.self_source_project_id().as_deref(), Some(pid_other.as_str()));
+    let reg2 = rt.list_workspaces();
+    let p_ha2 = reg2.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_ha).unwrap();
+    let p_other2 = reg2.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_other).unwrap();
+    assert!(!p_ha2.is_self_source);
+    assert!(p_other2.is_self_source);
+}

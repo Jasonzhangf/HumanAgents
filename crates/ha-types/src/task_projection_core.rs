@@ -528,7 +528,7 @@ const SUBAGENT_ROLE_KEYS: &[(SubagentRole, &str)] = &[
 
 pub fn resolve_task_role_badge(snap: &TaskSnapshot) -> (&'static str, &'static str) {
     let role_key = snap
-        .subagent_role
+        .policy_subagent_role()
         .and_then(|role| {
             SUBAGENT_ROLE_KEYS
                 .iter()

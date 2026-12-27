@@ -901,3 +901,39 @@
         assert_eq!(store.provider_model.active_provider, "Provider One");
         assert_eq!(store.provider_model.active_model, "m1-alt");
     }
+
+    #[test]
+    fn hydrate_task_preserves_tech_master_agent_key_over_attributed_explicit() {
+        let raw = json!({
+            "taskId": "task-tm-live",
+            "projectId": "proj-787818a8",
+            "attributedProjectId": "proj-787818a8",
+            "attributedAgentKey": "proj-787818a8:explicit",
+            "agentKey": "proj-787818a8:tech_master",
+            "title": "HumanAgent 可升级能力审计与方向建议",
+            "status": "running",
+            "ownerEpoch": 1,
+            "createdAt": "2026-12-27T07:30:00Z",
+            "updatedAt": "2026-12-27T07:30:00Z"
+        });
+        let snap = project_task_snapshot_value(&raw).expect("parse task snapshot");
+        assert_eq!(snap.agent_key.as_deref(), Some("proj-787818a8:tech_master"));
+        assert_eq!(crate::ops::resolve_task_role_badge(&snap).1, "技术大师");
+
+        let mut store = UiV2AppStore::new(1280);
+        let detail_json = json!({
+            "task": {
+                "taskId": "task-tm-live",
+                "attributedAgentKey": "proj-787818a8:explicit",
+                "snapshot": {
+                    "taskId": "task-tm-live",
+                    "agentKey": "proj-787818a8:tech_master",
+                    "status": "running",
+                    "title": "HumanAgent 可升级能力审计与方向建议"
+                }
+            }
+        });
+        hydrate_task_detail(&mut store, "task-tm-live", &detail_json);
+        let detail = store.task_details.get("task-tm-live").expect("hydrated detail");
+        assert_eq!(detail.agent_key.as_deref(), Some("proj-787818a8:tech_master"));
+    }

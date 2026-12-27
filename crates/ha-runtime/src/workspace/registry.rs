@@ -174,7 +174,8 @@ impl KernelRuntime {
         } else {
             None
         };
-        let self_source_repo_path = self.self_source_repo_path();
+        let configured_self_source = self.read_config().self_source_repo_path.clone();
+        let self_source_repo_path = effective_self_source_repo_path(configured_self_source.as_deref());
         let ws = WorkspaceNode {
             id: ws_id,
             name: resolved_name,
@@ -186,7 +187,11 @@ impl KernelRuntime {
         let ws_snap = {
             let mut st = self.write_workspaces();
             st.workspaces.workspaces.push(ws.clone());
-            reconcile_self_source_projects(&mut st.workspaces, self_source_repo_path.as_deref());
+            reconcile_self_source_projects(
+                &mut st.workspaces,
+                self_source_repo_path.as_deref(),
+                configured_self_source.is_none(),
+            );
             st.workspaces.clone()
         };
         save_workspaces(&self.config.data_root, &ws_snap);
@@ -441,9 +446,18 @@ fn canonicalize_path_for_match(raw: &str) -> Option<std::path::PathBuf> {
         .or_else(|| path.is_absolute().then(|| path.to_path_buf()))
 }
 
+fn is_humanagent_self_source_checkout(cwd: &str) -> bool {
+    let root = std::path::Path::new(cwd.trim());
+    root.is_absolute()
+        && root.join("crates/ha-runtime/Cargo.toml").is_file()
+        && root.join("crates/ha-server/Cargo.toml").is_file()
+        && root.join("crates/ha-ui/Cargo.toml").is_file()
+}
+
 pub(crate) fn reconcile_self_source_projects(
     reg: &mut WorkspaceRegistry,
     effective_repo_path: Option<&str>,
+    allow_checkout_fallback: bool,
 ) -> bool {
     let target_canon = effective_repo_path.and_then(canonicalize_path_for_match);
     let mut changed = false;
@@ -461,21 +475,31 @@ pub(crate) fn reconcile_self_source_projects(
             changed = true;
         }
     }
-    let mut matched_one = false;
-    for ws in &mut reg.workspaces {
-        for p in &mut ws.projects {
-            let is_match = if matched_one {
-                false
-            } else if let (Some(ref target), Some(ref cwd)) =
+    let matched_id: Option<String> = reg
+        .workspaces
+        .iter()
+        .flat_map(|w| w.projects.iter())
+        .find(|p| {
+            if let (Some(ref target), Some(ref cwd)) =
                 (&target_canon, canonicalize_path_for_match(&p.cwd))
             {
                 cwd == target
             } else {
                 false
-            };
-            if is_match {
-                matched_one = true;
             }
+        })
+        .or_else(|| {
+            allow_checkout_fallback.then(|| {
+                reg.workspaces
+                    .iter()
+                    .flat_map(|w| w.projects.iter())
+                    .find(|p| is_humanagent_self_source_checkout(&p.cwd))
+            })?
+        })
+        .map(|p| p.id.clone());
+    for ws in &mut reg.workspaces {
+        for p in &mut ws.projects {
+            let is_match = matched_id.as_deref() == Some(p.id.as_str());
             if p.is_self_source != is_match {
                 p.is_self_source = is_match;
                 changed = true;
@@ -610,7 +634,11 @@ pub(crate) fn load_or_init_workspaces(
                         migrated = true;
                     }
                 }
-                if reconcile_self_source_projects(&mut reg, effective_repo.as_deref()) {
+                if reconcile_self_source_projects(
+                    &mut reg,
+                    effective_repo.as_deref(),
+                    configured_self_source_repo_path.is_none(),
+                ) {
                     migrated = true;
                 }
                 if migrated {

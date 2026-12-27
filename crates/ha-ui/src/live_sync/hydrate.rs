@@ -320,8 +320,8 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
     let project_id = str_or(outer, "attributedProjectId", "projectId")
         .or_else(|| str_or(v, "projectId", "project_id"))
         .map(str::to_string);
-    let agent_key = str_or(outer, "attributedAgentKey", "agentKey")
-        .or_else(|| str_or(v, "agentKey", "agent_key"))
+    let agent_key = str_or(v, "agentKey", "agent_key")
+        .or_else(|| str_or(outer, "agentKey", "attributedAgentKey"))
         .map(str::to_string);
 
     Some(TaskSnapshot {

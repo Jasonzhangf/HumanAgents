@@ -928,6 +928,12 @@ mod tests {
         assert_eq!(task_dot_css_class(&orphan), "done");
         assert_eq!(resolve_task_role_badge(&orphan).1, "任务");
 
+        let mut tm_mode_task = orphan.clone();
+        tm_mode_task.task_id = "t-tm-mode".into();
+        tm_mode_task.agent_key = Some("proj-787818a8:explicit".into());
+        tm_mode_task.interactive_mode = Some(ha_types::InteractiveMode::TechMaster);
+        assert_eq!(resolve_task_role_badge(&tm_mode_task).1, "技术大师");
+
         let forest = build_task_tree_nodes(&[&orphan, &run_old, &queued, &run_new, &ask]);
         let root_ids: Vec<&str> = forest.iter().map(|n| n.task.task_id.as_str()).collect();
         assert_eq!(root_ids, vec!["t-ask", "t-run-new", "t-run-old", "t-orphan"]);

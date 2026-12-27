@@ -64,7 +64,14 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<WorkspaceNode, KernelError> {
-        let self_source_repo_path = cwd.is_some().then(|| self.self_source_repo_path()).flatten();
+        let configured_self_source = cwd
+            .is_some()
+            .then(|| self.read_config().self_source_repo_path.clone())
+            .flatten();
+        let self_source_repo_path = cwd
+            .is_some()
+            .then(|| effective_self_source_repo_path(configured_self_source.as_deref()))
+            .flatten();
         let mut st = self.write_workspaces();
         let ws = st
             .workspaces
@@ -85,7 +92,11 @@ impl KernelRuntime {
             }
         }
         if cwd.is_some() {
-            reconcile_self_source_projects(&mut st.workspaces, self_source_repo_path.as_deref());
+            reconcile_self_source_projects(
+                &mut st.workspaces,
+                self_source_repo_path.as_deref(),
+                configured_self_source.is_none(),
+            );
         }
         let updated = st
             .workspaces
@@ -342,7 +353,11 @@ impl KernelRuntime {
         let effective_repo = effective_self_source_repo_path(configured_self_repo.as_deref());
         let updated_id = found.as_ref().map(|p| p.id.clone());
         if cwd.is_some() {
-            reconcile_self_source_projects(&mut st.workspaces, effective_repo.as_deref());
+            reconcile_self_source_projects(
+                &mut st.workspaces,
+                effective_repo.as_deref(),
+                configured_self_repo.is_none(),
+            );
         }
         let updated = if let Some(ref uid) = updated_id {
             st.workspaces
@@ -1224,7 +1239,11 @@ impl KernelRuntime {
         let effective = effective_self_source_repo_path(cleaned.as_deref());
         let (changed, ws_snap) = {
             let mut st = self.write_workspaces();
-            let changed = reconcile_self_source_projects(&mut st.workspaces, effective.as_deref());
+            let changed = reconcile_self_source_projects(
+                &mut st.workspaces,
+                effective.as_deref(),
+                cleaned.is_none(),
+            );
             (changed, st.workspaces.clone())
         };
         if changed {
