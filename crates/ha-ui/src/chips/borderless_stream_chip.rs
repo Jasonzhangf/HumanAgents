@@ -4081,11 +4081,16 @@ mod tests {
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains("编排总览"), "{html}");
         assert!(html.contains(r#"<span class="session-view-count">2</span>"#), "{html}");
-        assert!(html.contains(r#"data-focus-worker="task-run""#), "{html}");
-        assert!(html.contains(r#"data-focus-worker="task-wait""#), "{html}");
-        assert!(!html.contains(r#"data-focus-worker="task-stopped""#), "{html}");
-        assert!(!html.contains(r#"data-focus-worker="task-succeeded""#), "{html}");
-        assert!(!html.contains(r#"data-focus-worker="task-offline""#), "{html}");
+        // Orchestrator overview only counts/rows genuinely live work; the Workers
+        // pane retains closed tasks for review in its own tab.
+        let orch_start = html.find(r#"data-session-pane="orchestrator""#).expect("orchestrator pane");
+        let orch_end = html.find(r#"data-session-pane="workers""#).unwrap_or(html.len());
+        let orch = &html[orch_start..orch_end];
+        assert!(orch.contains(r#"data-drill-task="task-run""#), "{orch}");
+        assert!(orch.contains(r#"data-drill-task="task-wait""#), "{orch}");
+        assert!(!orch.contains(r#"data-drill-task="task-stopped""#), "{orch}");
+        assert!(!orch.contains(r#"data-drill-task="task-succeeded""#), "{orch}");
+        assert!(!orch.contains(r#"data-drill-task="task-offline""#), "{orch}");
     }
 
     #[test]
