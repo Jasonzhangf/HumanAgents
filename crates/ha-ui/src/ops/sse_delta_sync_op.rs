@@ -86,6 +86,19 @@ impl SseDeltaStore {
         true
     }
 
+    /// Updates a task's live execution plan checklist in-place from an SSE `task.updated` patch.
+    pub fn update_task_plan_steps(
+        &mut self,
+        task_id: &str,
+        steps: Vec<ha_types::PlanStep>,
+    ) -> bool {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return false;
+        };
+        task.plan_steps = steps;
+        true
+    }
+
     /// Clears pending human approval / ask / waiting question fields in-place once resolved by user action.
     pub fn clear_task_pending_decision_in_place(
         &mut self,

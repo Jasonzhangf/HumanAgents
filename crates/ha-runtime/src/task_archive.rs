@@ -284,7 +284,10 @@ impl KernelRuntime {
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
-        self.broadcast_update("task.updated", json!({ "taskId": task_id, "planUpdated": true }));
+        self.broadcast_update(
+            "task.updated",
+            json!({ "taskId": task_id, "planUpdated": true, "planSteps": merged }),
+        );
         if any_done {
             self.notify_dag_reevaluation(task_id, "checklist_checked");
         }
@@ -316,6 +319,10 @@ impl KernelRuntime {
                     .tasks
                     .insert(task_id.to_string(), Arc::new(rebuilt));
             }
+            self.broadcast_update(
+                "task.updated",
+                json!({ "taskId": task_id, "planUpdated": true, "planSteps": steps }),
+            );
         }
     }
 

@@ -1374,6 +1374,33 @@ pub fn ingest_sse_event(
                 });
             },
         );
+        on_some(
+            val.get("planSteps")
+                .or_else(|| val.get("plan_steps"))
+                .map(|_| &val)
+                .or_else(|| {
+                    val.get("data").filter(|d| {
+                        d.get("planSteps").is_some() || d.get("plan_steps").is_some()
+                    })
+                }),
+            |holder| {
+                let ev_tid = inline_task_id
+                    .as_deref()
+                    .or_else(|| str_or(&val, "taskId", "task_id"))
+                    .or_else(|| str_or(holder, "taskId", "task_id"));
+                on_some(ev_tid, |tid| {
+                    let steps = parse_plan_steps_value(holder);
+                    let detail_steps: Vec<(String, String)> = steps
+                        .iter()
+                        .map(|s| (plan_step_status_str(s.status).to_string(), s.title.clone()))
+                        .collect();
+                    let _updated = store.sse_store.update_task_plan_steps(tid, steps);
+                    on_some(store.task_details.get_mut(tid), |detail| {
+                        detail.plan_steps = detail_steps;
+                    });
+                });
+            },
+        );
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
         let reasoning_delta = val.get("data").and_then(|d| {
             d.get("reasoningDelta")
