@@ -84,6 +84,7 @@ pub struct WorkspaceProjectEntry {
     pub running_count: u32,
     pub alert_count: u32,
     pub explicit_agent_key: String,
+    pub is_self_source: bool,
     pub agents: Vec<AgentSessionEntry>,
 }
 
@@ -460,6 +461,56 @@ pub struct PluginReceiptItem {
     pub error_count: u32,
     pub latency_p95_ms: u64,
     pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpgradeInboxItemVm {
+    pub request_id: String,
+    pub dedup_key: String,
+    pub target_plugin: String,
+    pub category: String,
+    pub summary: String,
+    pub desired_capability: String,
+    pub evidence_refs: Vec<String>,
+    pub reporters: Vec<String>,
+    pub report_count: u32,
+    pub triage_summary: Option<String>,
+    pub status: String,
+    pub auto_promote_low_risk: bool,
+    pub worktree_hint: Option<String>,
+    pub rehearsal_receipt_id: Option<String>,
+    pub reject_reason: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub approved_at_ms: Option<u64>,
+    pub decided_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CordisServiceSpecVm {
+    pub name: String,
+    pub contract_version: String,
+    pub provider_fiber_id: String,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CordisFiberVm {
+    pub fiber_id: String,
+    pub plugin_id: String,
+    pub version: String,
+    pub scope: String,
+    pub status: String,
+    pub provides: Vec<String>,
+    pub injects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CordisGraphVm {
+    pub fibers: Vec<CordisFiberVm>,
+    pub services: Vec<CordisServiceSpecVm>,
+    pub scopes: Vec<String>,
+    pub lkg_retention: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1636,6 +1687,10 @@ pub struct UiV2AppStore {
     pub rsi_auto_evolve_enabled: bool,
     pub dynamic_plugins: Vec<DynamicPluginItem>,
     pub plugin_receipts: Vec<PluginReceiptItem>,
+    pub self_source_repo_path: Option<String>,
+    pub upgrade_inbox: Vec<UpgradeInboxItemVm>,
+    pub upgrade_auto_promote_draft: BTreeMap<String, bool>,
+    pub cordis_graph: Option<CordisGraphVm>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -1806,6 +1861,10 @@ impl UiV2AppStore {
             rsi_auto_evolve_enabled: false,
             dynamic_plugins: Vec::new(),
             plugin_receipts: Vec::new(),
+            self_source_repo_path: None,
+            upgrade_inbox: Vec::new(),
+            upgrade_auto_promote_draft: BTreeMap::new(),
+            cordis_graph: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -1904,6 +1963,7 @@ impl UiV2AppStore {
                 running_count: 2,
                 alert_count: 1,
                 explicit_agent_key: "humanagent:explicit".to_string(),
+                is_self_source: false,
                 agents: vec![
                     AgentSessionEntry {
                         key: "humanagent:explicit".to_string(),
@@ -1944,6 +2004,7 @@ impl UiV2AppStore {
                 running_count: 1,
                 alert_count: 0,
                 explicit_agent_key: "routecodex:explicit".to_string(),
+                is_self_source: false,
                 agents: vec![AgentSessionEntry {
                     key: "routecodex:explicit".to_string(),
                     role: "explicit".to_string(),
@@ -1970,6 +2031,7 @@ impl UiV2AppStore {
                 running_count: 1,
                 alert_count: 0,
                 explicit_agent_key: "zterm:explicit".to_string(),
+                is_self_source: false,
                 agents: vec![AgentSessionEntry {
                     key: "zterm:explicit".to_string(),
                     role: "explicit".to_string(),
@@ -2274,6 +2336,10 @@ impl UiV2AppStore {
             rsi_auto_evolve_enabled: false,
             dynamic_plugins: Vec::new(),
             plugin_receipts: Vec::new(),
+            self_source_repo_path: None,
+            upgrade_inbox: Vec::new(),
+            upgrade_auto_promote_draft: BTreeMap::new(),
+            cordis_graph: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2294,6 +2360,17 @@ impl UiV2AppStore {
 
     pub fn active_project(&self) -> Option<&WorkspaceProjectEntry> {
         self.projects.iter().find(|p| p.id == self.active_project_id)
+    }
+
+    pub fn self_source_project(&self) -> Option<&WorkspaceProjectEntry> {
+        self.projects.iter().find(|p| p.is_self_source)
+    }
+
+    pub fn pending_upgrade_request_count(&self) -> usize {
+        self.upgrade_inbox
+            .iter()
+            .filter(|item| item.status == "pendingApproval")
+            .count()
     }
 
     pub fn resolve_active_provider_scope(&self) -> UiV2ProviderScope {

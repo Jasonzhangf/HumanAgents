@@ -42,6 +42,7 @@ pub struct ProjectSessionsVm {
     pub id: String,
     pub name: String,
     pub is_global: bool,
+    pub is_self_source: bool,
     pub cwd: String,
     pub is_selected: bool,
     pub is_expanded: bool,
@@ -49,10 +50,12 @@ pub struct ProjectSessionsVm {
     pub worker_count: usize,
     pub has_live_execution: bool,
     pub pending_count: usize,
+    pub upgrade_pending_count: usize,
     pub unreviewed_count: usize,
     pub local_query: String,
     pub history_expanded: bool,
     pub sessions: Vec<SessionRowVm>,
+    pub tech_master_sessions: Vec<SessionRowVm>,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +226,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         id: "global".to_string(),
         name: "CEO".to_string(),
         is_global: true,
+        is_self_source: false,
         cwd: String::new(),
         is_selected: store.scene == PrimaryScene::CeoOriginHome,
         is_expanded: false,
@@ -230,12 +234,15 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         worker_count: 0,
         has_live_execution: false,
         pending_count: ceo_pending,
+        upgrade_pending_count: 0,
         unreviewed_count: ceo_unreviewed_count,
         local_query: String::new(),
         history_expanded: false,
         sessions: ceo_sessions,
+        tech_master_sessions: Vec::new(),
     };
 
+    let upgrade_pending_global = store.pending_upgrade_request_count();
     let mut projects: Vec<ProjectSessionsVm> = Vec::with_capacity(store.projects.len());
     for proj in &store.projects {
         let agent_key = project_explicit_agent_key(&proj.id);
@@ -248,17 +255,30 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             worker_count,
             pending_count,
         );
+        let tech_master_sessions = mux::mux2_lazy(
+            proj.is_self_source,
+            (),
+            |_| {
+                let tm_key = format!("{}:tech_master", proj.id);
+                session_rows_for_agent(store, &tm_key, &proj.id, 0, 0)
+            },
+            |_| Vec::new(),
+        );
+        let upgrade_pending_count = mux::mux2(proj.is_self_source, upgrade_pending_global, 0);
         let name = store.project_display_name(Some(&proj.id), None);
         let fold_key = format!("space_proj:{}", proj.id);
         let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
             && store.active_project_id == proj.id;
         let has_live_execution = store.project_has_live_execution(&proj.id)
             || worker_count > 0
-            || sessions.iter().any(|s| s.dot_cls == "live");
-        let unreviewed_count = sessions.iter().filter(|s| s.has_unreviewed).count();
+            || sessions.iter().any(|s| s.dot_cls == "live")
+            || tech_master_sessions.iter().any(|s| s.dot_cls == "live");
+        let unreviewed_count = sessions.iter().filter(|s| s.has_unreviewed).count()
+            + tech_master_sessions.iter().filter(|s| s.has_unreviewed).count();
         let default_expanded = store.is_space_project_default_open(&proj.id)
             || has_live_execution
             || pending_count > 0
+            || upgrade_pending_count > 0
             || unreviewed_count > 0;
         let local_query = store
             .project_local_search
@@ -270,6 +290,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             id: proj.id.clone(),
             name,
             is_global: false,
+            is_self_source: proj.is_self_source,
             cwd: proj.cwd.clone(),
             is_selected,
             is_expanded: store.folds.is_open_or(&fold_key, default_expanded),
@@ -277,10 +298,12 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             worker_count,
             has_live_execution,
             pending_count,
+            upgrade_pending_count,
             unreviewed_count,
             local_query,
             history_expanded,
             sessions,
+            tech_master_sessions,
         });
     }
 
@@ -501,6 +524,61 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         proj.is_expanded,
         (),
         |_| {
+            if proj.is_self_source {
+                let explicit_ak = project_explicit_agent_key(&proj.id);
+                let tm_ak = format!("{}:tech_master", proj.id);
+                let esc_exp_ak = escape_html(&explicit_ak);
+                let esc_tm_ak = escape_html(&tm_ak);
+                let exp_sid = proj
+                    .sessions
+                    .first()
+                    .map(|s| s.session_id.as_str())
+                    .unwrap_or(ha_types::DEFAULT_MAIN_SESSION_ID);
+                let tm_sid = proj
+                    .tech_master_sessions
+                    .first()
+                    .map(|s| s.session_id.as_str())
+                    .unwrap_or(ha_types::DEFAULT_MAIN_SESSION_ID);
+                let esc_exp_sid = escape_html(exp_sid);
+                let esc_tm_sid = escape_html(tm_sid);
+                let exp_active = proj.sessions.iter().any(|s| s.is_active);
+                let tm_active = proj.tech_master_sessions.iter().any(|s| s.is_active);
+                let exp_cls = mux::mux2(exp_active, " is-selected", "");
+                let tm_cls = mux::mux2(tm_active, " is-selected", "");
+                let exp_dot = mux::mux2(
+                    proj.pending_count > 0,
+                    "alert",
+                    mux::mux2(
+                        proj.sessions.iter().any(|s| s.dot_cls == "live"),
+                        "live",
+                        "idle",
+                    ),
+                );
+                let tm_dot = mux::mux2(
+                    proj.upgrade_pending_count > 0,
+                    "alert",
+                    mux::mux2(
+                        proj.tech_master_sessions.iter().any(|s| s.dot_cls == "live"),
+                        "live",
+                        "idle",
+                    ),
+                );
+                let tm_badge = mux::mux2_lazy(
+                    proj.upgrade_pending_count > 0,
+                    proj.upgrade_pending_count,
+                    |n| {
+                        format!(
+                            r#"<span class="worker-badge is-wait"><span class="dot alert" aria-hidden="true"></span>{n} 待批</span>"#
+                        )
+                    },
+                    |_| String::new(),
+                );
+                let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+                let plus_ic = render_icon_svg(IconId::ActPlus, 11, DotSemantic::None);
+                sessions_html.push_str(&format!(
+                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><div class="sb-dual-row"><button type="button" class="session-row{exp_cls}" data-select-chat-session="{esc_exp_sid}" data-chat-agent-key="{esc_exp_ak}" data-nav="session" aria-current="{exp_active}"><span class="session-main"><span class="dot {exp_dot}" aria-hidden="true"></span><span class="session-title">交互 Agent</span></span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}</button></div><div class="sb-dual-row"><button type="button" class="session-row{tm_cls}" data-select-chat-session="{esc_tm_sid}" data-chat-agent-key="{esc_tm_ak}" data-nav="session" aria-current="{tm_active}"><span class="session-main"><span class="dot {tm_dot}" aria-hidden="true"></span><span class="session-ic" aria-hidden="true">{tm_ic}</span><span class="session-title">TechMaster · 升级官</span></span><span class="session-foot">{tm_badge}</span></button><button type="button" class="proj-mini-add" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{plus_ic}</button></div></div>"#
+                ));
+            }
             let local_q = proj.local_query.trim();
             let local_q_lower = local_q.to_lowercase();
             let esc_q = escape_html(&proj.local_query);
@@ -623,7 +701,11 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     );
     let search_ic = render_icon_svg(IconId::ToolSearch, 14, DotSemantic::None);
     let plus_ic = render_icon_svg(IconId::ActPlus, 15, DotSemantic::None);
-    let total_sessions: usize = vm.projects.iter().map(|p| p.sessions.len()).sum::<usize>()
+    let total_sessions: usize = vm
+        .projects
+        .iter()
+        .map(|p| p.sessions.len() + p.tech_master_sessions.len())
+        .sum::<usize>()
         + vm.ceo.as_ref().map(|c| c.sessions.len()).unwrap_or(0);
     let mut out = String::with_capacity(6400);
     out.push_str(r#"<aside class="ha-space-index space-rail ha-sessions-sidebar" aria-label="Sessions"><div class="sb-top"><div class="brand"><span class="brand-mark">H</span><span>HumanAgent</span></div>"#);
@@ -1100,6 +1182,7 @@ mod tests {
             running_count: 1,
             alert_count: 0,
             explicit_agent_key: "iso-proj:explicit".into(),
+            is_self_source: false,
             agents: Vec::new(),
         });
         store.sessions_by_agent.insert(
@@ -1265,6 +1348,7 @@ mod tests {
             running_count: 0,
             alert_count: 0,
             explicit_agent_key: format!("{id}:explicit"),
+            is_self_source: false,
             agents: Vec::new(),
         };
         store.projects = vec![
@@ -1371,6 +1455,7 @@ mod tests {
             running_count: 0,
             alert_count: 0,
             explicit_agent_key: format!("{id}:explicit"),
+            is_self_source: false,
             agents: vec![],
         };
 
@@ -1480,5 +1565,56 @@ mod tests {
             p_recent3.sessions.iter().find(|s| s.session_id == "sub-1").unwrap().dot_cls,
             "idle"
         );
+    }
+
+    #[test]
+    fn self_source_project_renders_dual_entries_with_pending_badge() {
+        let mut store = UiV2AppStore::new(1280);
+        store.projects.iter_mut().for_each(|p| p.is_self_source = p.id == "humanagent");
+        store.upgrade_inbox.push(crate::store::UpgradeInboxItemVm {
+            request_id: "upg-1".to_string(),
+            target_plugin: "ha-ui".to_string(),
+            category: "low_risk_plugin".to_string(),
+            summary: "UI polish".to_string(),
+            status: "pendingApproval".to_string(),
+            ..crate::store::UpgradeInboxItemVm::default()
+        });
+        store.upgrade_inbox.push(crate::store::UpgradeInboxItemVm {
+            request_id: "upg-2".to_string(),
+            target_plugin: "ha-plugin-qqbot".to_string(),
+            category: "high_risk_plugin".to_string(),
+            summary: "Already done".to_string(),
+            status: "completed".to_string(),
+            ..crate::store::UpgradeInboxItemVm::default()
+        });
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "humanagent".into(),
+            })
+            .unwrap();
+        let html = render_space_index_chip(&store).unwrap();
+        assert!(html.contains("TechMaster · 升级官"), "{html}");
+        assert!(html.contains(r#"data-chat-agent-key="humanagent:explicit""#), "{html}");
+        assert!(html.contains(r#"data-chat-agent-key="humanagent:tech_master""#), "{html}");
+        assert!(html.contains(r#"data-create-chat-session="humanagent:tech_master""#), "{html}");
+        assert!(html.contains("1 待批"), "{html}");
+        // Non-source projects must NOT render a tech_master entry
+        assert!(!html.contains("routecodex:tech_master"), "{html}");
+        assert!(!html.contains("zterm:tech_master"), "{html}");
+    }
+
+    #[test]
+    fn non_source_project_renders_only_explicit_entry() {
+        let mut store = UiV2AppStore::new(1280);
+        store.projects.iter_mut().for_each(|p| p.is_self_source = false);
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "routecodex".into(),
+            })
+            .unwrap();
+        let html = render_space_index_chip(&store).unwrap();
+        assert!(!html.contains("TechMaster · 升级官"), "{html}");
+        assert!(!html.contains(":tech_master"), "{html}");
+        assert!(html.contains(r#"data-create-chat-session="routecodex:explicit""#), "{html}");
     }
 }
