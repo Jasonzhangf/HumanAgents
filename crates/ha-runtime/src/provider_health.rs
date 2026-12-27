@@ -882,7 +882,7 @@ mod tests {
     use super::*;
 
     fn mk_rt() -> (std::path::PathBuf, Arc<KernelRuntime>) {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent/tests")
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root()).join("tests")
             .join(format!("ph-cache-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("workspace")).expect("create temp ws");
         let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {

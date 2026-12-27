@@ -369,7 +369,7 @@ mod tests {
 
     impl TempRoot {
         fn new(tag: &str) -> Self {
-            let dir = PathBuf::from("/Volumes/extension/tmp/humanagent/tests").join(format!(
+            let dir = PathBuf::from(ha_types::test_tmp_root()).join("tests").join(format!(
                 "{tag}-{}",
                 uuid::Uuid::new_v4().simple()
             ));
