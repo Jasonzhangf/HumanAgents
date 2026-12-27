@@ -159,12 +159,13 @@ fn emit_tool_trace_fold_non_empty(
 
     let toggle_label = mux::mux2_owned(
         is_open,
-        "收起工具".to_string(),
-        format!("展开 {} 项", items.len()),
+        "收起工具 ▾".to_string(),
+        format!("展开 {} 项 ▸", items.len()),
     );
+    let open_cls = mux::mux2(is_open, " is-open", "");
 
     let mut out = format!(
-        r#"<section class="tool-trace-box" aria-label="Agent 工具调用轨迹"><button type="button" class="tool-trace-head" data-toggle-fold="{}"><span class="tool-pill-cluster">{summary_chips}</span><span style="font-size:11px;color:var(--text-3);flex-shrink:0;">{}</span></button>"#,
+        r#"<section class="tool-trace-box" aria-label="Agent 工具调用轨迹"><button type="button" class="tool-trace-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="tool-pill-cluster">{summary_chips}</span><span class="v2-fold-pill{open_cls}">{}</span></button>"#,
         escape_html(fold_key),
         escape_html(&toggle_label)
     );
