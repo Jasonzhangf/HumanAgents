@@ -737,10 +737,10 @@ fn emit_sidebar_footer_html(vm: &SpaceIndexViewModel) -> String {
             ),
             (
                 vm.is_remote_ui_only,
-                r#"<button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#,
+                r#"<button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-goto-panel="nodes" data-center-tab="nodes">节点</button>"#,
             ),
         ],
-        r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#,
+        r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-goto-panel="nodes" data-center-tab="nodes">节点</button>"#,
     );
     let gear_ic = render_icon_svg(IconId::SysGear, 15, DotSemantic::None);
     format!(
