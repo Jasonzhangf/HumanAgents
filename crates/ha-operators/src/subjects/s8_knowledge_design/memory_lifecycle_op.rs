@@ -494,6 +494,7 @@ pub struct MemoryReviewVerdictRule {
     pub verdict_code: &'static str,
     pub advice_status: &'static str,
     pub should_auto_reject: bool,
+    pub should_auto_approve: bool,
     pub empty_fallback_reason: &'static str,
 }
 
@@ -506,6 +507,7 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
         verdict_code: "reject",
         advice_status: "auto_rejected",
         should_auto_reject: true,
+        should_auto_approve: false,
         empty_fallback_reason: "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。",
     },
     MemoryReviewVerdictRule {
@@ -515,6 +517,7 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
         verdict_code: "reject",
         advice_status: "recommend_reject",
         should_auto_reject: false,
+        should_auto_approve: false,
         empty_fallback_reason: "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。",
     },
     MemoryReviewVerdictRule {
@@ -524,6 +527,7 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
         verdict_code: "reject",
         advice_status: "auto_rejected",
         should_auto_reject: true,
+        should_auto_approve: false,
         empty_fallback_reason: "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。",
     },
     MemoryReviewVerdictRule {
@@ -533,6 +537,7 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
         verdict_code: "reject",
         advice_status: "recommend_reject",
         should_auto_reject: false,
+        should_auto_approve: false,
         empty_fallback_reason: "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。",
     },
     MemoryReviewVerdictRule {
@@ -542,16 +547,27 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
         verdict_code: "revise",
         advice_status: "recommend_revise",
         should_auto_reject: false,
+        should_auto_approve: false,
         empty_fallback_reason: "独立审计建议打回记忆 Agent 重新抽象与精简后再提交。",
     },
-    // Hard safety invariant: APPROVE NEVER auto-approves, even when auto_reject_enabled == true!
     MemoryReviewVerdictRule {
         outcome_failed: Some(false),
         parsed_token: Some(MemoryReviewParsedToken::Approve),
-        auto_reject_enabled: None,
+        auto_reject_enabled: Some(true),
+        verdict_code: "approve",
+        advice_status: "auto_approved",
+        should_auto_reject: false,
+        should_auto_approve: true,
+        empty_fallback_reason: "CEO 代审通过，已默认自动入库（用户可在已入库记忆中随时剔除或修改）。",
+    },
+    MemoryReviewVerdictRule {
+        outcome_failed: Some(false),
+        parsed_token: Some(MemoryReviewParsedToken::Approve),
+        auto_reject_enabled: Some(false),
         verdict_code: "approve",
         advice_status: "recommend_approve",
         should_auto_reject: false,
+        should_auto_approve: false,
         empty_fallback_reason: "独立审计建议通过，待人工确认入库。",
     },
 ];

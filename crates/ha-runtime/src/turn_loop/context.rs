@@ -918,14 +918,10 @@ impl KernelRuntime {
             instructions_cwd.as_deref(),
             Some(task_id),
         );
-        let (mut memory_prompt, persona_prompt) = if policy_subagent_role.is_none() {
-            (
-                Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
-                self.build_explicit_persona_and_user_prompt(role),
-            )
-        } else {
-            (None, None)
-        };
+        let (mut memory_prompt, persona_prompt) = (
+            Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
+            self.build_explicit_persona_and_user_prompt(role),
+        );
         let mut subagent_boot_briefing: Option<String> = None;
         if crate::tech_master_evolution::is_tech_master_role(role, policy_subagent_role) {
             match self.build_tech_master_boot_briefing(chrono::Utc::now()) {

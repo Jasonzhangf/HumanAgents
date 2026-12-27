@@ -426,10 +426,21 @@ impl KernelRuntime {
                 .collect();
             let (git_has_changes, git_diff_summary, _) =
                 inspect_project_git_changes_for_memory_audit(cwd.as_deref(), watermarks.get(&proj_id));
+            let since_chat_ts = watermarks
+                .get(&proj_id)
+                .map(|w| w.audited_at.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let recent_user_signals = self.recent_user_conversation_signals_since(
+                Some(&proj_id),
+                12,
+                since_chat_ts,
+            );
             if !matches!(
                 evaluate_memory_audit_project_change_gate(
                     git_has_changes,
-                    !unscanned_source_ids.is_empty() || !stream_delta_lines.is_empty(),
+                    !unscanned_source_ids.is_empty()
+                        || !stream_delta_lines.is_empty()
+                        || !recent_user_signals.is_empty(),
                 ),
                 Ok(MemoryAuditProjectChangeDecision::RunAudit)
             ) {
@@ -442,6 +453,7 @@ impl KernelRuntime {
                 &recent_closed_summaries,
                 cwd.as_deref(),
                 git_diff_summary.as_deref(),
+                &recent_user_signals,
             );
             let stream_rel = format!(
                 "memory/stream/{}",
@@ -532,13 +544,16 @@ impl KernelRuntime {
                 .clone()
                 .or_else(|| self.find_project_cwd(proj_id));
             let (_, _, next_wm) = inspect_project_git_changes_for_memory_audit(cwd.as_deref(), None);
-            if let Some(wm) = next_wm {
-                if let Err(err) = audit_watermarks_table(&self.config.data_root).update(|map| {
-                    map.insert(proj_id.to_string(), wm);
-                    Ok(())
-                }) {
-                    eprintln!("[memory][watermark] update failed: {err}");
-                }
+            let wm = next_wm.unwrap_or_else(|| ProjectAuditWatermark {
+                head_sha: None,
+                dirty_status: String::new(),
+                audited_at: scanned_at.clone(),
+            });
+            if let Err(err) = audit_watermarks_table(&self.config.data_root).update(|map| {
+                map.insert(proj_id.to_string(), wm);
+                Ok(())
+            }) {
+                eprintln!("[memory][watermark] update failed: {err}");
             }
         }
     }
@@ -789,8 +804,10 @@ impl KernelRuntime {
     }
 
     /// Cache-friendly scoped core memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
-    /// Global scope reads canonical `memory/global-memory.md` first (falling back to legacy paths)
-    /// and appends an on-demand compact index for `memory/user-preferences.md` when present.
+    /// Loads canonical `memory/global-memory.md` (with legacy fallbacks) for EVERY role, and
+    /// appends `memory/projects/<pid>.md` for project-scoped roles so project agents always see
+    /// both global memory and project memory. Global/CEO scope also includes `user-preferences.md`
+    /// index for backward compatibility.
     pub fn build_scoped_core_memory_prompt(
         &self,
         role: ha_types::ConsoleAgentRole,
@@ -801,30 +818,30 @@ impl KernelRuntime {
         let pid = project_id
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID);
-        if policy.force_global_core_memory || pid.is_none() {
-            let mut sections = Vec::new();
-            let global_candidates = [
-                self.memory_target_file(&MemoryTargetScope::GlobalMemory, None),
-                self.global_memory_index_path(),
-                self.config
-                    .data_root
-                    .join("memory")
-                    .join("global")
-                    .join("memory.md"),
-            ];
-            for path in global_candidates {
-                if let Ok(raw) = std::fs::read_to_string(&path) {
-                    if let Some(rendered) = format_two_tier_memory_doc(
-                        &raw,
-                        &path,
-                        "全局核心记忆 (global-memory.md)",
-                        head_limit,
-                    ) {
-                        sections.push(rendered);
-                        break;
-                    }
+        let mut sections = Vec::new();
+        let global_candidates = [
+            self.memory_target_file(&MemoryTargetScope::GlobalMemory, None),
+            self.global_memory_index_path(),
+            self.config
+                .data_root
+                .join("memory")
+                .join("global")
+                .join("memory.md"),
+        ];
+        for path in global_candidates {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Some(rendered) = format_two_tier_memory_doc(
+                    &raw,
+                    &path,
+                    "全局核心记忆 (global-memory.md)",
+                    head_limit,
+                ) {
+                    sections.push(rendered);
+                    break;
                 }
             }
+        }
+        if policy.force_global_core_memory || pid.is_none() {
             let pref_path = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
             if let Ok(raw) = std::fs::read_to_string(&pref_path) {
                 if let Some(rendered) = format_two_tier_memory_doc(
@@ -855,11 +872,12 @@ impl KernelRuntime {
                     &format!("项目核心记忆 ({pid})"),
                     head_limit,
                 ) {
-                    return rendered;
+                    sections.push(rendered);
+                    break;
                 }
             }
         }
-        String::new()
+        sections.join("\n\n")
     }
 
     /// Compact index-only project memory pointer for subagents (<= 1,200 chars, zero full bodies).
@@ -891,18 +909,20 @@ impl KernelRuntime {
         None
     }
 
-    /// Loads `SOUL.md` + `USER.md` driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
+    /// Loads `USER.md` + `user-preferences.md` globally for all roles; `SOUL.md` +
+    /// `proactive-preferences.md` remain frontstage-only (`Ceo` / `Explicit`).
     pub fn build_explicit_persona_and_user_prompt(
         &self,
         role: ha_types::ConsoleAgentRole,
     ) -> Option<String> {
-        if !lookup_memory_persona_role_policy(role).inject_soul_and_user_persona {
-            return None;
-        }
         if let Err(err) = self.ensure_user_habits_md_exists() {
             eprintln!("[ha-runtime][memory] failed to ensure USER.md exists: {err}");
         }
-        let raw_soul = std::fs::read_to_string(self.soul_md_path()).ok();
+        let include_frontstage =
+            lookup_memory_persona_role_policy(role).inject_soul_and_user_persona;
+        let raw_soul = include_frontstage
+            .then(|| std::fs::read_to_string(self.soul_md_path()).ok())
+            .flatten();
         let user_path = self.user_md_path();
         let raw_user = std::fs::read_to_string(&user_path).ok();
         let user_truncated = raw_user.as_deref().is_some_and(|s| {
@@ -913,13 +933,20 @@ impl KernelRuntime {
             .data_root
             .join("memory")
             .join("proactive-preferences.md");
-        let raw_proactive = std::fs::read_to_string(proactive_path).ok();
+        let raw_proactive = include_frontstage
+            .then(|| std::fs::read_to_string(proactive_path).ok())
+            .flatten();
+        let approved_prefs_path = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
+        let raw_approved_prefs = std::fs::read_to_string(&approved_prefs_path).ok();
+        let approved_prefs_path_str = approved_prefs_path.display().to_string();
         let mut rendered = compose_explicit_persona_and_user_prompt_pure(
             &DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
             role,
             raw_soul.as_deref(),
             raw_user.as_deref(),
             raw_proactive.as_deref(),
+            raw_approved_prefs.as_deref(),
+            &approved_prefs_path_str,
         )?;
         if user_truncated {
             rendered.push_str(&format!(
@@ -1001,8 +1028,12 @@ impl KernelRuntime {
         id: &str,
         comment: &str,
     ) -> Result<Option<String>, crate::KernelError> {
-        let pending = self.list_pending_memories();
-        let Some(plan) = plan_revise_pending_memory_pure(id, comment, &pending)
+        let active: Vec<Value> = self
+            .list_active_memories(None)
+            .into_iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
+        let Some(plan) = plan_revise_pending_memory_pure(id, comment, &active)
             .map_err(crate::KernelError::Invalid)?
         else {
             return Ok(None);
@@ -1101,8 +1132,15 @@ impl KernelRuntime {
         else {
             return false;
         };
-        let auto_rejected =
-            plan.should_auto_reject && self.resolve_pending_memory(&plan.memory_id, false);
+        let auto_approved = plan.should_auto_approve
+            && self
+                .settle_memory_via_chip_with_actor(&plan.memory_id, true, false, true)
+                .is_ok();
+        let auto_rejected = !auto_approved
+            && plan.should_auto_reject
+            && self
+                .settle_memory_via_chip_with_actor(&plan.memory_id, false, false, true)
+                .is_ok();
         let advice = build_completed_memory_review_advice_pure(
             &plan,
             auto_rejected,
@@ -1219,6 +1257,17 @@ impl KernelRuntime {
         approved: bool,
         is_human_actor: bool,
     ) -> Result<ha_types::AdmittedMemorySettlement, ha_types::KernelError> {
+        self.settle_memory_via_chip_with_actor(memory_id, approved, is_human_actor, false)
+    }
+
+    /// Authoritative S8 settlement entrypoint supporting explicit CEO-delegated auto-approval/reject.
+    pub fn settle_memory_via_chip_with_actor(
+        &self,
+        memory_id: &str,
+        approved: bool,
+        is_human_actor: bool,
+        is_ceo_delegated: bool,
+    ) -> Result<ha_types::AdmittedMemorySettlement, ha_types::KernelError> {
         use ha_operators::subjects::s8_knowledge_design::{
             s8_memory_settlement, MemorySettlementRequest,
             DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE,
@@ -1237,6 +1286,7 @@ impl KernelRuntime {
                     memory_id: memory_id.to_string(),
                     approved,
                     is_human_actor,
+                    is_ceo_delegated,
                     entry: entry.map(Box::new),
                 },
             )

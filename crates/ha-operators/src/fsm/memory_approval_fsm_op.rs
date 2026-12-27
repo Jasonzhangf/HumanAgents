@@ -1,8 +1,9 @@
 // @chip:circuit-pure
 //! Pure Ontology-Bound FSM Operator for two-layer Memory Proposal Approval (`MemoryApprovalStatus`).
 //! Enforces the strict boundary:
-//! - Independent Reviewer may ONLY auto-reject (`ReviewAutoReject`), NEVER approve into memory files.
-//! - Human user is the SOLE authority for `HumanApprove` (`Pending -> Approved`).
+//! - Independent Reviewer may auto-reject (`ReviewAutoReject`) or CEO-delegated review may auto-approve (`CeoDelegatedApprove`) `Pending -> Approved`.
+//! - Unauthorized non-human, non-CEO `HumanApprove` calls fail closed.
+//! - Human users may always approve or post-hoc remove (`Approved -> Removed`).
 
 use super::EnabledOp;
 use ha_config::ha_ontology;
@@ -16,12 +17,14 @@ use std::sync::OnceLock;
 #[serde(rename_all = "snake_case")]
 pub enum MemoryApprovalOp {
     ReviewAutoReject,
+    CeoDelegatedApprove,
     HumanApprove,
     HumanReject,
 }
 
 const ALL_MEMORY_APPROVAL_OPS: &[MemoryApprovalOp] = &[
     MemoryApprovalOp::ReviewAutoReject,
+    MemoryApprovalOp::CeoDelegatedApprove,
     MemoryApprovalOp::HumanApprove,
     MemoryApprovalOp::HumanReject,
 ];
@@ -52,6 +55,11 @@ const MEMORY_APPROVAL_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<
         MemoryApprovalStatus::Pending,
         MemoryApprovalOp::ReviewAutoReject,
         MemoryApprovalStatus::Removed,
+    ),
+    mem_edge(
+        MemoryApprovalStatus::Pending,
+        MemoryApprovalOp::CeoDelegatedApprove,
+        MemoryApprovalStatus::Approved,
     ),
     mem_edge(
         MemoryApprovalStatus::Pending,
@@ -89,9 +97,13 @@ fn memory_approval_deny_reason(
         cmp::eq(op, MemoryApprovalOp::ReviewAutoReject),
         "仅待审批（pending）提案可由独立审查自动驳回",
         mux::mux2(
-            cmp::eq(op, MemoryApprovalOp::HumanApprove),
-            "该记忆提案已终态，不可重复批准",
-            "该记忆条目已移除",
+            cmp::eq(op, MemoryApprovalOp::CeoDelegatedApprove),
+            "仅待审批（pending）提案可由 CEO 代审自动入库",
+            mux::mux2(
+                cmp::eq(op, MemoryApprovalOp::HumanApprove),
+                "该记忆提案已终态，不可重复批准",
+                "该记忆条目已移除",
+            ),
         ),
     )
 }
@@ -118,7 +130,7 @@ pub fn is_memory_approval_op_enabled(status: MemoryApprovalStatus, op: MemoryApp
     .is_ok()
 }
 
-/// Pure ontology-bound state-transition validator enforcing two-layer authority (human-only approval).
+/// Pure ontology-bound state-transition validator enforcing human-or-CEO-delegated approval authority.
 pub fn evaluate_memory_approval_transition(
     entry: &MemoryEntry,
     op: MemoryApprovalOp,
@@ -130,7 +142,7 @@ pub fn evaluate_memory_approval_transition(
     );
     let Some(()) = logic::not(non_human_approve).then_some(()) else {
         return Err(
-            "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
+            "[MemoryApprovalFSM 拒绝] 未经授权的后台 Agent 禁止直接触发 HumanApprove 落盘（请走 CEO 代审通道或人类终审）。"
                 .to_string(),
         );
     };
