@@ -30,6 +30,7 @@ use crate::store::{
     ZTermAuthMode,
 };
 use appsdk_chip_compiler::compile_chips;
+use ha_types::circuit_ops::{on_some, when};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::mux;
 use std::collections::BTreeMap;
@@ -1754,25 +1755,33 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
     out
 }
 
+const UPGRADE_CATEGORY_LABELS: &[(&str, &str)] = &[
+    ("low_risk_plugin", "低风险插件"),
+    ("high_risk_plugin", "高风险插件"),
+    ("kernel_ota", "内核 OTA"),
+];
+
 fn upgrade_category_label(category: &str) -> &'static str {
-    match category {
-        "low_risk_plugin" => "低风险插件",
-        "high_risk_plugin" => "高风险插件",
-        "kernel_ota" => "内核 OTA",
-        _ => "高风险插件",
-    }
+    appsdk_table_engine::find_rule(UPGRADE_CATEGORY_LABELS, |(k, _)| *k == category)
+        .expect("unique UPGRADE_CATEGORY_LABELS rule")
+        .map(|(_, v)| *v)
+        .unwrap_or("高风险插件")
 }
 
+const UPGRADE_STATUS_META_TABLE: &[(&str, (&str, DotSemantic))] = &[
+    ("pendingApproval", ("待审批", DotSemantic::Abnormal)),
+    ("approved", ("已批准", DotSemantic::Normal)),
+    ("inProgress", ("施工中", DotSemantic::Normal)),
+    ("rehearsalPassed", ("排练通过", DotSemantic::Normal)),
+    ("completed", ("已完成", DotSemantic::Normal)),
+    ("rejected", ("已拒绝", DotSemantic::None)),
+];
+
 fn upgrade_status_meta(status: &str) -> (&'static str, DotSemantic) {
-    match status {
-        "pendingApproval" => ("待审批", DotSemantic::Abnormal),
-        "approved" => ("已批准", DotSemantic::Normal),
-        "inProgress" => ("施工中", DotSemantic::Normal),
-        "rehearsalPassed" => ("排练通过", DotSemantic::Normal),
-        "completed" => ("已完成", DotSemantic::Normal),
-        "rejected" => ("已拒绝", DotSemantic::None),
-        _ => ("未知", DotSemantic::None),
-    }
+    appsdk_table_engine::find_rule(UPGRADE_STATUS_META_TABLE, |(k, _)| *k == status)
+        .expect("unique UPGRADE_STATUS_META_TABLE rule")
+        .map(|(_, v)| *v)
+        .unwrap_or(("未知", DotSemantic::None))
 }
 
 fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
@@ -1849,52 +1858,52 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
                 extra.push_str(&format!(
                     r#"<div style="font-size:12.5px;color:var(--text);margin-top:4px;">{esc_summary}</div>"#
                 ));
-                if !item.desired_capability.trim().is_empty() {
+                when(!item.desired_capability.trim().is_empty(), || {
                     extra.push_str(&format!(
                         r#"<div style="font-size:11.5px;color:var(--text-2);margin-top:3px;">目标能力：{esc_cap}</div>"#
                     ));
-                }
+                });
                 extra.push_str(&format!(
                     r#"<div style="font-size:11.5px;color:var(--text-3);margin-top:3px;">提报次数：{} · 提报方：{reporters_display}</div>"#,
                     item.report_count,
                 ));
-                if let Some(triage) = item.triage_summary.as_deref() {
+                on_some(item.triage_summary.as_deref(), |triage| {
                     extra.push_str(&format!(
                         r#"<div style="font-size:11.5px;color:var(--text-2);margin-top:3px;">预审摘要：{}</div>"#,
                         escape_html(triage)
                     ));
-                }
-                if !item.evidence_refs.is_empty() {
+                });
+                when(!item.evidence_refs.is_empty(), || {
                     let ev = escape_html(&item.evidence_refs.join(" | "));
                     extra.push_str(&format!(
                         r#"<div style="font-size:11px;font-family:var(--mono);color:var(--text-3);margin-top:3px;">证据：{ev}</div>"#
                     ));
-                }
-                if let Some(wt) = item.worktree_hint.as_deref() {
+                });
+                on_some(item.worktree_hint.as_deref(), |wt| {
                     extra.push_str(&format!(
                         r#"<div style="font-size:11px;font-family:var(--mono);color:var(--text-3);margin-top:3px;">Worktree：{}</div>"#,
                         escape_html(wt)
                     ));
-                }
-                if let Some(rcpt) = item.rehearsal_receipt_id.as_deref() {
+                });
+                on_some(item.rehearsal_receipt_id.as_deref(), |rcpt| {
                     extra.push_str(&format!(
                         r#"<div style="font-size:11px;font-family:var(--mono);color:var(--text-3);margin-top:3px;">彩排回执：{}</div>"#,
                         escape_html(rcpt)
                     ));
-                }
-                if let Some(reason) = item.reject_reason.as_deref() {
+                });
+                on_some(item.reject_reason.as_deref(), |reason| {
                     extra.push_str(&format!(
                         r#"<div style="font-size:11.5px;color:var(--status-danger);margin-top:3px;">拒绝原因：{}</div>"#,
                         escape_html(reason)
                     ));
-                }
+                });
                 let auto_checked = is_low_risk
                     && store
                         .upgrade_auto_promote_draft
                         .get(&item.request_id)
                         .copied()
                         .unwrap_or(item.auto_promote_low_risk);
-                if is_pending {
+                when(is_pending, || {
                     let toggle_op = format!("upgrade_ui:{esc_req}:toggle_auto_promote");
                     let box_mark = mux::mux2(auto_checked, "☑", "☐");
                     let disabled_attr = mux::mux2(is_low_risk, "", " disabled");
@@ -1906,18 +1915,18 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
                     extra.push_str(&format!(
                         r#"<div style="margin-top:8px;"><button type="button" role="checkbox" aria-checked="{auto_checked}" class="text-link-mini" data-bop="{toggle_op}"{disabled_attr}>{box_mark} {hint}</button></div>"#
                     ));
-                }
+                });
                 let approve_op = format!("upgrade:{}:approve", item.request_id);
                 let reject_op = format!("upgrade:{}:reject", item.request_id);
                 let auto_arg = mux::mux2(auto_checked, "true", "false");
                 let mut btns = Vec::new();
-                if is_pending {
+                when(is_pending, || {
                     btns.push(ChipBtn::bop("批准动工", &approve_op, Some(auto_arg), true));
                     btns.push(ChipBtn {
                         danger: true,
                         ..ChipBtn::bop("拒绝", &reject_op, None, false)
                     });
-                }
+                });
                 let subtitle = format!("{} · {}", item.target_plugin, item.category);
                 list.push_str(&render_entity_action_card(&EntityCardSpec {
                     title: &title,
@@ -2076,11 +2085,19 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
                 DotSemantic::Normal,
             ));
             for f in &g.fibers {
-                let dot = match f.status.as_str() {
-                    "active" | "Active" => DotSemantic::Normal,
-                    "failed" | "Failed" => DotSemantic::Abnormal,
-                    _ => DotSemantic::None,
-                };
+                let dot = mux::priority_mux(
+                    [
+                        (
+                            matches!(f.status.as_str(), "active" | "Active"),
+                            DotSemantic::Normal,
+                        ),
+                        (
+                            matches!(f.status.as_str(), "failed" | "Failed"),
+                            DotSemantic::Abnormal,
+                        ),
+                    ],
+                    DotSemantic::None,
+                );
                 let prov = mux::mux2_owned(
                     f.provides.is_empty(),
                     "无".to_string(),

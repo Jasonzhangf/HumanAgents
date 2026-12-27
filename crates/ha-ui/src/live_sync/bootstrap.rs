@@ -330,11 +330,14 @@ pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
 pub fn queue_session_search(store: &mut UiV2AppStore) {
     let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
     let q_enc = urlencode_component(store.global_search_query.trim());
-    let state_param = match store.global_search_kind.trim().to_ascii_lowercase().as_str() {
-        "active" => "active",
-        "history" | "archived" => "history",
-        _ => "all",
-    };
+    let kind_lc = store.global_search_kind.trim().to_ascii_lowercase();
+    let state_param = pipeline_runtime::operators::mux::priority_mux(
+        [
+            (kind_lc == "active", "active"),
+            (matches!(kind_lc.as_str(), "history" | "archived"), "history"),
+        ],
+        "all",
+    );
     let include_body = mux2_lazy(
         store.global_search_include_body,
         || "true",
@@ -779,18 +782,22 @@ pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {
 }
 
 pub(crate) fn queue_usage_stats_refresh(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled {
+    let Some(()) = store.live_sync_enabled.then_some(()) else {
         return;
-    }
-    let range = match store.stats_range.as_str() {
-        "last_week" | "cycle" | "history" => store.stats_range.as_str(),
-        _ => "today",
     };
+    let range = pipeline_runtime::operators::mux::mux2(
+        matches!(store.stats_range.as_str(), "last_week" | "cycle" | "history"),
+        store.stats_range.as_str(),
+        "today",
+    );
     let mut url = format!("api/stats/usage?range={range}");
-    if store.stats_scope == "project" && !store.active_project_id.is_empty() {
-        url.push_str("&projectId=");
-        url.push_str(&urlencode_component(&store.active_project_id));
-    }
+    when(
+        store.stats_scope == "project" && !store.active_project_id.is_empty(),
+        || {
+            url.push_str("&projectId=");
+            url.push_str(&urlencode_component(&store.active_project_id));
+        },
+    );
     push_get_effect(store, "usage_stats", &url);
 }
 

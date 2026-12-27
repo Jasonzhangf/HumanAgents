@@ -963,11 +963,11 @@ pub fn ingest_http_response(
     when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
     when(tag == "local_kernel_status", || {
         let running = val.get("running").and_then(Value::as_bool);
-        let msg = match running {
-            Some(true) => "本地内核运行正常",
-            Some(false) => "本地内核未运行",
-            None => "已同步本地内核状态",
-        };
+        let msg = mux_opt_lazy(
+            running,
+            |ok| pipeline_runtime::operators::mux::mux2(ok, "本地内核运行正常", "本地内核未运行"),
+            || "已同步本地内核状态",
+        );
         store.remote_flags.status_notice = Some(msg.to_string());
     });
     when(tag.starts_with("op:vscreen."), || hydrate_vscreen_op_result(store, tag, &val));
