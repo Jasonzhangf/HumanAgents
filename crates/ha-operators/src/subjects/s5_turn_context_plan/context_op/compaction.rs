@@ -2,7 +2,7 @@ use super::*;
 
 pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
     format!(
-        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出；查兄弟/前任任务流水直接传 `taskId=\"task-...\"` 调用 `checkpoint.op(action=\"trace\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
     )
 }
 

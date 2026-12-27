@@ -227,25 +227,60 @@ pub fn extract_lookup_history_from_journal(
     finalize_lookup_cap(out)
 }
 
-fn merge_dedup_front(new_items: &[String], parent_items: &[String], cap: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = BTreeMap::<String, ()>::new();
-    for raw in new_items.iter().chain(parent_items.iter()) {
+pub fn merge_checkpoint_facts_and_artifacts_from_spine(
+    active_spine: &[&CheckpointData],
+    new_facts: &[String],
+    new_artifacts: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let mut facts_out = Vec::new();
+    let mut seen_facts = BTreeMap::<String, ()>::new();
+    for raw in new_facts.iter().chain(
+        active_spine
+            .iter()
+            .rev()
+            .filter_map(|c| c.compressed.as_ref())
+            .flat_map(|comp| comp.key_facts.iter()),
+    ) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
         let key = trimmed.to_lowercase();
-        if seen.contains_key(&key) {
+        if seen_facts.contains_key(&key) {
             continue;
         }
-        seen.insert(key, ());
-        out.push(trimmed.to_string());
-        if out.len() >= cap {
+        seen_facts.insert(key, ());
+        facts_out.push(trimmed.to_string());
+        if facts_out.len() >= MAX_CHECKPOINT_KEY_FACTS {
             break;
         }
     }
-    out
+
+    let mut artifacts_out = Vec::new();
+    let mut seen_artifacts = BTreeMap::<String, ()>::new();
+    for raw in new_artifacts.iter().chain(
+        active_spine
+            .iter()
+            .rev()
+            .filter_map(|c| c.compressed.as_ref())
+            .flat_map(|comp| comp.artifacts.iter()),
+    ) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen_artifacts.contains_key(&key) {
+            continue;
+        }
+        seen_artifacts.insert(key, ());
+        artifacts_out.push(trimmed.to_string());
+        if artifacts_out.len() >= MAX_CHECKPOINT_ARTIFACTS {
+            break;
+        }
+    }
+
+    (facts_out, artifacts_out)
 }
 
 pub fn merge_checkpoint_facts_and_artifacts(
@@ -253,24 +288,22 @@ pub fn merge_checkpoint_facts_and_artifacts(
     new_facts: &[String],
     new_artifacts: &[String],
 ) -> (Vec<String>, Vec<String>) {
-    let (parent_facts, parent_artifacts) = match parent_ckpt.and_then(|c| c.compressed.as_ref()) {
-        Some(comp) => (comp.key_facts.as_slice(), comp.artifacts.as_slice()),
-        None => (&[][..], &[][..]),
-    };
-    (
-        merge_dedup_front(new_facts, parent_facts, MAX_CHECKPOINT_KEY_FACTS),
-        merge_dedup_front(new_artifacts, parent_artifacts, MAX_CHECKPOINT_ARTIFACTS),
-    )
+    match parent_ckpt {
+        Some(parent) => {
+            merge_checkpoint_facts_and_artifacts_from_spine(&[parent], new_facts, new_artifacts)
+        }
+        None => merge_checkpoint_facts_and_artifacts_from_spine(&[], new_facts, new_artifacts),
+    }
 }
 
-pub fn merge_checkpoint_lookup_history(
-    parent_ckpt: Option<&CheckpointData>,
+pub fn merge_checkpoint_lookup_history_from_spine(
+    active_spine: &[&CheckpointData],
     new_lookups: &[String],
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen_idx: BTreeMap<String, usize> = BTreeMap::new();
-    if let Some(parent) = parent_ckpt {
-        for item in &parent.lookup_history {
+    for ckpt in active_spine {
+        for item in &ckpt.lookup_history {
             let trimmed = item.trim();
             if !trimmed.is_empty() {
                 push_dedup_latest(&mut out, &mut seen_idx, trimmed.to_string());
@@ -284,6 +317,39 @@ pub fn merge_checkpoint_lookup_history(
         }
     }
     finalize_lookup_cap(out)
+}
+
+pub fn merge_checkpoint_lookup_history(
+    parent_ckpt: Option<&CheckpointData>,
+    new_lookups: &[String],
+) -> Vec<String> {
+    match parent_ckpt {
+        Some(parent) => merge_checkpoint_lookup_history_from_spine(&[parent], new_lookups),
+        None => merge_checkpoint_lookup_history_from_spine(&[], new_lookups),
+    }
+}
+
+pub fn merge_checkpoint_file_changes_from_spine(
+    active_spine: &[&CheckpointData],
+    new_changes: &[ha_types::FileChangeRecord],
+) -> Vec<ha_types::FileChangeRecord> {
+    let mut out = Vec::new();
+    let mut seen = BTreeMap::<String, ()>::new();
+    for fc in new_changes.iter().chain(
+        active_spine
+            .iter()
+            .rev()
+            .filter_map(|c| c.compressed.as_ref())
+            .flat_map(|comp| comp.file_changes.iter()),
+    ) {
+        let key = fc.path.trim().to_string();
+        if key.is_empty() || seen.contains_key(&key) {
+            continue;
+        }
+        seen.insert(key, ());
+        out.push(fc.clone());
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default)]
@@ -579,6 +645,7 @@ pub fn derive_checkpoint_detail(
          - 完整详情：`checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", full=true)`\n\
          - 按关键词检索流水：`checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"<关键词>\")`\n\
          - 按 seq 精确回读：`checkpoint.op(action=\"trace\", seq=<seq>, full=true)`\n\
+         - 查兄弟或前任任务流水：`checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")`（禁止用 shell/python 手翻 `~/.humanagent/tasks/`）\n\
          - 下一轮如需核对已查文件、行号、命令或报错原文，先看上方查询历史与已核验事实并按 `seq` / `keyword` 回查流水，避免重复通读或盲目重搜。"
     ));
     sections.join("\n\n")
@@ -1096,6 +1163,73 @@ mod tests {
                 "[seq=12] read_file src/c.rs",
             ]
         );
+    }
+
+    #[test]
+    fn spine_merge_carries_forward_across_empty_turn_end_checkpoint() {
+        let rich = CheckpointData {
+            checkpoint_id: "ckpt-rich".into(),
+            lookup_history: vec!["[seq=1->2] read_file src/core.rs".into()],
+            compressed: Some(CompressedCheckpoint {
+                summary: "rich milestone".into(),
+                purpose: None,
+                process: None,
+                result: None,
+                key_facts: vec!["Fact A".into(), "Fact B".into()],
+                artifacts: vec!["PR #10".into()],
+                file_changes: vec![ha_types::FileChangeRecord {
+                    path: "src/core.rs".into(),
+                    added: 5,
+                    removed: 1,
+                    diff: None,
+                    byte_evidence: None,
+                }],
+            }),
+            ..Default::default()
+        };
+        let empty_waiting = CheckpointData {
+            checkpoint_id: "ckpt-turn-end".into(),
+            outcome: "succeeded".into(),
+            summary: "waiting for child".into(),
+            compressed: None,
+            lookup_history: Vec::new(),
+            ..Default::default()
+        };
+        let spine = [&rich, &empty_waiting];
+        let (facts, artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(
+            &spine,
+            &["Fact C".into(), "fact a".into()],
+            &["PR #11".into()],
+        );
+        assert_eq!(facts, vec!["Fact C", "fact a", "Fact B"]);
+        assert_eq!(artifacts, vec!["PR #11", "PR #10"]);
+
+        let lookups = merge_checkpoint_lookup_history_from_spine(
+            &spine,
+            &["[seq=9->10] exec_command cargo test".into()],
+        );
+        assert_eq!(
+            lookups,
+            vec![
+                "[seq=1->2] read_file src/core.rs",
+                "[seq=9->10] exec_command cargo test",
+            ]
+        );
+
+        let changes = merge_checkpoint_file_changes_from_spine(&spine, &[]);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "src/core.rs");
+
+        let detail = derive_checkpoint_detail(
+            "rich milestone",
+            rich.compressed.as_ref(),
+            &rich.lookup_history,
+            "ckpt-rich",
+            Some(1),
+            Some(10),
+        );
+        assert!(detail.contains("checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")"));
+        assert!(detail.contains("禁止用 shell/python 手翻 `~/.humanagent/tasks/`"));
     }
 }
 

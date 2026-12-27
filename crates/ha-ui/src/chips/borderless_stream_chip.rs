@@ -1337,6 +1337,7 @@ fn render_live_inline_turn_html(
     tree_depth: usize,
     parent_title: Option<&str>,
     is_last_child: bool,
+    has_children: bool,
 ) -> String {
     let detail = vm.task_details.get(&task.task_id);
     let prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
@@ -1590,6 +1591,26 @@ fn render_live_inline_turn_html(
     );
     let child_cls = mux::mux2(tree_depth > 0, " is-tree-child", "");
     let last_attr = mux::mux2(is_last_child, "true", "false");
+    let has_kids_attr = mux::mux2(has_children, "true", "false");
+    let tree_state = if is_abnormal {
+        "alert"
+    } else if is_running {
+        "live"
+    } else {
+        "wait"
+    };
+    let join_node_html = mux::mux2_lazy(
+        tree_depth > 0,
+        tree_state,
+        |st| format!(r#"<span class="tree-join-node is-{st}" aria-hidden="true"></span>"#),
+        |_| String::new(),
+    );
+    let origin_node_html = mux::mux2_lazy(
+        has_children && tree_depth == 0,
+        tree_state,
+        |st| format!(r#"<span class="tree-origin-node is-{st}" aria-hidden="true"></span>"#),
+        |_| String::new(),
+    );
     let parent_crumb = mux::mux_opt_lazy(
         parent_title.filter(|_| tree_depth > 0),
         |pt| {
@@ -1601,7 +1622,7 @@ fn render_live_inline_turn_html(
         String::new,
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}">{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}<button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}<button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -1634,15 +1655,15 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
         return String::new();
     }
     let trees = build_session_hierarchy_trees(vm, &live);
-    let mut ordered: Vec<(&TaskSnapshot, usize, Option<&str>, bool)> = Vec::new();
+    let mut ordered: Vec<(&TaskSnapshot, usize, Option<&str>, bool, bool)> = Vec::new();
     for root in &trees {
         if !root.is_external_anchor {
-            ordered.push((root.task, 0, None, true));
+            ordered.push((root.task, 0, None, true, !root.children.is_empty()));
             let c_len = root.children.len();
             for (i, child) in root.children.iter().enumerate() {
                 let mut stack = vec![(child, 1usize, Some(root.task.title.trim()), i + 1 == c_len)];
                 while let Some((node, depth, ptitle, is_last)) = stack.pop() {
-                    ordered.push((node.task, depth, ptitle, is_last));
+                    ordered.push((node.task, depth, ptitle, is_last, !node.children.is_empty()));
                     let sub_len = node.children.len();
                     for (j, sub) in node.children.iter().enumerate().rev() {
                         stack.push((sub, depth + 1, Some(node.task.title.trim()), j + 1 == sub_len));
@@ -1652,7 +1673,13 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
         } else {
             let c_len = root.children.len();
             for (i, child) in root.children.iter().enumerate() {
-                ordered.push((child.task, 1, Some(root.task.title.trim()), i + 1 == c_len));
+                ordered.push((
+                    child.task,
+                    1,
+                    Some(root.task.title.trim()),
+                    i + 1 == c_len,
+                    !child.children.is_empty(),
+                ));
             }
         }
     }
@@ -1661,8 +1688,8 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
     let mut html = ordered
         .into_iter()
         .take(max_inline)
-        .map(|(task, depth, ptitle, is_last)| {
-            render_live_inline_turn_html(vm, task, depth, ptitle, is_last)
+        .map(|(task, depth, ptitle, is_last, has_kids)| {
+            render_live_inline_turn_html(vm, task, depth, ptitle, is_last, has_kids)
         })
         .collect::<Vec<_>>()
         .join("");
@@ -3461,8 +3488,9 @@ fn render_hierarchy_tree_children(
     let total = children.len();
     for (idx, child) in children.iter().enumerate() {
         let is_last = if idx + 1 == total { "true" } else { "false" };
+        let child_state = session_task_dot(vm, child.task);
         out.push_str(&format!(
-            r#"<div class="session-tree-branch" data-tree-depth="{depth}" data-last-child="{is_last}">"#
+            r#"<div class="session-tree-branch" data-tree-depth="{depth}" data-last-child="{is_last}" data-tree-state="{child_state}"><span class="tree-join-node is-{child_state}" aria-hidden="true"></span>"#
         ));
         out.push_str(&render_hierarchy_tree_row(
             vm,
@@ -3507,8 +3535,9 @@ fn render_session_hierarchy_tree_html(
     let mut out = String::from(r#"<div class="session-tree-list">"#);
     for root in forest {
         let root_id = escape_html(&root.task.task_id);
+        let has_kids = if root.children.is_empty() { "false" } else { "true" };
         out.push_str(&format!(
-            r#"<div class="session-tree-group" data-tree-root="{root_id}">"#
+            r#"<div class="session-tree-group" data-tree-root="{root_id}" data-has-children="{has_kids}">"#
         ));
         out.push_str(&render_hierarchy_tree_row(
             vm,
@@ -4691,6 +4720,9 @@ mod tests {
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains(r#"class="session-tree-list""#), "{html}");
         assert!(html.contains(r#"data-tree-root="imp-root""#), "{html}");
+        assert!(html.contains(r#"data-has-children="true""#), "{html}");
+        assert!(html.contains("tree-join-node"), "{html}");
+        assert!(html.contains("tree-origin-node"), "{html}");
         assert!(html.contains(r#"data-tree-root="exp-root""#), "{html}");
         assert!(html.contains("session-tree-anchor-row"), "{html}");
         assert!(html.contains(r#"class="session-tree-branch" data-tree-depth="1""#), "{html}");
