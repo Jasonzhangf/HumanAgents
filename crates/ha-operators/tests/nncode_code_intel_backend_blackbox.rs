@@ -251,6 +251,45 @@ fn status_wins_over_rc() {
 }
 
 #[test]
+fn real_binary_end_to_end_search_restores_paths() {
+    let fixture = Fixture::new("nncode-real");
+    let logs_root = fixture.root.join("logs");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let args: Vec<String> = [
+        "search",
+        "--repo",
+        &repo,
+        "--scope",
+        "crates/ha-operators/src/code_intel",
+        "--pattern",
+        "normalize_hit",
+        "--compact",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let out = with_nn_code_bin(None, || {
+        execute_with_logging(&args, Some(&logs_root), Some("task-real"), Some("proj:worker"))
+    })
+    .expect("real nn-code binary must deliver a search result");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["status"], "achieved");
+    assert_eq!(v["backend"], "nn-code");
+    let hits = v["matches"].as_array().unwrap();
+    assert!(!hits.is_empty());
+    assert_eq!(hits[0]["file"], "crates/ha-operators/src/code_intel/nncode.rs");
+    assert!(hits[0]["line"].as_u64().unwrap() > 0);
+    let log = fs::read_to_string(logs_root.join("code-intel.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+}
+
+#[test]
 fn execute_with_logging_appends_one_telemetry_line_and_passes_attribution() {
     let fixture = Fixture::new("nncode-telemetry");
     let args_file = fixture.root.join("args.txt");
