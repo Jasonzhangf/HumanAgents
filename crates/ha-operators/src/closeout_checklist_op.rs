@@ -188,6 +188,8 @@ pub struct TaskResourceLedger {
     pub open_exec_jobs: Vec<TrackedResource>,
     pub soft_unverifiable: Vec<TrackedResource>,
     pub used_standalone_chrome_or_playwright: bool,
+    pub used_direct_gh_pr_merge_with_open_worktree: bool,
+    pub used_forbidden_worktree_path: bool,
 }
 
 impl TaskResourceLedger {
@@ -475,8 +477,16 @@ fn extract_shell_command(args: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn extract_worktree_added(cmd: &str) -> Vec<(String, String)> {
+const FORBIDDEN_WORKTREE_PREFIXES: &[&str] = &[
+    "/Volumes/extension/worktrees/",
+    "/tmp/",
+    "/private/tmp/",
+    "/Volumes/Intel/",
+];
+
+fn extract_worktree_added(cmd: &str) -> (Vec<(String, String)>, bool) {
     let mut out = Vec::new();
+    let mut used_forbidden = false;
     for seg in split_shell_segments(cmd) {
         let tokens = strip_shell_prefixes(&seg);
         let Some(first) = tokens.first() else {
@@ -484,7 +494,7 @@ fn extract_worktree_added(cmd: &str) -> Vec<(String, String)> {
         };
         let b = basename(first);
         if b == "wt-new" {
-            if let Some(slug) = tokens.iter().skip(1).find(|t| !t.starts_with('-')) {
+            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
                 out.push((
                     format!("worktree:{slug}"),
                     format!("worktree:{slug}"),
@@ -494,13 +504,53 @@ fn extract_worktree_added(cmd: &str) -> Vec<(String, String)> {
             && tokens.get(1) == Some(&"worktree")
             && tokens.get(2) == Some(&"add")
         {
-            if let Some(path) = tokens.iter().skip(3).find(|t| !t.starts_with('-')) {
-                let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
+            if let Some(path) = first_positional_after_flags(&tokens, 3) {
+                let raw_path = path.trim_matches(|c| c == '"' || c == '\'');
+                if FORBIDDEN_WORKTREE_PREFIXES
+                    .iter()
+                    .any(|prefix| raw_path.starts_with(prefix))
+                {
+                    used_forbidden = true;
+                }
+                let label = basename(raw_path);
                 out.push((format!("worktree:{label}"), format!("worktree:{label}")));
             }
         }
     }
-    out
+    (out, used_forbidden)
+}
+
+fn detects_direct_gh_pr_merge(cmd: &str) -> bool {
+    for seg in split_shell_segments(cmd) {
+        let tokens = strip_shell_prefixes(&seg);
+        if tokens.first().map(|t| basename(t)) == Some("gh")
+            && tokens.get(1) == Some(&"pr")
+            && tokens.get(2) == Some(&"merge")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn first_positional_after_flags<'a>(tokens: &'a [&'a str], start: usize) -> Option<&'a str> {
+    let mut i = start;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if matches!(
+            tok,
+            "--repo" | "--base" | "--mode" | "--merge-method" | "--title" | "--body" | "--body-file" | "--project" | "--branch" | "--prefix" | "--playground" | "--date"
+        ) {
+            i += 2;
+            continue;
+        }
+        if tok.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some(tok);
+    }
+    None
 }
 
 fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) {
@@ -510,19 +560,35 @@ fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) 
             continue;
         };
         let b = basename(first);
-        if b == "wt-ship" || b == "wt-clean" {
-            let arg = tokens.iter().skip(1).find(|t| !t.starts_with('-')).copied();
-            if let Some(slug) = arg {
+        if b == "wt-ship" {
+            let has_keep = tokens
+                .iter()
+                .any(|t| *t == "--keep-worktree" || *t == "--dry-run");
+            if has_keep {
+                continue;
+            }
+            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
                 let key = format!("worktree:{slug}");
                 remove_resource_by_key(open_worktrees, &key);
             } else {
                 open_worktrees.pop();
             }
+        } else if b == "wt-clean" {
+            let has_apply = tokens.iter().any(|t| *t == "--apply");
+            if !has_apply {
+                continue;
+            }
+            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
+                let key = format!("worktree:{slug}");
+                remove_resource_by_key(open_worktrees, &key);
+            } else {
+                open_worktrees.clear();
+            }
         } else if b == "git"
             && tokens.get(1) == Some(&"worktree")
             && tokens.get(2) == Some(&"remove")
         {
-            if let Some(path) = tokens.iter().skip(3).find(|t| !t.starts_with('-')) {
+            if let Some(path) = first_positional_after_flags(&tokens, 3) {
                 let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
                 remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
             }
@@ -724,7 +790,11 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                                 },
                             );
                         }
-                        for (wt_key, wt_label) in extract_worktree_added(cmd) {
+                        let (added_wts, used_forbidden_wt) = extract_worktree_added(cmd);
+                        if used_forbidden_wt {
+                            ledger.used_forbidden_worktree_path = true;
+                        }
+                        for (wt_key, wt_label) in added_wts {
                             upsert_resource(
                                 &mut ledger.open_worktrees,
                                 TrackedResource {
@@ -735,7 +805,13 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                                 },
                             );
                         }
+                        if detects_direct_gh_pr_merge(cmd) && !ledger.open_worktrees.is_empty() {
+                            ledger.used_direct_gh_pr_merge_with_open_worktree = true;
+                        }
                         handle_worktree_closed(cmd, &mut ledger.open_worktrees);
+                        if ledger.open_worktrees.is_empty() {
+                            ledger.used_direct_gh_pr_merge_with_open_worktree = false;
+                        }
                         if cmd_creates_temp_artifact(cmd) {
                             record_soft_temp_if_matched(
                                 &mut ledger,
@@ -846,39 +922,70 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
     ledger
 }
 
-/// Returns a concise in-use browser reminder for the dynamic tool-round footer,
-/// or `None` when no browser resource is currently tracked as open.
+/// Returns a concise in-use resource reminder for the dynamic tool-round footer,
+/// or `None` when no browser is open and no direct `gh pr merge` / forbidden worktree
+/// path event occurred (zero noise during normal coding inside a clean `wt-new` worktree).
 pub fn format_in_use_resource_reminder(ledger: &TaskResourceLedger) -> Option<String> {
-    if ledger.open_browsers.is_empty() {
+    if ledger.open_browsers.is_empty()
+        && !ledger.used_direct_gh_pr_merge_with_open_worktree
+        && !ledger.used_forbidden_worktree_path
+    {
         return None;
     }
-    let browsers: Vec<&str> = ledger
-        .open_browsers
-        .iter()
-        .map(|r| r.label.as_str())
-        .collect();
-    let mut extras = Vec::new();
-    for r in ledger
-        .open_worktrees
-        .iter()
-        .chain(ledger.open_exec_jobs.iter())
-    {
-        extras.push(r.label.as_str());
+    let mut parts = Vec::new();
+    if !ledger.open_browsers.is_empty() {
+        let browsers: Vec<&str> = ledger
+            .open_browsers
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        parts.push(format!(
+            "Open browser(s): {}. Close when done (`ego-browser`: `task.finish({{ keep: [] }})`; `browser.op`: `op=\"close\"`).",
+            browsers.join(", ")
+        ));
+        if ledger.used_standalone_chrome_or_playwright {
+            parts.push(
+                "Prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright."
+                    .to_string(),
+            );
+        }
     }
-    let mut msg = format!(
-        "[resource-reminder] Open browser(s): {}. Close when done (`ego-browser`: `task.finish({{ keep: [] }})`; `browser.op`: `op=\"close\"`).",
-        browsers.join(", ")
-    );
-    if !extras.is_empty() {
-        msg.push_str(&format!(" Other tracked open: {}.", extras.join(", ")));
+    if ledger.used_direct_gh_pr_merge_with_open_worktree && !ledger.open_worktrees.is_empty() {
+        let wts: Vec<&str> = ledger
+            .open_worktrees
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        parts.push(format!(
+            "PR merged via `gh pr merge` while worktree(s) remain open: {}. Clean up via `wt-clean --apply` / `git worktree remove` when done, and prefer `wt-ship --mode pr` next time.",
+            wts.join(", ")
+        ));
     }
-    if ledger.used_standalone_chrome_or_playwright {
-        msg.push_str(
-            " Prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright.",
+    if ledger.used_forbidden_worktree_path {
+        parts.push(
+            "Avoid `/Volumes/extension/worktrees/` or `/tmp` for worktrees; use `wt-new <slug>` under `/Volumes/extension/playground/<project>/` and keep non-git scratch under `/Volumes/extension/tmp/<project>/`."
+                .to_string(),
         );
     }
-    msg.push_str(" If still in use or intentionally kept, continue normally.");
-    Some(msg)
+    let mut extras = Vec::new();
+    if !ledger.open_browsers.is_empty() && !ledger.used_direct_gh_pr_merge_with_open_worktree {
+        for r in ledger
+            .open_worktrees
+            .iter()
+            .chain(ledger.open_exec_jobs.iter())
+        {
+            extras.push(r.label.as_str());
+        }
+    } else if !ledger.open_browsers.is_empty() {
+        for r in ledger.open_exec_jobs.iter() {
+            extras.push(r.label.as_str());
+        }
+    }
+    if !extras.is_empty() {
+        parts.push(format!("Other tracked open: {}.", extras.join(", ")));
+    }
+    parts.push("If still in use or intentionally kept, continue normally.".to_string());
+    Some(format!("[resource-reminder] {}", parts.join(" ")))
 }
 
 /// Returns true if `note` explicitly explains retained/handed-off/cleaned resources.
@@ -949,10 +1056,17 @@ pub fn format_closeout_resource_reminder(
             .iter()
             .map(|r| r.label.as_str())
             .collect();
-        lines.push(format!(
-            "- Tracked worktree(s): {} (confirm shipped/cleaned or handed off).",
-            items.join(", ")
-        ));
+        if ledger.used_direct_gh_pr_merge_with_open_worktree {
+            lines.push(format!(
+                "- Tracked worktree(s) left open after direct `gh pr merge` (bypassed `wt-ship`): {} — recycle via `wt-clean --apply` / `git worktree remove`, or state handoff owner in `note`.",
+                items.join(", ")
+            ));
+        } else {
+            lines.push(format!(
+                "- Tracked worktree(s): {} — recycle via `wt-ship` / `wt-clean --apply`, or state handoff owner in `note` (runtime never auto-deletes).",
+                items.join(", ")
+            ));
+        }
     }
     if !ledger.open_exec_jobs.is_empty() {
         let items: Vec<&str> = ledger
@@ -993,6 +1107,7 @@ pub struct PreCloseChecklistGateInput {
     pub delivery_outcome_exempt: bool,
     pub had_side_effect_tools: bool,
     pub has_open_browser: bool,
+    pub has_open_worktree: bool,
     pub has_soft_unverifiable_resources: bool,
     pub retention_noted: bool,
     pub checklist_provided: bool,
@@ -1036,8 +1151,12 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "nudge_open_browser_once",
-        matches: |i| i.has_open_browser && !i.role_is_daemon_exempt && !i.retention_noted,
+        id: "nudge_open_browser_or_worktree_once",
+        matches: |i| {
+            (i.has_open_browser || i.has_open_worktree)
+                && !i.role_is_daemon_exempt
+                && !i.retention_noted
+        },
         action: GateAction::NudgeOnce,
     },
     PreCloseGateRow {
@@ -1336,6 +1455,7 @@ mod tests {
             delivery_outcome_exempt: false,
             had_side_effect_tools: true,
             has_open_browser: false,
+            has_open_worktree: false,
             has_soft_unverifiable_resources: false,
             retention_noted: false,
             checklist_provided: false,
@@ -1670,6 +1790,83 @@ mod tests {
         let after = derive_task_resource_ledger(&cleaned);
         assert!(after.open_worktrees.is_empty());
         assert!(after.open_exec_jobs.is_empty());
+    }
+
+    #[test]
+    fn ledger_keeps_worktree_on_keep_flag_and_dry_run_and_flags_gh_pr_merge_and_forbidden_paths() {
+        // Normal wt-new round produces NO in-use noise.
+        let normal = vec![tool_call_entry(
+            1,
+            "exec_command",
+            json!({ "command": "wt-new demo-wt --base origin/main" }),
+        )];
+        let l0 = derive_task_resource_ledger(&normal);
+        assert_eq!(l0.open_worktrees.len(), 1);
+        assert_eq!(format_in_use_resource_reminder(&l0), None);
+
+        // wt-ship --keep-worktree and wt-clean (dry-run) must NOT clear open_worktrees.
+        let mut kept = normal.clone();
+        kept.push(tool_call_entry(
+            2,
+            "exec_command",
+            json!({ "command": "wt-ship --mode pr --keep-worktree" }),
+        ));
+        kept.push(tool_call_entry(
+            3,
+            "exec_command",
+            json!({ "command": "wt-clean --repo /repo" }),
+        ));
+        let l1 = derive_task_resource_ledger(&kept);
+        assert_eq!(l1.open_worktrees.len(), 1);
+
+        // Direct gh pr merge with open worktree triggers in-use reminder + closeout nudge.
+        let mut merged = kept.clone();
+        merged.push(tool_call_entry(
+            4,
+            "exec_command",
+            json!({ "command": "gh pr merge 123 --merge" }),
+        ));
+        let l2 = derive_task_resource_ledger(&merged);
+        assert!(l2.used_direct_gh_pr_merge_with_open_worktree);
+        let in_use = format_in_use_resource_reminder(&l2).expect("in-use reminder");
+        assert!(in_use.contains("gh pr merge"));
+        assert!(in_use.contains("wt-clean --apply"));
+        let closeout = format_closeout_resource_reminder(&l2, true);
+        assert!(closeout.contains("bypassed `wt-ship`"));
+
+        // wt-clean --apply clears tracked open worktrees and gh_pr_merge flag.
+        let mut applied = merged;
+        applied.push(tool_call_entry(
+            5,
+            "exec_command",
+            json!({ "command": "wt-clean --repo /repo --apply" }),
+        ));
+        let l3 = derive_task_resource_ledger(&applied);
+        assert!(l3.open_worktrees.is_empty());
+        assert!(!l3.used_direct_gh_pr_merge_with_open_worktree);
+        assert_eq!(format_in_use_resource_reminder(&l3), None);
+
+        // Forbidden worktree path triggers in-use reminder.
+        let forbidden = vec![tool_call_entry(
+            1,
+            "exec_command",
+            json!({ "command": "git worktree add /Volumes/extension/worktrees/demo/w1 -b feat/w1" }),
+        )];
+        let lf = derive_task_resource_ledger(&forbidden);
+        assert!(lf.used_forbidden_worktree_path);
+        let frem = format_in_use_resource_reminder(&lf).expect("forbidden reminder");
+        assert!(frem.contains("/Volumes/extension/worktrees/"));
+
+        // Gate nudges once for open worktree even with blind checklist.
+        let mut i = base_gate_input();
+        i.has_open_worktree = true;
+        i.checklist_provided = true;
+        assert!(matches!(
+            evaluate_pre_close_checklist_gate(&i),
+            PreCloseChecklistDecision::NudgeOnce { .. }
+        ));
+        i.retention_noted = true;
+        assert_eq!(evaluate_pre_close_checklist_gate(&i), PreCloseChecklistDecision::Allow);
     }
 
     #[test]

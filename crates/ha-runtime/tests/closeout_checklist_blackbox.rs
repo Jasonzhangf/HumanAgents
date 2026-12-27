@@ -493,3 +493,78 @@ async fn worktree_and_temp_file_emit_soft_unverifiable_closeout_reminder() {
 
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn direct_gh_pr_merge_with_open_worktree_nudges_once_even_with_blind_checklist() {
+    let (rt, dir) = make_temp_runtime("gh-pr-merge-wt");
+    let holder = "proj-ghwt:explicit";
+    let (tid, snap) = create_running_task(&rt, holder, "proj-ghwt", "Direct gh pr merge");
+    let jp = rt.store.journal_path(&tid);
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-wt-new")),
+                ("name".into(), json!("exec_command")),
+                ("arguments".into(), json!({ "command": "wt-new orphan-wt --base origin/main" })),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-gh-merge")),
+                ("name".into(), json!("exec_command")),
+                ("arguments".into(), json!({ "command": "gh pr merge 300 --merge" })),
+            ]),
+        )
+        .unwrap();
+
+    let first_call = mk_call(
+        "c-ghwt-close-1",
+        "task.close",
+        json!({
+            "outcome": "succeeded",
+            "summary": "Merged PR",
+            "userReply": "Merged PR",
+            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": true }
+        }),
+    );
+    let first = rt
+        .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
+        .await
+        .expect("first close handled");
+    assert!(!first.ok, "open worktree after gh pr merge must nudge once");
+    assert!(first.output.contains("orphan-wt"), "output={}", first.output);
+    assert!(first.output.contains("wt-ship"), "output={}", first.output);
+
+    let second_call = mk_call(
+        "c-ghwt-close-2",
+        "task.close",
+        json!({
+            "outcome": "succeeded",
+            "summary": "Merged PR",
+            "userReply": "Merged PR",
+            "note": "交接给编排者清理 orphan-wt",
+            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": false }
+        }),
+    );
+    let second = rt
+        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
+        .await
+        .expect("second close handled");
+    assert!(second.ok, "second close with handoff note must pass: {}", second.output);
+
+    let rebuilt = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let ckpt = rebuilt.checkpoints.last().expect("checkpoint persisted");
+    let note = ckpt.note.as_deref().unwrap_or("");
+    assert!(
+        note.contains("[tracked-open-resources: worktree:orphan-wt]"),
+        "expected retained worktree marker in note, got: {note}"
+    );
+
+    drop(std::fs::remove_dir_all(&dir));
+}
