@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use pipeline_runtime::operators::parse_gate;
+use pipeline_runtime::operators::{flag_lut, identity, lut, mux, parse_gate};
 
 mod parse_toml;
 mod persist;
@@ -46,6 +46,86 @@ const SANDBOX_MODE_TABLE: &[(&str, SandboxMode)] = &[
     ("workspace-write", SandboxMode::WorkspaceWrite),
     ("read-only", SandboxMode::ReadOnly),
     ("unrestricted", SandboxMode::Unrestricted),
+];
+
+// @table:protocols id=loader.power_tier_aliases direction=parse
+const POWER_TIER_ALIASES: &[identity::AliasRow] = &[
+    identity::AliasRow { alias: "ultra_low_power", canonical: "ultra_low_power" },
+    identity::AliasRow { alias: "ultra-low-power", canonical: "ultra_low_power" },
+    identity::AliasRow { alias: "ultra", canonical: "ultra_low_power" },
+    identity::AliasRow { alias: "edge", canonical: "ultra_low_power" },
+    identity::AliasRow { alias: "low_power", canonical: "low_power" },
+    identity::AliasRow { alias: "low-power", canonical: "low_power" },
+    identity::AliasRow { alias: "low", canonical: "low_power" },
+];
+
+const POWER_TIER_FLAGS: &[(&str, (bool, bool))] = &[
+    ("ultra_low_power", (true, true)),
+    ("low_power", (true, false)),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PowerProfilePolicyRow {
+    default_max_sessions_mb: Option<u64>,
+    max_auto_archive_days: Option<u64>,
+    max_global_retention_days: Option<u64>,
+    max_subagent_retention_days: Option<u64>,
+    clear_mcp_sources: bool,
+}
+
+const NO_POWER_OVERRIDES: PowerProfilePolicyRow = PowerProfilePolicyRow {
+    default_max_sessions_mb: None,
+    max_auto_archive_days: None,
+    max_global_retention_days: None,
+    max_subagent_retention_days: None,
+    clear_mcp_sources: false,
+};
+
+// @table:decisions id=loader.power_profile_policy hit=unique object=PowerProfilePolicyRow
+/// Fact order: `[max_sessions_mb_explicit, ultra_low_power, headless, low_power]`
+const POWER_PROFILE_POLICY_TABLE: &[flag_lut::FlagRow<PowerProfilePolicyRow, 4>] = &[
+    flag_lut::FlagRow {
+        when: [flag_lut::NOT, flag_lut::IS, flag_lut::ANY, flag_lut::ANY],
+        out: PowerProfilePolicyRow {
+            default_max_sessions_mb: Some(DEFAULT_ULTRA_LOW_POWER_MAX_SESSIONS_MB),
+            max_auto_archive_days: Some(1),
+            max_global_retention_days: Some(2),
+            max_subagent_retention_days: Some(1),
+            clear_mcp_sources: true,
+        },
+    },
+    flag_lut::FlagRow {
+        when: [flag_lut::IS, flag_lut::IS, flag_lut::ANY, flag_lut::ANY],
+        out: PowerProfilePolicyRow {
+            default_max_sessions_mb: None,
+            max_auto_archive_days: Some(1),
+            max_global_retention_days: Some(2),
+            max_subagent_retention_days: Some(1),
+            clear_mcp_sources: true,
+        },
+    },
+    flag_lut::FlagRow {
+        when: [flag_lut::NOT, flag_lut::NOT, flag_lut::IS, flag_lut::ANY],
+        out: PowerProfilePolicyRow {
+            default_max_sessions_mb: Some(DEFAULT_HEADLESS_MAX_SESSIONS_MB),
+            ..NO_POWER_OVERRIDES
+        },
+    },
+    flag_lut::FlagRow {
+        when: [flag_lut::NOT, flag_lut::NOT, flag_lut::NOT, flag_lut::IS],
+        out: PowerProfilePolicyRow {
+            default_max_sessions_mb: Some(DEFAULT_HEADLESS_MAX_SESSIONS_MB),
+            ..NO_POWER_OVERRIDES
+        },
+    },
+    flag_lut::FlagRow {
+        when: [flag_lut::NOT, flag_lut::NOT, flag_lut::NOT, flag_lut::NOT],
+        out: NO_POWER_OVERRIDES,
+    },
+    flag_lut::FlagRow {
+        when: [flag_lut::IS, flag_lut::NOT, flag_lut::ANY, flag_lut::ANY],
+        out: NO_POWER_OVERRIDES,
+    },
 ];
 
 struct ScalarConfigState {
@@ -171,16 +251,13 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.ultra_low_power = b; if b { s.low_power = true; } },
         |s, ov| if let Some(b) = ov.ultra_low_power { s.ultra_low_power = b; if b { s.low_power = true; } }),
     cfg_row(&[], &["power", "low_power"], &["tier", "mode"],
-        |s, v, _| if let Some(raw) = val_as_str(v) {
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "ultra_low_power" | "ultra-low-power" | "ultra" | "edge" => {
-                    s.ultra_low_power = true;
-                    s.low_power = true;
-                }
-                "low_power" | "low-power" | "low" => {
-                    s.low_power = true;
-                }
-                _ => {}
+        |s, v, _| {
+            if let Some((low, ultra)) = val_as_str(v)
+                .and_then(|raw| identity::canonical_key(raw, POWER_TIER_ALIASES).ok())
+                .and_then(|canon| lut::lookup_value(POWER_TIER_FLAGS, &canon.as_str()).ok().flatten())
+            {
+                s.low_power = s.low_power || low;
+                s.ultra_low_power = s.ultra_low_power || ultra;
             }
         }, NO_OV),
     cfg_row(&[], &["power", "low_power"], &["enabled", "low_power"],
@@ -604,26 +681,40 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     for spec in KERNEL_SCALAR_CONFIG_TABLE {
         (spec.apply_ov)(&mut st, &ov);
     }
-    if !st.max_sessions_mb_explicit {
-        if st.ultra_low_power {
-            st.max_sessions_mb = DEFAULT_ULTRA_LOW_POWER_MAX_SESSIONS_MB;
-        } else if st.headless || st.low_power {
-            st.max_sessions_mb = DEFAULT_HEADLESS_MAX_SESSIONS_MB;
-        }
+    let power_profile = flag_lut::FlagRowPolicy {
+        rules: POWER_PROFILE_POLICY_TABLE,
     }
-    if st.ultra_low_power {
-        if st.auto_archive_after_days > 1 {
-            st.auto_archive_after_days = 1;
-        }
-        if st.global_session_retention_days > 2 {
-            st.global_session_retention_days = 2;
-        }
-        if st.subagent_session_retention_days > 1 {
-            st.subagent_session_retention_days = 1;
-        }
-        // Fail-Closed: disable external MCP auto-import in ultra-low-power mode.
-        mcp_sources.clear();
-    }
+    .decide([
+        st.max_sessions_mb_explicit,
+        st.ultra_low_power,
+        st.headless,
+        st.low_power,
+    ])
+    .expect("POWER_PROFILE_POLICY_TABLE must be disjoint and exhaustive");
+    st.max_sessions_mb = power_profile
+        .default_max_sessions_mb
+        .unwrap_or(st.max_sessions_mb);
+    st.auto_archive_after_days = power_profile
+        .max_auto_archive_days
+        .map_or(st.auto_archive_after_days, |cap| {
+            st.auto_archive_after_days.min(cap)
+        });
+    st.global_session_retention_days = power_profile
+        .max_global_retention_days
+        .map_or(st.global_session_retention_days, |cap| {
+            st.global_session_retention_days.min(cap)
+        });
+    st.subagent_session_retention_days = power_profile
+        .max_subagent_retention_days
+        .map_or(st.subagent_session_retention_days, |cap| {
+            st.subagent_session_retention_days.min(cap)
+        });
+    // Fail-Closed: disable external MCP auto-import in ultra-low-power mode.
+    mcp_sources.truncate(mux::mux2(
+        power_profile.clear_mcp_sources,
+        0,
+        mcp_sources.len(),
+    ));
 
     if let Some(v) = std::env::var("HUMANAGENT_SAFE_BACKUP_PROVIDER")
         .ok()

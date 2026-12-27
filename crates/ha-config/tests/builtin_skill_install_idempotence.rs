@@ -1,11 +1,19 @@
 use ha_config::{builtin_skill_entries, install_builtin_skills};
 use std::path::PathBuf;
 
+fn remove_dir_if_exists(dir: &std::path::Path) {
+    if let Err(err) = std::fs::remove_dir_all(dir) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("cleanup {} failed: {err}", dir.display());
+        }
+    }
+}
+
 fn temp_root(tag: &str) -> PathBuf {
     let base = std::env::var("HUMANAGENT_TEST_TMP_ROOT")
         .unwrap_or_else(|_| "/Volumes/extension/tmp/humanagent".to_string());
     let dir = PathBuf::from(base).join(format!("skill-install-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    remove_dir_if_exists(&dir);
     dir
 }
 
@@ -36,5 +44,5 @@ fn repeated_install_overwrites_stale_skills_and_stays_byte_stable() {
             "installed builtin skill {name} must not contain legacy approved-erp-updates marker"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
+    remove_dir_if_exists(&root);
 }

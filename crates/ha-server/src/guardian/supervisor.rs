@@ -8,9 +8,12 @@ use super::audit::{
 };
 use crate::daemon::atomic_replace_symlink_pub;
 use ha_operators::guardian_op::{
-    evaluate_guardian_fallback_chain, evaluate_guardian_probation, is_config_toml_valid,
-    resolve_guardian_canary_mode, GuardianCanaryMode, GuardianEventRecord, GuardianFailureAction,
-    GuardianProbationDecision, GuardianSlot, GuardianStatusSnapshot,
+    evaluate_guardian_fallback_chain, evaluate_guardian_watchdog_tick,
+    initial_guardian_health_breaker, is_config_toml_valid, resolve_guardian_canary_mode,
+    resolve_guardian_rollback_target, step_guardian_crash_window, step_guardian_health_tick,
+    CircuitBreakerState, GuardianCanaryMode, GuardianCrashAction, GuardianCrashWindowState,
+    GuardianEventRecord, GuardianFailureAction, GuardianSlot, GuardianStatusSnapshot,
+    GuardianWatchdogOutcome, GUARDIAN_CRASH_LIMIT_IN_WINDOW, GUARDIAN_CRASH_WINDOW_SECS,
 };
 use std::collections::VecDeque;
 use std::fs;
@@ -22,9 +25,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_STDERR_TAIL_BYTES: usize = 4_096;
-const HEALTH_CONSECUTIVE_FAIL_LIMIT: u32 = 3;
-const CRASH_WINDOW_SECS: u64 = 60;
-const CRASH_LIMIT_IN_WINDOW: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct GuardianConfig {
@@ -236,8 +236,9 @@ pub struct GuardianState {
     pub active: Option<ManagedChild>,
     pub active_slot: GuardianSlot,
     pub active_healthy: bool,
-    pub consecutive_health_fails: u32,
-    pub recent_crashes: Vec<Instant>,
+    pub started_instant: Instant,
+    pub health_breaker: CircuitBreakerState,
+    pub crash_window: GuardianCrashWindowState,
     pub probation: Option<ProbationState>,
     pub candidate: Option<CandidateState>,
     pub committed_release_id: Option<String>,
@@ -500,8 +501,9 @@ impl GuardianState {
             active: None,
             active_slot: GuardianSlot::Active,
             active_healthy: false,
-            consecutive_health_fails: 0,
-            recent_crashes: Vec::new(),
+            started_instant: Instant::now(),
+            health_breaker: initial_guardian_health_breaker(),
+            crash_window: GuardianCrashWindowState::default(),
             probation: None,
             candidate: None,
             committed_release_id: cur_id,
@@ -741,8 +743,8 @@ impl GuardianState {
                     self.active = Some(child);
                     self.active_slot = slot;
                     self.active_healthy = true;
-                    self.consecutive_health_fails = 0;
-                    self.recent_crashes.clear();
+                    self.health_breaker = initial_guardian_health_breaker();
+                    self.crash_window = GuardianCrashWindowState::default();
                     if idx > 0 || main_cfg_corrupt {
                         self.rollback_count += 1;
                     }
@@ -982,8 +984,8 @@ impl GuardianState {
                         self.active = Some(new_active);
                         self.active_slot = GuardianSlot::Active;
                         self.active_healthy = true;
-                        self.consecutive_health_fails = 0;
-                        self.recent_crashes.clear();
+                        self.health_breaker = initial_guardian_health_breaker();
+                        self.crash_window = GuardianCrashWindowState::default();
                         self.record_event(
                             "probation_started",
                             Some(GuardianSlot::Active),
@@ -1104,17 +1106,14 @@ impl GuardianState {
         let bedrock_cfg = bedrock_config_path(&self.cfg.data_root);
         let (_, _, lkg_id, lkg_path) = read_manifest_current_and_lkg(&self.cfg.data_root);
 
-        let action = match requested_target.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("bedrock") => GuardianFailureAction::FallbackToBedrock,
-            Some("lkg") => GuardianFailureAction::RollbackToLkg,
-            Some("committed") => GuardianFailureAction::RollbackToCommitted,
-            _ => evaluate_guardian_fallback_chain(
+        let action = resolve_guardian_rollback_target(requested_target).unwrap_or_else(|| {
+            evaluate_guardian_fallback_chain(
                 prob.is_some(),
                 self.committed_binary_path.as_ref().is_some_and(|p| p.exists()),
                 lkg_path.as_ref().is_some_and(|p| p.exists()),
                 bedrock_bin.exists(),
-            ),
-        };
+            )
+        });
 
         let mut targets: Vec<(GuardianSlot, String, PathBuf, Option<PathBuf>)> = Vec::new();
         match action {
@@ -1194,8 +1193,8 @@ impl GuardianState {
                     self.active = Some(ch);
                     self.active_slot = slot;
                     self.active_healthy = true;
-                    self.consecutive_health_fails = 0;
-                    self.recent_crashes.clear();
+                    self.health_breaker = initial_guardian_health_breaker();
+                    self.crash_window = GuardianCrashWindowState::default();
                     self.rollback_count += 1;
                     self.record_event(
                         if prob.is_some() {
@@ -1377,13 +1376,13 @@ impl GuardianState {
                 .is_ok_and(|r| r.status().is_success());
         }
 
+        let now_ms = self.started_instant.elapsed().as_millis() as u64;
         if let Some(status) = exited_info {
             self.active_healthy = false;
-            self.consecutive_health_fails = self.consecutive_health_fails.saturating_add(1);
-            let now = Instant::now();
-            self.recent_crashes
-                .retain(|t| now.duration_since(*t) <= Duration::from_secs(CRASH_WINDOW_SECS));
-            self.recent_crashes.push(now);
+            self.health_breaker = step_guardian_health_tick(self.health_breaker, false, now_ms).state;
+            let in_probation = self.probation.is_some();
+            let crash_out = step_guardian_crash_window(self.crash_window, in_probation, now_ms);
+            self.crash_window = crash_out.next_window;
             self.record_event(
                 "active_crashed",
                 Some(self.active_slot),
@@ -1391,82 +1390,58 @@ impl GuardianState {
                 None,
                 None,
                 None,
-                Some(format!("exit={status} crashes_60s={}", self.recent_crashes.len())),
+                Some(format!(
+                    "exit={status} crashes_{GUARDIAN_CRASH_WINDOW_SECS}s={} retry_delay_ms={}",
+                    crash_out.crashes_in_window, crash_out.retry_delay_ms
+                )),
                 self.last_stderr_tail.clone(),
             );
-            // In probation, ANY crash rolls back immediately!
-            if self.probation.is_some() {
-                let _res = self.rollback_active(None, &format!("probation_crash:{status}")).await;
-                return;
-            }
-            if self.recent_crashes.len() >= CRASH_LIMIT_IN_WINDOW {
-                let _res = self
-                    .rollback_active(None, &format!("crash_loop:{}_in_60s", self.recent_crashes.len()))
-                    .await;
-            } else {
-                let _res = self.boot_active_with_fallback().await;
+            match crash_out.action {
+                GuardianCrashAction::Rollback => {
+                    let reason = if in_probation {
+                        format!("probation_crash:{status}")
+                    } else {
+                        format!(
+                            "crash_loop:{}_in_{GUARDIAN_CRASH_WINDOW_SECS}s",
+                            crash_out.crashes_in_window
+                        )
+                    };
+                    let _res = self.rollback_active(None, &reason).await;
+                }
+                GuardianCrashAction::RestartActive => {
+                    let _res = self.boot_active_with_fallback().await;
+                }
             }
             return;
         }
 
-        if health_ok {
-            self.active_healthy = true;
-            self.consecutive_health_fails = 0;
-        } else {
-            self.active_healthy = false;
-            self.consecutive_health_fails = self.consecutive_health_fails.saturating_add(1);
-        }
+        self.active_healthy = health_ok;
+        let breaker_out = step_guardian_health_tick(self.health_breaker, health_ok, now_ms);
+        self.health_breaker = breaker_out.state;
 
         let in_probation = self.probation.is_some();
         let healthy_elapsed_ok = self.probation.as_ref().is_some_and(|p| {
             health_ok && p.started_at.elapsed() >= Duration::from_secs(p.duration_secs)
         });
-        let crash_limit_hit = self.recent_crashes.len() >= CRASH_LIMIT_IN_WINDOW;
-        let health_fail_limit_hit = self.consecutive_health_fails >= HEALTH_CONSECUTIVE_FAIL_LIMIT;
+        let crash_limit_hit = self.crash_window.count >= GUARDIAN_CRASH_LIMIT_IN_WINDOW as u64;
+        let health_fail_limit_hit = !breaker_out.allowed;
 
-        match evaluate_guardian_probation(
+        match evaluate_guardian_watchdog_tick(
             in_probation,
             healthy_elapsed_ok,
             crash_limit_hit,
             health_fail_limit_hit,
             rss_exceeded,
         ) {
-            GuardianProbationDecision::Commit => {
+            GuardianWatchdogOutcome::CommitProbation => {
                 if let Err(err) = self.commit_probation() {
                     eprintln!("[guardian] commit_probation failed: {err}");
                 }
             }
-            GuardianProbationDecision::RollbackToPrevious => {
-                let _res = self
-                    .rollback_active(
-                        None,
-                        if rss_exceeded {
-                            "probation_rss_limit_exceeded"
-                        } else {
-                            "probation_health_failed"
-                        },
-                    )
-                    .await;
+            GuardianWatchdogOutcome::Rollback { target, reason } => {
+                let _res = self.rollback_active(target, reason).await;
             }
-            GuardianProbationDecision::FallbackToBedrock => {
-                let _res = self
-                    .rollback_active(Some("bedrock"), "probation_fallback_bedrock")
-                    .await;
-            }
-            GuardianProbationDecision::Continue => {
-                if !in_probation && (health_fail_limit_hit || rss_exceeded) {
-                    let _res = self
-                        .rollback_active(
-                            None,
-                            if rss_exceeded {
-                                "steady_state_rss_limit_exceeded"
-                            } else {
-                                "steady_state_health_failed"
-                            },
-                        )
-                        .await;
-                }
-            }
+            GuardianWatchdogOutcome::Continue => {}
         }
     }
 }

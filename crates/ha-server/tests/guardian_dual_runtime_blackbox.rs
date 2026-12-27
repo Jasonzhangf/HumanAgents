@@ -146,7 +146,9 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             proxy_client: reqwest::Client::new(),
         });
         let server_handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            if let Err(err) = axum::serve(listener, app).await {
+                eprintln!("guardian test server exited with error: {err}");
+            }
         });
         let client = reqwest::Client::new();
         let base = format!("http://127.0.0.1:{public_port}");
@@ -331,6 +333,10 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         if let Some(mut ch) = state.write().await.active.take() {
             ch.stop();
         }
-        let _ = fs::remove_dir_all(&root);
+        if let Err(err) = fs::remove_dir_all(&root) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("cleanup {} failed: {err}", root.display());
+            }
+        }
     }
 }
