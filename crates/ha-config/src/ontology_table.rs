@@ -387,6 +387,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("intake.updated", "sse", "IntakeRouter", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/intake.rs"),
     ev("chat.queue.updated", "sse", "WorkspaceSync", "WebUI", "RefreshChatQueue", "none", "sse_reconnect", false, Some("refresh_chat_queue"), "crates/ha-runtime/src/workspace/sync.rs"),
     ev("comm.message", "sse", "WorkspaceSync", "WebUI", "AppendComm", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/workspace/sync.rs"),
+    ev("mcp.event", "sse", "McpEvents", "WebUI", "RefreshMcpEvents", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/mcp/events.rs"),
     ev("workspace.updated", "sse", "WorkspaceSync", "WebUI", "RefreshWorkspaces", "none", "sse_reconnect", false, Some("refresh_workspaces"), "crates/ha-runtime/src/workspace/sync.rs"),
     ev("workspaces.updated", "sse", "WorkspaceSync", "WebUI", "RefreshWorkspaces", "none", "sse_reconnect", false, Some("refresh_workspaces"), "crates/ha-runtime/src/workspace/sync.rs"),
     ev("policy_table.updated", "sse", "PolicyGovernance", "WebUI", "RefreshActiveModule", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/lib.rs"),

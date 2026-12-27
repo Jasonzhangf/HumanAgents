@@ -18,6 +18,7 @@ chrono.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
+futures-util.workspace = true
 ring = "0.17"
 flate2.workspace = true
 wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "deterministic", "auto-dispatch", "wat"] }
