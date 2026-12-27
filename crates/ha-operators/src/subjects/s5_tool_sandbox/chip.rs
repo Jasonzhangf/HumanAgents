@@ -97,11 +97,16 @@ fn cleared_non_rejection_action(
         })
     };
     let code_intel = || {
-        let BoundaryClearedTool::ExecCodeIntel { cli_args } = cleared else {
+        let BoundaryClearedTool::ExecCodeIntel {
+            cli_args,
+            seatbelt_profile,
+        } = cleared
+        else {
             return None;
         };
         Some(AdmittedToolAction::ExecCodeIntel {
             cli_args: cli_args.clone(),
+            seatbelt_profile: seatbelt_profile.clone(),
         })
     };
     read_file()

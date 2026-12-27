@@ -17,7 +17,8 @@ use crate::tool_ops::{
     ReadonlyExecPlan, ShellGuardRejection, DEFAULT_SHELL_TIMEOUT_MS,
 };
 use crate::tool_ops::fs_sandbox::{
-    build_macos_seatbelt_profile, check_shell_command_workspace_paths, check_workspace_boundary,
+    build_code_intel_seatbelt_profile, build_macos_seatbelt_profile,
+    check_shell_command_workspace_paths, check_workspace_boundary,
     SeatbeltProfileMode,
 };
 use crate::tool_ops::readonly_plan::READONLY_REFUSAL;

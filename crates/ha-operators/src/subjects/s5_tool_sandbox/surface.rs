@@ -574,10 +574,10 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_policy_allows_nn_node_readonly_and_plan_admits_code_intel() {
+    fn sandbox_policy_allows_nn_node_readwrite_and_plan_admits_code_intel() {
         assert_eq!(
             evaluate_code_intel_sandbox_path_access(".nn-node").unwrap(),
-            Some(SandboxPathAccessKind::ReadOnly)
+            Some(SandboxPathAccessKind::ReadWrite)
         );
         let call = make_code_call(
             "code.value_flow",
@@ -585,7 +585,7 @@ mod tests {
         );
         match run_plan(call) {
             AdmittedToolExecution::Execute {
-                action: AdmittedToolAction::ExecCodeIntel { cli_args },
+                action: AdmittedToolAction::ExecCodeIntel { cli_args, .. },
                 ..
             } => {
                 assert_eq!(cli_args[0], "value-flow");

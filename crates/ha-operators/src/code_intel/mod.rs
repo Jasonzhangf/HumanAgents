@@ -23,6 +23,16 @@ pub fn execute_with_logging(
     task_id: Option<&str>,
     agent_key: Option<&str>,
 ) -> Result<String, String> {
+    execute_with_logging_sandboxed(raw_args, logs_root, task_id, agent_key, None)
+}
+
+pub fn execute_with_logging_sandboxed(
+    raw_args: &[String],
+    logs_root: Option<&Path>,
+    task_id: Option<&str>,
+    agent_key: Option<&str>,
+    seatbelt_profile: Option<&str>,
+) -> Result<String, String> {
     let started = Instant::now();
     let subcmd = raw_args.first().map(String::as_str).unwrap_or("unknown");
     let tool_label = if subcmd == "value-flow" {
@@ -30,7 +40,7 @@ pub fn execute_with_logging(
     } else {
         format!("code.{subcmd}")
     };
-    let outcome = nncode::execute(raw_args, task_id);
+    let outcome = nncode::execute_with_seatbelt(raw_args, task_id, seatbelt_profile);
     let duration_ms = started.elapsed().as_millis() as u64;
     let chars = outcome
         .result

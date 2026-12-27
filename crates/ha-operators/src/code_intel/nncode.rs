@@ -118,6 +118,14 @@ pub fn verify_version(bin: &Path) -> Result<(), String> {
 
 /// Execute one nn-code subcommand (`cli_args[0]` is the subcommand) and normalize its envelope.
 pub fn execute(cli_args: &[String], task_id: Option<&str>) -> Outcome {
+    execute_with_seatbelt(cli_args, task_id, None)
+}
+
+pub fn execute_with_seatbelt(
+    cli_args: &[String],
+    task_id: Option<&str>,
+    seatbelt_profile: Option<&str>,
+) -> Outcome {
     let subcmd = cli_args.first().map(String::as_str).unwrap_or("");
     let bin = match resolve_binary() {
         Ok(b) => b,
@@ -126,7 +134,13 @@ pub fn execute(cli_args: &[String], task_id: Option<&str>) -> Outcome {
     if let Err(e) = verify_version(&bin) {
         return Outcome::error(e);
     }
-    let mut cmd = Command::new(&bin);
+    let mut cmd = if let Some(profile) = seatbelt_profile {
+        let mut sb = Command::new("/usr/bin/sandbox-exec");
+        sb.arg("-p").arg(profile).arg(&bin);
+        sb
+    } else {
+        Command::new(&bin)
+    };
     cmd.args(cli_args);
     cmd.env("NN_CALLER", NN_CODE_CALLER);
     if let Some(task) = task_id {

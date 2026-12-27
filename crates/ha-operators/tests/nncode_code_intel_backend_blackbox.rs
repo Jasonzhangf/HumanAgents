@@ -412,7 +412,7 @@ fn humanagent_code_tool_entry_pipeline_runs_real_nncode_all_subcommands_under_re
         "c-calls",
         "code.calls",
         &[
-            ("entrySymbol", serde_json::json!("execute_with_logging")),
+            ("entrySymbol", serde_json::json!("execute_with_logging_sandboxed")),
             ("direction", serde_json::json!("callers")),
             ("maxDepth", serde_json::json!(2)),
             ("scope", serde_json::json!("crates/ha-operators/src")),
@@ -544,4 +544,87 @@ fn humanagent_code_tool_entry_missing_binary_is_fail_closed() {
         "expected Fail-Closed error, got: {}",
         res.output
     );
+}
+
+#[test]
+fn code_intel_seatbelt_and_scope_boundary_enforced_under_readonly() {
+    use ha_operators::subjects::s5_tool_sandbox::{
+        s5_tool_sandbox_plan, AdmittedToolAction, AdmittedToolExecution, ToolSandboxContext,
+        ToolSandboxRequest,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+
+    let repo = repo_root_path();
+    let repo_str = repo.display().to_string();
+    let sandbox = readonly_sandbox();
+
+    // 1. macOS with seatbelt available emits a strict deny-all-writes + .nn-node-only profile.
+    let call_ok = make_tool_call("c-sb-ok", "code.search", &[("query", serde_json::json!("normalize_hit"))]);
+    let mut ctx_ok = ToolSandboxContext::from_runtime_with_canonical_repo(
+        &repo,
+        repo_str.clone(),
+        &sandbox,
+        None,
+        &call_ok,
+    );
+    ctx_ok.is_macos_host = true;
+    ctx_ok.macos_seatbelt_available = true;
+    let plan_ok = s5_tool_sandbox_plan()
+        .run(&ctx_ok, ToolSandboxRequest::default())
+        .expect("plan succeeds");
+    match plan_ok {
+        AdmittedToolExecution::Execute {
+            action: AdmittedToolAction::ExecCodeIntel { seatbelt_profile, .. },
+            ..
+        } => {
+            let prof = seatbelt_profile.expect("macOS ReadOnly must emit seatbelt profile");
+            assert!(prof.contains("(deny file-write*)"), "must deny writes globally: {prof}");
+            assert!(prof.contains(".nn-node"), "must allow .nn-node telemetry writes: {prof}");
+        }
+        other => panic!("expected ExecCodeIntel with seatbelt profile, got {other:?}"),
+    }
+
+    // 2. macOS without /usr/bin/sandbox-exec fails closed instead of running unsandboxed.
+    let ctx_no_sb = ToolSandboxContext {
+        macos_seatbelt_available: false,
+        ..ctx_ok.clone()
+    };
+    match s5_tool_sandbox_plan()
+        .run(&ctx_no_sb, ToolSandboxRequest::default())
+        .expect("plan returns rejection")
+    {
+        AdmittedToolExecution::ImmediateResult(res) => {
+            assert!(!res.ok);
+            assert!(res.output.contains("sandbox-exec"), "got: {}", res.output);
+        }
+        other => panic!("expected ImmediateResult refusal when seatbelt unavailable, got {other:?}"),
+    }
+
+    // 3. Sensitive credential path in `--scope` or `--anchor-file` is denied at boundary.
+    let call_ssh = make_tool_call(
+        "c-sb-ssh",
+        "code.search",
+        &[
+            ("query", serde_json::json!("id_rsa")),
+            ("scope", serde_json::json!("~/.ssh")),
+        ],
+    );
+    let mut ctx_ssh = ToolSandboxContext::from_runtime_with_canonical_repo(
+        &repo,
+        repo_str,
+        &sandbox,
+        None,
+        &call_ssh,
+    );
+    ctx_ssh.is_macos_host = true;
+    ctx_ssh.macos_seatbelt_available = true;
+    match s5_tool_sandbox_plan()
+        .run(&ctx_ssh, ToolSandboxRequest::default())
+        .expect("plan returns rejection")
+    {
+        AdmittedToolExecution::ImmediateResult(res) => {
+            assert!(!res.ok, "sensitive credential --scope must be denied");
+        }
+        other => panic!("expected ImmediateResult denial for ~/.ssh scope, got {other:?}"),
+    }
 }

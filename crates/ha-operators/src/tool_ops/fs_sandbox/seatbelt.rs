@@ -130,30 +130,7 @@ pub(crate) fn build_macos_seatbelt_profile(
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
     };
-    let escape_str = |s: &str| -> String {
-        s.replace('\\', "\\\\").replace('"', "\\\"")
-    };
-
     let mut rules = String::from("(version 1)\n(allow default)\n");
-
-    let emit_device_allows = |out: &mut String| {
-        for dev in SEATBELT_DEVICE_WRITE_RULE_TABLE {
-            match dev.0 {
-                SeatbeltPathMatcher::Literal => out.push_str(&format!(
-                    "(allow file-write* (literal \"{}\"))\n",
-                    escape_str(dev.1)
-                )),
-                SeatbeltPathMatcher::Subpath => out.push_str(&format!(
-                    "(allow file-write* (subpath \"{}\"))\n",
-                    escape_str(dev.1)
-                )),
-                SeatbeltPathMatcher::Regex => out.push_str(&format!(
-                    "(allow file-write* (regex #\"{}\"))\n",
-                    dev.1
-                )),
-            }
-        }
-    };
 
     // 1. Base write policy layer
     match policy.write_base {
@@ -253,8 +230,52 @@ pub(crate) fn build_macos_seatbelt_profile(
         }
     }
 
-    // 4. Sensitive credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`) read + write kernel lock
-    if policy.deny_sensitive_credentials_read_write {
+    // 4-6. Sensitive credentials, ancestor directory unlink locks, and destructive fcntl denials
+    emit_sensitive_credentials_and_fcntl_denies(
+        &mut rules,
+        &mut ancestor_unlink_locks,
+        policy.deny_sensitive_credentials_read_write,
+        policy.deny_ancestor_unlink_for_protected,
+        policy.deny_destructive_fcntl,
+    );
+
+    Ok(rules)
+}
+
+fn emit_device_allows(out: &mut String) {
+    let escape_str = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    for dev in SEATBELT_DEVICE_WRITE_RULE_TABLE {
+        match dev.0 {
+            SeatbeltPathMatcher::Literal => out.push_str(&format!(
+                "(allow file-write* (literal \"{}\"))\n",
+                escape_str(dev.1)
+            )),
+            SeatbeltPathMatcher::Subpath => out.push_str(&format!(
+                "(allow file-write* (subpath \"{}\"))\n",
+                escape_str(dev.1)
+            )),
+            SeatbeltPathMatcher::Regex => out.push_str(&format!(
+                "(allow file-write* (regex #\"{}\"))\n",
+                dev.1
+            )),
+        }
+    }
+}
+
+fn emit_sensitive_credentials_and_fcntl_denies(
+    rules: &mut String,
+    ancestor_unlink_locks: &mut Vec<PathBuf>,
+    deny_sensitive_credentials_read_write: bool,
+    deny_ancestor_unlink_for_protected: bool,
+    deny_destructive_fcntl: bool,
+) {
+    let escape_sb = |p: &Path| -> String {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+
+    if deny_sensitive_credentials_read_write {
         if let Some(home) = user_home_dir() {
             let mut cred_paths = Vec::new();
             for dir_name in SENSITIVE_CREDENTIAL_DIR_TABLE {
@@ -272,25 +293,61 @@ pub(crate) fn build_macos_seatbelt_profile(
                 rules.push_str(&format!(
                     "(deny file-write* (literal \"{esc}\") (subpath \"{esc}\"))\n"
                 ));
-                if policy.deny_ancestor_unlink_for_protected {
-                    collect_strict_ancestors(cp, &mut ancestor_unlink_locks);
+                if deny_ancestor_unlink_for_protected {
+                    collect_strict_ancestors(cp, ancestor_unlink_locks);
                 }
             }
         }
     }
 
-    // 5. Ancestor directory `file-write-unlink` locks prevent rename-based bypass of protected/credential paths
-    for anc in &ancestor_unlink_locks {
+    for anc in ancestor_unlink_locks.iter() {
         rules.push_str(&format!(
             "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal \"{}\")))\n",
             escape_sb(anc)
         ));
     }
 
-    // 6. Block destructive filesystem compression/extent fcntl commands
-    if policy.deny_destructive_fcntl {
+    if deny_destructive_fcntl {
         rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
     }
+}
 
+/// Builds a macOS Seatbelt (`sandbox-exec -p`) profile for `code.*` (`nn-code`) subprocesses:
+/// denies all filesystem writes except devices and `~/.nn-node` (when `CODE_INTEL_SANDBOX_PATH_TABLE`
+/// grants `ReadWrite`), while locking sensitive credentials and destructive `system-fcntl`.
+pub(crate) fn build_code_intel_seatbelt_profile(
+    nn_node_access: Option<crate::subjects::s5_tool_sandbox::SandboxPathAccessKind>,
+) -> Result<String, String> {
+    let escape_sb = |p: &Path| -> String {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let mut rules = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
+    emit_device_allows(&mut rules);
+
+    if matches!(
+        nn_node_access,
+        Some(crate::subjects::s5_tool_sandbox::SandboxPathAccessKind::ReadWrite)
+    ) {
+        let nn_node_dir = std::env::var_os("NN_NODE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| user_home_dir().map(|h| h.join(".nn-node")));
+        if let Some(dir) = nn_node_dir {
+            let mut allow_paths = Vec::new();
+            push_unique_sb_path(&mut allow_paths, normalize_lexical_path(&dir));
+            push_unique_sb_path(&mut allow_paths, canonicalize_or_normalize(&dir));
+            for p in &allow_paths {
+                rules.push_str(&format!(
+                    "(allow file-write* (subpath \"{}\"))\n",
+                    escape_sb(p)
+                ));
+            }
+        }
+    }
+
+    let mut ancestor_unlink_locks = Vec::new();
+    emit_sensitive_credentials_and_fcntl_denies(&mut rules, &mut ancestor_unlink_locks, true, true, true);
     Ok(rules)
 }
