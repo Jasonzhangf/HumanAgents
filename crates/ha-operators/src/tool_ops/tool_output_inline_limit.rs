@@ -114,6 +114,10 @@ pub const TOOL_OUTPUT_SPILL_POLICY_TABLE: &[ToolOutputSpillPolicyRule] = &[
     spill(Some(true), ToolOutputLimitMatch::Exact, "checkpoint.read", ToolSpillDisposition::SkipReadTool),
     spill(Some(true), ToolOutputLimitMatch::Exact, "checkpoint.search", ToolSpillDisposition::SkipReadTool),
     spill(Some(true), ToolOutputLimitMatch::Exact, "checkpoint.tree", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "swarm.read", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "task.inspect", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "swarm.board", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "board.messages", ToolSpillDisposition::SkipReadTool),
     spill(Some(true), ToolOutputLimitMatch::Any, "*", ToolSpillDisposition::PersistSpillFile),
 ];
 
@@ -150,7 +154,15 @@ mod tests {
 
     #[test]
     fn checkpoint_read_tools_skip_spill_file_creation() {
-        for tool in ["checkpoint.read", "checkpoint.search", "checkpoint.tree"] {
+        for tool in [
+            "checkpoint.read",
+            "checkpoint.search",
+            "checkpoint.tree",
+            "swarm.read",
+            "task.inspect",
+            "swarm.board",
+            "board.messages",
+        ] {
             assert_eq!(
                 evaluate_tool_output_spill_policy(tool, true),
                 ToolSpillDisposition::SkipReadTool,

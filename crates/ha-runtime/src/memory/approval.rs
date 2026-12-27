@@ -680,45 +680,150 @@ impl KernelRuntime {
             return None;
         }
         let memory_agent_key = canonical_memory_audit_agent_key();
-        {
-            let st = self.read_scheduler();
-            let mut memory_queue_count = 0usize;
-            for t in st.tasks.values() {
-                let is_active = !t.archived
-                    && t.stage != Some(ha_types::TaskStage::Closed)
-                    && matches!(
-                        Self::effective_task_status_in_state(&st, t),
-                        ha_types::TaskStatus::Running
-                            | ha_types::TaskStatus::Queued
-                            | ha_types::TaskStatus::Created
-                    );
-                if !is_active {
-                    continue;
-                }
-                if t.agent_key.as_deref() == Some(memory_agent_key.as_str()) {
-                    memory_queue_count += 1;
-                }
-                let is_same_correction = t.task_category == ha_types::TaskCategory::MemoryAudit
-                    && t.dispatch_purpose.as_ref().is_some_and(|dp| {
-                        dp.source_task_id.as_deref() == Some(source_task.task_id.as_str())
-                            && dp
-                                .target_id
-                                .as_deref()
-                                .is_some_and(|id| id.starts_with("user_correction:"))
-                    });
-                if is_same_correction {
-                    return Some(t.task_id.clone());
-                }
-            }
-            if memory_queue_count >= 32 {
-                return None;
-            }
-        }
         let proj_id = source_task
             .project_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        let now = chrono::Utc::now();
+        let (memory_queue_count, active_same_project, recent_completed_same_source) = {
+            let st = self.read_scheduler();
+            let mut memory_queue_count = 0usize;
+            let mut active_same_project: Option<(String, String)> = None;
+            let mut recent_completed_same_source: Option<(String, String, String)> = None;
+            for t in st.tasks.values() {
+                if t.archived {
+                    continue;
+                }
+                let eff_status = Self::effective_task_status_in_state(&st, t);
+                let is_active = t.stage != Some(ha_types::TaskStage::Closed)
+                    && matches!(
+                        eff_status,
+                        ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Created
+                    );
+                let is_user_correction = t.task_category == ha_types::TaskCategory::MemoryAudit
+                    && t.dispatch_purpose.as_ref().is_some_and(|dp| {
+                        dp.target_id
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with("user_correction:"))
+                    });
+                if is_active {
+                    if t.agent_key.as_deref() == Some(memory_agent_key.as_str()) {
+                        memory_queue_count += 1;
+                    }
+                    let task_proj = t
+                        .project_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+                    if is_user_correction && task_proj == proj_id {
+                        let replace = active_same_project
+                            .as_ref()
+                            .is_none_or(|(_, prev_upd)| t.updated_at > *prev_upd);
+                        if replace {
+                            active_same_project =
+                                Some((t.task_id.clone(), t.updated_at.clone()));
+                        }
+                    }
+                    continue;
+                }
+                let is_completed = t.stage == Some(ha_types::TaskStage::Closed)
+                    || eff_status == ha_types::TaskStatus::Succeeded;
+                if is_completed && is_user_correction {
+                    let same_source = t.dispatch_purpose.as_ref().is_some_and(|dp| {
+                        dp.source_task_id.as_deref() == Some(source_task.task_id.as_str())
+                    });
+                    if same_source {
+                        let within_cooldown = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                            .ok()
+                            .is_some_and(|dt| {
+                                now.signed_duration_since(dt.with_timezone(&chrono::Utc))
+                                    .num_seconds()
+                                    < ha_operators::fsm::MEMORY_CORRECTION_COOLDOWN_SECS
+                            });
+                        if within_cooldown {
+                            let replace = recent_completed_same_source
+                                .as_ref()
+                                .is_none_or(|(_, prev_upd, _)| t.updated_at > *prev_upd);
+                            if replace {
+                                recent_completed_same_source = Some((
+                                    t.task_id.clone(),
+                                    t.updated_at.clone(),
+                                    t.created_at.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            (
+                memory_queue_count,
+                active_same_project.map(|(id, _)| id),
+                recent_completed_same_source.map(|(id, _, created_at)| (id, created_at)),
+            )
+        };
+        let has_recent_completed_same_source = recent_completed_same_source
+            .as_ref()
+            .is_some_and(|(_, created_at)| {
+                self.recent_user_conversation_signals_since(
+                    Some(proj_id),
+                    1,
+                    Some(created_at.as_str()),
+                )
+                .is_empty()
+            });
+        let disposition = ha_operators::fsm::evaluate_memory_correction_coalesce(
+            active_same_project.is_some(),
+            has_recent_completed_same_source,
+            memory_queue_count >= ha_operators::fsm::MAX_MEMORY_CORRECTION_QUEUE,
+        );
+        match disposition {
+            ha_operators::fsm::MemoryCorrectionCoalesceDisposition::CoalesceIntoExisting => {
+                let existing_tid = active_same_project.expect("active_same_project present");
+                let dedupe_id = format!(
+                    "mem-coalesce:{proj_id}:{}:{trigger_tool}",
+                    source_task.task_id
+                );
+                let reply_note = agent_reply_excerpt
+                    .map(|s| s.chars().take(240).collect::<String>())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!("\n回复摘录：{s}"))
+                    .unwrap_or_default();
+                let coalesce_text = format!(
+                    "[合并追加 · 同项目用户情绪/纠偏信号]\n新增来源任务：{}\n触发节点：{holder} via `{trigger_tool}`{reply_note}\n请与当前复盘任务合并分析，避免重复建单或重复提出相同建议。",
+                    source_task.task_id
+                );
+                let _ = self.store.with_task_journal(&existing_tid, |journal| {
+                    let Some(latest) = journal.rebuild_task_snapshot(&existing_tid) else {
+                        return Ok(());
+                    };
+                    if latest
+                        .consumed_delivery_ids
+                        .iter()
+                        .any(|id| id == &dedupe_id)
+                    {
+                        return Ok(());
+                    }
+                    let mut inp = std::collections::BTreeMap::new();
+                    inp.insert("text".into(), serde_json::Value::String(coalesce_text));
+                    inp.insert("source".into(), serde_json::Value::String("memory_coalesce".into()));
+                    inp.insert("isHumanOrigin".into(), serde_json::Value::Bool(false));
+                    inp.insert("deliveryEventId".into(), serde_json::Value::String(dedupe_id));
+                    journal.append(&journal.journal_path(&existing_tid), "task.input", inp)?;
+                    Ok::<_, ha_types::KernelError>(())
+                });
+                return Some(existing_tid);
+            }
+            ha_operators::fsm::MemoryCorrectionCoalesceDisposition::SkipRecentDuplicate => {
+                return recent_completed_same_source.map(|(tid, _)| tid);
+            }
+            ha_operators::fsm::MemoryCorrectionCoalesceDisposition::DropQueueFull => {
+                return None;
+            }
+            ha_operators::fsm::MemoryCorrectionCoalesceDisposition::SpawnNew => {}
+        }
         let raw_project_name = self
             .list_workspaces()
             .workspaces
