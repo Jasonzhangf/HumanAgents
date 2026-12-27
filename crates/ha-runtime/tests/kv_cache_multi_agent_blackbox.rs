@@ -771,6 +771,13 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         imp_msgs[swarm_idx]["content"][0].get("cache_control").is_none(),
         "BP3/BP4 must NOT land on <project-swarm-concurrency> wrapper in multi-step turn"
     );
+    let swarm_notice = imp_msgs[swarm_idx].to_string();
+    for required in ["shards=[...]", "writeScope", "不要把同一"] {
+        assert!(
+            swarm_notice.contains(required),
+            "live <project-swarm-concurrency> notice must include `{required}`: {swarm_notice}"
+        );
+    }
     let trailing_tool_result = imp_msgs
         .iter()
         .rev()

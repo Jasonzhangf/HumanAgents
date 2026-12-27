@@ -27,10 +27,11 @@ fn render_serial_single_lead_notice(policy: ProjectSwarmConcurrencyPolicy) -> St
 
 fn render_parallel_single_lead_notice(policy: ProjectSwarmConcurrencyPolicy) -> String {
     format!(
-        "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"{}\" maxParallelFanout=\"{}\" berserkMode=\"false\">\n当前项目 Swarm 并发策略：总并发 {}，同时并行活跃 Worker 上限为 {} 路，狂暴模式已关闭（默认）。显式 Agent 请将单条用户需求整体交给 1 个隐式 Lead 统一拆解、调度 Worker 并收口交付，不要把同一个用户需求散出多个并行 Lead（同项目内互相独立的多个用户需求仍可各自拥有 1 个 Lead）。\n</project-swarm-concurrency>",
+        "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"{}\" maxParallelFanout=\"{}\" berserkMode=\"false\">\n当前项目 Swarm 并发策略：总并发 {}，同时并行活跃 Worker 上限为 {} 路，狂暴模式已关闭（默认）。单条用户需求仍由 1 个 Lead 统一拆解与收口（不要把同一需求散出多个并行 Lead）；在 {} 路并行预算内，鼓励 Lead 对 2 路以上独立只读调研/验证或不重叠 writeScope 的改动主动通过 swarm.spawn(role=\"worker\", shards=[...]) 一轮并行扇出以提速（同 Git worktree 只要 writeScope 不重叠即可，不碰兄弟改动，必要时协调；简单单路任务则保持 1 个 Worker）。\n</project-swarm-concurrency>",
         policy.max_concurrency,
         policy.max_parallel_fanout,
         policy.max_concurrency,
+        policy.max_parallel_fanout,
         policy.max_parallel_fanout
     )
 }
