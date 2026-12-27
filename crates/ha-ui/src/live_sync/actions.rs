@@ -830,7 +830,10 @@ pub fn ingest_http_response(
 
     when(tag == "meta", || hydrate_meta(store, &val));
     when(tag == "startup_gate", || hydrate_startup_gate(store, &val));
-    when(tag == "workspaces", || hydrate_workspaces(store, &val));
+    when(tag == "workspaces", || {
+        hydrate_workspaces(store, &val);
+        queue_self_source_tech_master_sessions(store);
+    });
     when(tag == "fs_dirs", || {
         let current = val
             .get("current")
@@ -915,6 +918,8 @@ pub fn ingest_http_response(
     when(tag == "ota_status", || hydrate_ota_status(store, &val));
     when(tag == "plugin_list", || hydrate_plugin_list(store, &val));
     when(tag == "plugin_receipts", || hydrate_plugin_receipts(store, &val));
+    when(tag == "upgrade_inbox", || hydrate_upgrade_inbox(store, &val));
+    when(tag == "cordis_graph", || hydrate_cordis_graph(store, &val));
     when(tag == "safety_guard", || hydrate_safety_guard(store, &val));
     when(tag == "put:safety_guard", || {
         hydrate_safety_guard(store, &val);
@@ -1055,6 +1060,23 @@ pub fn ingest_http_response(
             "plugin_receipts",
             "api/query/plugin.rehearsal_receipts?limit=20",
         );
+        push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+    });
+    when(tag.starts_with("op:upgrade."), || {
+        push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
+        push_get_effect(store, "plugin_list", "api/query/plugin.list");
+        push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+    });
+    when(tag == "op:runtime.set_self_source_repo", || {
+        on_some(
+            str_or(&val, "selfSourceRepoPath", "self_source_repo_path"),
+            |path| {
+                store.self_source_repo_path = Some(path.to_string());
+            },
+        );
+        push_get_effect(store, "meta", "api/meta");
+        push_get_effect(store, "workspaces", "api/workspaces");
+        push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
     });
     when(tag.starts_with("op:memory."), || {
         push_get_effect(store, "memory", "api/memory/pending");

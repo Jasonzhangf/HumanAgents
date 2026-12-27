@@ -2310,6 +2310,130 @@ pub fn on_generic_backend_op(
             );
         });
     });
+    when(resource == "runtime" && op == "set_self_source_repo", || {
+        let raw_path = mux2_lazy(
+            arg1.trim().is_empty(),
+            || {
+                let tid = target_id.trim();
+                mux2_lazy(
+                    tid == "global" || tid == "local",
+                    || "",
+                    || tid,
+                )
+            },
+            || arg1.trim(),
+        );
+        when(!raw_path.is_empty(), || {
+            store.self_source_repo_path = Some(raw_path.to_string());
+            notify_push_op(
+                store,
+                format!("正在绑定源码项目仓库：{raw_path}"),
+                "op:runtime.set_self_source_repo",
+                "runtime",
+                "global",
+                "set_self_source_repo",
+                &format!("\"selfSourceRepoPath\":{}", q(raw_path)),
+            );
+        });
+    });
+    when(resource == "upgrade_ui" && op == "toggle_auto_promote", || {
+        let req_id = target_id.trim();
+        when(!req_id.is_empty(), || {
+            let current = store
+                .upgrade_auto_promote_draft
+                .get(req_id)
+                .copied()
+                .or_else(|| {
+                    store
+                        .upgrade_inbox
+                        .iter()
+                        .find(|it| it.request_id == req_id)
+                        .map(|it| it.auto_promote_low_risk)
+                })
+                .unwrap_or(false);
+            store
+                .upgrade_auto_promote_draft
+                .insert(req_id.to_string(), !current);
+        });
+    });
+    when(resource == "upgrade" && op == "approve", || {
+        let req_id = target_id.trim();
+        when(!req_id.is_empty(), || {
+            let is_low_risk = store
+                .upgrade_inbox
+                .iter()
+                .find(|it| it.request_id == req_id)
+                .map(|it| it.category == "low_risk_plugin")
+                .unwrap_or(true);
+            let explicit_flag = match arg1.trim() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            };
+            let draft_flag = store
+                .upgrade_auto_promote_draft
+                .get(req_id)
+                .copied()
+                .unwrap_or(false);
+            let auto_promote = is_low_risk && explicit_flag.unwrap_or(draft_flag);
+            on_some(
+                store
+                    .upgrade_inbox
+                    .iter_mut()
+                    .find(|it| it.request_id == req_id),
+                |item| {
+                    item.status = "approved".to_string();
+                    item.auto_promote_low_risk = auto_promote;
+                },
+            );
+            store.upgrade_auto_promote_draft.remove(req_id);
+            notify_push_op(
+                store,
+                format!("已批准升级请求 `{req_id}` 动工..."),
+                "op:upgrade.approve",
+                "upgrade",
+                req_id,
+                "approve",
+                &format!(
+                    "\"requestId\":{},\"autoPromoteLowRisk\":{}",
+                    q(req_id),
+                    mux2_lazy(auto_promote, || "true", || "false"),
+                ),
+            );
+        });
+    });
+    when(resource == "upgrade" && op == "reject", || {
+        let req_id = target_id.trim();
+        let reason = arg1.trim();
+        when(!req_id.is_empty(), || {
+            on_some(
+                store
+                    .upgrade_inbox
+                    .iter_mut()
+                    .find(|it| it.request_id == req_id),
+                |item| {
+                    item.status = "rejected".to_string();
+                    when(!reason.is_empty(), || {
+                        item.reject_reason = Some(reason.to_string());
+                    });
+                },
+            );
+            store.upgrade_auto_promote_draft.remove(req_id);
+            let mut extra = format!("\"requestId\":{}", q(req_id));
+            when(!reason.is_empty(), || {
+                extra.push_str(&format!(",\"reason\":{}", q(reason)));
+            });
+            notify_push_op(
+                store,
+                format!("已拒绝升级请求 `{req_id}`"),
+                "op:upgrade.reject",
+                "upgrade",
+                req_id,
+                "reject",
+                &extra,
+            );
+        });
+    });
     when(resource == "vault" && op == "save", || {
         let (dk, user, pw) = (target_id.trim(), arg1.trim(), arg2);
         let kind = mux2_lazy(arg3.is_empty(), || "login", || arg3);
