@@ -384,13 +384,21 @@ async fn read_sse(
         Ok(())
     };
     loop {
-        let chunk = match tokio::time::timeout(chunk_idle_timeout, stream.next()).await {
+        // Pre-first-frame stalls use the configured deadline; once a semantic frame
+        // has arrived, keep the relaxed stream-idle window so slow mid-stream chunks
+        // after TTFT remain valid.
+        let effective_chunk_idle_timeout = if frame_count == 0 {
+            chunk_idle_timeout
+        } else {
+            chunk_idle_timeout.max(resolve_sse_chunk_idle_timeout(None))
+        };
+        let chunk = match tokio::time::timeout(effective_chunk_idle_timeout, stream.next()).await {
             Ok(Some(c)) => c,
             Ok(None) => break,
             Err(_) => {
                 stream_read_error = Some(format!(
                     "SSE stream chunk idle timeout after {}ms (frames={frame_count}, heartbeats={heartbeat_count}, bytes={bytes_read})",
-                    chunk_idle_timeout.as_millis()
+                    effective_chunk_idle_timeout.as_millis()
                 ));
                 break;
             }
