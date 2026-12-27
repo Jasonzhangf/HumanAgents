@@ -304,11 +304,15 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
         let trimmed = raw.trim();
         let mut chars = trimmed.chars();
         let head: String = chars.by_ref().take(max_chars).collect();
-        if chars.next().is_some() {
-            format!("{head}…")
-        } else {
-            head
-        }
+        pipeline_runtime::operators::mux::mux2_lazy(
+            chars.next().is_some(),
+            head,
+            |mut h| {
+                h.push('…');
+                h
+            },
+            |h| h,
+        )
     };
 
     let mut time_series = Vec::new();
@@ -332,11 +336,11 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                 .unwrap_or(0);
             let b_calls = p.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
             let b_errs = p.get("errors").and_then(value_as_u64_rounded).unwrap_or(0);
-            let height_pct = if max_tok == 0 || b_tok == 0 {
-                if b_calls > 0 { 8 } else { 4 }
-            } else {
-                ((b_tok.saturating_mul(100) / max_tok).clamp(4, 100)) as u8
-            };
+            let height_pct = mux2_lazy(
+                max_tok == 0 || b_tok == 0,
+                || mux2_lazy(b_calls > 0, || 8u8, || 4u8),
+                || ((b_tok.saturating_mul(100) / max_tok).clamp(4, 100)) as u8,
+            );
             time_series.push(crate::store::UsageTimeBucket {
                 label,
                 total_tokens: b_tok,
@@ -439,10 +443,10 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
     let mut cache_anomaly_status = "healthy".to_string();
     let mut cache_anomaly_rows = Vec::new();
     on_some(val.get("cacheAnomalies").and_then(Value::as_object), |ca| {
-        if let Some(st) = ca.get("status").and_then(Value::as_str) {
+        on_some(ca.get("status").and_then(Value::as_str), |st| {
             cache_anomaly_status = st.to_string();
-        }
-        if let Some(alerts) = ca.get("activeAlerts").and_then(Value::as_array) {
+        });
+        on_some(ca.get("activeAlerts").and_then(Value::as_array), |alerts| {
             for a in alerts.iter().take(12) {
                 let target = str_or(a, "targetLabel", "targetKey").unwrap_or("目标");
                 let cur_hit = a
@@ -450,12 +454,13 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                     .and_then(value_as_u64_rounded)
                     .unwrap_or(0);
                 let base_opt = a.get("baselineHitRate").and_then(value_as_u64_rounded);
-                let hit_desc = match base_opt {
-                    Some(base) => format!("{cur_hit}% (基线 {base}%)"),
-                    None => format!("{cur_hit}%"),
-                };
+                let hit_desc = mux_opt_lazy(
+                    base_opt,
+                    |base| format!("{cur_hit}% (基线 {base}%)"),
+                    || format!("{cur_hit}%"),
+                );
                 let sev = a.get("severity").and_then(Value::as_str).unwrap_or("warning");
-                let sev_lbl = if sev == "critical" { "严重" } else { "告警" };
+                let sev_lbl = mux2_lazy(sev == "critical", || "严重", || "告警");
                 let summary = a.get("summary").and_then(Value::as_str).unwrap_or("");
                 cache_anomaly_rows.push(vec![
                     clip_label(target, 18),
@@ -464,7 +469,7 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                     clip_label(summary, 28),
                 ]);
             }
-        }
+        });
     });
 
     store.usage_kpis = Some(UsageStatsSummary {
@@ -638,9 +643,9 @@ pub(crate) fn hydrate_android_storage_policy(store: &mut UiV2AppStore, val: &Val
             .or_else(|| val.get("mountedFolders"))
             .and_then(Value::as_array),
         |arr| {
-            if let Ok(raw) = serde_json::to_string(arr) {
+            ha_types::circuit_ops::on_ok(serde_json::to_string(arr), |raw| {
                 store.android_storage_policy.raw_mounted_folders_json = raw;
-            }
+            });
         },
     );
 }
