@@ -83,6 +83,7 @@ fn maybe_nudge_pre_close_checklist(
         delivery_outcome_exempt,
         had_side_effect_tools,
         has_open_browser: ledger.has_open_browser(),
+        has_open_worktree: !ledger.open_worktrees.is_empty(),
         has_soft_unverifiable_resources: ledger.has_soft_unverifiable(),
         retention_noted,
         checklist_provided: closeout.closeout_checklist.is_some(),
