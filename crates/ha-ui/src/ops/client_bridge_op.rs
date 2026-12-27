@@ -158,6 +158,17 @@ pub fn is_storage_bridge_client(bootstrap: &ClientBootstrap) -> bool {
     bootstrap.platform == ClientPlatform::Android || bootstrap.capabilities.supports_storage_bridge
 }
 
+/// Returns true when the client is strictly a remote-UI shell with no local daemon / model runtime.
+pub fn is_remote_ui_only_client(bootstrap: &ClientBootstrap) -> bool {
+    bootstrap.capabilities.remote_ui_only
+        || matches!(bootstrap.platform, ClientPlatform::Harmony | ClientPlatform::Ios)
+}
+
+/// Returns true when the native client supports in-app OTA upgrade checks (Android APK updater).
+pub fn supports_client_app_ota(bootstrap: &ClientBootstrap) -> bool {
+    bootstrap.platform == ClientPlatform::Android
+}
+
 /// Checks whether `platform` supports `cmd` according to `BRIDGE_ACTION_CAPABILITY_TABLE` and `bootstrap`.
 pub fn is_bridge_command_supported(bootstrap: &ClientBootstrap, cmd: &BridgeCommand) -> bool {
     if bootstrap.platform == ClientPlatform::Web {
@@ -287,5 +298,53 @@ mod tests {
         assert!(!is_bridge_command_supported(&harmony_boot, &BridgeCommand::RequestStoragePermission));
         assert!(!is_bridge_command_supported(&harmony_boot, &BridgeCommand::GetLocalKernelStatus));
         assert!(!is_bridge_command_supported(&harmony_boot, &BridgeCommand::GetStorageStatus));
+    }
+
+    #[test]
+    fn classifies_remote_ui_only_and_client_ota_support_by_platform() {
+        let harmony = ClientBootstrap {
+            platform: ClientPlatform::Harmony,
+            mode: "remote-ui-only".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: true,
+                can_host_local_daemon: false,
+                ..ClientCapabilities::default()
+            },
+            ..ClientBootstrap::default()
+        };
+        assert!(is_remote_ui_only_client(&harmony));
+        assert!(!supports_client_app_ota(&harmony));
+
+        let ios = ClientBootstrap {
+            platform: ClientPlatform::Ios,
+            mode: "remote-ui-only".to_string(),
+            ..ClientBootstrap::default()
+        };
+        assert!(is_remote_ui_only_client(&ios));
+        assert!(!supports_client_app_ota(&ios));
+
+        let android = ClientBootstrap {
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                ..ClientCapabilities::default()
+            },
+            ..ClientBootstrap::default()
+        };
+        assert!(!is_remote_ui_only_client(&android));
+        assert!(supports_client_app_ota(&android));
+
+        let macos = ClientBootstrap {
+            platform: ClientPlatform::MacOs,
+            ..ClientBootstrap::default()
+        };
+        assert!(!is_remote_ui_only_client(&macos));
+        assert!(!supports_client_app_ota(&macos));
+
+        let web = ClientBootstrap::default();
+        assert!(!is_remote_ui_only_client(&web));
+        assert!(!supports_client_app_ota(&web));
     }
 }

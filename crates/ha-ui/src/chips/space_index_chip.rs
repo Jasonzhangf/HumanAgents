@@ -10,8 +10,9 @@
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_empty_group_notice;
 use crate::ops::{
-    escape_html, is_storage_bridge_client, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_remote_ui_only_client, is_storage_bridge_client, ui_l0_dom_projection,
+    ui_l0_view_guard, PrimaryScene, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{ChatSessionSummary, SessionSearchHit, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
@@ -61,6 +62,7 @@ pub struct SpaceIndexViewModel {
     pub global_paused: bool,
     pub live_hydrating: bool,
     pub is_android_client: bool,
+    pub is_remote_ui_only: bool,
     pub new_session_agent_key: String,
     pub new_session_kind: &'static str,
     pub ceo: Option<ProjectSessionsVm>,
@@ -313,6 +315,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         global_paused: store.remote_flags.global_paused,
         live_hydrating: store.live_hydrating,
         is_android_client: is_storage_bridge_client(&store.bootstrap),
+        is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
         new_session_agent_key,
         new_session_kind,
         ceo: Some(ceo),
@@ -585,15 +588,18 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
 }
 
 fn emit_sidebar_footer_html(vm: &SpaceIndexViewModel) -> String {
-    let quick_chips = mux::mux2_lazy(
-        vm.is_android_client,
-        (),
-        |_| {
-            r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-android-cmd="openPermissionSetup">权限</button><button type="button" class="sb-quick-chip" data-android-cmd="openFileBrowser" data-android-tab="workspace">文件</button>"#
-        },
-        |_| {
-            r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#
-        },
+    let quick_chips = mux::priority_mux(
+        [
+            (
+                vm.is_android_client,
+                r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-android-cmd="openPermissionSetup">权限</button><button type="button" class="sb-quick-chip" data-android-cmd="openFileBrowser" data-android-tab="workspace">文件</button>"#,
+            ),
+            (
+                vm.is_remote_ui_only,
+                r#"<button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#,
+            ),
+        ],
+        r#"<button type="button" class="sb-quick-chip" data-open-drawer="mobile_exec">手机执行</button><button type="button" class="sb-quick-chip" data-goto-panel="board" data-center-tab="board">看板</button><button type="button" class="sb-quick-chip" data-goto-panel="stats">用量</button><button type="button" class="sb-quick-chip" data-route="nav.settings.client">节点</button>"#,
     );
     let gear_ic = render_icon_svg(IconId::SysGear, 15, DotSemantic::None);
     format!(
