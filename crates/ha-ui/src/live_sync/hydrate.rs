@@ -362,7 +362,19 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         provider_id: None,
         model_override: None,
         provider_override_pinned: false,
-        depends_on: Vec::new(),
+        depends_on: v
+            .get("dependsOn")
+            .or_else(|| v.get("depends_on"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         parent_wake_policy: None,
         dependency_requirements: BTreeMap::new(),
         accepted_delivery_event_id: None,
