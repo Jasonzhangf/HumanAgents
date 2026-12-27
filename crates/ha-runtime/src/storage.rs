@@ -254,5 +254,263 @@ impl KernelRuntime {
         }
     }
 
+    /// Builds the merged candidate storage nodes from self, peers, and manually registered nodes.
+    pub fn storage_candidate_nodes(&self) -> Vec<ha_operators::storage_pool_op::StorageCandidateNode> {
+        use ha_operators::node_registry_op::*;
+        use ha_operators::storage_pool_op::StorageCandidateNode;
+        let cluster = self.cluster_status();
+        let mut out = Vec::new();
+        let nicknames = self.load_node_nicknames();
+
+        // Self node
+        let self_manifest = self.local_capability_manifest();
+        let self_merged = merge_node_detected_and_override(
+            &cluster.local_node_id,
+            &DetectedNodeFacts {
+                display_name: nicknames
+                    .get(&cluster.local_node_id)
+                    .cloned()
+                    .unwrap_or_else(|| cluster.local_node_id.clone()),
+                os_hint: std::env::consts::OS.to_string(),
+                online: true,
+                has_human_agent: true,
+                has_dev_workspace: self_manifest.services.contains(&NodeServiceKind::DevWorkspace),
+                is_manual: false,
+                manifest: Some(self_manifest),
+                latency_ms: Some(0),
+                last_probed_at_ms: None,
+            },
+            cluster.node_overrides.get(&cluster.local_node_id),
+        );
+        if self_merged.storage_spec.is_some() {
+            out.push(StorageCandidateNode {
+                node_id: self_merged.node_id,
+                display_name: self_merged.display_name,
+                online: self_merged.online,
+                archived: self_merged.archived,
+                storage_spec: self_merged.storage_spec,
+            });
+        }
+
+        // Cluster peers
+        for peer in cluster.peers.values() {
+            let merged = merge_node_detected_and_override(
+                &peer.node_id,
+                &DetectedNodeFacts {
+                    display_name: nicknames
+                        .get(&peer.node_id)
+                        .cloned()
+                        .unwrap_or_else(|| peer.node_id.clone()),
+                    os_hint: peer.os.clone(),
+                    online: peer.online,
+                    has_human_agent: true,
+                    has_dev_workspace: !peer.projects.is_empty(),
+                    is_manual: false,
+                    manifest: peer.capability_manifest.clone(),
+                    latency_ms: None,
+                    last_probed_at_ms: Some(peer.last_seen_ms),
+                },
+                cluster.node_overrides.get(&peer.node_id),
+            );
+            if merged.storage_spec.is_some() {
+                out.push(StorageCandidateNode {
+                    node_id: merged.node_id,
+                    display_name: merged.display_name,
+                    online: merged.online,
+                    archived: merged.archived,
+                    storage_spec: merged.storage_spec,
+                });
+            }
+        }
+
+        // Manually registered Tier 0 nodes
+        for manual in cluster.manual_nodes.values() {
+            let merged = merge_node_detected_and_override(
+                &manual.node_id,
+                &DetectedNodeFacts {
+                    display_name: manual.display_name.clone(),
+                    os_hint: format!("{:?}", manual.platform),
+                    online: manual.last_online,
+                    has_human_agent: false,
+                    has_dev_workspace: false,
+                    is_manual: true,
+                    manifest: Some(NodeCapabilityManifest {
+                        platform: manual.platform,
+                        suggested_node_type: Some(manual.node_type),
+                        services: manual.services.clone(),
+                        agent_tier: AgentTier::Tier0RemoteExecOnly,
+                        storage_spec: manual.storage_spec.clone(),
+                        probe_latency_ms: manual.last_latency_ms,
+                        last_probed_at_ms: manual.last_probed_at_ms,
+                    }),
+                    latency_ms: manual.last_latency_ms,
+                    last_probed_at_ms: manual.last_probed_at_ms,
+                },
+                cluster.node_overrides.get(&manual.node_id),
+            );
+            if merged.storage_spec.is_some() {
+                out.push(StorageCandidateNode {
+                    node_id: merged.node_id,
+                    display_name: merged.display_name,
+                    online: merged.online,
+                    archived: merged.archived,
+                    storage_spec: merged.storage_spec,
+                });
+            }
+        }
+        out
+    }
+
+    /// Resolves the default storage node using the 3-level Fail-Closed policy.
+    pub fn resolve_default_storage(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<
+        ha_operators::storage_pool_op::StorageResolutionOutcome,
+        ha_operators::storage_pool_op::StorageResolutionError,
+    > {
+        let policy = self.read_cluster().storage_routing.clone();
+        let nodes = self.storage_candidate_nodes();
+        ha_operators::storage_pool_op::resolve_default_storage_node(&policy, &nodes, project_id)
+    }
+
+    /// Returns a UI/API summary of the storage pool and Fail-Closed default resolution status.
+    pub fn storage_pool_snapshot(&self, project_id: Option<&str>) -> Value {
+        let policy = self.read_cluster().storage_routing.clone();
+        let nodes = self.storage_candidate_nodes();
+        let resolution =
+            ha_operators::storage_pool_op::resolve_default_storage_node(&policy, &nodes, project_id);
+        let (resolved_default, fail_closed_alert) = match resolution {
+            Ok(outcome) => (serde_json::to_value(outcome).ok(), Value::Null),
+            Err(err) => (
+                None,
+                serde_json::to_value(err).unwrap_or(Value::Null),
+            ),
+        };
+        let storage_nodes: Vec<Value> = nodes
+            .iter()
+            .map(|n| {
+                let is_global = policy.global_default_node_id.as_deref() == Some(n.node_id.as_str());
+                json!({
+                    "nodeId": n.node_id,
+                    "displayName": n.display_name,
+                    "online": n.online,
+                    "archived": n.archived,
+                    "isGlobalDefault": is_global,
+                    "storageSpec": n.storage_spec,
+                })
+            })
+            .collect();
+        json!({
+            "globalDefaultNodeId": policy.global_default_node_id,
+            "projectOverrides": policy.project_overrides,
+            "resolvedDefault": resolved_default,
+            "failClosedAlert": fail_closed_alert,
+            "nodes": storage_nodes,
+        })
+    }
+
+    fn resolve_local_storage_path(
+        &self,
+        project_id: Option<&str>,
+        rel_path: &str,
+    ) -> Result<(ha_operators::storage_pool_op::StorageResolutionOutcome, PathBuf), String> {
+        let resolved = self
+            .resolve_default_storage(project_id)
+            .map_err(|e| format!("storage_unavailable: {}", serde_json::to_string(&e).unwrap_or_default()))?;
+        let base_hint = resolved
+            .spec
+            .mount_hint
+            .as_deref()
+            .or(resolved.spec.root_path.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "storage_mount_hint_missing".to_string())?;
+        let clean_rel = rel_path.trim().trim_start_matches('/');
+        if clean_rel.split('/').any(|seg| seg == "..") {
+            return Err("invalid_storage_path".into());
+        }
+        let target = if clean_rel.is_empty() {
+            PathBuf::from(base_hint)
+        } else {
+            PathBuf::from(base_hint).join(clean_rel)
+        };
+        Ok((resolved, target))
+    }
+
+    pub fn storage_list(&self, project_id: Option<&str>, rel_path: &str) -> Result<Value, String> {
+        let (resolved, target) = self.resolve_local_storage_path(project_id, rel_path)?;
+        let local_mount_available = target.exists();
+        let transport = ha_operators::storage_pool_op::select_storage_transport(
+            &ha_operators::storage_pool_op::StorageTransportFacts {
+                local_mount_available,
+                direct_protocol: resolved.spec.protocols.first().copied(),
+                zterm_file_hub_available: true,
+                mount_hint: resolved.spec.mount_hint.clone(),
+            },
+        );
+        if !local_mount_available {
+            return Ok(json!({
+                "ok": false,
+                "nodeId": resolved.node_id,
+                "transport": transport,
+                "error": "local_mount_unavailable",
+            }));
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&target).map_err(|e| e.to_string())?.flatten() {
+            let meta = entry.metadata().ok();
+            entries.push(json!({
+                "name": entry.file_name().to_string_lossy(),
+                "isDir": meta.as_ref().is_some_and(|m| m.is_dir()),
+                "sizeBytes": meta.as_ref().map(|m| m.len()),
+            }));
+        }
+        Ok(json!({
+            "ok": true,
+            "nodeId": resolved.node_id,
+            "transport": transport,
+            "entries": entries,
+        }))
+    }
+
+    pub fn storage_stat(&self, project_id: Option<&str>, rel_path: &str) -> Result<Value, String> {
+        let (resolved, target) = self.resolve_local_storage_path(project_id, rel_path)?;
+        let meta = fs::metadata(&target).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "ok": true,
+            "nodeId": resolved.node_id,
+            "path": rel_path,
+            "isDir": meta.is_dir(),
+            "sizeBytes": meta.len(),
+        }))
+    }
+
+    pub fn storage_get(&self, project_id: Option<&str>, rel_path: &str) -> Result<Vec<u8>, String> {
+        let (_resolved, target) = self.resolve_local_storage_path(project_id, rel_path)?;
+        fs::read(&target).map_err(|e| e.to_string())
+    }
+
+    pub fn storage_put(
+        &self,
+        project_id: Option<&str>,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<Value, String> {
+        let (resolved, target) = self.resolve_local_storage_path(project_id, rel_path)?;
+        if !resolved.spec.writable {
+            return Err("storage_node_read_only".into());
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        ha_types::atomic_write_bytes(&target, bytes).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "ok": true,
+            "nodeId": resolved.node_id,
+            "path": rel_path,
+            "bytesWritten": bytes.len(),
+        }))
+    }
 }
 

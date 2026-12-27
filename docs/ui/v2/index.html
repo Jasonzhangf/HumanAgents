@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="b9793b70418f95fe" />
+  <meta name="ha-ui-build-id" content="e409ee067c1debd0" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -3173,6 +3173,72 @@
           return void openOtaConfirm();
         }
         return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
+      }
+      if (ds.nodesSubview) {
+        return void dispatchAction({ act: 'backend_op', resource: 'nodes_ui', target_id: '', op: 'subview', arg1: ds.nodesSubview, arg2: '', arg3: '' });
+      }
+      if (ds.nodesFilterType) {
+        return void dispatchAction({ act: 'backend_op', resource: 'nodes_ui', target_id: '', op: 'filter_type', arg1: ds.nodesFilterType, arg2: '', arg3: '' });
+      }
+      if (ds.nodesFilterTier) {
+        return void dispatchAction({ act: 'backend_op', resource: 'nodes_ui', target_id: '', op: 'filter_tier', arg1: ds.nodesFilterTier, arg2: '', arg3: '' });
+      }
+      if (ds.selectNode) {
+        return void dispatchAction({ act: 'backend_op', resource: 'nodes_ui', target_id: '', op: 'select', arg1: ds.selectNode, arg2: '', arg3: '' });
+      }
+      if (ds.nodesAction) {
+        const na = ds.nodesAction;
+        const nid = ds.nodeId || '';
+        if (na === 'refresh' || na === 'toggle_manual_form') {
+          return void dispatchAction({ act: 'backend_op', resource: 'nodes_ui', target_id: '', op: na, arg1: '', arg2: '', arg3: '' });
+        }
+        if (na === 'designate_ceo') {
+          return void dispatchAction({ act: 'backend_op', resource: 'cluster', target_id: nid, op: 'designate_ceo', arg1: '', arg2: '', arg3: '' }, true);
+        }
+        if (na === 'set_global_storage') {
+          return void dispatchAction({ act: 'backend_op', resource: 'storage', target_id: nid, op: 'set_default', arg1: 'global', arg2: '', arg3: '' }, true);
+        }
+        if (na === 'clear_global_storage') {
+          return void dispatchAction({ act: 'backend_op', resource: 'storage', target_id: '', op: 'set_default', arg1: 'global', arg2: '', arg3: '' }, true);
+        }
+        if (na === 'set_project_storage') {
+          const pid = document.getElementById('ha-storage-proj-sel')?.value || '';
+          const snid = document.getElementById('ha-storage-node-sel')?.value || '';
+          return void dispatchAction({ act: 'backend_op', resource: 'storage', target_id: snid, op: 'set_default', arg1: 'project', arg2: pid, arg3: '' }, true);
+        }
+        if (na === 'probe_node') {
+          return void dispatchAction({ act: 'backend_op', resource: 'storage', target_id: nid, op: 'probe_node', arg1: '', arg2: '', arg3: '' }, true);
+        }
+        if (na === 'archive_node') {
+          return void dispatchAction({ act: 'backend_op', resource: 'node', target_id: nid, op: 'archive', arg1: 'true', arg2: '', arg3: '' }, true);
+        }
+        if (na === 'submit_node_override') {
+          const payload = {
+            op: 'update_override',
+            nodeId: nid,
+            nodeType: document.getElementById('ha-ov-type')?.value || undefined,
+            displayName: document.getElementById('ha-ov-name')?.value || '',
+            note: document.getElementById('ha-ov-note')?.value || '',
+          };
+          return void dispatchAction({ act: 'backend_op', resource: 'node', target_id: nid, op: 'update_override', arg1: JSON.stringify(payload), arg2: '', arg3: '' }, true);
+        }
+        if (na === 'submit_manual_node') {
+          const nodeId = (document.getElementById('ha-mn-id')?.value || '').trim();
+          const mountHint = (document.getElementById('ha-mn-mount')?.value || '').trim();
+          const portRaw = parseInt(document.getElementById('ha-mn-port')?.value || '', 10);
+          const payload = {
+            op: 'register_manual',
+            nodeId,
+            displayName: (document.getElementById('ha-mn-name')?.value || '').trim() || nodeId,
+            nodeType: document.getElementById('ha-mn-type')?.value || 'host',
+            platform: document.getElementById('ha-mn-platform')?.value || 'linux',
+            probeHost: (document.getElementById('ha-mn-host')?.value || '').trim() || undefined,
+            probePort: Number.isFinite(portRaw) && portRaw > 0 ? portRaw : undefined,
+            note: (document.getElementById('ha-mn-note')?.value || '').trim() || undefined,
+            storageSpec: mountHint ? { protocols: ['smb', 'zterm_file_hub'], mountHint, writable: true, priority: 100 } : undefined,
+          };
+          return void dispatchAction({ act: 'backend_op', resource: 'node', target_id: 'global', op: 'register_manual', arg1: JSON.stringify(payload), arg2: '', arg3: '' }, true);
+        }
       }
       if (ds.openMd) {
         blurDrawerInputOnUserCommit();

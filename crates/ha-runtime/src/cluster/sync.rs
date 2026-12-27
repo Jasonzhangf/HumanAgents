@@ -228,7 +228,7 @@ impl KernelRuntime {
         }))
     }
 
-    /// Receives a cross-machine Ticket dispatch on `LocalPresident`, enforces `lease_epoch`
+    /// Receives a cross-machine Ticket dispatch on `NodeMaster`, enforces `lease_epoch`
     /// fencing, and idempotently registers a local structured ticket.
     pub fn receive_cross_machine_ticket_dispatch(
         self: &Arc<Self>,
@@ -285,7 +285,7 @@ impl KernelRuntime {
         })
     }
 
-    /// Sends a cross-machine Ticket return report (`completed` or `blocked`) from `LocalPresident`
+    /// Sends a cross-machine Ticket return report (`completed` or `blocked`) from `NodeMaster`
     /// back to the originating `ActiveCeo`. Queues into `pending_outbox` if offline.
     pub fn send_cross_machine_ticket_report(
         self: &Arc<Self>,
@@ -836,7 +836,7 @@ impl KernelRuntime {
     }
 
     /// Multi-level remote escalation: forwards an `ask.agent` question from a remote
-    /// `local_president` node up to the cluster's Primary Global CEO (`global:ceo`).
+    /// `node_master` node up to the cluster's Primary Global CEO (`global:ceo`).
     pub fn forward_remote_ask_to_active_ceo(
         self: &Arc<Self>,
         task_id: &str,

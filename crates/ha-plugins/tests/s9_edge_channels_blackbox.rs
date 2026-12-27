@@ -253,7 +253,7 @@ async fn s9_qqbot_inbound_forwards_remote_project_over_http_via_s9_cluster_route
         lease_epoch: 1,
         sync_version: 1,
         sent_at_ms: 1_000,
-        role: Some(ClusterNodeRole::LocalPresident),
+        role: Some(ClusterNodeRole::NodeMaster),
         os: Some("linux".into()),
         arch: Some("aarch64".into()),
         endpoint_url: Some(format!("http://{addr}")),
@@ -268,6 +268,12 @@ async fn s9_qqbot_inbound_forwards_remote_project_over_http_via_s9_cluster_route
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     })
     .unwrap();
 
@@ -316,7 +322,7 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         lease_epoch: 1,
         sync_version: 1,
         sent_at_ms: 1_000,
-        role: Some(ClusterNodeRole::LocalPresident),
+        role: Some(ClusterNodeRole::NodeMaster),
         os: Some("linux".into()),
         arch: Some("x86_64".into()),
         endpoint_url: Some("https://100.77.1.5:18790/".into()),
@@ -331,6 +337,12 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     })
     .unwrap();
 
@@ -345,7 +357,7 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         lease_epoch: 1,
         sync_version: 1,
         sent_at_ms: 1_000,
-        role: Some(ClusterNodeRole::LocalPresident),
+        role: Some(ClusterNodeRole::NodeMaster),
         os: Some("linux".into()),
         arch: Some("aarch64".into()),
         endpoint_url: None,
@@ -360,6 +372,12 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     })
     .unwrap();
 

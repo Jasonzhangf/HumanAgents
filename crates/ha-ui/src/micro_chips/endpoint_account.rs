@@ -611,7 +611,7 @@ mod tests {
             DiscoveredHostNode {
                 host_id: "win-acer".into(),
                 display_name: "Acer Swift Windows".into(),
-                lease_role_label: "节点 local_president".into(),
+                lease_role_label: "Node Master".into(),
                 tailscale_host: "100.88.14.39".into(),
                 lan_host: "192.168.31.46".into(),
                 online: true,

@@ -73,7 +73,7 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
         lease_epoch: 1,
         sync_version: 1,
         sent_at_ms: 1_000,
-        role: Some(ClusterNodeRole::LocalPresident),
+        role: Some(ClusterNodeRole::NodeMaster),
         os: Some("linux".into()),
         arch: Some("aarch64".into()),
         endpoint_url: None,
@@ -88,6 +88,12 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     })
     .unwrap();
 
@@ -216,7 +222,7 @@ async fn connection_route_auto_falls_back_when_preferred_route_is_dead() {
         lease_epoch: 1,
         sync_version: 1,
         sent_at_ms: 1_100,
-        role: Some(ClusterNodeRole::LocalPresident),
+        role: Some(ClusterNodeRole::NodeMaster),
         os: Some("linux".into()),
         arch: Some("aarch64".into()),
         endpoint_url: None,
@@ -232,6 +238,12 @@ async fn connection_route_auto_falls_back_when_preferred_route_is_dead() {
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     })
     .unwrap();
 
@@ -305,7 +317,7 @@ async fn sse_proxy_keeps_downstream_connection_alive_across_upstream_reconnect()
         lease_epoch: 1,
         sync_version: 1,
         sent_at_ms: 1_200,
-        role: Some(ClusterNodeRole::LocalPresident),
+        role: Some(ClusterNodeRole::NodeMaster),
         os: Some("linux".into()),
         arch: Some("aarch64".into()),
         endpoint_url: None,
@@ -320,6 +332,12 @@ async fn sse_proxy_keeps_downstream_connection_alive_across_upstream_reconnect()
         system_metrics: None,
         power_mode: None,
         throttle: None,
+        capability_manifest: None,
+        registry_version: 0,
+        node_overrides: std::collections::BTreeMap::new(),
+        manual_nodes: std::collections::BTreeMap::new(),
+        storage_routing: None,
+        observer_node_id: None,
     })
     .unwrap();
 

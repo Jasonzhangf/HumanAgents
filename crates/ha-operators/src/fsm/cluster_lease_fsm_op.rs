@@ -1,5 +1,5 @@
 // @chip:circuit-pure
-//! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> LocalPresident`).
+//! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> NodeMaster`).
 
 use ha_types::circuit_ops::{when, mux2_lazy};
 use super::table_engine::{
@@ -64,7 +64,8 @@ pub fn evaluate_cross_machine_ticket_transition(
 #[serde(rename_all = "snake_case")]
 pub enum ClusterRoleState {
     ActiveCeo,
-    LocalPresident,
+    #[serde(alias = "local_president")]
+    NodeMaster,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +73,13 @@ pub enum ClusterLeaseEvent {
     /// Local node observes a newer heartbeat from an authoritative Active CEO with `remote_epoch`.
     RemoteCeoHeartbeat { remote_epoch: u64 },
     /// Local node checks whether the current Active CEO lease has expired.
+    /// Kept for wire/model compatibility; automatic self-election is permanently disabled.
     LeaseTimeoutCheck {
         now_ms: u64,
         last_heartbeat_ms: u64,
         lease_ttl_ms: u64,
     },
-    /// Explicit manual promotion or demotion.
+    /// Explicit admin-driven promotion or demotion.
     ManualPromote,
     ManualDemote,
 }
@@ -90,6 +92,7 @@ pub struct ClusterLeaseDecision {
 }
 
 /// Pure epoch-fenced lease transition evaluator preventing split-brain Active CEOs.
+/// Automatic timeout self-election is disabled: only explicit `ManualPromote` promotes a node.
 pub fn evaluate_cluster_lease_transition(
     current_role: ClusterRoleState,
     current_epoch: u64,
@@ -103,7 +106,7 @@ pub fn evaluate_cluster_lease_transition(
         next_epoch: current_epoch,
         changed: false,
     };
-    let heartbeat_outcome = mux2_lazy(
+    mux2_lazy(
         is_heartbeat,
         || {
             let ClusterLeaseEvent::RemoteCeoHeartbeat { remote_epoch } = event else {
@@ -112,46 +115,18 @@ pub fn evaluate_cluster_lease_transition(
             mux2_lazy(
                 remote_epoch > current_epoch,
                 || ClusterLeaseDecision {
-                    next_role: ClusterRoleState::LocalPresident,
+                    next_role: ClusterRoleState::NodeMaster,
                     next_epoch: remote_epoch,
-                    changed: current_role != ClusterRoleState::LocalPresident
+                    changed: current_role != ClusterRoleState::NodeMaster
                         || remote_epoch != current_epoch,
                 },
-                || ClusterLeaseDecision {
-                    next_role: current_role,
-                    next_epoch: current_epoch,
-                    changed: false,
-                },
+                || unchanged,
             )
         },
         || {
             mux2_lazy(
                 is_timeout,
-                || {
-                    let ClusterLeaseEvent::LeaseTimeoutCheck {
-                        now_ms,
-                        last_heartbeat_ms,
-                        lease_ttl_ms,
-                    } = event
-                    else {
-                        return unchanged;
-                    };
-                    let expired = now_ms.saturating_sub(last_heartbeat_ms) >= lease_ttl_ms;
-                    let promote_now = current_role == ClusterRoleState::LocalPresident && expired;
-                    mux2_lazy(
-                        promote_now,
-                        || ClusterLeaseDecision {
-                            next_role: ClusterRoleState::ActiveCeo,
-                            next_epoch: current_epoch.saturating_add(1).max(1),
-                            changed: true,
-                        },
-                        || ClusterLeaseDecision {
-                            next_role: current_role,
-                            next_epoch: current_epoch,
-                            changed: false,
-                        },
-                    )
-                },
+                || unchanged,
                 || {
                     mux2_lazy(
                         is_promote,
@@ -161,15 +136,14 @@ pub fn evaluate_cluster_lease_transition(
                             changed: current_role != ClusterRoleState::ActiveCeo,
                         },
                         || ClusterLeaseDecision {
-                            next_role: ClusterRoleState::LocalPresident,
+                            next_role: ClusterRoleState::NodeMaster,
                             next_epoch: current_epoch,
-                            changed: current_role != ClusterRoleState::LocalPresident,
+                            changed: current_role != ClusterRoleState::NodeMaster,
                         },
                     )
                 },
             )
         },
-    );
-    heartbeat_outcome
+    )
 }
 

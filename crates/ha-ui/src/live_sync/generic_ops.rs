@@ -2817,4 +2817,137 @@ pub fn on_generic_backend_op(
             });
         });
     });
+
+    // Network Node Management UI state & backend control-plane ops (Phase 1)
+    when(resource == "nodes_ui", || {
+        when(op == "subview", || {
+            store.nodes_subview = arg1.trim().to_string();
+        });
+        when(op == "filter_type", || {
+            store.nodes_filter_type = arg1.trim().to_string();
+        });
+        when(op == "filter_platform", || {
+            store.nodes_filter_platform = arg1.trim().to_string();
+        });
+        when(op == "filter_tier", || {
+            store.nodes_filter_tier = arg1.trim().to_string();
+        });
+        when(op == "select", || {
+            let nid = arg1.trim();
+            store.selected_node_id = (!nid.is_empty()).then(|| nid.to_string());
+        });
+        when(op == "toggle_manual_form", || {
+            store.manual_node_form_open = !store.manual_node_form_open;
+        });
+        when(op == "refresh", || {
+            when(store.live_sync_enabled, || {
+                push_get_effect(store, "nodes", "api/nodes");
+                push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
+            });
+        });
+    });
+    when(resource == "cluster" && op == "designate_ceo", || {
+        let tid = target_id.trim();
+        store.node_action_notice = Some("正在指定 Active CEO...".to_string());
+        when(store.live_sync_enabled, || {
+            let body = format!(
+                "{{\"op\":\"designate_ceo\",\"targetNodeId\":{}}}",
+                q(tid)
+            );
+            push_post_raw(
+                store,
+                "op:cluster.designate_ceo",
+                "api/op/cluster/global",
+                "cluster.designate_ceo",
+                body,
+            );
+        });
+    });
+    when(resource == "node" && op == "archive", || {
+        let tid = target_id.trim();
+        let archived = arg1.trim() != "false";
+        when(!tid.is_empty() && store.live_sync_enabled, || {
+            let enc = urlencode_component(tid);
+            let body = format!(
+                "{{\"op\":\"archive\",\"nodeId\":{},\"archived\":{}}}",
+                q(tid),
+                archived
+            );
+            push_post_raw(
+                store,
+                "op:node.archive",
+                &format!("api/op/node/{enc}"),
+                "node.archive",
+                body,
+            );
+        });
+    });
+    when(resource == "node" && op == "update_override", || {
+        let tid = target_id.trim();
+        when(!tid.is_empty() && store.live_sync_enabled, || {
+            let enc = urlencode_component(tid);
+            let raw = arg1.trim();
+            let body = if raw.starts_with('{') {
+                raw.to_string()
+            } else {
+                format!("{{\"op\":\"update_override\",\"nodeId\":{}}}", q(tid))
+            };
+            push_post_raw(
+                store,
+                "op:node.update_override",
+                &format!("api/op/node/{enc}"),
+                "node.update_override",
+                body,
+            );
+        });
+    });
+    when(resource == "node" && op == "register_manual", || {
+        when(store.live_sync_enabled, || {
+            let raw = arg1.trim();
+            when(raw.starts_with('{'), || {
+                push_post_raw(
+                    store,
+                    "op:node.register_manual",
+                    "api/op/node/global",
+                    "node.register_manual",
+                    raw.to_string(),
+                );
+            });
+        });
+    });
+    when(resource == "storage" && op == "set_default", || {
+        let scope = if arg1.trim().is_empty() { "global" } else { arg1.trim() };
+        let pid = arg2.trim();
+        let tid = target_id.trim();
+        when(store.live_sync_enabled, || {
+            let node_json = if tid.is_empty() { "null".to_string() } else { q(tid) };
+            let body = format!(
+                "{{\"op\":\"set_default\",\"scope\":{},\"projectId\":{},\"nodeId\":{}}}",
+                q(scope),
+                q(pid),
+                node_json
+            );
+            push_post_raw(
+                store,
+                "op:storage.set_default",
+                "api/op/storage/global",
+                "storage.set_default",
+                body,
+            );
+        });
+    });
+    when(resource == "storage" && op == "probe_node", || {
+        let tid = target_id.trim();
+        when(!tid.is_empty() && store.live_sync_enabled, || {
+            let enc = urlencode_component(tid);
+            let body = format!("{{\"op\":\"probe_node\",\"nodeId\":{}}}", q(tid));
+            push_post_raw(
+                store,
+                "op:storage.probe_node",
+                &format!("api/op/storage/{enc}"),
+                "storage.probe_node",
+                body,
+            );
+        });
+    });
 }

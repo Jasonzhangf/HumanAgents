@@ -16,7 +16,56 @@ pub(super) fn proxy_http_client() -> &'static reqwest::Client {
 fn role_str(r: ClusterNodeRole) -> &'static str {
     match r {
         ClusterNodeRole::ActiveCeo => "active_ceo",
-        ClusterNodeRole::LocalPresident => "local_president",
+        ClusterNodeRole::NodeMaster => "node_master",
+    }
+}
+
+fn enrich_node_json(
+    node_id: &str,
+    display_name: &str,
+    os_hint: &str,
+    online: bool,
+    has_human_agent: bool,
+    has_dev_workspace: bool,
+    is_manual: bool,
+    manifest: Option<ha_operators::node_registry_op::NodeCapabilityManifest>,
+    latency_ms: Option<u64>,
+    last_probed_at_ms: Option<u64>,
+    cluster: &ha_operators::cluster_op::ClusterState,
+    base: &mut Value,
+) {
+    let merged = ha_operators::node_registry_op::merge_node_detected_and_override(
+        node_id,
+        &ha_operators::node_registry_op::DetectedNodeFacts {
+            display_name: display_name.to_string(),
+            os_hint: os_hint.to_string(),
+            online,
+            has_human_agent,
+            has_dev_workspace,
+            is_manual,
+            manifest,
+            latency_ms,
+            last_probed_at_ms,
+        },
+        cluster.node_overrides.get(node_id),
+    );
+    let is_global_default_storage =
+        cluster.storage_routing.global_default_node_id.as_deref() == Some(node_id);
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("displayName".into(), json!(merged.display_name));
+        obj.insert("nodeType".into(), json!(merged.node_type));
+        obj.insert("platform".into(), json!(merged.platform));
+        obj.insert("services".into(), json!(merged.services));
+        obj.insert("agentTier".into(), json!(merged.agent_tier));
+        obj.insert("isManual".into(), json!(merged.is_manual));
+        obj.insert("hasOverride".into(), json!(merged.has_override));
+        obj.insert("archived".into(), json!(merged.archived));
+        obj.insert("note".into(), json!(merged.note));
+        obj.insert("storageSpec".into(), json!(merged.storage_spec));
+        obj.insert("isGlobalDefaultStorage".into(), json!(is_global_default_storage));
+        obj.insert("devGroups".into(), json!(merged.dev_groups));
+        obj.insert("probeLatencyMs".into(), json!(merged.probe_latency_ms));
+        obj.insert("lastProbedAtMs".into(), json!(merged.last_probed_at_ms));
     }
 }
 
@@ -38,7 +87,11 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         .filter(|u| !u.contains("127.0.0.1") && !u.contains("localhost"))
         .or_else(|| self_lan_url.clone())
         .or_else(|| self_ts_url.clone());
-    nodes.push(json!({
+    let self_manifest = st.runtime.local_capability_manifest();
+    let self_has_dev = self_manifest
+        .services
+        .contains(&ha_operators::node_registry_op::NodeServiceKind::DevWorkspace);
+    let mut self_entry = json!({
         "nodeId": cluster.local_node_id,
         "nickname": self_nick,
         "displayName": self_nick.as_deref().unwrap_or(&cluster.local_node_id),
@@ -57,7 +110,22 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         "openTickets": local_env.open_tickets,
         "projects": local_env.projects,
         "proxyBase": format!("/api/nodes/{}/proxy", cluster.local_node_id),
-    }));
+    });
+    enrich_node_json(
+        &cluster.local_node_id,
+        self_nick.as_deref().unwrap_or(&cluster.local_node_id),
+        std::env::consts::OS,
+        true,
+        true,
+        self_has_dev,
+        false,
+        Some(self_manifest),
+        Some(0),
+        None,
+        &cluster,
+        &mut self_entry,
+    );
+    nodes.push(self_entry);
 
     let mut seen_ids = HashSet::new();
     seen_ids.insert(cluster.local_node_id.clone());
@@ -77,7 +145,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
             .or_else(|| peer.lan_endpoint.clone())
             .or_else(|| peer.tailscale_endpoint.clone())
             .or_else(|| peer.endpoint_url.clone());
-        nodes.push(json!({
+        let mut peer_entry = json!({
             "nodeId": peer.node_id,
             "nickname": nick,
             "displayName": nick.as_deref().unwrap_or(&peer.node_id),
@@ -97,7 +165,22 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
             "openTickets": peer.open_tickets,
             "projects": peer.projects,
             "proxyBase": format!("/api/nodes/{}/proxy", peer.node_id),
-        }));
+        });
+        enrich_node_json(
+            &peer.node_id,
+            nick.as_deref().unwrap_or(&peer.node_id),
+            &peer.os,
+            peer.online,
+            true,
+            !peer.projects.is_empty(),
+            false,
+            peer.capability_manifest.clone(),
+            None,
+            Some(peer.last_seen_ms),
+            &cluster,
+            &mut peer_entry,
+        );
+        nodes.push(peer_entry);
     }
 
     // Merge online ZTerm peers that actively registered `humanagent` OR expose a real LAN/Tailscale HumanAgent endpoint.
@@ -128,10 +211,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 .filter(|s| !s.is_empty() && !s.contains("127.0.0.1") && !s.contains("localhost"))
                 .map(ToString::to_string);
             let has_direct_url = zt_lan_url.is_some() || zt_ts_url.is_some();
-            if is_local || !online || (!has_ha && !has_direct_url) {
-                continue;
-            }
-            if dev_id.is_empty() || !seen_ids.insert(dev_id.to_string()) {
+            if is_local || !online || dev_id.is_empty() || !seen_ids.insert(dev_id.to_string()) {
                 continue;
             }
             let nick = nicknames.get(dev_id).cloned();
@@ -151,20 +231,39 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 .or_else(|| zt_lan_url.clone())
                 .or_else(|| zt_ts_url.clone());
             let route_summary = st.runtime.route_summary_json(dev_id, Some(&zt_machines));
-            nodes.push(json!({
+            let zt_os = m.get("platform").or_else(|| m.get("os")).and_then(|v| v.as_str()).unwrap_or("unknown");
+            let zt_manifest = m
+                .get("capabilityManifest")
+                .and_then(|v| serde_json::from_value::<ha_operators::node_registry_op::NodeCapabilityManifest>(v.clone()).ok())
+                .or_else(|| {
+                    Some(ha_operators::node_registry_op::NodeCapabilityManifest {
+                        platform: ha_operators::node_registry_op::infer_node_platform(zt_os),
+                        suggested_node_type: None,
+                        services: vec![ha_operators::node_registry_op::NodeServiceKind::ZtermExec],
+                        agent_tier: if has_ha {
+                            ha_operators::node_registry_op::AgentTier::Tier2FullAgent
+                        } else {
+                            ha_operators::node_registry_op::AgentTier::Tier0RemoteExecOnly
+                        },
+                        storage_spec: None,
+                        probe_latency_ms: None,
+                        last_probed_at_ms: None,
+                    })
+                });
+            let mut zt_entry = json!({
                 "nodeId": dev_id,
                 "nickname": nick,
                 "displayName": display_name,
                 "isSelf": false,
-                "role": "local_president",
+                "role": "node_master",
                 "online": true,
-                "hasHumanAgent": has_ha,
+                "hasHumanAgent": has_ha || has_direct_url,
                 "endpointUrl": zt_endpoint,
                 "lanUrl": zt_lan_url,
                 "tailscaleUrl": zt_ts_url,
                 "routeSummary": route_summary,
                 "daemonVersion": Value::Null,
-                "os": m.get("platform").or_else(|| m.get("os")).and_then(|v| v.as_str()).unwrap_or("unknown"),
+                "os": zt_os,
                 "arch": m.get("arch").and_then(|v| v.as_str()).unwrap_or("unknown"),
                 "liveTasks": 0,
                 "waitingTasks": 0,
@@ -172,14 +271,92 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 "projects": m.get("projects").cloned().unwrap_or_else(|| json!([])),
                 "proxyBase": format!("/api/nodes/{}/proxy", dev_id),
                 "ztermTunnel": true,
-            }));
+            });
+            enrich_node_json(
+                dev_id,
+                display_name,
+                zt_os,
+                true,
+                has_ha || has_direct_url,
+                false,
+                false,
+                zt_manifest,
+                None,
+                None,
+                &cluster,
+                &mut zt_entry,
+            );
+            nodes.push(zt_entry);
         }
     }
+
+    // Merge manually registered Tier 0 nodes (routers, NAS appliances, SSH-only VPS).
+    for manual in cluster.manual_nodes.values() {
+        if !seen_ids.insert(manual.node_id.clone()) {
+            continue;
+        }
+        let mut m_entry = json!({
+            "nodeId": manual.node_id,
+            "nickname": Value::Null,
+            "displayName": manual.display_name,
+            "isSelf": false,
+            "hasHumanAgent": false,
+            "role": "node_master",
+            "online": manual.last_online,
+            "endpointUrl": manual.probe_host.as_ref().map(|h| match manual.probe_port {
+                Some(p) => format!("{h}:{p}"),
+                None => h.clone(),
+            }),
+            "os": format!("{:?}", manual.platform).to_ascii_lowercase(),
+            "arch": "unknown",
+            "probeHost": manual.probe_host,
+            "probePort": manual.probe_port,
+            "lastProbeError": manual.last_probe_error,
+            "liveTasks": 0,
+            "waitingTasks": 0,
+            "openTickets": 0,
+            "projects": [],
+        });
+        let manifest = ha_operators::node_registry_op::NodeCapabilityManifest {
+            platform: manual.platform,
+            suggested_node_type: Some(manual.node_type),
+            services: manual.services.clone(),
+            agent_tier: ha_operators::node_registry_op::AgentTier::Tier0RemoteExecOnly,
+            storage_spec: manual.storage_spec.clone(),
+            probe_latency_ms: manual.last_latency_ms,
+            last_probed_at_ms: manual.last_probed_at_ms,
+        };
+        enrich_node_json(
+            &manual.node_id,
+            &manual.display_name,
+            &format!("{:?}", manual.platform),
+            manual.last_online,
+            false,
+            false,
+            true,
+            Some(manifest),
+            manual.last_latency_ms,
+            manual.last_probed_at_ms,
+            &cluster,
+            &mut m_entry,
+        );
+        nodes.push(m_entry);
+    }
+
+    let has_active_ceo = cluster
+        .active_ceo_node_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let can_mutate_global_registry = st.runtime.check_global_registry_mutable().is_ok();
+    let storage_pool = st.runtime.storage_pool_snapshot(None);
 
     Json(json!({
         "ok": true,
         "selfNodeId": cluster.local_node_id,
         "activeCeoNodeId": cluster.active_ceo_node_id,
+        "hasActiveCeo": has_active_ceo,
+        "canMutateGlobalRegistry": can_mutate_global_registry,
+        "storagePool": storage_pool,
         "nodes": nodes,
     }))
 }
@@ -321,7 +498,7 @@ pub async fn get_nodes_metrics(State(st): State<AppState>) -> Json<Value> {
                     .unwrap_or(dev_id)
                     .to_string(),
                 nickname: nick,
-                role: "local_president",
+                role: "node_master",
                 online: true,
                 os: m
                     .get("os")

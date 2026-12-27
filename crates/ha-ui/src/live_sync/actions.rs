@@ -998,6 +998,51 @@ pub fn ingest_http_response(
     when(
         matches!(
             tag,
+            "op:cluster.designate_ceo"
+                | "op:node.update_override"
+                | "op:node.register_manual"
+                | "op:node.archive"
+                | "op:storage.set_default"
+                | "op:storage.probe_node"
+        ),
+        || {
+            let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let notice = if ok {
+                match tag {
+                    "op:cluster.designate_ceo" => "已更新 Active CEO 指定".to_string(),
+                    "op:node.register_manual" => {
+                        store.manual_node_form_open = false;
+                        "已登记 Tier 0 节点并触发探活".to_string()
+                    }
+                    "op:node.update_override" => "已保存节点覆盖配置".to_string(),
+                    "op:node.archive" => "已更新节点归档状态".to_string(),
+                    "op:storage.set_default" => "已更新默认存储路由".to_string(),
+                    "op:storage.probe_node" => {
+                        let online = val.get("online").and_then(Value::as_bool).unwrap_or(false);
+                        if online {
+                            let ms = val.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
+                            format!("探活在线（{ms}ms）")
+                        } else {
+                            let err = val.get("error").and_then(Value::as_str).unwrap_or("离线");
+                            format!("探活失败：{err}")
+                        }
+                    }
+                    _ => "操作已完成".to_string(),
+                }
+            } else {
+                val.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("操作失败")
+                    .to_string()
+            };
+            store.node_action_notice = Some(notice);
+            push_get_effect(store, "nodes", "api/nodes");
+            push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
+        },
+    );
+    when(
+        matches!(
+            tag,
             "state_snapshot" | "runtime_status" | "snapshot" | "tasks"
         ),
         || hydrate_runtime_and_tasks(store, &val),

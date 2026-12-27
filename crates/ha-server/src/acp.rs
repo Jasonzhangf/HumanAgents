@@ -53,7 +53,7 @@ const fn acp_row(method: &'static str, exec: AcpExec) -> (&'static str, AcpExec)
 fn cluster_role_label(role: ClusterNodeRole) -> &'static str {
     match role {
         ClusterNodeRole::ActiveCeo => "active_ceo",
-        ClusterNodeRole::LocalPresident => "local_president",
+        ClusterNodeRole::NodeMaster => "node_master",
     }
 }
 

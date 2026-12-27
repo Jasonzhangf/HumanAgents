@@ -1,5 +1,6 @@
 // @chip:circuit-pure
 use super::*;
+use crate::store::{NodeRegistryRow, StoragePoolUiState};
 use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
 
 pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
@@ -1065,10 +1066,191 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
     recompute_project_task_counts(store);
 }
 
+pub(crate) fn display_cluster_role_label(raw: &str) -> &'static str {
+    if raw == "active_ceo" {
+        "Active CEO"
+    } else {
+        "Node Master"
+    }
+}
+
 pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
     let Some(nodes_arr) = val.get("nodes").and_then(Value::as_array) else {
         return;
     };
+    let is_full_registry = val.get("storagePool").is_some()
+        || nodes_arr.iter().any(|n| n.get("nodeType").is_some());
+
+    if is_full_registry {
+        store.active_ceo_node_id = val
+            .get("activeCeoNodeId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        store.has_active_ceo = val
+            .get("hasActiveCeo")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| store.active_ceo_node_id.is_some());
+        store.can_mutate_global_registry = val
+            .get("canMutateGlobalRegistry")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if let Some(sp) = val.get("storagePool") {
+            let mut proj_ov = Vec::new();
+            if let Some(map) = sp.get("projectOverrides").and_then(Value::as_object) {
+                for (k, v) in map {
+                    if let Some(nid) = v.as_str() {
+                        proj_ov.push((k.clone(), nid.to_string()));
+                    }
+                }
+            }
+            let resolved = sp.get("resolvedDefault").filter(|v| !v.is_null());
+            let alert = sp.get("failClosedAlert").filter(|v| !v.is_null());
+            store.storage_pool = StoragePoolUiState {
+                global_default_node_id: sp
+                    .get("globalDefaultNodeId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+                project_overrides: proj_ov,
+                resolved_default_node_id: resolved
+                    .and_then(|r| r.get("nodeId"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                resolved_default_name: resolved
+                    .and_then(|r| r.get("displayName"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                resolved_scope: resolved
+                    .and_then(|r| r.get("scope"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                fail_closed_node_id: alert
+                    .and_then(|a| a.get("nodeId"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                fail_closed_scope: alert
+                    .and_then(|a| a.get("scope"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+            };
+        }
+
+        let prev_metrics: std::collections::BTreeMap<String, (String, String)> = store
+            .node_metrics
+            .iter()
+            .map(|m| (m.host_id.clone(), (m.cpu_mem_label.clone(), m.status_label.clone())))
+            .collect();
+        let mut reg_rows = Vec::with_capacity(nodes_arr.len());
+        for n in nodes_arr {
+            let node_id = n.get("nodeId").and_then(Value::as_str).unwrap_or("").trim();
+            if node_id.is_empty() {
+                continue;
+            }
+            let is_self = n.get("isSelf").and_then(Value::as_bool).unwrap_or(false);
+            let raw_role = n
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or(if is_self { "active_ceo" } else { "node_master" });
+            let display_name = n
+                .get("displayName")
+                .or_else(|| n.get("nickname"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(node_id)
+                .to_string();
+            let online = n.get("online").and_then(Value::as_bool).unwrap_or(false);
+            let services: Vec<String> = n
+                .get("services")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let storage_spec = n.get("storageSpec").filter(|v| !v.is_null());
+            let storage_protocols: Vec<String> = storage_spec
+                .and_then(|s| s.get("protocols"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (prev_cpu, prev_status) = prev_metrics
+                .get(node_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    (
+                        if online { "在线就绪".into() } else { "离线".into() },
+                        if online { "正常".into() } else { "离线".into() },
+                    )
+                });
+            reg_rows.push(NodeRegistryRow {
+                node_id: node_id.to_string(),
+                display_name,
+                role: raw_role.to_string(),
+                role_label: display_cluster_role_label(raw_role).to_string(),
+                is_self,
+                online,
+                has_human_agent: n.get("hasHumanAgent").and_then(Value::as_bool).unwrap_or(false),
+                is_manual: n.get("isManual").and_then(Value::as_bool).unwrap_or(false),
+                has_override: n.get("hasOverride").and_then(Value::as_bool).unwrap_or(false),
+                archived: n.get("archived").and_then(Value::as_bool).unwrap_or(false),
+                node_type: n.get("nodeType").and_then(Value::as_str).unwrap_or("host").to_string(),
+                platform: n.get("platform").and_then(Value::as_str).unwrap_or("unknown").to_string(),
+                services,
+                agent_tier: n
+                    .get("agentTier")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tier0_remote_exec_only")
+                    .to_string(),
+                note: n.get("note").and_then(Value::as_str).unwrap_or("").to_string(),
+                has_storage: storage_spec.is_some(),
+                storage_protocols,
+                storage_mount_hint: storage_spec
+                    .and_then(|s| s.get("mountHint"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                storage_priority: storage_spec
+                    .and_then(|s| s.get("priority"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(100) as u32,
+                is_global_default_storage: n
+                    .get("isGlobalDefaultStorage")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                probe_latency_ms: n.get("probeLatencyMs").and_then(Value::as_u64),
+                probe_host: n.get("probeHost").and_then(Value::as_str).unwrap_or("").to_string(),
+                probe_port: n.get("probePort").and_then(Value::as_u64).map(|p| p as u16),
+                endpoint_url: n.get("endpointUrl").and_then(Value::as_str).unwrap_or("").to_string(),
+                cpu_mem_label: prev_cpu,
+                status_label: prev_status,
+            });
+        }
+        store.node_registry = reg_rows;
+        let sel_valid = store
+            .selected_node_id
+            .as_deref()
+            .is_some_and(|sid| store.node_registry.iter().any(|r| r.node_id == sid));
+        if !sel_valid {
+            store.selected_node_id = store
+                .node_registry
+                .iter()
+                .find(|r| !r.archived)
+                .map(|r| r.node_id.clone());
+        }
+        return;
+    }
+
     let mut hosts = Vec::new();
     let mut metric_rows = Vec::new();
 
@@ -1220,24 +1402,32 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
             },
         );
 
+        let role_label = display_cluster_role_label(role);
         metric_rows.push(NodeMetricRow {
             host_id: node_id.to_string(),
             display_name: name.clone(),
-            role_label: role.to_string(),
-            cpu_mem_label,
-            status_label,
+            role_label: role_label.to_string(),
+            cpu_mem_label: cpu_mem_label.clone(),
+            status_label: status_label.clone(),
             online,
         });
 
         hosts.push(DiscoveredHostNode {
             host_id: node_id.to_string(),
             display_name: name,
-            lease_role_label: role.to_string(),
+            lease_role_label: role_label.to_string(),
             tailscale_host,
             lan_host,
             online,
             is_self,
         });
+
+        if let Some(reg) = store.node_registry.iter_mut().find(|r| r.node_id == node_id) {
+            reg.cpu_mem_label = cpu_mem_label;
+            reg.status_label = status_label;
+            reg.online = online;
+            reg.role_label = role_label.to_string();
+        }
     }
 
     store.hosts = hosts;

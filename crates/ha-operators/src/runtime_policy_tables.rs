@@ -52,36 +52,15 @@ pub const CLUSTER_LEASE_TICK_TABLE: &[ClusterLeaseTickRule] = &[
         action: ClusterLeaseTickAction::BroadcastCeoHeartbeat,
     },
     ClusterLeaseTickRule {
-        role: ClusterNodeRole::LocalPresident,
-        lease_should_elect: Some(true),
-        has_configured_ceo_url: Some(false),
-        has_active_ceo_node: None,
-        action: ClusterLeaseTickAction::PromoteLocalToActiveCeo,
-    },
-    ClusterLeaseTickRule {
-        role: ClusterNodeRole::LocalPresident,
-        lease_should_elect: Some(true),
-        has_configured_ceo_url: Some(true),
-        has_active_ceo_node: Some(true),
-        action: ClusterLeaseTickAction::SendInfraSyncToActiveCeo,
-    },
-    ClusterLeaseTickRule {
-        role: ClusterNodeRole::LocalPresident,
-        lease_should_elect: Some(true),
-        has_configured_ceo_url: Some(true),
-        has_active_ceo_node: Some(false),
-        action: ClusterLeaseTickAction::Noop,
-    },
-    ClusterLeaseTickRule {
-        role: ClusterNodeRole::LocalPresident,
-        lease_should_elect: Some(false),
+        role: ClusterNodeRole::NodeMaster,
+        lease_should_elect: None,
         has_configured_ceo_url: None,
         has_active_ceo_node: Some(true),
         action: ClusterLeaseTickAction::SendInfraSyncToActiveCeo,
     },
     ClusterLeaseTickRule {
-        role: ClusterNodeRole::LocalPresident,
-        lease_should_elect: Some(false),
+        role: ClusterNodeRole::NodeMaster,
+        lease_should_elect: None,
         has_configured_ceo_url: None,
         has_active_ceo_node: Some(false),
         action: ClusterLeaseTickAction::Noop,
@@ -758,10 +737,10 @@ const CLUSTER_NODE_ROLE_TABLE: &[ClusterNodeRoleRule] = &[
         aliases: &["active_ceo"],
     },
     ClusterNodeRoleRule {
-        role: ClusterNodeRole::LocalPresident,
-        fsm_role: ClusterRoleState::LocalPresident,
-        wire: "local_president",
-        aliases: &["local_president"],
+        role: ClusterNodeRole::NodeMaster,
+        fsm_role: ClusterRoleState::NodeMaster,
+        wire: "node_master",
+        aliases: &["node_master", "local_president"],
     },
 ];
 
@@ -772,7 +751,7 @@ pub fn parse_cluster_node_role(raw: Option<&str>) -> ClusterNodeRole {
     })
     .expect("CLUSTER_NODE_ROLE_TABLE aliases must be unique")
     .map(|rule| rule.role)
-    .unwrap_or(ClusterNodeRole::ActiveCeo)
+    .unwrap_or(ClusterNodeRole::NodeMaster)
 }
 
 pub fn cluster_node_role_wire(role: ClusterNodeRole) -> &'static str {

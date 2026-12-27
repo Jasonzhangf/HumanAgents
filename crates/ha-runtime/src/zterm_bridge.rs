@@ -51,6 +51,7 @@ impl KernelRuntime {
             "lanUrl": lan_url,
             "tailscaleUrl": tailscale_url,
             "udpPort": self.connection_routes.udp_punch.local_port(),
+            "capabilityManifest": self.local_capability_manifest(),
         })
     }
 

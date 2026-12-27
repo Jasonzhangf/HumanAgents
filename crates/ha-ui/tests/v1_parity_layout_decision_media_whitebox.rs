@@ -691,7 +691,7 @@ fn blackbox_v2_local_project_hides_workspace_category() {
     assert_eq!(nodes["ok"], true);
     let nodes_html = nodes["payload"]["shellHtml"].as_str().unwrap_or("");
     assert!(
-        nodes_html.contains("远程节点监控") && nodes_html.contains("低功耗静默节流模式"),
+        nodes_html.contains("网络节点控制中心") && nodes_html.contains("低功耗静默节流模式"),
         "sidebar remote monitor entry must open dedicated Nodes panel: {nodes_html}"
     );
     assert!(
