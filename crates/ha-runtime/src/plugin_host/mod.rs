@@ -11,6 +11,7 @@
 //! - [`compat_import`]: idempotent read-only import from legacy `overrides/state.json`.
 
 pub mod compat_import;
+pub mod cordis;
 pub mod discovery;
 pub mod registry;
 pub mod rehearsal;
@@ -22,6 +23,10 @@ mod tests;
 
 pub use compat_import::{
     import_legacy_hot_overrides, sync_legacy_overrides_into_plugins, CompatImportReport,
+};
+pub use cordis::{
+    CordisBus, CordisFiberSnapshot, CordisGraphSnapshot, CordisMountOutcome, CordisScope,
+    CordisServiceBinding, CordisUpgradeOutcome, FiberSpec, ServiceSpec,
 };
 pub use discovery::{DiscoveredSidecarPlugin, SidecarDiscoveryReport, SidecarPluginDiscovery};
 pub use registry::{PluginRegistry, PromotePluginOutcome};
@@ -56,6 +61,7 @@ pub const DEFAULT_OBSERVING_FAILURE_THRESHOLD: u32 = 3;
 pub struct PluginHost {
     pub registry: PluginRegistry,
     pub sidecar: SidecarHost,
+    pub cordis: CordisBus,
     data_root: PathBuf,
     pub(crate) rehearsal_sessions: Mutex<BTreeMap<SidecarSlotKey, RehearsalRunMetrics>>,
 }
@@ -68,9 +74,15 @@ impl PluginHost {
         Self {
             registry: PluginRegistry::new(plugins_root),
             sidecar: SidecarHost::new(run_dir),
+            cordis: CordisBus::new(),
             data_root,
             rehearsal_sessions: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Returns a read-only snapshot of the native Cordis composition graph.
+    pub fn cordis_snapshot(&self) -> CordisGraphSnapshot {
+        self.cordis.snapshot()
     }
 
     pub fn plugins_dir(&self) -> &Path {
@@ -138,7 +150,26 @@ impl PluginHost {
         version: &str,
         human_confirmed: bool,
     ) -> Result<PromotePluginOutcome, String> {
-        rehearsal::promote_plugin_with_drain(self, plugin_id, version, human_confirmed).await
+        self.promote_plugin_with_gate1(plugin_id, version, human_confirmed, false)
+            .await
+    }
+
+    /// Risk-tiered promotion honoring Gate 1 `autoPromoteLowRisk` opt-in for `Low` risk plugins.
+    pub async fn promote_plugin_with_gate1(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        human_confirmed: bool,
+        gate1_auto_promote_opted_in: bool,
+    ) -> Result<PromotePluginOutcome, String> {
+        rehearsal::promote_plugin_with_drain_and_gate1(
+            self,
+            plugin_id,
+            version,
+            human_confirmed,
+            gate1_auto_promote_opted_in,
+        )
+        .await
     }
 
     /// Rolls back `plugin_id` to its `lkg_version`, respawning LKG if needed and draining the

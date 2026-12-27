@@ -11,10 +11,15 @@ set -euo pipefail
 # Also supports partial Sidecar Plugin OTA without touching or restarting humanagent-rs:
 #   scripts/stage-ota-release.sh --plugin <id> [--plugin-version <ver>] [--manifest <path>]
 
+# Also supports zero-restart Web/WASM UI hot swap without rebuilding or restarting humanagent-rs:
+#   scripts/stage-ota-release.sh --ui-only [--force]
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 SEAL_BEDROCK=0
+UI_ONLY=0
+FORCE_OVERWRITE=0
 PLUGIN_ID=""
 PLUGIN_VERSION=""
 PLUGIN_MANIFEST=""
@@ -23,6 +28,14 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --seal-bedrock)
       SEAL_BEDROCK=1
+      shift
+      ;;
+    --ui-only)
+      UI_ONLY=1
+      shift
+      ;;
+    --force)
+      FORCE_OVERWRITE=1
       shift
       ;;
     --plugin)
@@ -84,6 +97,151 @@ PORT="${HA_PORT:-10086}"
 DATA_ROOT="${HA_DATA_ROOT:-$HOME/.humanagent}"
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')"
 PKG_VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/' || echo '0.1.0')"
+
+if [ "$UI_ONLY" -eq 1 ]; then
+  if [ -n "$PLUGIN_ID" ]; then
+    echo "ERROR: --ui-only cannot be combined with --plugin" >&2
+    exit 2
+  fi
+  UI_DIR="$ROOT_DIR/docs/ui"
+  UI_V2_DIR="$UI_DIR/v2"
+  echo "==> Building ha-ui WebAssembly bundle (--ui-only; kernel binary untouched)"
+  cargo build --release --target wasm32-unknown-unknown -p ha-ui
+
+  TARGET_DIR="$(cargo metadata --format-version=1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || echo "${CARGO_TARGET_DIR:-$ROOT_DIR/target}")"
+  WASM_PATH="$TARGET_DIR/wasm32-unknown-unknown/release/ha_ui.wasm"
+  if [ ! -f "$WASM_PATH" ]; then
+    echo "ERROR: built ha_ui.wasm missing at $WASM_PATH" >&2
+    exit 1
+  fi
+  cp "$WASM_PATH" "$UI_V2_DIR/ha_ui.wasm"
+  node scripts/sync-client-wasm-ui.mjs --write-manifest >/dev/null
+  node scripts/sync-client-wasm-ui.mjs --dest "$ROOT_DIR/clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI" >/dev/null
+
+  UI_VER="$(python3 - "$UI_V2_DIR" "${PKG_VER}-${GIT_SHA}" <<'PY'
+import json, os, re, sys
+
+ui_dir, fallback_ver = sys.argv[1:3]
+manifest_path = os.path.join(ui_dir, "ui-version.json")
+if not os.path.isfile(manifest_path):
+    raise SystemExit(f"ERROR: missing UI manifest at {manifest_path}")
+with open(manifest_path, "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, dict):
+    raise SystemExit("ERROR: ui-version.json must be a JSON object")
+
+assets = data.get("bundleAssets")
+if not isinstance(assets, dict) or not assets:
+    raise SystemExit("ERROR: ui-version.json must define non-empty bundleAssets object")
+for rel in assets:
+    if not isinstance(rel, str) or not rel or ".." in rel or rel.startswith("/"):
+        raise SystemExit(f"ERROR: invalid asset path in ui-version.json: {rel!r}")
+    asset_path = os.path.join(ui_dir, rel)
+    if not os.path.isfile(asset_path):
+        raise SystemExit(f"ERROR: listed UI asset missing: {asset_path}")
+
+ui_ver = str(data.get("uiVersion") or "").strip()
+build_id = str(data.get("buildId") or "").strip()
+if ui_ver and build_id:
+    ver = f"{ui_ver}-{build_id}"
+elif ui_ver:
+    ver = ui_ver
+else:
+    ver = fallback_ver
+
+ver = re.sub(r"[^a-zA-Z0-9._+-]", "-", ver).strip(".-")
+if not ver or ".." in ver:
+    raise SystemExit(f"ERROR: invalid derived UI version: {ver!r}")
+print(ver)
+PY
+)"
+
+  VERSIONS_ROOT="$DATA_ROOT/plugins/ha-ui/versions"
+  SNAP_DIR="$VERSIONS_ROOT/$UI_VER"
+  mkdir -p "$VERSIONS_ROOT"
+  if [ -d "$SNAP_DIR" ] && [ -n "$(ls -A "$SNAP_DIR" 2>/dev/null || true)" ]; then
+    if [ "$FORCE_OVERWRITE" -ne 1 ]; then
+      echo "ERROR: immutable UI version snapshot already exists at $SNAP_DIR (pass --force to overwrite)" >&2
+      exit 1
+    fi
+    rm -rf "$SNAP_DIR"
+  fi
+  SNAP_TMP="$VERSIONS_ROOT/.${UI_VER}.staging.$$"
+  rm -rf "$SNAP_TMP"
+  cp -R "$UI_V2_DIR" "$SNAP_TMP"
+  mv "$SNAP_TMP" "$SNAP_DIR"
+
+  # Prune older immutable ha-ui snapshots keeping newest 3 and never removing active/lkg.
+  PRUNED_COUNT="$(python3 - "$DATA_ROOT/plugins/state.json" "$VERSIONS_ROOT" 3 <<'PY'
+import json, os, shutil, sys
+
+state_path, versions_root, keep_str = sys.argv[1:4]
+keep_n = max(int(keep_str), 0)
+pinned = set()
+if os.path.isfile(state_path):
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+        entry = (state.get("plugins") or {}).get("ha-ui") or {}
+        for key in ("activeVersion", "lkgVersion"):
+            val = entry.get(key)
+            if isinstance(val, str) and val:
+                pinned.add(val)
+    except Exception:
+        pass
+
+dirs = []
+for name in os.listdir(versions_root):
+    if name.startswith("."):
+        continue
+    full = os.path.join(versions_root, name)
+    if os.path.isdir(full):
+        dirs.append((os.path.getmtime(full), name, full))
+
+dirs.sort(key=lambda item: (item[0], item[1]))
+newest_keep = {item[1] for item in dirs[-keep_n:]} if keep_n > 0 else set()
+keep = pinned | newest_keep
+pruned = 0
+for _, name, full in dirs:
+    if name not in keep:
+        shutil.rmtree(full)
+        pruned += 1
+print(pruned)
+PY
+)"
+
+  # Atomically swap $DATA_ROOT/ui/v2 without restarting humanagent-rs.
+  LIVE_UI_PARENT="$DATA_ROOT/ui"
+  LIVE_UI_DIR="$LIVE_UI_PARENT/v2"
+  STAGING_UI_DIR="$LIVE_UI_PARENT/.v2.staging.$$"
+  PREV_UI_DIR="$LIVE_UI_PARENT/.v2.prev.$$"
+  mkdir -p "$LIVE_UI_PARENT"
+  rm -rf "$STAGING_UI_DIR" "$PREV_UI_DIR"
+  cp -R "$UI_V2_DIR" "$STAGING_UI_DIR"
+  if [ -e "$LIVE_UI_DIR" ]; then
+    mv "$LIVE_UI_DIR" "$PREV_UI_DIR"
+  fi
+  if ! mv "$STAGING_UI_DIR" "$LIVE_UI_DIR"; then
+    if [ -e "$PREV_UI_DIR" ]; then
+      mv "$PREV_UI_DIR" "$LIVE_UI_DIR" || true
+    fi
+    rm -rf "$STAGING_UI_DIR"
+    echo "ERROR: atomic UI swap failed; rolled back previous $LIVE_UI_DIR" >&2
+    exit 1
+  fi
+  rm -rf "$PREV_UI_DIR"
+
+  echo "==> UI-only hot swap complete (version: ${UI_VER})"
+  echo "==> Immutable snapshot: $SNAP_DIR (pruned older snapshots: ${PRUNED_COUNT})"
+  echo "==> Live UI directory:  $LIVE_UI_DIR"
+  echo "==> Kernel daemon binary was NOT rebuilt or restarted."
+  if curl -sf --connect-timeout 2 --max-time 5 "http://127.0.0.1:${PORT}/api/daemon/update/status" >/dev/null 2>&1; then
+    echo "==> Daemon reachable at http://127.0.0.1:${PORT} (refresh browser to load ${UI_VER})."
+  else
+    echo "==> Daemon update status endpoint not reachable on port ${PORT} (skipped notify)."
+  fi
+  exit 0
+fi
 
 if [ -n "$PLUGIN_ID" ]; then
   if ! printf '%s' "$PLUGIN_ID" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,63}$' || printf '%s' "$PLUGIN_ID" | grep -q '\.\.'; then

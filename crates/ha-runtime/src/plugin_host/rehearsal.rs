@@ -10,6 +10,7 @@
 //!   version-bound `RehearsalReceipt`, transitions lifecycle via FSM, and unbinds the rehearsal
 //!   route cleanly.
 
+use super::cordis::{CordisScope, FiberSpec, ServiceSpec};
 use super::registry::{PluginRegistry, PromotePluginOutcome};
 use super::routing::{bind_rehearsal_project, unbind_rehearsal_project};
 use super::sidecar::SidecarSlotKey;
@@ -296,6 +297,35 @@ pub async fn begin_rehearsal(
     }
 
     let key = SidecarSlotKey::new(plugin_id, version);
+    let scope = host.cordis.fork_scope(CordisScope::Rehearsal {
+        plugin_id: plugin_id.to_string(),
+        version: version.to_string(),
+    });
+    if host
+        .cordis
+        .snapshot()
+        .fibers
+        .iter()
+        .any(|f| f.fiber_id == project_id)
+    {
+        if let Err(err) = host.cordis.dispose_fiber(&project_id) {
+            eprintln!("[plugin-host][rehearsal] stale rehearsal fiber dispose for {project_id}: {err}");
+        }
+    }
+    let provides = vec![ServiceSpec {
+        name: format!("plugin:{plugin_id}"),
+        contract_version: manifest.protocol_version.to_string(),
+    }];
+    if let Err(err) = host.cordis.mount_fiber(FiberSpec {
+        fiber_id: project_id.clone(),
+        plugin_id: plugin_id.to_string(),
+        version: version.to_string(),
+        scope,
+        provides,
+        injects: Vec::new(),
+    }) {
+        eprintln!("[plugin-host][rehearsal] failed to mount rehearsal fiber {project_id}: {err}");
+    }
     host.rehearsal_sessions
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -381,6 +411,9 @@ pub async fn complete_rehearsal(
 
     let entry = host.registry.record_rehearsal_receipt(&receipt)?;
     let route_unbound = unbind_rehearsal_project(&host.registry, &project_id, plugin_id)?.is_some();
+    if let Err(err) = host.cordis.dispose_fiber(&project_id) {
+        eprintln!("[plugin-host][rehearsal] failed to dispose rehearsal fiber {project_id}: {err}");
+    }
     let passed = ha_operators::fsm::is_rehearsal_receipt_valid(&receipt, plugin_id, version);
 
     if !passed {
@@ -411,17 +444,33 @@ pub async fn complete_rehearsal(
     })
 }
 
-/// Evaluates risk-tiered promotion (`PLUGIN_PROMOTION_AUTHORITY_TABLE`) and, on approval,
-/// drains the previous active Sidecar slot and transitions the plugin to `Observing`.
+/// Evaluates risk-tiered promotion (`PLUGIN_PROMOTION_AUTHORITY_TABLE`, defaulting
+/// `gate1_auto_promote_opted_in = false`) and, on approval, drains the previous active Sidecar
+/// slot and transitions the plugin to `Observing`.
 pub async fn promote_plugin_with_drain(
     host: &PluginHost,
     plugin_id: &str,
     version: &str,
     human_confirmed: bool,
 ) -> Result<PromotePluginOutcome, String> {
-    let outcome = host
-        .registry
-        .evaluate_and_promote_plugin(plugin_id, version, human_confirmed)?;
+    promote_plugin_with_drain_and_gate1(host, plugin_id, version, human_confirmed, false).await
+}
+
+/// Evaluates risk-tiered promotion honoring Gate 1 `autoPromoteLowRisk` opt-in for `Low` risk
+/// plugins and drains the previous active Sidecar slot on approval.
+pub async fn promote_plugin_with_drain_and_gate1(
+    host: &PluginHost,
+    plugin_id: &str,
+    version: &str,
+    human_confirmed: bool,
+    gate1_auto_promote_opted_in: bool,
+) -> Result<PromotePluginOutcome, String> {
+    let outcome = host.registry.evaluate_and_promote_plugin_with_gate1(
+        plugin_id,
+        version,
+        human_confirmed,
+        gate1_auto_promote_opted_in,
+    )?;
     let PromotePluginOutcome::PromotedToDraining {
         previous_active, ..
     } = outcome
