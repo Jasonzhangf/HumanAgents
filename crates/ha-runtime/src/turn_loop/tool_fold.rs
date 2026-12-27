@@ -112,33 +112,6 @@ pub(crate) fn fold_old_tool_outputs_amortized_with_tunables(
         .map(|tc| (tc.call_id.clone(), tc.name.clone()))
         .collect();
     for (idx, orig_chars) in eligible {
-        let existing_spill =
-            extract_existing_spill_path(&messages[idx].content).filter(|p| Path::new(p).is_file());
-        let spill_path = match existing_spill {
-            Some(path) => path,
-            None => {
-                if let Err(err) = ha_store::ensure_dir_exists(spill_dir) {
-                    eprintln!(
-                        "[ha-runtime][tool-fold] spill dir create failed for {task_id}: {err}"
-                    );
-                    continue;
-                }
-                let call_seg = safe_file_segment(
-                    messages[idx].tool_call_id.as_deref().unwrap_or(""),
-                    idx,
-                );
-                let target = spill_dir.join(format!("{safe_task}-{call_seg}.txt"));
-                if let Err(err) = ha_store::write_file_atomic(&target, &messages[idx].content) {
-                    eprintln!(
-                        "[ha-runtime][tool-fold] spill write failed for {task_id} ({}): {err}",
-                        target.display()
-                    );
-                    continue;
-                }
-                target.display().to_string()
-            }
-        };
-
         let call_id = messages[idx]
             .tool_call_id
             .as_deref()
@@ -149,10 +122,46 @@ pub(crate) fn fold_old_tool_outputs_amortized_with_tunables(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("tool");
-        let preview = compact_preview(&messages[idx].content, preview_max_chars);
-        let folded = format!(
-            "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
+        let is_checkpoint_journal_tool = matches!(
+            tool_name,
+            "checkpoint.read" | "checkpoint.search" | "checkpoint.tree" | "checkpoint.op"
         );
+        let preview = compact_preview(&messages[idx].content, preview_max_chars);
+        let folded = if is_checkpoint_journal_tool {
+            format!(
+                "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars}]\n{preview}\n... (folded older checkpoint/journal read to save context; re-query directly via checkpoint.op(action=\"read\", checkpointId=..., keyword=..., seq=..., full=true) instead of reading spill files)"
+            )
+        } else {
+            let existing_spill = extract_existing_spill_path(&messages[idx].content)
+                .filter(|p| Path::new(p).is_file());
+            let spill_path = match existing_spill {
+                Some(path) => path,
+                None => {
+                    if let Err(err) = ha_store::ensure_dir_exists(spill_dir) {
+                        eprintln!(
+                            "[ha-runtime][tool-fold] spill dir create failed for {task_id}: {err}"
+                        );
+                        continue;
+                    }
+                    let call_seg = safe_file_segment(
+                        messages[idx].tool_call_id.as_deref().unwrap_or(""),
+                        idx,
+                    );
+                    let target = spill_dir.join(format!("{safe_task}-{call_seg}.txt"));
+                    if let Err(err) = ha_store::write_file_atomic(&target, &messages[idx].content) {
+                        eprintln!(
+                            "[ha-runtime][tool-fold] spill write failed for {task_id} ({}): {err}",
+                            target.display()
+                        );
+                        continue;
+                    }
+                    target.display().to_string()
+                }
+            };
+            format!(
+                "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
+            )
+        };
         let folded_chars = folded.chars().count();
         messages[idx].content = folded;
         report.folded_count += 1;
@@ -401,6 +410,51 @@ mod tests {
                 .content
                 .contains(&format!("full_output={}]", stale_path.display())),
             "folded header must not point to missing stale spill"
+        );
+    }
+
+    #[test]
+    fn checkpoint_read_fold_skips_spill_file_and_guides_native_requery() {
+        let tmp = TempRoot::new("tool-fold-ckpt");
+        let spill_dir = tmp.0.join(".ha-tmp").join("spills");
+        let mut msgs = Vec::new();
+        for i in 0..14 {
+            let cid = format!("ckpt-{i}");
+            let tool_name = if i == 0 {
+                "checkpoint.read"
+            } else {
+                "exec_command"
+            };
+            msgs.push(ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                tool_calls: vec![ha_types::ToolCall {
+                    call_id: cid.clone(),
+                    name: tool_name.to_string(),
+                    arguments: std::collections::BTreeMap::new(),
+                }],
+                tool_call_id: None,
+                images: Vec::new(),
+            });
+            msgs.push(tool_msg(&cid, "C".repeat(3_500)));
+        }
+
+        let report = fold_old_tool_outputs_amortized("task-ckpt", &spill_dir, 0, &mut msgs);
+        assert!(report.folded_count >= 1);
+        let ckpt_spill = spill_dir.join("task-ckpt-ckpt-0.txt");
+        assert!(
+            !ckpt_spill.exists(),
+            "checkpoint.read must not materialize a spill file at {}",
+            ckpt_spill.display()
+        );
+        let folded_ckpt = &msgs[1].content;
+        assert!(
+            folded_ckpt.contains(r#"checkpoint.op(action="read""#),
+            "expected native checkpoint.op re-query hint, got: {folded_ckpt}"
+        );
+        assert!(
+            !folded_ckpt.contains("use fs.read on full_output"),
+            "checkpoint.read fold must not tell model to fs.read a spill file"
         );
     }
 }

@@ -282,13 +282,25 @@ fn emit_composer_quick_toolbar(
         |n| format!("+图片 ({n})"),
         |_| "+图片".to_string(),
     );
-    let model_lbl = mux::mux2_owned(
-        vm.active_model.trim().is_empty(),
-        vm.active_provider.to_string(),
-        format!("{} · {}", vm.active_provider, vm.active_model),
+    let clean_model = vm.active_model.trim();
+    let clean_provider = vm.active_provider.trim();
+    let btn_lbl = mux::mux2_owned(
+        clean_model.is_empty(),
+        clean_provider.to_string(),
+        clean_model.to_string(),
+    );
+    let tooltip_lbl = mux::mux2_owned(
+        clean_model.is_empty(),
+        clean_provider.to_string(),
+        mux::mux2_owned(
+            clean_provider.is_empty(),
+            clean_model.to_string(),
+            format!("{clean_model} · {clean_provider}"),
+        ),
     );
     let img_label = escape_html(&img_lbl);
-    let model_label = escape_html(&model_lbl);
+    let model_label = escape_html(&btn_lbl);
+    let model_tooltip = escape_html(&tooltip_lbl);
     let context_ring = render_context_ring(vm.context_pct);
     let more_cls = mux::mux2(vm.composer_more_open, " is-open", "");
     let more_aria = mux::mux2(vm.composer_more_open, "true", "false");
@@ -296,7 +308,7 @@ fn emit_composer_quick_toolbar(
     let plus_cls = mux::mux2(vm.composer_plus_open, " is-open", "");
     let plus_aria = mux::mux2(vm.composer_plus_open, "true", "false");
     format!(
-        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_label}" aria-label="当前模型：{model_label}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
+        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button>{context_ring}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
     )
 }
 
@@ -791,6 +803,29 @@ mod tests {
         assert!(drawer.contains("v2-prov-picker-grid"));
         assert!(drawer.contains("Codex OAuth"));
         assert!(!drawer.contains("3b82f6"));
+    }
+
+    #[test]
+    fn composer_model_picker_defaults_to_model_and_keeps_provider_in_tooltip() {
+        let mut store = UiV2AppStore::new(392);
+        store.provider_model.active_provider = "RCC Responses".into();
+        store.provider_model.active_model = "omlx.DeepSeek-V4.1-Flash-1214-abliterated".into();
+        let dock = render_composer_dock_chip(&store).unwrap();
+        assert!(
+            dock.contains(
+                r#"title="omlx.DeepSeek-V4.1-Flash-1214-abliterated · RCC Responses" aria-label="当前模型：omlx.DeepSeek-V4.1-Flash-1214-abliterated · RCC Responses">omlx.DeepSeek-V4.1-Flash-1214-abliterated</button>"#
+            ),
+            "expected model-first button text with provider in tooltip, got: {dock}"
+        );
+
+        store.provider_model.active_model = "   ".into();
+        let fallback_dock = render_composer_dock_chip(&store).unwrap();
+        assert!(
+            fallback_dock.contains(
+                r#"title="RCC Responses" aria-label="当前模型：RCC Responses">RCC Responses</button>"#
+            ),
+            "expected provider fallback when model is empty, got: {fallback_dock}"
+        );
     }
 
     #[test]

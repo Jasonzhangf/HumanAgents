@@ -111,6 +111,9 @@ pub const TOOL_OUTPUT_SPILL_POLICY_TABLE: &[ToolOutputSpillPolicyRule] = &[
     spill(Some(true), ToolOutputLimitMatch::Exact, "fs.read", ToolSpillDisposition::SkipReadTool),
     spill(Some(true), ToolOutputLimitMatch::Exact, "file.read", ToolSpillDisposition::SkipReadTool),
     spill(Some(true), ToolOutputLimitMatch::Exact, "read_file", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "checkpoint.read", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "checkpoint.search", ToolSpillDisposition::SkipReadTool),
+    spill(Some(true), ToolOutputLimitMatch::Exact, "checkpoint.tree", ToolSpillDisposition::SkipReadTool),
     spill(Some(true), ToolOutputLimitMatch::Any, "*", ToolSpillDisposition::PersistSpillFile),
 ];
 
@@ -139,4 +142,28 @@ pub fn evaluate_tool_output_spill_policy(
     .and_then(|v| v.into_iter().next())
     .map(|rule| rule.disposition)
     .expect("TOOL_OUTPUT_SPILL_POLICY_TABLE has terminal Any rule")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_read_tools_skip_spill_file_creation() {
+        for tool in ["checkpoint.read", "checkpoint.search", "checkpoint.tree"] {
+            assert_eq!(
+                evaluate_tool_output_spill_policy(tool, true),
+                ToolSpillDisposition::SkipReadTool,
+                "{tool} must not spill into .ha-tmp/spills/"
+            );
+            assert_eq!(
+                evaluate_tool_output_spill_policy(tool, false),
+                ToolSpillDisposition::NoSpillNeeded
+            );
+        }
+        assert_eq!(
+            evaluate_tool_output_spill_policy("exec_command", true),
+            ToolSpillDisposition::PersistSpillFile
+        );
+    }
 }

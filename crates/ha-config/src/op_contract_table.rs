@@ -1222,8 +1222,26 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Example: plan.update(focus=\"Running tests\", steps=[{\"title\":\"Verify\",\"status\":\"in_progress\"}])."),
     kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Read saved checkpoints, abandoned branches, or live-turn traces.",
-        &[opt("taskId", Str, "Defaults to current task."), opt("checkpointId", Str, "Target checkpointId."), opt("indexId", Str, "Optional indexId."), opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."), opt("includeTrace", Bool, "Include paginated trace entries."), opt("offset", Int, "Default 0."), opt("limit", Int, "Default 40, max 100."), opt("traceLimit", Int, "Compact trace cap (default 12, max 20).")])
+        "Read saved checkpoints, abandoned branches, or search/read journal traces in full.",
+        &[
+            opt("taskId", Str, "Defaults to current task."),
+            opt("checkpointId", Str, "Target checkpointId."),
+            opt("indexId", Str, "Optional indexId."),
+            opt("compact", Bool, "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload)."),
+            opt("includeTrace", Bool, "Include paginated trace entries."),
+            opt("keyword", Str, "Case-insensitive substring search in journal trace entries (auto-enables trace search)."),
+            opt("query", Str, "Alias for keyword."),
+            opt("kinds", StrArray, "Optional journal event kind filter (e.g. tool.call, tool.result, checkpoint, task.input)."),
+            opt("seq", Int, "Read one journal entry by exact seq in full (supports charOffset/charLimit)."),
+            opt("fromSeq", Int, "Lower bound journal seq (inclusive)."),
+            opt("toSeq", Int, "Upper bound journal seq (inclusive)."),
+            opt("full", Bool, "Default false: when true, omits 600/240-char field truncation for targeted checkpoint/entry reads."),
+            opt("charOffset", Int, "Character offset for paginating a long single entry or checkpoint full read (default 0)."),
+            opt("charLimit", Int, "Character page size for full single-entry/checkpoint reads (default 8000, max 11000)."),
+            opt("offset", Int, "Default 0."),
+            opt("limit", Int, "Default 40, max 100."),
+            opt("traceLimit", Int, "Compact trace cap (default 12, max 20)."),
+        ])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_ro("checkpoint.tree", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Inspect checkpoint tree: spine, abandoned branches, and load budget.",
@@ -1652,7 +1670,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("reclaimChildren", Bool, "Stop children"),
             opt("includeTrace", Bool, "Raw trace"),
             opt("keyword", Str, "Search"),
-            opt("params", AnyObj, "Extra"),
+            opt("params", AnyObj, "Extra (read: full, seq, fromSeq, toSeq, kinds, offset, limit, charOffset, charLimit)"),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
         .with_l2("Proactively compact with action='save' (title, conclusion, optional verifiedFacts/nextGoal) when a work phase settles or footer context >=45%: persists verified findings, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to mark the wrong branch abandoned and branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),

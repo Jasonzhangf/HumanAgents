@@ -296,14 +296,75 @@ fn compact_journal_entry_data(
     }
 }
 
+fn slice_chars_window(text: &str, char_offset: usize, char_limit: usize) -> (String, usize, bool, usize) {
+    let total = text.chars().count();
+    let start = char_offset.min(total);
+    let end = start.saturating_add(char_limit).min(total);
+    let slice: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+    let has_more = end < total;
+    (slice, total, has_more, end)
+}
+
+fn extract_match_snippet(
+    haystack: &str,
+    needle_lower: &str,
+    before_chars: usize,
+    after_chars: usize,
+) -> Option<String> {
+    let lower_hay = haystack.to_lowercase();
+    let byte_idx = lower_hay.find(needle_lower)?;
+    let match_char_start = lower_hay[..byte_idx].chars().count();
+    let match_char_len = needle_lower.chars().count();
+    let chars: Vec<char> = haystack.chars().collect();
+    let total = chars.len();
+    let start = match_char_start.saturating_sub(before_chars).min(total);
+    let end = match_char_start
+        .saturating_add(match_char_len)
+        .saturating_add(after_chars)
+        .min(total);
+    let mut out = String::new();
+    if start > 0 {
+        out.push_str("...");
+    }
+    out.extend(&chars[start..end]);
+    if end < total {
+        out.push_str("...");
+    }
+    Some(out)
+}
+
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
     let target_cid = ctx.args.trimmed("checkpointId");
     let compact = ctx.args.bool_or("compact", true);
     let include_trace = ctx.args.bool_or("includeTrace", false);
+    let keyword = ctx
+        .args
+        .trimmed("keyword")
+        .or_else(|| ctx.args.trimmed("query"));
+    let keyword_lower = keyword.map(|k| k.to_lowercase());
+    let kinds: Vec<String> = ctx
+        .args
+        .str_vec("kinds")
+        .into_iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let exact_seq = ctx.args.opt_u64("seq");
+    let from_seq_arg = ctx.args.opt_u64("fromSeq");
+    let to_seq_arg = ctx.args.opt_u64("toSeq");
+    let full = ctx.args.bool_or("full", false) || !compact;
+    let char_offset = ctx.args.u64_or("charOffset", 0) as usize;
+    let char_limit = ctx.args.u64_or("charLimit", 8_000).clamp(200, 11_000) as usize;
     let offset_explicit = ctx.args.opt_u64("offset").is_some();
     let offset = ctx.args.u64_or("offset", 0) as usize;
-    let limit = if compact {
+    let effective_include_trace = include_trace
+        || keyword.is_some()
+        || !kinds.is_empty()
+        || exact_seq.is_some()
+        || from_seq_arg.is_some()
+        || to_seq_arg.is_some();
+    let limit = if compact && !full {
         ctx.args
             .alias_u64(&["traceLimit", "limit"])
             .unwrap_or(12)
@@ -335,13 +396,15 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .iter()
         .map(|c| {
             let mut val = serde_json::to_value(c).unwrap_or(Value::Null);
-            if compact {
-                if let Some(obj) = val.as_object_mut() {
+            if let Some(obj) = val.as_object_mut() {
+                if compact {
                     if let Some(fp) = obj.remove("workspaceFingerprint") {
                         if !fp.is_null() {
                             obj.insert("hasWorkspaceFingerprint".into(), Value::Bool(true));
                         }
                     }
+                }
+                if !full {
                     if let Some(detail) = obj.get("detail").and_then(Value::as_str) {
                         if detail.chars().count() > 600 {
                             let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
@@ -387,54 +450,173 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         "checkpoints": projected_ckpts,
     });
 
-    if include_trace {
-        let selected = target_cid
-            .and_then(|cid| ckpts.iter().find(|c| c.checkpoint_id == cid))
-            .or_else(|| {
-                snap_opt
-                    .as_ref()
-                    .and_then(|s| s.active_checkpoint_id.as_deref())
-                    .and_then(|aid| ckpts.iter().find(|c| c.checkpoint_id == aid))
-            })
-            .or_else(|| ckpts.last());
+    if full && target_cid.is_some() && !effective_include_trace {
+        if let Some(first_val) = projected_ckpts.first() {
+            let full_json = serde_json::to_string(first_val).unwrap_or_default();
+            let total_chars = full_json.chars().count();
+            if total_chars > char_limit || char_offset > 0 {
+                let (slice, total, has_more_chars, next_char_offset) =
+                    slice_chars_window(&full_json, char_offset, char_limit);
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert(
+                        "checkpoints".into(),
+                        json!([{
+                            "checkpointId": first_val.get("checkpointId").cloned().unwrap_or(Value::Null),
+                            "title": first_val.get("title").cloned().unwrap_or(Value::Null),
+                            "outcome": first_val.get("outcome").cloned().unwrap_or(Value::Null),
+                        }]),
+                    );
+                    obj.insert("fullText".into(), Value::String(slice));
+                    obj.insert("charOffset".into(), Value::from(char_offset));
+                    obj.insert("charLimit".into(), Value::from(char_limit));
+                    obj.insert("totalChars".into(), Value::from(total));
+                    obj.insert("hasMoreChars".into(), Value::Bool(has_more_chars));
+                    if has_more_chars {
+                        obj.insert("nextCharOffset".into(), Value::from(next_char_offset));
+                    }
+                }
+            }
+        }
+    }
+
+    if effective_include_trace {
         let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
-        let (from_seq, to_seq) = selected
-            .map(|c| ha_operators::context_op::resolve_checkpoint_trace_seq_bounds(c, &entries))
-            .unwrap_or((1, None));
+        if let Some(seq_target) = exact_seq {
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("seq".into(), Value::from(seq_target));
+            }
+            match entries.into_iter().find(|e| e.seq == seq_target) {
+                None => {
+                    if let Some(obj) = resp.as_object_mut() {
+                        obj.insert("traceFound".into(), Value::Bool(false));
+                        obj.insert("traceEntry".into(), Value::Null);
+                        obj.insert("traceEntries".into(), Value::Array(Vec::new()));
+                    }
+                }
+                Some(entry) => {
+                    let full_entry = json!({
+                        "seq": entry.seq,
+                        "ts": entry.ts,
+                        "kind": entry.kind,
+                        "data": entry.data,
+                    });
+                    let serialized = serde_json::to_string(&full_entry).unwrap_or_default();
+                    let total_chars = serialized.chars().count();
+                    if let Some(obj) = resp.as_object_mut() {
+                        obj.insert("traceFound".into(), Value::Bool(true));
+                        obj.insert("totalChars".into(), Value::from(total_chars));
+                        if total_chars <= char_limit && char_offset == 0 {
+                            obj.insert("hasMoreChars".into(), Value::Bool(false));
+                            obj.insert("traceEntry".into(), full_entry.clone());
+                            obj.insert("traceEntries".into(), Value::Array(vec![full_entry]));
+                        } else {
+                            let (slice, total, has_more_chars, next_char_offset) =
+                                slice_chars_window(&serialized, char_offset, char_limit);
+                            obj.insert("ts".into(), Value::String(entry.ts));
+                            obj.insert("kind".into(), Value::String(entry.kind));
+                            obj.insert("charOffset".into(), Value::from(char_offset));
+                            obj.insert("charLimit".into(), Value::from(char_limit));
+                            obj.insert("totalChars".into(), Value::from(total));
+                            obj.insert("hasMoreChars".into(), Value::Bool(has_more_chars));
+                            if has_more_chars {
+                                obj.insert("nextCharOffset".into(), Value::from(next_char_offset));
+                            }
+                            obj.insert("traceEntryText".into(), Value::String(slice));
+                        }
+                    }
+                }
+            }
+            return ok_payload(resp);
+        }
+
+        let search_entire_journal = keyword.is_some()
+            && target_cid.is_none()
+            && from_seq_arg.is_none()
+            && to_seq_arg.is_none();
+        let selected = if search_entire_journal {
+            None
+        } else {
+            target_cid
+                .and_then(|cid| ckpts.iter().find(|c| c.checkpoint_id == cid))
+                .or_else(|| {
+                    snap_opt
+                        .as_ref()
+                        .and_then(|s| s.active_checkpoint_id.as_deref())
+                        .and_then(|aid| ckpts.iter().find(|c| c.checkpoint_id == aid))
+                })
+                .or_else(|| ckpts.last())
+        };
+        let (base_from, base_to) = if search_entire_journal {
+            (1, None)
+        } else {
+            selected
+                .map(|c| ha_operators::context_op::resolve_checkpoint_trace_seq_bounds(c, &entries))
+                .unwrap_or((1, None))
+        };
+        let from_seq = from_seq_arg.unwrap_or(base_from);
+        let to_seq = to_seq_arg.or(base_to);
+
         let filtered: Vec<Value> = entries
             .into_iter()
             .filter(|e| e.seq >= from_seq && to_seq.is_none_or(|hi| e.seq <= hi))
-            .map(|e| {
+            .filter(|e| {
+                kinds.is_empty() || kinds.iter().any(|k| k == &e.kind.to_lowercase())
+            })
+            .filter_map(|e| {
+                let raw_data_json = keyword_lower
+                    .as_deref()
+                    .map(|_| serde_json::to_string(&e.data).unwrap_or_default());
+                let match_snippet = if let Some(needle) = keyword_lower.as_deref() {
+                    let hay = raw_data_json.as_deref().unwrap_or("");
+                    let in_kind = e.kind.to_lowercase().contains(needle);
+                    let snippet = extract_match_snippet(hay, needle, 180, 260);
+                    if !in_kind && snippet.is_none() {
+                        return None;
+                    }
+                    snippet
+                } else {
+                    None
+                };
                 let mut data = e.data;
-                if compact {
-                    compact_journal_entry_data(&mut data, 400, 240);
+                if !full {
+                    if keyword.is_some() {
+                        compact_journal_entry_data(&mut data, 320, 200);
+                    } else if compact {
+                        compact_journal_entry_data(&mut data, 400, 240);
+                    }
                 }
-                json!({
+                let mut item = json!({
                     "seq": e.seq,
                     "ts": e.ts,
                     "kind": e.kind,
                     "data": data,
-                })
+                });
+                if !full {
+                    if let Some(snippet) = match_snippet {
+                        if let Some(item_obj) = item.as_object_mut() {
+                            item_obj.insert("matchSnippet".into(), Value::String(snippet));
+                        }
+                    }
+                }
+                Some(item)
             })
             .collect();
         let total = filtered.len();
-        let raw_page: Vec<Value> = if compact && !offset_explicit && total > limit {
+        let raw_page: Vec<Value> = if !offset_explicit && keyword.is_none() && total > limit {
             filtered.into_iter().skip(total - limit).collect()
         } else {
             filtered.into_iter().skip(offset).take(limit).collect()
         };
-        let page: Vec<Value> = if compact {
-            const COMPACT_TRACE_CHAR_BUDGET: usize = 5_500;
+        let char_budget: usize = if full { 10_000 } else { 5_500 };
+        let page: Vec<Value> = {
             let mut used_chars = 0usize;
             let mut kept = Vec::new();
-            if !offset_explicit {
+            if !offset_explicit && keyword.is_none() {
                 for val in raw_page.into_iter().rev() {
                     let item_chars = serde_json::to_string(&val)
                         .map(|s| s.chars().count())
                         .unwrap_or(0);
-                    if !kept.is_empty()
-                        && used_chars.saturating_add(item_chars) > COMPACT_TRACE_CHAR_BUDGET
-                    {
+                    if !kept.is_empty() && used_chars.saturating_add(item_chars) > char_budget {
                         break;
                     }
                     used_chars = used_chars.saturating_add(item_chars);
@@ -446,9 +628,7 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                     let item_chars = serde_json::to_string(&val)
                         .map(|s| s.chars().count())
                         .unwrap_or(0);
-                    if !kept.is_empty()
-                        && used_chars.saturating_add(item_chars) > COMPACT_TRACE_CHAR_BUDGET
-                    {
+                    if !kept.is_empty() && used_chars.saturating_add(item_chars) > char_budget {
                         break;
                     }
                     used_chars = used_chars.saturating_add(item_chars);
@@ -456,11 +636,9 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 }
             }
             kept
-        } else {
-            raw_page
         };
         let trace_truncated = page.len() < total;
-        let has_more = if compact && !offset_explicit {
+        let has_more = if !offset_explicit && keyword.is_none() {
             total > page.len()
         } else {
             offset.saturating_add(page.len()) < total
@@ -477,10 +655,22 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 "traceToSeq".into(),
                 to_seq.map(Value::from).unwrap_or(Value::Null),
             );
+            if let Some(kw) = keyword {
+                obj.insert("keyword".into(), Value::String(kw.to_string()));
+            }
+            if !kinds.is_empty() {
+                obj.insert("kinds".into(), json!(kinds));
+            }
             obj.insert("traceTotal".into(), Value::from(total));
             obj.insert("totalTraceEntries".into(), Value::from(total));
             obj.insert("traceTruncated".into(), Value::Bool(trace_truncated));
-            obj.insert("traceHasMore".into(), Value::from(has_more));
+            obj.insert("traceHasMore".into(), Value::Bool(has_more));
+            if has_more && (offset_explicit || keyword.is_some()) {
+                obj.insert(
+                    "nextOffset".into(),
+                    Value::from(offset.saturating_add(page.len())),
+                );
+            }
             obj.insert("traceEntries".into(), Value::Array(page));
         }
     }
