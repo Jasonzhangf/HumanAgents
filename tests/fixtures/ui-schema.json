@@ -4316,13 +4316,13 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff & trace query: save() writes verified facts, outcomes, auto-captured lookup history & query-back guide; trace/read inspect detail & journal stream; rollback/load/tree/search.",
+          "description": "Structured handoff & trace: save() writes verified facts, lookup history & query-back guide; trace/read inspect detail; rollback/load/tree/search.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
-                "description": "save=handoff compact; trace=journal stream",
+                "description": "save=handoff; trace=journal",
                 "enum": [
                   "save",
                   "rollback",
@@ -4399,7 +4399,7 @@
                 "type": "integer"
               },
               "taskId": {
-                "description": "Target taskId (defaults to current task; pass sibling/prior taskId to trace another task)",
+                "description": "TaskId to trace (defaults to current)",
                 "type": "string"
               },
               "title": {
