@@ -61,11 +61,19 @@ impl KernelRuntime {
     ) {
         let (code, terminal) = failure.policy();
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let turn_loop_tunables = self.bedrock_tunables().turn_loop;
         let outcome = self
             .error_storm_tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .record_error(ha_operators::fsm::ErrorStormDomain::TaskAdmission, id, now_ms);
+            .record_error_with_tunables(
+                ha_operators::fsm::ErrorStormDomain::TaskAdmission,
+                id,
+                now_ms,
+                turn_loop_tunables.error_storm_max_keys,
+                turn_loop_tunables.error_storm_breaker_streak,
+                turn_loop_tunables.error_storm_heartbeat_ms,
+            );
         if !terminal {
             let prev_count = st.task_error_backoff.get(id).map(|(c, _)| *c).unwrap_or(0);
             let (next_count, delay) = ha_operators::retry_op::compute_task_error_backoff(prev_count);
@@ -186,13 +194,16 @@ impl KernelRuntime {
                 }
             }
             if live {
+                let tunables = self.bedrock_tunables().turn_loop;
+                let window_ms = tunables.anti_spin_window_ms as i64;
+                let max_starts = tunables.anti_spin_max_starts;
                 if let Some(count) = check_anti_spin_breaker(
                     &mut history, chrono::Utc::now().timestamp_millis(),
-                    ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS, has_new_input,
+                    window_ms, max_starts, has_new_input,
                 ) {
                     return Err((StartFailure::Spin, KernelError::Invalid(format!(
                         "任务 {id} 在 {} 秒内连续启动 {count} 次，已触发防空转熔断。",
-                        ANTI_SPIN_WINDOW_MS / 1000
+                        window_ms / 1000
                     ))));
                 }
             }
@@ -219,7 +230,37 @@ impl KernelRuntime {
 
         // Step 3: Short write-lock state commit and error handling
         let mut st = self.write_scheduler();
-        if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
+        let freezing = self.is_restarting_freeze();
+        if *abort.borrow() || !st.abort_txs.contains_key(id) || freezing {
+            if let Ok(Some((_, started))) = journal_result {
+                st.tasks.insert(id.into(), Arc::new(started.clone()));
+                drop(st);
+                let (reason, msg) = if freezing {
+                    ("restarting_freeze", "Task stopped cleanly due to restarting freeze immediately after start")
+                } else {
+                    ("aborted_after_start", "Task aborted immediately after start before entering turn loop")
+                };
+                match self.store.cas_task_transition(id, started.owner_epoch, "task.stopped", |_, _| {
+                    BTreeMap::from([
+                        ("reason".into(), json!(reason)),
+                        ("message".into(), json!(msg)),
+                    ])
+                }) {
+                    Ok((_, stopped)) => {
+                        self.write_scheduler().tasks.insert(id.into(), Arc::new(stopped));
+                        self.broadcast_update("task.stopped", json!({ "taskId": id, "reason": reason }));
+                    }
+                    Err(err) => {
+                        eprintln!("task {id}: failed to stop task after post-start abort ({reason}): {err}");
+                        self.broadcast_update("task.state_anomaly", json!({
+                            "taskId": id,
+                            "reason": "post_start_stop_failed",
+                            "message": err.to_string(),
+                        }));
+                    }
+                }
+                self.finalize_turn(id, None);
+            }
             return Ok(None);
         }
 
@@ -318,7 +359,17 @@ impl KernelRuntime {
                         "framework-monitor", &spin_target,
                         "防空转熔断终止通知", &err.to_string(),
                     ) {
-                        self.report_admission_error(task_id, failure, &send);
+                        eprintln!(
+                            "task {task_id}: failed to deliver anti-spin notice to {spin_target}: {send}"
+                        );
+                        self.broadcast_update(
+                            "task.state_anomaly",
+                            json!({
+                                "taskId": task_id,
+                                "reason": "anti_spin_notice_failed",
+                                "message": send.to_string(),
+                            }),
+                        );
                     }
                 }
                 return;

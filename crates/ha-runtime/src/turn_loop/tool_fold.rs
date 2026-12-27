@@ -50,7 +50,7 @@ fn compact_preview(content: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
-fn safe_file_segment(raw: &str, fallback_idx: usize) -> String {
+pub(super) fn safe_file_segment(raw: &str, fallback_idx: usize) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -64,24 +64,30 @@ fn safe_file_segment(raw: &str, fallback_idx: usize) -> String {
 
 /// Amortized KV-cache-safe folding of old, large tool outputs into lossless spill pointers.
 /// Does zero mutations until the total foldable chars outside the frozen prefix and the
-/// most recent `KEEP_RECENT_TOOL_MESSAGES` reach `FOLD_BATCH_TRIGGER_CHARS`, preserving
+/// most recent `ctx.tool_fold_keep_recent` reach `ctx.tool_fold_batch_trigger_chars`, preserving
 /// byte-identical KV-cache prefixes during ordinary steps.
-pub(crate) fn fold_old_tool_outputs_amortized(
+pub(crate) fn fold_old_tool_outputs_amortized_with_tunables(
     task_id: &str,
     spill_dir: &Path,
     frozen_len: usize,
     messages: &mut [ModelMessage],
+    ctx: &ha_types::ContextTunables,
 ) -> ToolOutputFoldReport {
+    let keep_recent = ctx.tool_fold_keep_recent;
+    let single_min_chars = ctx.tool_fold_single_min_chars;
+    let batch_trigger_chars = ctx.tool_fold_batch_trigger_chars;
+    let preview_max_chars = ctx.tool_fold_preview_max_chars;
+
     let start = frozen_len.min(messages.len());
     let tool_indices: Vec<usize> = (start..messages.len())
         .filter(|&idx| messages[idx].role == MessageRole::Tool)
         .collect();
 
-    if tool_indices.len() <= KEEP_RECENT_TOOL_MESSAGES {
+    if tool_indices.len() <= keep_recent {
         return ToolOutputFoldReport::default();
     }
 
-    let cutoff = tool_indices.len() - KEEP_RECENT_TOOL_MESSAGES;
+    let cutoff = tool_indices.len() - keep_recent;
     let eligible: Vec<(usize, usize)> = tool_indices[..cutoff]
         .iter()
         .copied()
@@ -91,12 +97,12 @@ pub(crate) fn fold_old_tool_outputs_amortized(
                 return None;
             }
             let char_len = msg.content.chars().count();
-            (char_len > FOLD_SINGLE_TOOL_MIN_CHARS).then_some((idx, char_len))
+            (char_len > single_min_chars).then_some((idx, char_len))
         })
         .collect();
 
     let foldable_total_chars: usize = eligible.iter().map(|&(_, len)| len).sum();
-    if foldable_total_chars < FOLD_BATCH_TRIGGER_CHARS {
+    if foldable_total_chars < batch_trigger_chars {
         return ToolOutputFoldReport::default();
     }
 
@@ -146,7 +152,7 @@ pub(crate) fn fold_old_tool_outputs_amortized(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("tool");
-        let preview = compact_preview(&messages[idx].content, FOLD_PREVIEW_MAX_CHARS);
+        let preview = compact_preview(&messages[idx].content, preview_max_chars);
         let folded = format!(
             "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
         );
@@ -158,6 +164,23 @@ pub(crate) fn fold_old_tool_outputs_amortized(
     }
 
     report
+}
+
+/// Amortized KV-cache-safe folding using default `ContextTunables`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn fold_old_tool_outputs_amortized(
+    task_id: &str,
+    spill_dir: &Path,
+    frozen_len: usize,
+    messages: &mut [ModelMessage],
+) -> ToolOutputFoldReport {
+    fold_old_tool_outputs_amortized_with_tunables(
+        task_id,
+        spill_dir,
+        frozen_len,
+        messages,
+        &ha_types::ContextTunables::default(),
+    )
 }
 
 #[cfg(test)]

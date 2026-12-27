@@ -34,11 +34,14 @@ pub const REPEAT_TOOL_CLASS_TABLE: &[(&'static str, RepeatToolClass)] = &[
     ("memory.write", RepeatToolClass::Exclude),
     ("wait_agent", RepeatToolClass::RestartAfterSuccess),
     ("timer.schedule", RepeatToolClass::RestartAfterSuccess),
+    ("schedule.op", RepeatToolClass::RestartAfterSuccess),
     ("ask.user", RepeatToolClass::RestartAfterSuccess),
     ("ask.agent", RepeatToolClass::RestartAfterSuccess),
     ("permission.request", RepeatToolClass::RestartAfterSuccess),
     ("swarm.list", RepeatToolClass::RestartAfterSuccess),
     ("swarm.read", RepeatToolClass::RestartAfterSuccess),
+    ("swarm.op", RepeatToolClass::RestartAfterSuccess),
+    ("task.op", RepeatToolClass::RestartAfterSuccess),
     ("*", RepeatToolClass::Track),
 ];
 
@@ -258,12 +261,16 @@ pub const ROLE_STEP_REMINDER_POLICY_TABLE: &[(ha_types::ConsoleAgentRole, usize,
 const ROLE_STEP_REMINDER_EXEMPT_TOOLS: &[&str] = &[
     "turn.end",
     "task.close",
+    "task.op",
     "swarm.spawn",
     "swarm.send",
     "swarm.stop",
+    "swarm.op",
+    "schedule.op",
     "user.reply",
     "ask.user",
     "checkpoint.save",
+    "checkpoint.op",
 ];
 
 /// Emits a non-blocking soft responsibility reminder after an orchestrator role exceeds 10 steps
@@ -368,10 +375,15 @@ const WORKER_PROGRESS_WRITE_OPS: &[&str] = &[
     "edit_file",
     "file.write",
     "file.edit",
+    "fs.op",
     "fs.multi_edit",
     "fs.regex_replace",
     "apply_patch",
     "review.write_report",
+    "checkpoint.op",
+    "schedule.op",
+    "task.op",
+    "swarm.op",
     "turn.end",
     "task.close",
 ];
@@ -436,6 +448,8 @@ pub fn evaluate_worker_readonly_exploration_streak(
 
 pub const CONTEXT_WATERMARK_SUGGEST_PERCENT: usize = 45;
 pub const CONTEXT_WATERMARK_URGENT_PERCENT: usize = 62;
+pub const CONTEXT_WATERMARK_SUGGEST_OFFSET_PERCENT: u8 = 30;
+pub const CONTEXT_WATERMARK_URGENT_OFFSET_PERCENT: u8 = 13;
 pub const WORKER_PROACTIVE_SAVE_STEP_THRESHOLD: usize = 15;
 pub const WORKER_PROACTIVE_SAVE_MIN_PERCENT: usize = 30;
 
@@ -492,40 +506,72 @@ pub fn format_context_watermark_segment(telemetry: ContextWatermarkTelemetry) ->
 }
 
 /// Evaluates whether the end-of-round footer should emit a proactive `checkpoint.op(action="save")`
-/// nudge. Strictly gated on `telemetry.can_proactive_save` so read-only roles are never prompted
+/// nudge using thresholds computed relative to `telemetry.auto_rotate_percent`.
+/// Strictly gated on `telemetry.can_proactive_save` so read-only roles are never prompted
 /// to invoke a masked mutating tool. Pure circuit (zero I/O, zero hand-written discrete control flow).
-pub fn evaluate_proactive_compaction_nudge(
+pub fn evaluate_proactive_compaction_nudge_with_offsets(
     telemetry: ContextWatermarkTelemetry,
     subagent_role: Option<ha_types::SubagentRole>,
     turn_steps_used: usize,
+    suggest_offset_percent: u8,
+    urgent_offset_percent: u8,
 ) -> Option<&'static str> {
     let eligible = logic::and(telemetry.can_proactive_save, cmp::gt(telemetry.window_tokens, 0));
     eligible
         .then(|| {
             let used_pct = watermark_used_percent(telemetry);
-            appsdk_table_engine::find_rule(CONTEXT_WATERMARK_POLICY_TABLE, |&(_, min_pct, max_excl, _)| {
-                logic::and(cmp::ge(used_pct, min_pct), cmp::lt(used_pct, max_excl))
-            })
-            .expect("CONTEXT_WATERMARK_POLICY_TABLE must stay unique")
-            .map(|&(_, _, _, nudge)| nudge)
-            .or_else(|| {
-                let worker_due = logic::and3(
-                    cmp::eq(subagent_role, Some(ha_types::SubagentRole::Worker)),
-                    cmp::ge(turn_steps_used, WORKER_PROACTIVE_SAVE_STEP_THRESHOLD),
-                    cmp::ge(used_pct, WORKER_PROACTIVE_SAVE_MIN_PERCENT),
+            let (suggest_pct, urgent_pct) =
+                crate::bedrock_tunables_op::compute_relative_context_watermarks(
+                    telemetry.auto_rotate_percent.clamp(20, 98) as u8,
+                    suggest_offset_percent,
+                    urgent_offset_percent,
                 );
-                worker_due.then_some(WORKER_PROACTIVE_SAVE_STEP_NUDGE)
-            })
+            let is_urgent = cmp::ge(used_pct, urgent_pct as usize);
+            let is_suggest = cmp::ge(used_pct, suggest_pct as usize);
+            let tier_opt = is_urgent
+                .then_some(ContextWatermarkTier::Urgent)
+                .or_else(|| is_suggest.then_some(ContextWatermarkTier::Suggest));
+            tier_opt
+                .and_then(|target_tier| {
+                    appsdk_table_engine::find_rule(
+                        CONTEXT_WATERMARK_POLICY_TABLE,
+                        |&(tier, _, _, _)| cmp::eq(tier, target_tier),
+                    )
+                    .expect("CONTEXT_WATERMARK_POLICY_TABLE must stay unique")
+                    .map(|&(_, _, _, nudge)| nudge)
+                })
+                .or_else(|| {
+                    let worker_due = logic::and3(
+                        cmp::eq(subagent_role, Some(ha_types::SubagentRole::Worker)),
+                        cmp::ge(turn_steps_used, WORKER_PROACTIVE_SAVE_STEP_THRESHOLD),
+                        cmp::ge(used_pct, WORKER_PROACTIVE_SAVE_MIN_PERCENT),
+                    );
+                    worker_due.then_some(WORKER_PROACTIVE_SAVE_STEP_NUDGE)
+                })
         })
         .flatten()
 }
 
-/// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
-/// optional Swarm slot occupancy tag, optional context watermark segment, inline-step countdown
-/// or >10-step role reminder, and proactive compaction nudge).
-/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+/// Evaluates whether the end-of-round footer should emit a proactive `checkpoint.op(action="save")`
+/// nudge using the default relative watermark offsets (`30%` / `13%` below auto-rotate).
+pub fn evaluate_proactive_compaction_nudge(
+    telemetry: ContextWatermarkTelemetry,
+    subagent_role: Option<ha_types::SubagentRole>,
+    turn_steps_used: usize,
+) -> Option<&'static str> {
+    evaluate_proactive_compaction_nudge_with_offsets(
+        telemetry,
+        subagent_role,
+        turn_steps_used,
+        CONTEXT_WATERMARK_SUGGEST_OFFSET_PERCENT,
+        CONTEXT_WATERMARK_URGENT_OFFSET_PERCENT,
+    )
+}
+
+/// Builds the single non-blocking end-of-round execution info footer using explicit relative
+/// context watermark offsets. Pure circuit (zero I/O, zero hand-written discrete control flow).
 #[allow(clippy::too_many_arguments)]
-pub fn format_tool_round_execution_footer_with_context(
+pub fn format_tool_round_execution_footer_with_context_and_offsets(
     slot_name: &str,
     local_rfc3339: &str,
     utc_rfc3339: &str,
@@ -535,6 +581,8 @@ pub fn format_tool_round_execution_footer_with_context(
     turn_steps_used: usize,
     swarm_slot_tag: Option<&str>,
     watermark: Option<ContextWatermarkTelemetry>,
+    suggest_offset_percent: u8,
+    urgent_offset_percent: u8,
 ) -> String {
     let slot_segment = swarm_slot_tag
         .map(str::trim)
@@ -546,7 +594,15 @@ pub fn format_tool_round_execution_footer_with_context(
         .map(|w| format!(" | {}", format_context_watermark_segment(w)))
         .unwrap_or_default();
     let compact_nudge_suffix = watermark
-        .and_then(|w| evaluate_proactive_compaction_nudge(w, subagent_role, turn_steps_used))
+        .and_then(|w| {
+            evaluate_proactive_compaction_nudge_with_offsets(
+                w,
+                subagent_role,
+                turn_steps_used,
+                suggest_offset_percent,
+                urgent_offset_percent,
+            )
+        })
         .map(|msg| format!(" {msg}"))
         .unwrap_or_default();
     let eligible = subagent_role.is_none() && !is_design_agent;
@@ -586,6 +642,114 @@ pub fn format_tool_round_execution_footer_with_context(
                 "[执行信息 | slot={slot_name} | 时间={local_rfc3339} (UTC {utc_rfc3339}){slot_segment}{watermark_segment} | 本轮已执行 {turn_steps_used} 步]{compact_nudge_suffix}"
             )
         })
+}
+
+/// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
+/// optional Swarm slot occupancy tag, optional context watermark segment, inline-step countdown
+/// or >10-step role reminder, and proactive compaction nudge).
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+#[allow(clippy::too_many_arguments)]
+pub fn format_tool_round_execution_footer_with_context(
+    slot_name: &str,
+    local_rfc3339: &str,
+    utc_rfc3339: &str,
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    turn_steps_used: usize,
+    swarm_slot_tag: Option<&str>,
+    watermark: Option<ContextWatermarkTelemetry>,
+) -> String {
+    format_tool_round_execution_footer_with_context_and_offsets(
+        slot_name,
+        local_rfc3339,
+        utc_rfc3339,
+        role,
+        subagent_role,
+        is_design_agent,
+        turn_steps_used,
+        swarm_slot_tag,
+        watermark,
+        CONTEXT_WATERMARK_SUGGEST_OFFSET_PERCENT,
+        CONTEXT_WATERMARK_URGENT_OFFSET_PERCENT,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fs_op_and_v2_ops_clear_worker_readonly_exploration_warning() {
+        for op in ["fs.op", "checkpoint.op", "schedule.op", "task.op", "swarm.op"] {
+            let mut state = ReadonlyExplorationState::default();
+            for _ in 0..9 {
+                assert!(evaluate_worker_readonly_exploration_streak(
+                    &mut state,
+                    Some(ha_types::SubagentRole::Worker),
+                    false,
+                    "read_file",
+                    true,
+                )
+                .is_none());
+            }
+            assert!(evaluate_worker_readonly_exploration_streak(
+                &mut state,
+                Some(ha_types::SubagentRole::Worker),
+                false,
+                op,
+                true,
+            )
+            .is_none());
+            assert!(state.has_any_write, "{op} must mark worker progress write");
+            assert_eq!(state.consecutive_readonly_steps, 0);
+            for _ in 0..15 {
+                assert!(evaluate_worker_readonly_exploration_streak(
+                    &mut state,
+                    Some(ha_types::SubagentRole::Worker),
+                    false,
+                    "read_file",
+                    true,
+                )
+                .is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn relative_context_watermarks_scale_across_thresholds() {
+        let mk = |used_pct: usize, auto_rotate_percent: usize| ContextWatermarkTelemetry {
+            estimated_tokens: used_pct * 1_000,
+            window_tokens: 100_000,
+            auto_rotate_percent,
+            can_proactive_save: true,
+        };
+        let suggest_msg = CONTEXT_WATERMARK_POLICY_TABLE
+            .iter()
+            .find(|r| r.0 == ContextWatermarkTier::Suggest)
+            .map(|r| r.3)
+            .unwrap();
+        let urgent_msg = CONTEXT_WATERMARK_POLICY_TABLE
+            .iter()
+            .find(|r| r.0 == ContextWatermarkTier::Urgent)
+            .map(|r| r.3)
+            .unwrap();
+
+        // auto_rotate = 60 -> (30, 47)
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(29, 60), None, 1), None);
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(30, 60), None, 1), Some(suggest_msg));
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(47, 60), None, 1), Some(urgent_msg));
+
+        // auto_rotate = 75 -> (45, 62)
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(44, 75), None, 1), None);
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(45, 75), None, 1), Some(suggest_msg));
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(62, 75), None, 1), Some(urgent_msg));
+
+        // auto_rotate = 90 -> (60, 77)
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(59, 90), None, 1), None);
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(60, 90), None, 1), Some(suggest_msg));
+        assert_eq!(evaluate_proactive_compaction_nudge(mk(77, 90), None, 1), Some(urgent_msg));
+    }
 }
 
 /// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
