@@ -32,9 +32,7 @@ pub(super) mod tool_fold;
 
 pub use context::AgentDebugContextProjection;
 pub(crate) use context::task_input_spec;
-pub use ha_operators::fsm::{
-    check_anti_spin_breaker, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
-};
+pub use ha_operators::fsm::check_anti_spin_breaker;
 
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {

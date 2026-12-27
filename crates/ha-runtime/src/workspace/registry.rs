@@ -706,29 +706,6 @@ pub(crate) fn update_runtime_settings_doc(
     Ok(doc)
 }
 
-pub(crate) fn load_runtime_settings(
-    data_root: &std::path::Path,
-) -> (
-    Option<SandboxMode>,
-    std::collections::HashMap<String, ProjectConcurrencyConfig>,
-    bool,
-    ha_types::BusyInputMode,
-    String,
-    Option<ha_types::MemoryAuditTriggerMode>,
-    Option<String>,
-) {
-    let doc = load_runtime_settings_doc(data_root);
-    (
-        doc.sandbox_mode,
-        doc.project_overrides,
-        doc.save_success_logs,
-        doc.busy_input_mode,
-        doc.stats_timezone,
-        doc.memory_audit_trigger_mode,
-        doc.self_source_repo_path,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_runtime_settings(
     data_root: &std::path::Path,

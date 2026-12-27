@@ -245,16 +245,37 @@ pub fn is_turn_op_enabled(state: TurnLoopState, op: TurnOp) -> bool {
     ontology_is_op_enabled(turn_transitions(), state, op, &())
 }
 
-/// Retry ordinal at which to consult the configured backup chain.
-pub fn compute_transient_retry_limit(used_failover: bool) -> usize {
+/// Retry ordinal at which to consult the configured backup chain using explicit tunables.
+pub fn compute_transient_retry_limit_with_tunables(
+    used_failover: bool,
+    max_transient_retries: usize,
+    transient_retries_before_failover: usize,
+) -> usize {
     if used_failover {
-        MAX_TRANSIENT_RETRIES
+        max_transient_retries
     } else {
-        TRANSIENT_RETRIES_BEFORE_FAILOVER
+        transient_retries_before_failover
     }
 }
 
-pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDecision {
+/// Retry ordinal at which to consult the configured backup chain.
+pub fn compute_transient_retry_limit(used_failover: bool) -> usize {
+    compute_transient_retry_limit_with_tunables(
+        used_failover,
+        MAX_TRANSIENT_RETRIES,
+        TRANSIENT_RETRIES_BEFORE_FAILOVER,
+    )
+}
+
+pub fn evaluate_empty_response_retry_with_max(
+    counters: &TurnStepCounters,
+    max_empty_response_retries: u8,
+) -> TurnStepDecision {
+    if counters.empty_nudge_count >= max_empty_response_retries {
+        return TurnStepDecision::FailTerminalEmptyResponse {
+            max_retries: max_empty_response_retries,
+        };
+    }
     match appsdk_table_engine::find_rule(EMPTY_RETRIES, |r| {
         r.attempt == counters.empty_nudge_count
     })
@@ -266,15 +287,26 @@ pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDec
             append_nudge: rule.append_nudge,
             nudge_text: EMPTY_RESPONSE_NUDGE_TEXT,
         },
-        None => TurnStepDecision::FailTerminalEmptyResponse {
-            max_retries: MAX_EMPTY_RESPONSE_RETRIES,
-        },
+        None => {
+            let last_delay = EMPTY_RETRIES.last().map_or(8, |r| r.delay_secs);
+            TurnStepDecision::RetryEmptyResponse {
+                next_empty_count: counters.empty_nudge_count.saturating_add(1),
+                delay_secs: last_delay,
+                append_nudge: counters.empty_nudge_count % 2 == 0,
+                nudge_text: EMPTY_RESPONSE_NUDGE_TEXT,
+            }
+        }
     }
 }
 
-pub fn evaluate_turn_model_output(
+pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDecision {
+    evaluate_empty_response_retry_with_max(counters, MAX_EMPTY_RESPONSE_RETRIES)
+}
+
+pub fn evaluate_turn_model_output_with_tunables(
     counters: &TurnStepCounters,
     ctx: &TurnModelOutputContext,
+    max_empty_response_retries: u8,
 ) -> TurnStepDecision {
     let allow_failover_switch = !ctx.output_facts.is_design_agent
         && (!counters.used_failover
@@ -323,7 +355,9 @@ pub fn evaluate_turn_model_output(
     match class {
         OutputClass::ToolCalls => TurnStepDecision::ExecuteToolCalls,
         OutputClass::EmptyFailover => TurnStepDecision::TryFailoverOnEmptyResponse,
-        OutputClass::EmptyRetry => evaluate_empty_response_retry(counters),
+        OutputClass::EmptyRetry => {
+            evaluate_empty_response_retry_with_max(counters, max_empty_response_retries)
+        }
         OutputClass::PlainText => match ctx.output_facts.resolve(OutputContract::PlainText) {
             OutputEffect::RequireExit { worker } => {
                 if counters.authority_nudge_count < MAX_AUTHORITY_NUDGES {
@@ -347,17 +381,31 @@ pub fn evaluate_turn_model_output(
     }
 }
 
+pub fn evaluate_turn_model_output(
+    counters: &TurnStepCounters,
+    ctx: &TurnModelOutputContext,
+) -> TurnStepDecision {
+    evaluate_turn_model_output_with_tunables(counters, ctx, MAX_EMPTY_RESPONSE_RETRIES)
+}
+
 impl TurnStepDecision {
     /// None means the lookup produced no candidate. Some(true) means
     /// endpoint resolution returned an identity already tried this step.
+    pub fn empty_lookup_result_with_max(
+        counters: &TurnStepCounters,
+        already_tried: Option<bool>,
+        max_empty_response_retries: u8,
+    ) -> Self {
+        match already_tried {
+            None | Some(true) => {
+                evaluate_empty_response_retry_with_max(counters, max_empty_response_retries)
+            }
+            Some(false) => TurnStepDecision::TryFailoverOnEmptyResponse,
+        }
+    }
+
     pub fn empty_lookup_result(counters: &TurnStepCounters, already_tried: Option<bool>) -> Self {
-        const LOOKUP: &[(Option<bool>, fn(&TurnStepCounters) -> TurnStepDecision)] = &[
-            (None, evaluate_empty_response_retry),
-            (Some(true), evaluate_empty_response_retry),
-            (Some(false), |_| TurnStepDecision::TryFailoverOnEmptyResponse),
-        ];
-        let (_, effect) = appsdk_table_engine::find_rule(LOOKUP, |r| r.0 == already_tried).expect("unique table rule").expect("backup lookup result");
-        effect(counters)
+        Self::empty_lookup_result_with_max(counters, already_tried, MAX_EMPTY_RESPONSE_RETRIES)
     }
 
     pub fn operation(&self) -> TurnOp {
@@ -566,14 +614,28 @@ impl TurnStepCounters {
         self.step_index + usize::from(matches!(self.phase, TurnLoopState::Preparing | TurnLoopState::NudgingExitContract))
     }
 
-        pub fn error_plan(&self, kind: ErrorKind, retryable: bool, design: bool, cancelled: bool) -> TurnErrorPlan {
+    pub fn error_plan_with_tunables(
+        &self,
+        kind: ErrorKind,
+        retryable: bool,
+        design: bool,
+        cancelled: bool,
+        max_transient_retries: usize,
+        transient_retries_before_failover: usize,
+    ) -> TurnErrorPlan {
         use TurnErrorDecision as D;
         let client_4xx_retryable = design && kind == ErrorKind::Client4xx && self.step_retries < 1;
         let effective_retryable = retryable || client_4xx_retryable;
         let terminal = self.retry_budget.exhausted()
+            || self.retry_budget.used() >= max_transient_retries
             || matches!(kind, ErrorKind::NonRetryableConfig | ErrorKind::ToolFailure);
         let aborted = cancelled || kind == ErrorKind::Aborted;
-        let switch_due = self.step_retries >= compute_transient_retry_limit(self.used_failover);
+        let switch_due = self.step_retries
+            >= compute_transient_retry_limit_with_tunables(
+                self.used_failover,
+                max_transient_retries,
+                transient_retries_before_failover,
+            );
 
         #[derive(Clone, Copy)]
         struct ErrRule {
@@ -638,6 +700,23 @@ impl TurnStepCounters {
         } else {
             TurnErrorPlan::Ready(rule.missing)
         }
+    }
+
+    pub fn error_plan(
+        &self,
+        kind: ErrorKind,
+        retryable: bool,
+        design: bool,
+        cancelled: bool,
+    ) -> TurnErrorPlan {
+        self.error_plan_with_tunables(
+            kind,
+            retryable,
+            design,
+            cancelled,
+            MAX_TRANSIENT_RETRIES,
+            TRANSIENT_RETRIES_BEFORE_FAILOVER,
+        )
     }
 
     pub fn transition(&mut self, op: TurnOp) -> Result<(), String> {
@@ -794,5 +873,59 @@ pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
     let pair = (tail[0].operation, tail[1].operation);
     (appsdk_table_engine::find_rule(SPIN_PAIRS, |p| *p == pair).expect("unique table rule").is_some() && tail.as_chunks::<2>().0.iter().all(|chunk| chunk == &tail[..2]))
         .then(|| "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_retry_and_empty_response_tunables_alter_decisions() {
+        let mut c = TurnStepCounters {
+            empty_nudge_count: 2,
+            ..Default::default()
+        };
+        assert!(matches!(
+            evaluate_empty_response_retry_with_max(&c, 2),
+            TurnStepDecision::FailTerminalEmptyResponse { max_retries: 2 }
+        ));
+        assert!(matches!(
+            evaluate_empty_response_retry_with_max(&c, 6),
+            TurnStepDecision::RetryEmptyResponse { next_empty_count: 3, .. }
+        ));
+        c.empty_nudge_count = 5;
+        assert!(matches!(
+            evaluate_empty_response_retry_with_max(&c, 6),
+            TurnStepDecision::RetryEmptyResponse { next_empty_count: 6, .. }
+        ));
+        assert!(matches!(
+            evaluate_empty_response_retry_with_max(&c, 5),
+            TurnStepDecision::FailTerminalEmptyResponse { max_retries: 5 }
+        ));
+
+        let c_failover = TurnStepCounters {
+            step_retries: 1,
+            used_failover: false,
+            ..Default::default()
+        };
+        assert!(!c_failover
+            .error_plan_with_tunables(ErrorKind::Upstream5xx, true, false, false, 10, 3)
+            .needs_backup());
+        assert!(c_failover
+            .error_plan_with_tunables(ErrorKind::Upstream5xx, true, false, false, 10, 1)
+            .needs_backup());
+        assert_eq!(compute_transient_retry_limit_with_tunables(true, 4, 1), 4);
+        assert_eq!(compute_transient_retry_limit_with_tunables(false, 4, 1), 1);
+
+        let mut c_exhaust = TurnStepCounters::default();
+        c_exhaust.retry_budget.admit(true);
+        c_exhaust.retry_budget.admit(true);
+        assert_eq!(
+            c_exhaust
+                .error_plan_with_tunables(ErrorKind::Upstream5xx, true, false, false, 2, 1)
+                .resolve(false, false),
+            TurnErrorDecision::FailTerminal
+        );
+    }
 }
 

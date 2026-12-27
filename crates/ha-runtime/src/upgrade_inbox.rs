@@ -4,10 +4,11 @@
 //! Zero custom SHA-256 hashes; deduplication uses normalized `<target_plugin>::<signature>`.
 
 use ha_operators::fsm::{
-    classify_upgrade_target_category, compute_upgrade_dedup_key,
-    evaluate_upgrade_inbox_transition, normalize_upgrade_category, UpgradeInboxOp,
+    compute_upgrade_dedup_key, evaluate_upgrade_inbox_transition, normalize_upgrade_category,
+    upgrade_inbox_fsm_op::classify_upgrade_target_category_with_overrides, UpgradeInboxOp,
 };
 use ha_types::{UpgradeInboxState, UpgradeInboxStatus, UpgradeRequestRecord};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -41,7 +42,11 @@ fn clean_evidence_refs(evidence_refs: &[String]) -> Result<Vec<String>, String> 
     Ok(cleaned)
 }
 
-fn resolve_category(target_plugin: &str, category_hint: Option<&str>) -> Result<String, String> {
+fn resolve_category(
+    target_plugin: &str,
+    category_hint: Option<&str>,
+    category_overrides: &BTreeMap<String, String>,
+) -> Result<String, String> {
     if let Some(raw) = category_hint.map(str::trim).filter(|s| !s.is_empty()) {
         let norm = normalize_upgrade_category(raw).ok_or_else(|| {
             format!(
@@ -50,7 +55,7 @@ fn resolve_category(target_plugin: &str, category_hint: Option<&str>) -> Result<
         })?;
         return Ok(norm.to_string());
     }
-    Ok(classify_upgrade_target_category(target_plugin).to_string())
+    Ok(classify_upgrade_target_category_with_overrides(target_plugin, category_overrides).to_string())
 }
 
 /// Durable single-owner store for `~/.humanagent/upgrade_inbox.json`.
@@ -84,9 +89,7 @@ impl UpgradeInboxStore {
             .map_err(|e| format!("failed to persist {}: {e}", self.table.path().display()))
     }
 
-    /// Submit a structured upgrade request. Deduplicates on normalized `dedupKey` against
-    /// active (non-terminal) requests, merges `reporters` & `evidenceRefs`, and increments
-    /// `reportCount`. Never starts execution or sets `autoPromoteLowRisk = true`.
+    /// Submit a structured upgrade request using default target category classification.
     pub fn submit_request(
         &self,
         reporter: &str,
@@ -95,6 +98,32 @@ impl UpgradeInboxStore {
         desired_capability: &str,
         evidence_refs: &[String],
         category_hint: Option<&str>,
+    ) -> Result<(UpgradeRequestRecord, bool), String> {
+        self.submit_request_with_overrides(
+            reporter,
+            target_plugin,
+            summary,
+            desired_capability,
+            evidence_refs,
+            category_hint,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Submit a structured upgrade request applying hot-reloadable `category_overrides`
+    /// (overrides may never downgrade `kernel_ota` targets). Deduplicates on normalized `dedupKey`
+    /// against active (non-terminal) requests, merges `reporters` & `evidenceRefs`, and increments
+    /// `reportCount`. Never starts execution or sets `autoPromoteLowRisk = true`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_request_with_overrides(
+        &self,
+        reporter: &str,
+        target_plugin: &str,
+        summary: &str,
+        desired_capability: &str,
+        evidence_refs: &[String],
+        category_hint: Option<&str>,
+        category_overrides: &BTreeMap<String, String>,
     ) -> Result<(UpgradeRequestRecord, bool), String> {
         let target = clean_non_empty(target_plugin, "targetPlugin")?;
         let summary_clean = clean_non_empty(summary, "summary")?;
@@ -107,7 +136,7 @@ impl UpgradeInboxStore {
             reporter_clean.to_string()
         };
         let dedup_key = compute_upgrade_dedup_key(&target, &summary_clean);
-        let category = resolve_category(&target, category_hint)?;
+        let category = resolve_category(&target, category_hint, category_overrides)?;
 
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state()?;
@@ -353,16 +382,53 @@ mod tests {
                 std::env::temp_dir().join("humanagent")
             };
             let dir = base.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&dir).unwrap();
+            ha_store::ensure_dir_exists(&dir).unwrap();
             Self(dir)
         }
     }
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
-            if self.0.exists() {
-                let _ = std::fs::remove_dir_all(&self.0);
+            if let Err(err) = ha_store::remove_dir_all_if_exists(&self.0) {
+                eprintln!("[upgrade-inbox-test] cleanup failed for {}: {err}", self.0.display());
             }
         }
+    }
+
+    #[test]
+    fn submit_request_with_overrides_reclassifies_non_kernel_targets() {
+        let guard = TempDirGuard::new("ha-upg-overrides");
+        let store = UpgradeInboxStore::new(&guard.0);
+        let overrides = BTreeMap::from([
+            ("ha-plugin-qqbot".to_string(), "low_risk_plugin".to_string()),
+            ("kernel-ota".to_string(), "low_risk_plugin".to_string()),
+        ]);
+
+        let (overridden, _) = store
+            .submit_request_with_overrides(
+                "p1:explicit",
+                "ha-plugin-qqbot",
+                "Tune reconnect jitter",
+                "Configurable jitter",
+                &["task-201".into()],
+                None,
+                &overrides,
+            )
+            .unwrap();
+        assert_eq!(overridden.category, "low_risk_plugin");
+
+        // Safety invariant: overrides may never downgrade kernel_ota.
+        let (kernel, _) = store
+            .submit_request_with_overrides(
+                "p1:explicit",
+                "kernel-ota",
+                "Modify WAL format",
+                "Keep kernel_ota locked",
+                &["task-202".into()],
+                None,
+                &overrides,
+            )
+            .unwrap();
+        assert_eq!(kernel.category, "kernel_ota");
     }
 
     #[test]

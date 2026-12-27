@@ -231,31 +231,6 @@ impl KernelRuntime {
     }
 
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_task_input_with_delivery_id(
-        &self,
-        task_id: &str,
-        text: &str,
-        source: &str,
-        raw_user_text: Option<&str>,
-        images: &[ImageAttachment],
-        use_directive_field: bool,
-        delivery_event_id: Option<&str>,
-    ) -> Result<ha_types::JournalEntry, KernelError> {
-        match self.record_task_input_with_event_id(
-            task_id,
-            text,
-            source,
-            raw_user_text,
-            images,
-            use_directive_field,
-            delivery_event_id,
-        )? {
-            Some(entry) => Ok(entry),
-            None => Err(KernelError::Invalid("duplicate deliveryEventId".into())),
-        }
-    }
-
     pub(crate) fn mirror_task_input_to_chat(
         &self,
         task_id: &str,
