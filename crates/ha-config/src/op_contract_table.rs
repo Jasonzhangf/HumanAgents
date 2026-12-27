@@ -917,7 +917,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
-        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("transcriptLimit", Int, ""), opt("compact", Bool, "")])
+        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("transcriptLimit", Int, ""), opt("compact", Bool, ""), opt("keyword", Str, "Search journal"), opt("kinds", StrArray, "Filter kinds"), opt("seq", Int, "Exact seq full"), opt("fromSeq", Int, ""), opt("toSeq", Int, ""), opt("full", Bool, "Untruncated"), opt("charOffset", Int, ""), opt("charLimit", Int, "")])
         .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
@@ -927,7 +927,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: swarm.post(kind=\"progress\", text=\"@leader step 1 done\", mentions=[\"leader\"])."),
     kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Read Swarm Board.",
-        &[opt("since", Int, "Board seq cursor."), opt("seqs", IntArray, "Exact seq numbers."), opt("limit", Num, "Max messages."), opt("includeRoster", Bool, "Include live member roster.")])
+        &[opt("since", Int, "Board seq cursor."), opt("seqs", IntArray, "Exact seq numbers."), opt("limit", Num, "Max messages."), opt("includeRoster", Bool, "Include live member roster."), opt("keyword", Str, "Search messages")])
         .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Example: swarm.board(since=0, limit=20, includeRoster=true)."),
     kr_mut("swarm.model", R::ORCH, perm("explicit", "non_closed_only", SRC),

@@ -61,7 +61,13 @@ pub use execution_dag_op::{
 pub mod inbox_fsm_op;
 pub mod managed_exec_fsm_op;
 pub mod memory_approval_fsm_op;
+pub mod memory_coalesce_op;
 pub mod memory_reconcile_fsm_op;
+pub use memory_coalesce_op::{
+    evaluate_memory_correction_coalesce, MemoryCorrectionCoalesceDisposition,
+    MAX_MEMORY_CORRECTION_QUEUE, MEMORY_CORRECTION_COALESCE_TABLE,
+    MEMORY_CORRECTION_COOLDOWN_SECS,
+};
 pub mod object_coupling_table;
 pub mod output_cap_policy_op;
 pub mod patrol_fsm_op;

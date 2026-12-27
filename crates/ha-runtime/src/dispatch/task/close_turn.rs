@@ -130,7 +130,21 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         user_reply, ctx.args.trimmed("stopReason"), ctx.args.trimmed("nextStep"),
         ctx.args.trimmed("deliveryOutcome"), pending_edits,
     )
-    .map_err(format_close_turn_kernel_error_pure)?;
+    .map_err(|err| {
+        let mut msg = format_close_turn_kernel_error_pure(err);
+        if ctx.snap.policy_subagent_role() == Some(ha_types::SubagentRole::Reviewer)
+            && msg.contains("review.write_report(")
+        {
+            msg = msg.replace(
+                "review.write_report(",
+                "task.op(action=\"write_review\", ",
+            );
+            msg.push_str(
+                "（说明：Reviewer 只读约束仅禁止修改工作区源码，调用 task.op(action=\"write_review\", ...) 写入独立 .md 报告是唯一允许且必需的落盘步骤。）",
+            );
+        }
+        msg
+    })?;
     maybe_nudge_pre_close_checklist(
         ctx,
         "task.close",
@@ -350,7 +364,21 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.args.alias_u64(&["waitSinceBoardSeq", "wait_since_board_seq"]),
         ctx.args.opt_str_any(&["wakeOn", "wake_on"]),
     )
-    .map_err(format_close_turn_kernel_error_pure)?;
+    .map_err(|err| {
+        let mut msg = format_close_turn_kernel_error_pure(err);
+        if ctx.snap.policy_subagent_role() == Some(ha_types::SubagentRole::Reviewer)
+            && msg.contains("review.write_report(")
+        {
+            msg = msg.replace(
+                "review.write_report(",
+                "task.op(action=\"write_review\", ",
+            );
+            msg.push_str(
+                "（说明：Reviewer 只读约束仅禁止修改工作区源码，调用 task.op(action=\"write_review\", ...) 写入独立 .md 报告是唯一允许且必需的落盘步骤。）",
+            );
+        }
+        msg
+    })?;
     let is_terminal_closeout = matches!(
         admitted.effect,
         CloseTurnEffectKind::Close | CloseTurnEffectKind::Idle | CloseTurnEffectKind::Return

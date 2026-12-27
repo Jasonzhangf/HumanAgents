@@ -1728,6 +1728,29 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let ckpt_filter = ctx.args.opt_str_any(&["checkpointId", "indexId"]);
     let compact = ctx.args.bool_or("compact", true);
     let include_transcript = ctx.args.bool_or("includeTranscript", !compact);
+    let keyword = ctx
+        .args
+        .trimmed("keyword")
+        .or_else(|| ctx.args.trimmed("query"));
+    let keyword_lower = keyword.map(|k| k.to_lowercase());
+    let kinds: Vec<String> = ctx
+        .args
+        .str_vec("kinds")
+        .into_iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let exact_seq = ctx.args.opt_u64("seq");
+    let from_seq_arg = ctx.args.opt_u64("fromSeq");
+    let to_seq_arg = ctx.args.opt_u64("toSeq");
+    let full = ctx.args.bool_or("full", false) || !compact;
+    let char_offset = ctx.args.u64_or("charOffset", 0) as usize;
+    let char_limit = ctx.args.u64_or("charLimit", 8_000).clamp(200, 11_000) as usize;
+    let journal_query_requested = keyword.is_some()
+        || !kinds.is_empty()
+        || exact_seq.is_some()
+        || from_seq_arg.is_some()
+        || to_seq_arg.is_some();
 
     if explicit_task_id.is_none() {
         if let Some(tkt_id) = ticket_id_arg {
@@ -1936,18 +1959,20 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 live_obs.insert("childrenTotal".into(), Value::from(total_children));
             }
             obj.insert("childrenTotal".into(), Value::from(total_children));
-            if let Some(dir_str) = obj.get("directive").and_then(Value::as_str) {
-                if dir_str.chars().count() > 1000 {
-                    let truncated =
-                        pipeline_runtime::operators::parse_gate::truncate_chars(dir_str, 1000, "...").0;
-                    obj.insert("directive".into(), Value::String(truncated));
+            if !full {
+                if let Some(dir_str) = obj.get("directive").and_then(Value::as_str) {
+                    if dir_str.chars().count() > 1000 {
+                        let truncated =
+                            pipeline_runtime::operators::parse_gate::truncate_chars(dir_str, 1000, "...").0;
+                        obj.insert("directive".into(), Value::String(truncated));
+                    }
                 }
-            }
-            if let Some(out_str) = obj.get("output").and_then(Value::as_str) {
-                if out_str.chars().count() > 1000 {
-                    let truncated =
-                        pipeline_runtime::operators::parse_gate::truncate_chars(out_str, 1000, "...").0;
-                    obj.insert("output".into(), Value::String(truncated));
+                if let Some(out_str) = obj.get("output").and_then(Value::as_str) {
+                    if out_str.chars().count() > 1000 {
+                        let truncated =
+                            pipeline_runtime::operators::parse_gate::truncate_chars(out_str, 1000, "...").0;
+                        obj.insert("output".into(), Value::String(truncated));
+                    }
                 }
             }
         }
@@ -2092,6 +2117,161 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 obj.insert("transcriptTotal".into(), Value::from(total_matched));
             }
             obj.insert("recentTranscript".into(), Value::Array(transcript));
+        }
+        if journal_query_requested {
+            let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
+            if let Some(seq_target) = exact_seq {
+                obj.insert("seq".into(), Value::from(seq_target));
+                match entries.into_iter().find(|e| e.seq == seq_target) {
+                    None => {
+                        obj.insert("journalFound".into(), Value::Bool(false));
+                        obj.insert("journalEntry".into(), Value::Null);
+                        obj.insert("journalEntries".into(), Value::Array(Vec::new()));
+                    }
+                    Some(entry) => {
+                        let full_entry = json!({
+                            "seq": entry.seq,
+                            "ts": entry.ts,
+                            "kind": entry.kind,
+                            "data": entry.data,
+                        });
+                        let serialized = serde_json::to_string(&full_entry).unwrap_or_default();
+                        let total_chars = serialized.chars().count();
+                        obj.insert("journalFound".into(), Value::Bool(true));
+                        obj.insert("totalChars".into(), Value::from(total_chars));
+                        if total_chars <= char_limit && char_offset == 0 {
+                            obj.insert("hasMoreChars".into(), Value::Bool(false));
+                            obj.insert("journalEntry".into(), full_entry.clone());
+                            obj.insert("journalEntries".into(), Value::Array(vec![full_entry]));
+                        } else {
+                            let (slice, total, has_more_chars, next_char_offset) =
+                                slice_chars_window(&serialized, char_offset, char_limit);
+                            obj.insert("ts".into(), Value::String(entry.ts));
+                            obj.insert("kind".into(), Value::String(entry.kind));
+                            obj.insert("charOffset".into(), Value::from(char_offset));
+                            obj.insert("charLimit".into(), Value::from(char_limit));
+                            obj.insert("totalChars".into(), Value::from(total));
+                            obj.insert("hasMoreChars".into(), Value::Bool(has_more_chars));
+                            if has_more_chars {
+                                obj.insert("nextCharOffset".into(), Value::from(next_char_offset));
+                            }
+                            obj.insert("journalEntryText".into(), Value::String(slice));
+                        }
+                    }
+                }
+            } else {
+                let offset_explicit = ctx.args.opt_u64("offset").is_some();
+                let j_offset = ctx.args.u64_or("offset", 0) as usize;
+                let j_limit = ctx
+                    .args
+                    .alias_u64(&["transcriptLimit", "limit"])
+                    .unwrap_or(if full { 40 } else { 12 })
+                    .clamp(1, if full { 100 } else { 20 }) as usize;
+                let from_seq = from_seq_arg.unwrap_or(1);
+                let to_seq = to_seq_arg;
+                let filtered: Vec<Value> = entries
+                    .into_iter()
+                    .filter(|e| e.seq >= from_seq && to_seq.is_none_or(|hi| e.seq <= hi))
+                    .filter(|e| {
+                        kinds.is_empty() || kinds.iter().any(|k| k == &e.kind.to_lowercase())
+                    })
+                    .filter_map(|e| {
+                        let raw_data_json = keyword_lower
+                            .as_deref()
+                            .map(|_| serde_json::to_string(&e.data).unwrap_or_default());
+                        let match_snippet = if let Some(needle) = keyword_lower.as_deref() {
+                            let hay = raw_data_json.as_deref().unwrap_or("");
+                            let in_kind = e.kind.to_lowercase().contains(needle);
+                            let snippet = extract_match_snippet(hay, needle, 180, 260);
+                            if !in_kind && snippet.is_none() {
+                                return None;
+                            }
+                            snippet
+                        } else {
+                            None
+                        };
+                        let mut data = e.data;
+                        if !full {
+                            compact_journal_entry_data(&mut data, 320, 200);
+                        }
+                        let mut item = json!({
+                            "seq": e.seq,
+                            "ts": e.ts,
+                            "kind": e.kind,
+                            "data": data,
+                        });
+                        if !full {
+                            if let Some(snippet) = match_snippet {
+                                if let Some(item_obj) = item.as_object_mut() {
+                                    item_obj.insert("matchSnippet".into(), Value::String(snippet));
+                                }
+                            }
+                        }
+                        Some(item)
+                    })
+                    .collect();
+                let total = filtered.len();
+                let raw_page: Vec<Value> =
+                    if !offset_explicit && keyword.is_none() && total > j_limit {
+                        filtered.into_iter().skip(total - j_limit).collect()
+                    } else {
+                        filtered.into_iter().skip(j_offset).take(j_limit).collect()
+                    };
+                let char_budget: usize = if full { 10_000 } else { 5_500 };
+                let page: Vec<Value> = {
+                    let mut used_chars = 0usize;
+                    let mut kept = Vec::new();
+                    if !offset_explicit && keyword.is_none() {
+                        for val in raw_page.into_iter().rev() {
+                            let item_chars = serde_json::to_string(&val)
+                                .map(|s| s.chars().count())
+                                .unwrap_or(0);
+                            if !kept.is_empty()
+                                && used_chars.saturating_add(item_chars) > char_budget
+                            {
+                                break;
+                            }
+                            used_chars = used_chars.saturating_add(item_chars);
+                            kept.push(val);
+                        }
+                        kept.reverse();
+                    } else {
+                        for val in raw_page {
+                            let item_chars = serde_json::to_string(&val)
+                                .map(|s| s.chars().count())
+                                .unwrap_or(0);
+                            if !kept.is_empty()
+                                && used_chars.saturating_add(item_chars) > char_budget
+                            {
+                                break;
+                            }
+                            used_chars = used_chars.saturating_add(item_chars);
+                            kept.push(val);
+                        }
+                    }
+                    kept
+                };
+                let has_more = if !offset_explicit && keyword.is_none() {
+                    total > page.len()
+                } else {
+                    j_offset.saturating_add(page.len()) < total
+                };
+                if let Some(kw) = keyword {
+                    obj.insert("keyword".into(), Value::String(kw.to_string()));
+                }
+                if !kinds.is_empty() {
+                    obj.insert("kinds".into(), json!(kinds));
+                }
+                obj.insert("journalTotal".into(), Value::from(total));
+                obj.insert("journalHasMore".into(), Value::Bool(has_more));
+                if has_more && (offset_explicit || keyword.is_some()) {
+                    obj.insert(
+                        "journalNextOffset".into(),
+                        Value::from(j_offset.saturating_add(page.len())),
+                    );
+                }
+                obj.insert("journalEntries".into(), Value::Array(page));
+            }
         }
     }
     ok_payload(inspect_val)
@@ -2371,12 +2551,22 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .map(|arr| arr.iter().filter_map(Value::as_u64).collect());
     let limit = ctx.args.u64_or("limit", 20).clamp(1, 50) as usize;
     let include_roster = ctx.args.bool_or("includeRoster", false);
+    let keyword = ctx
+        .args
+        .trimmed("keyword")
+        .or_else(|| ctx.args.trimmed("query"));
+    let keyword_lower = keyword.map(|k| k.to_lowercase());
+    let fetch_limit = if keyword.is_some() && since.is_none() && seqs.is_none() {
+        200usize
+    } else {
+        limit
+    };
     let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
     let mut out = ctx.rt.read_swarm_board(
         &root_id,
         since,
         seqs.as_deref(),
-        limit,
+        fetch_limit,
         include_roster,
     );
     if let Some(obj) = out.as_object_mut() {
@@ -2417,6 +2607,46 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
             Some(Value::Array(arr)) => arr,
             _ => Vec::new(),
         };
+        let (raw_messages, matched_total) = if let Some(needle) = keyword_lower.as_deref() {
+            let mut hits: Vec<Value> = raw_messages
+                .into_iter()
+                .filter_map(|mut msg| {
+                    let text_str = msg.get("text").and_then(Value::as_str).unwrap_or("");
+                    let from_str = msg.get("from").and_then(Value::as_str).unwrap_or("");
+                    let kind_str = msg.get("kind").and_then(Value::as_str).unwrap_or("");
+                    let sender_str = msg.get("sender").and_then(Value::as_str).unwrap_or("");
+                    let matches = text_str.to_lowercase().contains(needle)
+                        || from_str.to_lowercase().contains(needle)
+                        || kind_str.to_lowercase().contains(needle)
+                        || sender_str.to_lowercase().contains(needle);
+                    if !matches {
+                        return None;
+                    }
+                    if text_str.chars().count() > 360 {
+                        if let Some(snippet) = extract_match_snippet(text_str, needle, 140, 220) {
+                            if let Some(m_obj) = msg.as_object_mut() {
+                                m_obj.insert("matchSnippet".into(), Value::String(snippet));
+                            }
+                        }
+                    }
+                    Some(msg)
+                })
+                .collect();
+            let total = hits.len();
+            if hits.len() > limit {
+                let start = hits.len() - limit;
+                hits.drain(..start);
+            }
+            (hits, Some(total))
+        } else {
+            (raw_messages, None)
+        };
+        if let Some(kw) = keyword {
+            obj.insert("keyword".into(), Value::String(kw.to_string()));
+        }
+        if let Some(total) = matched_total {
+            obj.insert("matchedTotal".into(), Value::from(total));
+        }
         let orig_len = raw_messages.len();
         obj.insert("messages".into(), Value::Array(Vec::new()));
         let base_chars = serde_json::to_string_pretty(&*obj)

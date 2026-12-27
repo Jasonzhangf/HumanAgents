@@ -275,10 +275,20 @@ fn apply_tool_output_folds(
             tool_name,
             "checkpoint.read" | "checkpoint.search" | "checkpoint.tree" | "checkpoint.op"
         );
+        let is_swarm_read_tool = matches!(tool_name, "swarm.read" | "task.inspect");
+        let is_swarm_board_tool = matches!(tool_name, "swarm.board" | "board.messages");
         let preview = compact_preview(&messages[idx].content, preview_max_chars);
         let folded = if is_checkpoint_journal_tool {
             format!(
                 "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars}]\n{preview}\n... (folded older checkpoint/journal read to save context; re-query directly via checkpoint.op(action=\"read\", checkpointId=..., keyword=..., seq=..., full=true) instead of reading spill files)"
+            )
+        } else if is_swarm_read_tool {
+            format!(
+                "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars}]\n{preview}\n... (folded older swarm.read output to save context; re-query directly via swarm.read(taskId=..., keyword=..., seq=..., full=true) instead of reading spill files)"
+            )
+        } else if is_swarm_board_tool {
+            format!(
+                "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars}]\n{preview}\n... (folded older swarm.board output to save context; re-query directly via swarm.board(since=..., keyword=...) instead of reading spill files)"
             )
         } else {
             let existing_spill = extract_existing_spill_path(&messages[idx].content)
@@ -604,6 +614,51 @@ mod tests {
         assert!(
             !folded_ckpt.contains("use fs.read on full_output"),
             "checkpoint.read fold must not tell model to fs.read a spill file"
+        );
+    }
+
+    #[test]
+    fn swarm_read_fold_skips_spill_file_and_guides_native_requery() {
+        let tmp = TempRoot::new("tool-fold-swarm-read");
+        let spill_dir = tmp.0.join(".ha-tmp").join("spills");
+        let mut msgs = Vec::new();
+        for i in 0..14 {
+            let cid = format!("sw-{i}");
+            let tool_name = if i == 0 {
+                "swarm.read"
+            } else {
+                "exec_command"
+            };
+            msgs.push(ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                tool_calls: vec![ha_types::ToolCall {
+                    call_id: cid.clone(),
+                    name: tool_name.to_string(),
+                    arguments: std::collections::BTreeMap::new(),
+                }],
+                tool_call_id: None,
+                images: Vec::new(),
+            });
+            msgs.push(tool_msg(&cid, "S".repeat(3_500)));
+        }
+
+        let report = fold_old_tool_outputs_amortized("task-sw", &spill_dir, 0, &mut msgs);
+        assert!(report.folded_count >= 1);
+        let swarm_spill = spill_dir.join("task-sw-sw-0.txt");
+        assert!(
+            !swarm_spill.exists(),
+            "swarm.read must not materialize a spill file at {}",
+            swarm_spill.display()
+        );
+        let folded_swarm = &msgs[1].content;
+        assert!(
+            folded_swarm.contains("swarm.read("),
+            "expected native swarm.read re-query hint, got: {folded_swarm}"
+        );
+        assert!(
+            !folded_swarm.contains("use fs.read on full_output"),
+            "swarm.read fold must not tell model to fs.read a spill file"
         );
     }
 }

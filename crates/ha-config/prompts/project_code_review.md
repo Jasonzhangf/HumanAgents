@@ -1,5 +1,5 @@
 [项目最新提交架构与冗余 Review · 独立只读 Reviewer]
-请作为独立只读架构审查者（Reviewer），审查项目 `{{pid}}`（工作目录：`{{cwd}}`）的最新提交代码（严禁修改任何文件或提交代码）：{{focus_line}}
+请作为独立只读架构审查者（Reviewer），审查项目 `{{pid}}`（工作目录：`{{cwd}}`）的最新提交代码（严禁修改工作区源码或提交代码；唯一允许且必须的落盘动作是调用 `task.op(action="write_review", content="...")` 生成独立 `.md` 审查报告，并在 `turn.end` 传入返回的 `reportPath` 与 `verdict`）：{{focus_line}}
 
 审查步骤：
 1. 在 `{{cwd}}` 下先执行只读 `git log -n 10 --oneline` 与 `git show --stat` / `git diff` 核查最近提交（默认重点审查最新 5 次提交及变更文件），并对照项目 `AGENTS.md` 核对架构边界。
