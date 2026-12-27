@@ -1848,12 +1848,20 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .take(transcript_limit)
                 .collect();
             let transcript: Vec<Value> = if compact {
-                const COMPACT_TRANSCRIPT_CHAR_BUDGET: usize = 4_500;
+                let base_chars = serde_json::to_string_pretty(&*obj)
+                    .map(|s| s.chars().count())
+                    .unwrap_or(0);
+                let transcript_budget = 10_600usize.saturating_sub(base_chars).min(3_000);
+                let (data_str_limit, data_sum_limit) = if transcript_budget < 1_500 {
+                    (200, 120)
+                } else {
+                    (300, 180)
+                };
                 let mut used_chars = 0usize;
                 let mut kept = Vec::new();
                 for e in recent {
                     let mut data = e.data;
-                    compact_journal_entry_data(&mut data, 300, 180);
+                    compact_journal_entry_data(&mut data, data_str_limit, data_sum_limit);
                     data.remove("compressed");
                     let val = json!({
                         "seq": e.seq,
@@ -1861,12 +1869,13 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         "kind": e.kind,
                         "data": data,
                     });
-                    let item_chars = serde_json::to_string(&val)
-                        .map(|s| s.chars().count())
+                    let item_chars = serde_json::to_string_pretty(&val)
+                        .map(|s| s.chars().count() + s.lines().count() * 4 + 2)
                         .unwrap_or(0);
-                    if !kept.is_empty()
-                        && used_chars.saturating_add(item_chars) > COMPACT_TRANSCRIPT_CHAR_BUDGET
-                    {
+                    let exceeds_budget = used_chars.saturating_add(item_chars) > transcript_budget;
+                    let can_keep_first =
+                        kept.is_empty() && base_chars.saturating_add(item_chars) <= 11_400;
+                    if exceeds_budget && !can_keep_first {
                         break;
                     }
                     used_chars = used_chars.saturating_add(item_chars);
@@ -2141,16 +2150,119 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .raw("seqs")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_u64).collect());
-    let limit = ctx.args.u64_or("limit", 20).clamp(1, 100) as usize;
+    let limit = ctx.args.u64_or("limit", 20).clamp(1, 50) as usize;
     let include_roster = ctx.args.bool_or("includeRoster", false);
     let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
-    let out = ctx.rt.read_swarm_board(
+    let mut out = ctx.rt.read_swarm_board(
         &root_id,
         since,
         seqs.as_deref(),
         limit,
         include_roster,
     );
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(Value::Array(shots)) = obj.get_mut("screenshots") {
+            if let Some(exact) = seqs.as_deref().filter(|s| !s.is_empty()) {
+                shots.retain(|shot| {
+                    shot.get("seq")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|seq| exact.contains(&seq))
+                });
+            } else if shots.len() > 10 {
+                let drop_count = shots.len() - 10;
+                shots.drain(..drop_count);
+            }
+        }
+        if let Some(Value::Array(roster)) = obj.get_mut("roster") {
+            roster.truncate(25);
+            for member in roster.iter_mut() {
+                if let Some(m_obj) = member.as_object_mut() {
+                    if let Some(title) = m_obj.get("title").and_then(Value::as_str) {
+                        let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                            title, 80, "...",
+                        )
+                        .0;
+                        m_obj.insert("title".into(), Value::String(clipped));
+                    }
+                    if let Some(parked) = m_obj.get("parkedOn").and_then(Value::as_str) {
+                        let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                            parked, 160, "...",
+                        )
+                        .0;
+                        m_obj.insert("parkedOn".into(), Value::String(clipped));
+                    }
+                }
+            }
+        }
+        let raw_messages = match obj.remove("messages") {
+            Some(Value::Array(arr)) => arr,
+            _ => Vec::new(),
+        };
+        let orig_len = raw_messages.len();
+        obj.insert("messages".into(), Value::Array(Vec::new()));
+        let base_chars = serde_json::to_string_pretty(&*obj)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        // Reserve ~64 chars for optional `truncated` + `returnedMessages` fields.
+        let msg_budget = 10_900usize.saturating_sub(base_chars).saturating_sub(64);
+        let mut clipped_messages: Vec<Value> = raw_messages
+            .into_iter()
+            .map(|mut msg| {
+                if let Some(m_obj) = msg.as_object_mut() {
+                    if let Some(text) = m_obj.get("text").and_then(Value::as_str) {
+                        let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                            text, 2_000, "...",
+                        )
+                        .0;
+                        m_obj.insert("text".into(), Value::String(clipped));
+                    }
+                }
+                msg
+            })
+            .collect();
+
+        let keep_newest = since.is_none();
+        if keep_newest {
+            clipped_messages.reverse();
+        }
+        let mut used_chars = 0usize;
+        let mut kept: Vec<Value> = Vec::new();
+        for mut msg in clipped_messages {
+            let item_chars = serde_json::to_string_pretty(&msg)
+                .map(|s| s.chars().count() + s.lines().count() * 4 + 2)
+                .unwrap_or(0);
+            if !kept.is_empty() && used_chars.saturating_add(item_chars) > msg_budget {
+                break;
+            }
+            if kept.is_empty() && item_chars > msg_budget {
+                if let Some(m_obj) = msg.as_object_mut() {
+                    if let Some(text) = m_obj.get("text").and_then(Value::as_str) {
+                        let excess = item_chars.saturating_sub(msg_budget);
+                        let max_text = text.chars().count().saturating_sub(excess + 16).max(64);
+                        let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                            text, max_text, "...",
+                        )
+                        .0;
+                        m_obj.insert("text".into(), Value::String(clipped));
+                    }
+                }
+            }
+            let final_chars = serde_json::to_string_pretty(&msg)
+                .map(|s| s.chars().count() + s.lines().count() * 4 + 2)
+                .unwrap_or(0);
+            used_chars = used_chars.saturating_add(final_chars);
+            kept.push(msg);
+        }
+        if keep_newest {
+            kept.reverse();
+        }
+        let was_truncated = kept.len() < orig_len;
+        if was_truncated {
+            obj.insert("truncated".into(), Value::Bool(true));
+            obj.insert("returnedMessages".into(), Value::from(kept.len()));
+        }
+        obj.insert("messages".into(), Value::Array(kept));
+    }
     ok_payload(out)
 }
 

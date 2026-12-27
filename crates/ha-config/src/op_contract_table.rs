@@ -904,9 +904,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Swarm).expose(R::SUB_WORKER)
         .with_l2("Example: swarm.post(kind=\"progress\", text=\"@leader step 1 done\", mentions=[\"leader\"])."),
     kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
-        "Read shared Swarm Board stream and member roster.",
+        "Read Swarm Board.",
         &[opt("since", Int, "Board seq cursor."), opt("seqs", IntArray, "Exact seq numbers."), opt("limit", Num, "Max messages."), opt("includeRoster", Bool, "Include live member roster.")])
-        .with_group(G::Swarm).with_hot(R::NONE)
+        .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Example: swarm.board(since=0, limit=20, includeRoster=true)."),
     kr_mut("swarm.model", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Switch a non-running task's providerId / model.",

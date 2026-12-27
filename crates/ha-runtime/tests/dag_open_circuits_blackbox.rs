@@ -37,18 +37,22 @@ fn role_tool_surfaces_expose_required_swarm_visibility_tools() {
     let explicit = tool_names(ConsoleAgentRole::Explicit, None);
     assert!(explicit.contains(&"swarm.list".into()), "explicit={explicit:?}");
     assert!(explicit.contains(&"swarm.read".into()), "explicit={explicit:?}");
+    assert!(explicit.contains(&"swarm.board".into()), "explicit={explicit:?}");
 
     let implicit = tool_names(ConsoleAgentRole::Implicit, None);
     assert!(implicit.contains(&"swarm.list".into()), "implicit={implicit:?}");
     assert!(implicit.contains(&"swarm.read".into()), "implicit={implicit:?}");
+    assert!(implicit.contains(&"swarm.board".into()), "implicit={implicit:?}");
     assert!(implicit.contains(&"swarm.rewire".into()), "implicit={implicit:?}");
 
     let worker = tool_names(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker));
     assert!(worker.contains(&"swarm.read".into()), "worker={worker:?}");
     assert!(worker.contains(&"swarm.post".into()), "worker={worker:?}");
+    assert!(worker.contains(&"swarm.board".into()), "worker={worker:?}");
 
     let reviewer = tool_names(ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer));
     assert!(reviewer.contains(&"swarm.read".into()), "reviewer={reviewer:?}");
+    assert!(reviewer.contains(&"swarm.board".into()), "reviewer={reviewer:?}");
 }
 
 #[tokio::test]

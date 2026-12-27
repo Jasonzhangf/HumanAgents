@@ -1750,3 +1750,315 @@ async fn swarm_read_compact_caps_children_output_and_guides_bug_id_in_ticket_par
         bug_hint.output
     );
 }
+
+#[tokio::test]
+async fn sub_worker_can_read_swarm_board_and_output_is_bounded_under_inline_limit() {
+    let tmp = TempRunDir::new("swarm_board_worker_access_and_cap");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "SwarmBoardProj").unwrap();
+    let proj_id = proj.id;
+    let implicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Board Root".into(),
+                directive: "coordinate workers".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create root task");
+    let root_id = root.snapshot.task_id.clone();
+
+    let worker_a = rt
+        .create_task(
+            TaskCreateInput {
+                title: format!("worker-a-{}", "t".repeat(120)),
+                directive: "post to board".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                parent_task_id: Some(root_id.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create worker_a");
+    let worker_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: format!("worker-b-{}", "u".repeat(120)),
+                directive: "read from board".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                parent_task_id: Some(root_id.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create worker_b");
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    let post_call = ha_types::ToolCall {
+        call_id: "sb-post-1".into(),
+        name: "swarm.post".into(),
+        arguments: mk_args(json!({
+            "kind": "handoff",
+            "text": "worker-a exact board payload for worker-b",
+            "mentions": [worker_b.snapshot.task_id],
+        })),
+    };
+    let post_res = rt
+        .handle_kernel_tool(
+            &worker_a.snapshot.task_id,
+            &worker_a.snapshot,
+            &implicit_key,
+            &post_call,
+            &[],
+        )
+        .await
+        .expect("worker_a swarm.post");
+    assert!(post_res.ok, "{}", post_res.output);
+    let post_val: Value = serde_json::from_str(&post_res.output).unwrap();
+    let seq = post_val["seq"].as_u64().expect("post seq");
+
+    // Verify SUB_WORKER authorization admits swarm.board and reads the exact message body.
+    let policy = ha_operators::fsm::turn_tool_policy_op::resolve_turn_tool_policy(
+        &ha_operators::fsm::turn_tool_policy_op::TurnToolPolicyInput {
+            role: ConsoleAgentRole::Implicit,
+            subagent_role: Some(ha_types::SubagentRole::Worker),
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: false,
+            has_enabled_mcp_servers: false,
+        },
+    );
+    assert!(
+        policy.tools.iter().any(|t| t.name == "swarm.board"),
+        "SUB_WORKER tool surface must include swarm.board"
+    );
+    let read_call = ha_types::ToolCall {
+        call_id: "sb-read-1".into(),
+        name: "swarm.board".into(),
+        arguments: mk_args(json!({ "seqs": [seq] })),
+    };
+    let read_res = rt
+        .handle_kernel_tool(
+            &worker_b.snapshot.task_id,
+            &worker_b.snapshot,
+            &implicit_key,
+            &read_call,
+            &[],
+        )
+        .await
+        .expect("worker_b swarm.board(seqs=[seq])");
+    assert!(read_res.ok, "{}", read_res.output);
+    let rv: Value = serde_json::from_str(&read_res.output).unwrap();
+    assert_eq!(rv["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        rv["messages"][0]["text"].as_str(),
+        Some("worker-a exact board payload for worker-b")
+    );
+
+    // Flood the board with many large messages and verify swarm.board stays < 12k chars.
+    let big_body = "x".repeat(3_500);
+    for idx in 0..15 {
+        let p = ha_types::ToolCall {
+            call_id: format!("sb-flood-{idx}"),
+            name: "swarm.post".into(),
+            arguments: mk_args(json!({
+                "kind": "progress",
+                "text": format!("msg-{idx}-{big_body}"),
+            })),
+        };
+        let r = rt
+            .handle_kernel_tool(
+                &worker_a.snapshot.task_id,
+                &worker_a.snapshot,
+                &implicit_key,
+                &p,
+                &[],
+            )
+            .await
+            .expect("flood swarm.post");
+        assert!(r.ok, "flood {idx}: {}", r.output);
+    }
+
+    let capped_res = rt
+        .handle_kernel_tool(
+            &worker_b.snapshot.task_id,
+            &worker_b.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "sb-capped".into(),
+                name: "swarm.board".into(),
+                arguments: mk_args(json!({
+                    "limit": 50,
+                    "includeRoster": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("capped swarm.board");
+    assert!(capped_res.ok, "{}", capped_res.output);
+    assert!(
+        capped_res.output.chars().count() < 12_000,
+        "swarm.board exceeded 12k chars: {}",
+        capped_res.output.chars().count()
+    );
+    let cv: Value = serde_json::from_str(&capped_res.output).unwrap();
+    assert_eq!(cv["truncated"], Value::Bool(true));
+    assert!(cv["returnedMessages"].as_u64().unwrap() >= 1);
+    assert!(
+        cv["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["text"].as_str().unwrap_or("").chars().count() <= 2_003),
+        "message text not clipped to 2000 chars"
+    );
+}
+
+#[tokio::test]
+async fn swarm_read_compact_include_transcript_stays_under_inline_limit_with_heavy_payload() {
+    let tmp = TempRunDir::new("swarm_read_compact_transcript_budget");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("WS", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "SwarmReadTranscriptProj").unwrap();
+    let proj_id = proj.id;
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Heavy Parent Transcript".into(),
+                directive: "d".repeat(2_000),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create heavy parent");
+    let parent_id = parent.snapshot.task_id.clone();
+    let mut parent_snap = parent.snapshot.clone();
+    parent_snap.output = "o".repeat(2_000);
+    rt.cache_task_snapshot(&parent_id, parent_snap.clone());
+
+    let mk_args = |v: Value| -> BTreeMap<String, Value> {
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect()
+    };
+
+    for idx in 0..8 {
+        let tc = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("heavy-kid-{idx}-{}", "k".repeat(140)),
+                    directive: "done".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    parent_task_id: Some(parent_id.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create heavy child");
+        let close_res = rt
+            .handle_kernel_tool(
+                &parent_id,
+                &parent_snap,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: format!("close-heavy-{idx}"),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": tc.snapshot.task_id,
+                        "outcome": "stopped",
+                        "summary": format!("summary-{idx}-{}", "s".repeat(240)),
+                    })),
+                },
+                &[],
+            )
+            .await
+            .expect("close heavy child");
+        assert!(close_res.ok, "{}", close_res.output);
+    }
+
+    let jp = rt.store.journal_path(&parent_id);
+    let big = "z".repeat(1_200);
+    for idx in 0..20 {
+        let mut data = BTreeMap::new();
+        data.insert("name".into(), json!("exec_command"));
+        data.insert("output".into(), json!(format!("out-{idx}-{big}")));
+        data.insert("text".into(), json!(format!("txt-{idx}-{big}")));
+        data.insert("summary".into(), json!(format!("sum-{idx}-{big}")));
+        rt.store.append(&jp, "tool.result", data).expect("append transcript entry");
+    }
+
+    let read_res = rt
+        .handle_kernel_tool(
+            &parent_id,
+            &parent_snap,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sr-heavy-transcript".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({
+                    "taskId": parent_id,
+                    "compact": true,
+                    "includeTranscript": true,
+                    "transcriptLimit": 20,
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("swarm.read compact includeTranscript");
+    assert!(read_res.ok, "{}", read_res.output);
+    assert!(
+        read_res.output.chars().count() < 12_000,
+        "swarm.read(compact=true, includeTranscript=true) exceeded 12k chars: {}",
+        read_res.output.chars().count()
+    );
+    let rv: Value = serde_json::from_str(&read_res.output).unwrap();
+    assert_eq!(rv["transcriptTruncated"], Value::Bool(true));
+}
