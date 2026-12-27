@@ -31,18 +31,31 @@ pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
     data_root.join("power-mode.json")
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct InitialPowerModeOverrides {
+    pub default_enabled: bool,
+    pub ultra_low_power: bool,
+    pub max_concurrency: Option<usize>,
+    pub memory_soft_limit_mb: Option<u64>,
+    pub cpu_soft_limit_pct: Option<f64>,
+    pub gpu_soft_limit_pct: Option<f64>,
+    pub cli_force_low_power: Option<bool>,
+    pub cli_force_ultra_low_power: Option<bool>,
+}
+
 pub(crate) fn load_initial_power_mode(
     data_root: &Path,
-    cfg_default_enabled: bool,
-    cfg_ultra_low_power: bool,
-    cfg_max_concurrency: Option<usize>,
-    cfg_memory_soft_limit_mb: Option<u64>,
-    cfg_cpu_soft_limit_pct: Option<f64>,
-    cfg_gpu_soft_limit_pct: Option<f64>,
-    cli_force_low_power: Option<bool>,
-    cli_force_ultra_low_power: Option<bool>,
+    overrides: InitialPowerModeOverrides,
 ) -> PowerModeConfig {
+    let InitialPowerModeOverrides {
+        default_enabled: cfg_default_enabled,
+        ultra_low_power: cfg_ultra_low_power,
+        max_concurrency: cfg_max_concurrency,
+        memory_soft_limit_mb: cfg_memory_soft_limit_mb,
+        cpu_soft_limit_pct: cfg_cpu_soft_limit_pct,
+        gpu_soft_limit_pct: cfg_gpu_soft_limit_pct,
+        cli_force_low_power,
+        cli_force_ultra_low_power,
+    } = overrides;
     let mut cfg = std::fs::read_to_string(power_mode_path(data_root))
         .ok()
         .and_then(|raw| serde_json::from_str::<PowerModeConfig>(&raw).ok())

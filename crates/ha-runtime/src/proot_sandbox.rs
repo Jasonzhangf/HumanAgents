@@ -1010,9 +1010,9 @@ pub(crate) fn ensure_android_local_agents_md(data_root: &Path) -> Result<PathBuf
     }
     let tmp_dir = data_root.join("tmp");
     let mem_dir = data_root.join("memory");
-    std::fs::create_dir_all(&tmp_dir)
+    ha_store::ensure_dir_exists(&tmp_dir)
         .map_err(|e| format!("create tmp dir {} failed: {e}", tmp_dir.display()))?;
-    std::fs::create_dir_all(&mem_dir)
+    ha_store::ensure_dir_exists(&mem_dir)
         .map_err(|e| format!("create memory dir {} failed: {e}", mem_dir.display()))?;
     let docs = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOCUMENTS_DIR;
     let downloads = ha_operators::android_storage_policy_op::ANDROID_DEFAULT_DOWNLOADS_DIR;

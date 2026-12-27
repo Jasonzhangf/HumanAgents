@@ -1127,7 +1127,6 @@ enum GateAction {
 }
 
 struct PreCloseGateRow {
-    #[allow(dead_code)]
     id: &'static str,
     matches: fn(&PreCloseChecklistGateInput) -> bool,
     action: GateAction,
@@ -1192,15 +1191,15 @@ pub fn evaluate_pre_close_checklist_gate(
     input: &PreCloseChecklistGateInput,
 ) -> PreCloseChecklistDecision {
     let rows: Vec<&PreCloseGateRow> = PRE_CLOSE_CHECKLIST_GATE_TABLE.iter().collect();
-    let action = appsdk_table_engine::decide(
+    let (_gate_id, action) = appsdk_table_engine::decide(
         &rows,
         appsdk_table_engine::Mode::Ordered,
         |row| (row.matches)(input),
-        |row| Ok(row.action),
+        |row| Ok((row.id, row.action)),
     )
     .ok()
     .and_then(|mut hits| hits.drain(..).next())
-    .unwrap_or(GateAction::Allow);
+    .unwrap_or(("allow_default", GateAction::Allow));
 
     match action {
         GateAction::Allow => PreCloseChecklistDecision::Allow,

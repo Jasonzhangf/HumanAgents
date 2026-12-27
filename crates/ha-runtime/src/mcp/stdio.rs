@@ -151,7 +151,9 @@ impl StdioMcpTransport {
                         route.close();
                     }
                     if let Some(tx) = reader_pending.lock().await.remove(&resp_id) {
-                        let _ = tx.send(parse_mcp_jsonrpc_response(trimmed));
+                        if tx.send(parse_mcp_jsonrpc_response(trimmed)).is_err() {
+                            eprintln!("[mcp] pending RPC receiver dropped for response id={resp_id}");
+                        }
                     }
                     continue;
                 }
@@ -164,7 +166,9 @@ impl StdioMcpTransport {
                 if classify_mcp_event_notification(method)
                     == Some(McpEventNotificationKind::ListChanged)
                 {
-                    let _ = reader_list_changed.send(());
+                    if reader_list_changed.send(()).is_err() {
+                        eprintln!("[mcp] list_changed receiver dropped");
+                    }
                     continue;
                 }
                 let params = parsed.get("params").cloned().unwrap_or(Value::Null);
@@ -195,7 +199,9 @@ impl StdioMcpTransport {
             let err_msg = format!("{close_reason}{stderr_suffix}");
             let mut pending = reader_pending.lock().await;
             for (_, tx) in pending.drain() {
-                let _ = tx.send(Err(err_msg.clone()));
+                if tx.send(Err(err_msg.clone())).is_err() {
+                    eprintln!("[mcp] pending RPC receiver dropped while failing pending requests");
+                }
             }
             drop(pending);
             let mut routes = reader_routes.lock().await;

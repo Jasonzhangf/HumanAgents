@@ -734,25 +734,29 @@ pub(crate) fn update_runtime_settings_doc(
     Ok(doc)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct RuntimeSettingsSaveValues<'a> {
+    pub mode: SandboxMode,
+    pub overrides: &'a std::collections::HashMap<String, ProjectConcurrencyConfig>,
+    pub save_success_logs: bool,
+    pub busy_input_mode: ha_types::BusyInputMode,
+    pub stats_timezone: &'a str,
+    pub memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
+    pub self_source_repo_path: Option<&'a str>,
+}
+
 pub(crate) fn save_runtime_settings(
     data_root: &std::path::Path,
-    mode: SandboxMode,
-    overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
-    save_success_logs: bool,
-    busy_input_mode: ha_types::BusyInputMode,
-    stats_timezone: &str,
-    memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
-    self_source_repo_path: Option<&str>,
+    values: RuntimeSettingsSaveValues<'_>,
 ) -> Result<(), String> {
     update_runtime_settings_doc(data_root, |doc| {
-        doc.sandbox_mode = Some(mode);
-        doc.project_overrides = overrides.clone();
-        doc.save_success_logs = save_success_logs;
-        doc.busy_input_mode = busy_input_mode;
-        doc.stats_timezone = stats_timezone.to_string();
-        doc.memory_audit_trigger_mode = Some(memory_audit_trigger_mode);
-        doc.self_source_repo_path = self_source_repo_path
+        doc.sandbox_mode = Some(values.mode);
+        doc.project_overrides = values.overrides.clone();
+        doc.save_success_logs = values.save_success_logs;
+        doc.busy_input_mode = values.busy_input_mode;
+        doc.stats_timezone = values.stats_timezone.to_string();
+        doc.memory_audit_trigger_mode = Some(values.memory_audit_trigger_mode);
+        doc.self_source_repo_path = values
+            .self_source_repo_path
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);

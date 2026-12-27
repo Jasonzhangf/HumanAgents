@@ -1276,7 +1276,9 @@ fn op_node_register_manual((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
                 let rt = std::sync::Arc::clone(&st.runtime);
                 let nid = node_id.clone();
                 tokio::spawn(async move {
-                    let _ = rt.probe_tier0_node(&nid).await;
+                    if let Err(err) = rt.probe_tier0_node(&nid).await {
+                        eprintln!("[cluster] initial manual probe failed for node={nid}: {err}");
+                    }
                 });
             }
             sync_resp(Json(json!({ "ok": true, "node": saved })).into_response())

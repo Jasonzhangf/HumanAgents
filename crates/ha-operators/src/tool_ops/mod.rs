@@ -202,19 +202,19 @@ pub fn build_exec_shell_command(command: &str, seatbelt_profile: Option<&str>) -
 pub fn build_exec_shell_command_with_context(
     command: &str,
     seatbelt_profile: Option<&str>,
-    android_data_root: Option<&Path>,
-    cwd: Option<&Path>,
+    _android_data_root: Option<&Path>,
+    _cwd: Option<&Path>,
 ) -> Command {
     #[cfg(target_os = "android")]
     {
         let _seatbelt_profile = seatbelt_profile;
         let mut sh_cmd = Command::new("/system/bin/sh");
         if let Some(wrapper) = resolve_android_exec_shell_live(
-            android_data_root,
+            _android_data_root,
             std::env::var_os("HA_PROOT_SHELL").as_deref(),
         ) {
             sh_cmd.arg(wrapper).arg("-c").arg(command);
-            if let Some(guest_cwd) = cwd.and_then(|c| translate_android_proot_guest_cwd(c, android_data_root)) {
+            if let Some(guest_cwd) = _cwd.and_then(|c| translate_android_proot_guest_cwd(c, _android_data_root)) {
                 sh_cmd.env("HA_PROOT_GUEST_CWD", guest_cwd);
             }
         } else {
@@ -224,7 +224,6 @@ pub fn build_exec_shell_command_with_context(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (android_data_root, cwd);
         if let Some(profile) = seatbelt_profile {
             let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
             sb_cmd

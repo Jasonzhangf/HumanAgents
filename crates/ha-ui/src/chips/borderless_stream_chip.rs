@@ -3167,18 +3167,23 @@ fn render_worker_focus_card(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot)
 
 fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     let all_tasks = &vm.session_worker_tasks;
-    let tasks: Vec<&TaskSnapshot> = all_tasks
+    let listed_tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| !t.archived)
+        .collect();
+    let live_tasks: Vec<&TaskSnapshot> = listed_tasks
         .iter()
         .copied()
         .filter(|t| session_task_is_overview_live(vm, t))
         .collect();
-    let working_count = tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
+    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
+    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
     let done_count = all_tasks
         .iter()
         .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
         .count();
-    let focus_task = tasks
+    let focus_task = listed_tasks
         .iter()
         .copied()
         .find(|t| t.task_id == vm.active_worker_focus);
@@ -3197,7 +3202,7 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
     body.push_str(&format!(
         r#"<button type="button" class="{overview_cls}" data-session-subview="workers"><span class="dot live" aria-hidden="true"></span>概览</button>"#
     ));
-    for task in tasks.iter().copied() {
+    for task in listed_tasks.iter().copied() {
         let tid = escape_html(&task.task_id);
         let is_focus = focus_task.is_some_and(|f| f.task_id == task.task_id);
         let cls = mux::mux2(is_focus, "session-worker-tab is-active", "session-worker-tab");
@@ -3219,12 +3224,12 @@ fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
         |task| render_worker_focus_card(vm, task),
         || {
             mux::mux2_lazy(
-                tasks.is_empty(),
-                &tasks,
+                listed_tasks.is_empty(),
+                &listed_tasks,
                 |_| String::from(r#"<div class="session-empty-overview">当前没有派出的 Worker</div>"#),
-                |tasks| {
+                |listed| {
                     let mut rendered = String::from(r#"<div class="session-overview-list">"#);
-                    for task in tasks.iter().copied() {
+                    for task in listed.iter().copied() {
                         rendered.push_str(&render_worker_overview_row(vm, task));
                     }
                     rendered.push_str("</div>");

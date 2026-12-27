@@ -102,6 +102,15 @@ pub(crate) enum TurnFailureAuthority<'a> {
     Checkpoint(&'a TaskSnapshot),
 }
 
+
+pub(crate) struct TerminalSummaryInput<'a> {
+    pub outcome: &'a str,
+    pub summary: &'a str,
+    pub detail: &'a str,
+    pub process_label: &'a str,
+    pub file_changes: &'a [ha_types::FileChangeRecord],
+}
+
 impl KernelRuntime {
     pub(crate) fn ticket_delivery_outcome(
         &self,
@@ -355,46 +364,43 @@ impl KernelRuntime {
         Self::commit_terminal_summary_with_closeout(
             journal,
             snap,
-            outcome,
-            summary,
-            detail,
-            process_label,
-            file_changes,
+            TerminalSummaryInput {
+                outcome,
+                summary,
+                detail,
+                process_label,
+                file_changes,
+            },
             ha_types::CloseoutMetadata::default(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_terminal_summary_with_closeout(
         journal: &dyn ha_types::JournalSink,
         snap: &TaskSnapshot,
-        outcome: &str,
-        summary: &str,
-        detail: &str,
-        process_label: &str,
-        file_changes: &[ha_types::FileChangeRecord],
+        input: TerminalSummaryInput<'_>,
         closeout: ha_types::CloseoutMetadata,
     ) -> Result<ha_types::CheckpointData, KernelError> {
-        let effective_detail = if detail.trim().is_empty() {
-            summary
+        let effective_detail = if input.detail.trim().is_empty() {
+            input.summary
         } else {
-            detail
+            input.detail
         };
         ha_operators::checkpoint_op::commit_checkpoint_with_closeout(
             journal,
             &snap.task_id,
             CommitCheckpointInput {
-                outcome: outcome.into(),
-                summary: summary.into(),
+                outcome: input.outcome.into(),
+                summary: input.summary.into(),
                 turn_count: snap.turn_count,
                 compressed: Some(ha_types::CompressedCheckpoint {
-                    summary: summary.into(),
+                    summary: input.summary.into(),
                     purpose: Some(snap.title.clone()),
-                    process: Some(process_label.into()),
+                    process: Some(input.process_label.into()),
                     result: Some(effective_detail.into()),
                     key_facts: Vec::new(),
                     artifacts: Vec::new(),
-                    file_changes: file_changes.to_vec(),
+                    file_changes: input.file_changes.to_vec(),
                 }),
                 recovery_state: None,
             },

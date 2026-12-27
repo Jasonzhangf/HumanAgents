@@ -932,7 +932,7 @@ impl KernelRuntime {
         let chat_path = self.chat_path_for_session(Some(agent_key), Some(&sid));
         let had_file = chat_path.is_file();
         if had_file {
-            fs::remove_file(&chat_path)?;
+            ha_store::remove_file_if_exists(&chat_path)?;
         }
         let key = session_ledger_key(agent_key, &sid);
         let next_active_sid = {

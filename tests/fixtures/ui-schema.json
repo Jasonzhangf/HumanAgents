@@ -974,12 +974,12 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 81,
-      "httpUiOps": 136,
-      "modelTools": 138,
-      "operations": 266,
-      "permissions": 217,
-      "toolDisplay": 126
+      "events": 82,
+      "httpUiOps": 144,
+      "modelTools": 141,
+      "operations": 277,
+      "permissions": 225,
+      "toolDisplay": 129
     },
     "events": [
       {
@@ -1564,6 +1564,19 @@
         "producer": "WorkspaceSync",
         "source": "crates/ha-runtime/src/workspace/sync.rs",
         "targetOp": "AppendComm",
+        "uiDeltaAction": "refresh_chat",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "mcp.event",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "McpEvents",
+        "source": "crates/ha-runtime/src/mcp/events.rs",
+        "targetOp": "RefreshMcpEvents",
         "uiDeltaAction": "refresh_chat",
         "uiWindowEvent": null
       },
@@ -2331,6 +2344,30 @@
       },
       {
         "guard": "auth_middleware_readonly",
+        "path": "/api/mcp/servers/{name}/events"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/event-subscriptions"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/event-subscriptions/{id}"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/event-subscriptions/{id}/pause"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/event-subscriptions/{id}/resume"
+      },
+      {
+        "guard": "mcp_webhook_hmac_gate",
+        "path": "/api/mcp/webhooks/{subscription_id}"
+      },
+      {
+        "guard": "auth_middleware_readonly",
         "path": "/api/mcp/external-candidates"
       },
       {
@@ -2677,6 +2714,33 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "sessionId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "type": "object"
+            },
+            "route": "agent.session_delete",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_delete",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "seq": {
                   "type": "integer"
                 },
@@ -2809,6 +2873,33 @@
           }
         ],
         "id": "agent.session_rerun",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "type": "object"
+            },
+            "route": "agent.session_restore",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_restore",
         "modelTool": null,
         "surfaces": [
           "httpUi"
@@ -4269,7 +4360,7 @@
                 "type": "string"
               },
               "params": {
-                "description": "Extra",
+                "description": "Extra (read: full, seq, fromSeq, toSeq, kinds, offset, limit, charOffset, charLimit)",
                 "type": "object"
               },
               "reason": {
@@ -4365,17 +4456,33 @@
         "id": "checkpoint.read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read saved checkpoints, abandoned branches, or live-turn traces.",
+          "description": "Read saved checkpoints, abandoned branches, or search/read journal traces in full.",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
             "properties": {
+              "charLimit": {
+                "description": "Character page size for full single-entry/checkpoint reads (default 8000, max 11000).",
+                "type": "integer"
+              },
+              "charOffset": {
+                "description": "Character offset for paginating a long single entry or checkpoint full read (default 0).",
+                "type": "integer"
+              },
               "checkpointId": {
                 "description": "Target checkpointId.",
                 "type": "string"
               },
               "compact": {
                 "description": "Default true: omits raw workspaceFingerprint and caps recent checkpoints to 5 (pass checkpointId or compact=false for full payload).",
+                "type": "boolean"
+              },
+              "fromSeq": {
+                "description": "Lower bound journal seq (inclusive).",
+                "type": "integer"
+              },
+              "full": {
+                "description": "Default false: when true, omits 600/240-char field truncation for targeted checkpoint/entry reads.",
                 "type": "boolean"
               },
               "includeTrace": {
@@ -4386,6 +4493,17 @@
                 "description": "Optional indexId.",
                 "type": "string"
               },
+              "keyword": {
+                "description": "Case-insensitive substring search in journal trace entries (auto-enables trace search).",
+                "type": "string"
+              },
+              "kinds": {
+                "description": "Optional journal event kind filter (e.g. tool.call, tool.result, checkpoint, task.input).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "limit": {
                 "description": "Default 40, max 100.",
                 "type": "integer"
@@ -4394,9 +4512,21 @@
                 "description": "Default 0.",
                 "type": "integer"
               },
+              "query": {
+                "description": "Alias for keyword.",
+                "type": "string"
+              },
+              "seq": {
+                "description": "Read one journal entry by exact seq in full (supports charOffset/charLimit).",
+                "type": "integer"
+              },
               "taskId": {
                 "description": "Defaults to current task.",
                 "type": "string"
+              },
+              "toSeq": {
+                "description": "Upper bound journal seq (inclusive).",
+                "type": "integer"
               },
               "traceLimit": {
                 "description": "Compact trace cap (default 12, max 20).",
@@ -4549,6 +4679,30 @@
         },
         "surfaces": [
           "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "targetNodeId": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "cluster.designate_ceo",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "cluster.designate_ceo",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
         ]
       },
       {
@@ -4861,14 +5015,57 @@
         "id": "comm.inbox",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read messages from other agents.",
+          "description": "Read or search messages from other agents.",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
             "properties": {
-              "includeRead": {
-                "description": "Include read messages (default false).",
+              "charLimit": {
+                "description": "Default 8000, max 11000.",
+                "type": "integer"
+              },
+              "charOffset": {
+                "description": "Default 0.",
+                "type": "integer"
+              },
+              "compact": {
+                "description": "Default true for list.",
                 "type": "boolean"
+              },
+              "fromAgent": {
+                "description": "Sender filter.",
+                "type": "string"
+              },
+              "full": {
+                "description": "Untruncated messages.",
+                "type": "boolean"
+              },
+              "includeRead": {
+                "description": "Include read.",
+                "type": "boolean"
+              },
+              "keyword": {
+                "description": "Search text.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Default 20, max 100.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Default 0.",
+                "type": "integer"
+              },
+              "seqs": {
+                "description": "Batch read seqs.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "sinceSeq": {
+                "description": "seq > sinceSeq.",
+                "type": "integer"
               }
             },
             "type": "object"
@@ -4896,7 +5093,7 @@
           "backend": "kernel_runtime",
           "description": "Message role.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "message": {
@@ -6821,12 +7018,14 @@
       },
       {
         "acp": [],
-        "aliases": [],
+        "aliases": [
+          "inbox.read"
+        ],
         "httpUi": [],
         "id": "inbox.list",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read priority inbox details and item IDs on demand.",
+          "description": "Read or search priority inbox items in batch.",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
@@ -6841,8 +7040,68 @@
                 ],
                 "type": "string"
               },
-              "includeDone": {
+              "charLimit": {
+                "description": "Default 8000, max 11000.",
+                "type": "integer"
+              },
+              "charOffset": {
+                "description": "Default 0.",
+                "type": "integer"
+              },
+              "compact": {
+                "description": "Default true for list.",
                 "type": "boolean"
+              },
+              "full": {
+                "description": "Untruncated summaries.",
+                "type": "boolean"
+              },
+              "ids": {
+                "description": "Batch read IDs (full).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "includeDone": {
+                "description": "Include done.",
+                "type": "boolean"
+              },
+              "keyword": {
+                "description": "Search text.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Default 20, max 100.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Default 0.",
+                "type": "integer"
+              },
+              "priority": {
+                "enum": [
+                  "p0",
+                  "p1",
+                  "p2",
+                  "p3"
+                ],
+                "type": "string"
+              },
+              "refTaskId": {
+                "description": "Filter refTaskId.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Default active.",
+                "enum": [
+                  "active",
+                  "queued",
+                  "claimed",
+                  "done",
+                  "all"
+                ],
+                "type": "string"
               }
             },
             "type": "object"
@@ -7002,6 +7261,166 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 8164,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.events_list_subscriptions",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List persisted MCP event subscriptions (secrets redacted).",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "projectId": {
+                "description": "Optional project ID filter (non-CEO locked to own project)",
+                "type": "string"
+              },
+              "server": {
+                "description": "Optional MCP server filter",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "mcp_event_readers",
+            "additionalActors": [],
+            "guard": "mcp_event_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8167,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.events_manage",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Subscribe, unsubscribe, pause, or resume SEP-3415 MCP event subscriptions routed to <project>:explicit.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Subscription lifecycle action",
+                "enum": [
+                  "subscribe",
+                  "unsubscribe",
+                  "pause",
+                  "resume"
+                ],
+                "type": "string"
+              },
+              "arguments": {
+                "description": "Event subscription filter arguments",
+                "type": "object"
+              },
+              "callbackUrl": {
+                "description": "HTTPS callback URL (required for webhook mode)",
+                "type": "string"
+              },
+              "deliveryMode": {
+                "description": "Optional delivery mode override",
+                "enum": [
+                  "push",
+                  "poll",
+                  "webhook"
+                ],
+                "type": "string"
+              },
+              "eventName": {
+                "description": "Event type name from mcp.list_events (for subscribe)",
+                "type": "string"
+              },
+              "pollIntervalMs": {
+                "description": "Requested poll interval in ms",
+                "type": "integer"
+              },
+              "projectId": {
+                "description": "Target project ID (non-CEO locked to own project)",
+                "type": "string"
+              },
+              "server": {
+                "description": "Configured MCP server name (for subscribe)",
+                "type": "string"
+              },
+              "subscriptionId": {
+                "description": "Target subscription ID (for unsubscribe/pause/resume)",
+                "type": "string"
+              },
+              "ttlMs": {
+                "description": "Requested webhook TTL in ms",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "mcp_event_managers",
+            "additionalActors": [],
+            "guard": "mcp_event_manage_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8167,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.list_events",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List SEP-3415 event definitions advertised by an MCP server.",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "refresh": {
+                "description": "Bypass cached events/list",
+                "type": "boolean"
+              },
+              "server": {
+                "description": "Configured MCP server name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "mcp_event_readers",
+            "additionalActors": [],
+            "guard": "mcp_event_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8167,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7416,6 +7835,84 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "archived": {
+                  "type": "boolean"
+                },
+                "nodeId": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "node.archive",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "node.archive",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "displayName": {
+                  "type": "string"
+                },
+                "nodeId": {
+                  "type": "string"
+                },
+                "nodeType": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "probeHost": {
+                  "type": "string"
+                },
+                "probePort": {
+                  "type": "integer"
+                },
+                "services": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "storageSpec": {
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "route": "node.register_manual",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "node.register_manual",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "nickname": {
                   "type": "string"
                 }
@@ -7427,6 +7924,57 @@
           }
         ],
         "id": "node.update_nickname",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "archived": {
+                  "type": "boolean"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "nodeId": {
+                  "type": "string"
+                },
+                "nodeType": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "pinnedServices": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "storagePriority": {
+                  "type": "integer"
+                },
+                "storageSpec": {
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "route": "node.update_override",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "node.update_override",
         "modelTool": null,
         "surfaces": [
           "httpUi"
@@ -8145,7 +8693,7 @@
         "id": "plan.update",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Update live sub-step checklist and optional UI focus phrase.",
+          "description": "Publish or update the live execution plan checklist shown directly in the user UI. Call upfront on 3+ step tasks and update as each step advances.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -8155,12 +8703,15 @@
                 "type": "string"
               },
               "steps": {
+                "description": "Ordered checklist of 3-8 steps; keep one in_progress and mark finished steps done.",
                 "items": {
                   "properties": {
                     "id": {
+                      "description": "Optional stable step id (defaults to step-1..N).",
                       "type": "string"
                     },
                     "status": {
+                      "description": "Step status (keep one in_progress).",
                       "enum": [
                         "pending",
                         "in_progress",
@@ -8173,6 +8724,7 @@
                       "type": "string"
                     },
                     "title": {
+                      "description": "Short imperative step title (2-8 words).",
                       "type": "string"
                     }
                   },
@@ -8185,6 +8737,7 @@
                 "type": "array"
               },
               "taskId": {
+                "description": "Optional target taskId (defaults to current task).",
                 "type": "string"
               }
             },
@@ -10098,6 +10651,60 @@
       },
       {
         "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "nodeId": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "storage.probe_node",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "storage.probe_node",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "nodeId": {
+                  "type": "string"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "storage.set_default",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "storage.set_default",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
         "aliases": [
           "board.messages"
         ],
@@ -10107,12 +10714,16 @@
           "backend": "kernel_runtime",
           "description": "Read Swarm Board.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "includeRoster": {
                 "description": "Include live member roster.",
                 "type": "boolean"
+              },
+              "keyword": {
+                "description": "Search messages",
+                "type": "string"
               },
               "limit": {
                 "description": "Max messages.",
@@ -10158,7 +10769,7 @@
           "backend": "kernel_runtime",
           "description": "List tasks.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "compact": {
@@ -10435,7 +11046,7 @@
           "backend": "kernel_runtime",
           "description": "Post timestamped message to Swarm Board with mentions.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "kind": {
@@ -10492,13 +11103,26 @@
           "backend": "kernel_runtime",
           "description": "Read task.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
+              "charLimit": {
+                "type": "integer"
+              },
+              "charOffset": {
+                "type": "integer"
+              },
               "checkpointId": {
                 "type": "string"
               },
               "compact": {
+                "type": "boolean"
+              },
+              "fromSeq": {
+                "type": "integer"
+              },
+              "full": {
+                "description": "Untruncated",
                 "type": "boolean"
               },
               "includeTranscript": {
@@ -10507,11 +11131,29 @@
               "indexId": {
                 "type": "string"
               },
+              "keyword": {
+                "description": "Search journal",
+                "type": "string"
+              },
+              "kinds": {
+                "description": "Filter kinds",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "seq": {
+                "description": "Exact seq full",
+                "type": "integer"
+              },
               "taskId": {
                 "type": "string"
               },
               "ticketId": {
                 "type": "string"
+              },
+              "toSeq": {
+                "type": "integer"
               },
               "transcriptLimit": {
                 "type": "integer"
@@ -10542,7 +11184,7 @@
           "backend": "kernel_runtime",
           "description": "Mutate dependencies or directive of a queued/waiting/blocked task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "addDependsOn": {
@@ -11428,6 +12070,10 @@
               "content": {
                 "type": "string"
               },
+              "focus": {
+                "description": "Short plain-language live status phrase.",
+                "type": "string"
+              },
               "goal": {
                 "type": "string"
               },
@@ -11454,12 +12100,15 @@
                 "type": "object"
               },
               "steps": {
+                "description": "Ordered checklist of steps for action=\"plan\".",
                 "items": {
                   "properties": {
                     "id": {
+                      "description": "Optional stable step id (defaults to step-1..N).",
                       "type": "string"
                     },
                     "status": {
+                      "description": "Step status (keep one in_progress).",
                       "enum": [
                         "pending",
                         "in_progress",
@@ -11472,6 +12121,7 @@
                       "type": "string"
                     },
                     "title": {
+                      "description": "Short imperative step title (2-8 words).",
                       "type": "string"
                     }
                   },
@@ -13615,7 +14265,8 @@
                 "enum": [
                   "sudo",
                   "ssh",
-                  "login"
+                  "login",
+                  "storage"
                 ],
                 "type": "string"
               },
@@ -13675,6 +14326,9 @@
                   "type": "string"
                 },
                 "sshPassword": {
+                  "type": "string"
+                },
+                "storageSecret": {
                   "type": "string"
                 },
                 "sudoPassword": {
@@ -14615,6 +15269,13 @@
         "channel": "http_api",
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
+        "target": "storage.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
         "target": "system.*"
       },
       {
@@ -14770,6 +15431,13 @@
         "effect": "allow",
         "guard": "http_query_readonly_gate",
         "target": "runtime.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "storage.*"
       },
       {
         "actor": "human",
@@ -15631,6 +16299,48 @@
         "effect": "allow",
         "guard": "human_only_law",
         "target": "/api/mcp/servers/{name}/probe"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/mcp/servers/{name}/events"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/event-subscriptions"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/event-subscriptions/{id}"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/event-subscriptions/{id}/pause"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/event-subscriptions/{id}/resume"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "mcp_webhook_hmac_gate",
+        "target": "/api/mcp/webhooks/{subscription_id}"
       },
       {
         "actor": "http_client",
@@ -16551,6 +17261,24 @@
         "fileIoKind": "",
         "label": "读取 MCP 资源",
         "name": "mcp.read_resource",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "查询 MCP 事件",
+        "name": "mcp.list_events",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "查看 MCP 事件订阅",
+        "name": "mcp.events_list_subscriptions",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "管理 MCP 事件订阅",
+        "name": "mcp.events_manage",
         "summaryKind": ""
       },
       {

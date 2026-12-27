@@ -7,7 +7,6 @@ to justify why the write does not belong to a store/IO shell instead.
 
 | File | Direct write sites |
 | --- | --- |
-| `crates/ha-runtime/src/browser_bridge/session.rs` | 1 |
 | `crates/ha-runtime/src/bugs.rs` | 2 |
 | `crates/ha-runtime/src/codex_oauth.rs` | 2 |
 | `crates/ha-runtime/src/compactor.rs` | 21 |
@@ -17,14 +16,11 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/image_gen.rs` | 7 |
 | `crates/ha-runtime/src/lib.rs` | 1 |
 | `crates/ha-runtime/src/managed_exec/capture.rs` | 2 |
-| `crates/ha-runtime/src/memory/approval.rs` | 4 |
+| `crates/ha-runtime/src/memory/approval.rs` | 3 |
 | `crates/ha-runtime/src/runtime_helpers.rs` | 3 |
 | `crates/ha-runtime/src/storage.rs` | 11 |
 | `crates/ha-runtime/src/system_metrics.rs` | 1 |
 | `crates/ha-runtime/src/task_archive.rs` | 9 |
-| `crates/ha-runtime/src/task_lifecycle/transitions.rs` | 2 |
 | `crates/ha-runtime/src/tickets.rs` | 2 |
-| `crates/ha-runtime/src/turn_loop/context.rs` | 6 |
-| `crates/ha-runtime/src/turn_loop/tool_exec.rs` | 2 |
 | `crates/ha-runtime/src/workspace/registry.rs` | 4 |
 | `crates/ha-runtime/src/workspace/sync.rs` | 3 |

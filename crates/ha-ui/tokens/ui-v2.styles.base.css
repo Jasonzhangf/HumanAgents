@@ -335,8 +335,8 @@ button.group-item:hover{background:var(--surface-raised)}
 .v2-live-step-item.is-fail > .v2-live-step-row,.v2-live-step-row.is-fail{color:var(--status-danger)}
 .v2-live-step-glyph{font-family:var(--font-mono);font-size:11px;width:14px;text-align:center;flex-shrink:0;color:color-mix(in srgb, var(--text) 52%, transparent)}
 .v2-live-step-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.v2-live-step-speed{font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);opacity:.85;white-space:nowrap;flex-shrink:0}
-.v2-live-step-ts{font-family:var(--font-mono);font-size:10.5px;color:color-mix(in srgb, var(--text) 36%, transparent);flex-shrink:0}
+.v2-live-step-speed{font-family:var(--font-mono);font-size:11px;color:var(--text-muted);opacity:.85;white-space:nowrap;flex-shrink:0}
+.v2-live-step-ts{font-family:var(--font-mono);font-size:11px;color:color-mix(in srgb, var(--text) 36%, transparent);flex-shrink:0}
 .v2-live-step-detail{margin:4px 0 6px 21px;padding:7px 9px;border-radius:6px;background:color-mix(in srgb, var(--text) 3%, transparent);border-left:1px solid color-mix(in srgb, var(--text) 12%, transparent);font-family:var(--font-mono);font-size:11px;line-height:1.5;color:color-mix(in srgb, var(--text) 72%, transparent);white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto}
 .v2-live-zone .live-strip{border:none;border-radius:0;background:transparent;padding:4px 0 0}
 .v2-live-zone .dot.live{background:var(--text);animation:v2-white-breathe 2.1s cubic-bezier(0.4,0,0.2,1) infinite}
@@ -3823,7 +3823,7 @@ mark{
   background:color-mix(in srgb,var(--status-success) 26%,var(--surface-raised));color:var(--text);
 }
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-swipe-btn.is-delete{
-  background:var(--status-danger);color:#fff;
+  background:var(--status-danger);color:var(--bg);
 }
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-swipe-foreground{
   position:relative;z-index:2;display:flex;align-items:center;gap:4px;
@@ -3869,7 +3869,7 @@ mark{
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-main > .dot{margin-left:auto}
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-right-slot > .dot.unread,
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-main > .dot.unread{
-  background:var(--status-info,#3b82f6);
+  background:var(--status-info);
 }
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .session-main > .dot.idle{
   opacity:0;

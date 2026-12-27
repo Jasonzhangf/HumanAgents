@@ -283,7 +283,8 @@ mod tests {
         for forbidden in ["write_file", "edit_file", "bug.create", "ask.user", "permission.request"] {
             assert!(!rev.contains(&forbidden), "Reviewer must NOT expose `{forbidden}`");
         }
-        // plan.update must be authorized and model-exposed across all console, subagent, and design roles.
+        // plan.update stays authorized across console, subagent, and design roles while Layer-2
+        // hidden from model exposure; task.op remains the exposed task surface.
         for role in [
             ConsoleAgentRole::Ceo,
             ConsoleAgentRole::Explicit,
@@ -334,9 +335,9 @@ mod tests {
             );
             assert!(
                 crate::tools::authorized_tools_for_mask(mask).contains(&"plan.update")
-                    && model_exposed_tools(mask).contains(&"plan.update")
+                    && !model_exposed_tools(mask).contains(&"plan.update")
                     && model_exposed_tools(mask).contains(&"task.op"),
-                "surface {mask:?} must expose `plan.update` and `task.op` to model"
+                "surface {mask:?} must keep `plan.update` Layer-2 and expose `task.op` to model"
             );
         }
         // task.set_title must be authorized strictly to user-facing Agents (Ceo | Explicit | TechMaster)
@@ -1327,38 +1328,51 @@ max_concurrency = 6
     }
 
     #[test]
-    fn model_tools_expose_swarm_visibility_contract_and_implicit_manager_diagnosis() {
-        for mask in [
-            RoleSurfaceMask::CEO,
-            RoleSurfaceMask::EXPLICIT,
-            RoleSurfaceMask::IMPLICIT,
-            RoleSurfaceMask::PATROL,
-            RoleSurfaceMask::AUDITOR,
-            RoleSurfaceMask::SUB_AUDITOR,
-            RoleSurfaceMask::TECH_MASTER,
+    fn model_tools_expose_exact_twenty_primitives_and_implicit_manager_diagnosis() {
+        let mut exposed: Vec<&str> = OPERATION_CONTRACT_TABLE
+            .iter()
+            .filter(|r| r.expose_to_model)
+            .map(|r| r.name)
+            .collect();
+        exposed.sort_unstable();
+        assert_eq!(exposed.len(), 20, "model tool surface must stay at 20 primitives: {exposed:?}");
+        for expected in [
+            "ask.user",
+            "checkpoint.op",
+            "code.op",
+            "edit_file",
+            "escalate.op",
+            "exec.op",
+            "ledger.op",
+            "mcp.call",
+            "qqbot.send",
+            "read_file",
+            "schedule.op",
+            "swarm.send",
+            "swarm.spawn",
+            "swarm.stop",
+            "task.close",
+            "task.op",
+            "turn.end",
+            "user.present",
+            "user.reply",
+            "write_file",
+        ] {
+            assert!(exposed.contains(&expected), "MODEL_TOOLS must expose {expected}");
+        }
+        for internal in [
+            "comm.send",
+            "swarm.list",
+            "swarm.read",
+            "swarm.post",
+            "swarm.rewire",
+            "swarm.board",
         ] {
             assert!(
-                model_exposed_tools(mask).contains(&"swarm.list"),
-                "MODEL_TOOLS for {mask:?} must expose swarm.list"
+                !exposed.contains(&internal),
+                "{internal} must remain Layer-2 and not consume model tool slots"
             );
         }
-        for mask in [
-            RoleSurfaceMask::CEO,
-            RoleSurfaceMask::EXPLICIT,
-            RoleSurfaceMask::IMPLICIT,
-            RoleSurfaceMask::AUDITOR,
-            RoleSurfaceMask::SUB_AUDITOR,
-            RoleSurfaceMask::TECH_MASTER,
-            RoleSurfaceMask::SUB_WORKER,
-            RoleSurfaceMask::SUB_REVIEWER,
-        ] {
-            assert!(
-                model_exposed_tools(mask).contains(&"swarm.read"),
-                "MODEL_TOOLS for {mask:?} must expose swarm.read"
-            );
-        }
-        assert!(model_exposed_tools(RoleSurfaceMask::IMPLICIT).contains(&"swarm.rewire"));
-        assert!(model_exposed_tools(RoleSurfaceMask::SUB_WORKER).contains(&"swarm.post"));
         assert!(
             prompt_profile(ha_types::ConsoleAgentRole::Implicit, None).manager_diagnosis,
             "Implicit profile must enable manager_diagnosis for live scope visibility"

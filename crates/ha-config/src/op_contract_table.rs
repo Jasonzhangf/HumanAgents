@@ -908,27 +908,27 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("comm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Message role.",
         &[req("toAgentKey", Str, ""), req("message", Str, ""), opt("subject", Str, ""), opt("wake", Bool, "")])
-        .with_group(G::Swarm).expose(R::CONSOLE_ALL)
+        .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Role-addressed messaging (never pass taskId or sessionId; kernel routes to the target role's sole external ingress session). Example: comm.send(toAgentKey=\"proj-abc:explicit\", message=\"Status update\", subject=\"Progress\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, ""), opt("compact", Bool, "")])
-        .with_group(G::Swarm).expose(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
+        .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("transcriptLimit", Int, ""), opt("compact", Bool, ""), opt("keyword", Str, "Search journal"), opt("kinds", StrArray, "Filter kinds"), opt("seq", Int, "Exact seq full"), opt("fromSeq", Int, ""), opt("toSeq", Int, ""), opt("full", Bool, "Untruncated"), opt("charOffset", Int, ""), opt("charLimit", Int, "")])
-        .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
+        .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
         "Post timestamped message to Swarm Board with mentions.",
         &[req("text", Str, "Message text."), opt("kind", StrEnum(&["progress", "brief", "question", "handoff", "blocker", "note"]), "Message kind."), opt("mentions", StrArray, "Mentioned taskId or role targets.")])
-        .with_group(G::Swarm).expose(R::SUB_WORKER)
+        .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Example: swarm.post(kind=\"progress\", text=\"@leader step 1 done\", mentions=[\"leader\"])."),
     kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Read Swarm Board.",
         &[opt("since", Int, "Board seq cursor."), opt("seqs", IntArray, "Exact seq numbers."), opt("limit", Num, "Max messages."), opt("includeRoster", Bool, "Include live member roster."), opt("keyword", Str, "Search messages")])
-        .with_group(G::Swarm).expose(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
+        .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Example: swarm.board(since=0, limit=20, includeRoster=true)."),
     kr_mut("swarm.model", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Switch a non-running task's providerId / model.",
@@ -938,7 +938,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("swarm.rewire", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Mutate dependencies or directive of a queued/waiting/blocked task.",
         &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMapEnum(DEP_REQ_ENUM), "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
-        .with_group(G::Swarm).expose(R::IMPLICIT)
+        .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
     kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
         "Stop an obsolete child task (last resort after steer/rewire).",
@@ -1250,7 +1250,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("focus", Str, "Short plain-language live status phrase."),
             req("steps", ObjArray(PLAN_STEP_PARAMS), "Ordered checklist of 3-8 steps; keep one in_progress and mark finished steps done."),
         ])
-        .with_group(G::Task).expose(R::ALL)
+        .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Example: plan.update(focus=\"Running tests\", steps=[{\"title\":\"Verify\",\"status\":\"in_progress\"}])."),
     kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read saved checkpoints, abandoned branches, or search/read journal traces in full.",

@@ -36,13 +36,26 @@ function walk(dir, accept, out = []) {
 const rel = p => relative(ROOT, p).split('\\').join('/');
 const read = p => readFileSync(p, 'utf8');
 
+// Production-only scanner view: test modules and test targets are not runtime code.
+function productionRustFiles(dir) {
+  return walk(join(ROOT, dir), f =>
+    f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/tests.rs') && !f.endsWith('/build.rs'),
+  );
+}
+
+function productionRustText(file) {
+  const raw = read(file);
+  const testIdx = raw.search(/\r?\n#\[cfg\(test\)\]/);
+  return testIdx === -1 ? raw : raw.slice(0, testIdx);
+}
+
 // R3 — silent error swallowing on authoritative paths (`let _ =` / `.catch(() => {})`).
 // Each hit is attributed to its owning file so the ratchet is per-file, not a global count.
 function scanSwallow() {
   const hits = {};
-  const rustFiles = RUST_CRATE_DIRS.flatMap(d => walk(join(ROOT, d), f => f.endsWith('.rs')));
+  const rustFiles = RUST_CRATE_DIRS.flatMap(d => productionRustFiles(d));
   for (const file of rustFiles) {
-    const text = read(file);
+    const text = productionRustText(file);
     const count = (text.match(/let\s+_\s*=/g) || []).length;
     if (count > 0) hits[rel(file)] = count;
   }
@@ -58,14 +71,9 @@ function scanSwallow() {
 // `unwrap`/`expect` are not scanned here: they are covered by the compiler gate and clippy.
 function scanPanics() {
   const hits = {};
-  const rustFiles = RUST_CRATE_DIRS.flatMap(d =>
-    walk(join(ROOT, d), f => f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/build.rs')),
-  );
+  const rustFiles = RUST_CRATE_DIRS.flatMap(d => productionRustFiles(d));
   for (const file of rustFiles) {
-    const raw = read(file);
-    const testIdx = raw.search(/\r?\n#\[cfg\(test\)\]/);
-    const text = testIdx === -1 ? raw : raw.slice(0, testIdx);
-    const count = (text.match(/\b(panic!|unreachable!|todo!|unimplemented!)/g) || []).length;
+    const count = (productionRustText(file).match(/\b(panic!|unreachable!|todo!|unimplemented!)/g) || []).length;
     if (count > 0) hits[rel(file)] = count;
   }
   return hits;
@@ -74,9 +82,9 @@ function scanPanics() {
 // R13 — `#[allow(...)]` debt. Counted per file so a suppression cannot be quietly relocated.
 function scanAllows() {
   const hits = {};
-  const rustFiles = RUST_CRATE_DIRS.flatMap(d => walk(join(ROOT, d), f => f.endsWith('.rs')));
+  const rustFiles = RUST_CRATE_DIRS.flatMap(d => productionRustFiles(d));
   for (const file of rustFiles) {
-    const count = (read(file).match(/#\[allow\(/g) || []).length;
+    const count = (productionRustText(file).match(/#\[allow\(/g) || []).length;
     if (count > 0) hits[rel(file)] = count;
   }
   return hits;
@@ -86,10 +94,12 @@ function scanAllows() {
 // generated inventory doc is the audit surface for "who writes to disk from the runtime".
 function scanFsEffects() {
   const hits = {};
-  const runtimeFiles = walk(join(ROOT, 'crates/ha-runtime/src'), f => f.endsWith('.rs'));
+  const runtimeFiles = walk(join(ROOT, 'crates/ha-runtime/src'), f =>
+    f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/tests.rs'),
+  );
   const writePattern = /\b(fs::write|fs::create_dir_all|fs::remove_file|fs::remove_dir_all|fs::rename|fs::copy|OpenOptions|File::create)\b/g;
   for (const file of runtimeFiles) {
-    const count = (read(file).match(writePattern) || []).length;
+    const count = (productionRustText(file).match(writePattern) || []).length;
     if (count > 0) hits[rel(file)] = count;
   }
   return hits;

@@ -363,7 +363,12 @@ pub(super) fn op_mcp_events_list_subscriptions(ctx: KernelToolCtx<'_>) -> BoxToo
             McpEventRoleManagePolicy::AllowOwnProject | McpEventRoleManagePolicy::ReadOnly => {
                 Some(caller_project_id(&ctx))
             }
-            McpEventRoleManagePolicy::Denied => unreachable!(),
+            McpEventRoleManagePolicy::Denied => {
+                return Err(err_text(
+                    AgentErrorCode::RoleToolNotAllowed,
+                    "当前角色不开放 MCP Events 订阅查询。",
+                ));
+            }
         };
         let server = ctx.args.trimmed("server");
         let subs = ctx
@@ -442,7 +447,12 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                         }
                         caller_proj.clone()
                     }
-                    _ => unreachable!(),
+                    McpEventRoleManagePolicy::ReadOnly | McpEventRoleManagePolicy::Denied => {
+                        return Err(err_text(
+                            AgentErrorCode::RoleToolNotAllowed,
+                            "当前角色不允许创建 MCP Events 订阅",
+                        ));
+                    }
                 };
                 let delivery_mode = match ctx.args.trimmed("deliveryMode") {
                     Some(raw) => match McpEventDeliveryMode::from_wire_str(raw) {

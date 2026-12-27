@@ -589,7 +589,7 @@ impl McpEventManager {
         occ: &McpEventOccurrence,
         truncated_notice: bool,
     ) -> Result<bool, String> {
-        let (sub_clone, snap_after_dedup) = {
+        let sub_clone = {
             let mut st = self.lock_state();
             let sub = st
                 .subscriptions
@@ -612,9 +612,8 @@ impl McpEventManager {
                 self.persist_snapshot(snap);
                 return Ok(false);
             }
-            (sub.clone(), None::<Vec<McpEventSubscription>>)
+            sub.clone()
         };
-        let _ = snap_after_dedup;
 
         let (title, directive) = format_mcp_event_notification_directive(
             &sub_clone,

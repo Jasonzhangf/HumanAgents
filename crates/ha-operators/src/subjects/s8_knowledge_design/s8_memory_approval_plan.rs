@@ -255,19 +255,34 @@ pub struct UserCorrectionMemoryAnalysisPlan {
 
 /// Pure event-driven planner waking `global:memory` immediately when a user-facing response
 /// sets `needsUserCorrection=true` (1) upon user anger, dissatisfaction, correction, or praise.
-#[allow(clippy::too_many_arguments)]
+pub struct UserCorrectionMemoryAnalysisInput<'a> {
+    pub source_task_id: &'a str,
+    pub project_id: &'a str,
+    pub project_name: &'a str,
+    pub triggering_agent: &'a str,
+    pub trigger_tool: &'a str,
+    pub task_directive_excerpt: &'a str,
+    pub recent_user_signals: &'a [String],
+    pub agent_reply_excerpt: Option<&'a str>,
+    pub workspace_cwd: Option<&'a str>,
+    pub trigger_nonce: &'a str,
+}
+
 pub fn build_user_correction_memory_analysis_plan_pure(
-    source_task_id: &str,
-    project_id: &str,
-    project_name: &str,
-    triggering_agent: &str,
-    trigger_tool: &str,
-    task_directive_excerpt: &str,
-    recent_user_signals: &[String],
-    agent_reply_excerpt: Option<&str>,
-    workspace_cwd: Option<&str>,
-    trigger_nonce: &str,
+    input: UserCorrectionMemoryAnalysisInput<'_>,
 ) -> UserCorrectionMemoryAnalysisPlan {
+    let UserCorrectionMemoryAnalysisInput {
+        source_task_id,
+        project_id,
+        project_name,
+        triggering_agent,
+        trigger_tool,
+        task_directive_excerpt,
+        recent_user_signals,
+        agent_reply_excerpt,
+        workspace_cwd,
+        trigger_nonce,
+    } = input;
     let memory_agent_key = canonical_memory_audit_agent_key();
     let short_tid: String = source_task_id.chars().take(12).collect();
     let task_title = format!("[用户情绪与纠偏即时复盘] {project_name} ({short_tid})");

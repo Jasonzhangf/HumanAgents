@@ -419,7 +419,15 @@ async fn plugin_promote_enforces_matching_gate1_request_and_consumes_it() {
         .unwrap();
     let reh = rt
         .plugin_host
-        .complete_rehearsal("prompt-bundle-a", "1.0.0", "task-reh-a", true, 0, 5, "ok")
+        .complete_rehearsal(ha_runtime::plugin_host::CompleteRehearsalInput {
+            plugin_id: "prompt-bundle-a",
+            version: "1.0.0",
+            e2e_task_id: "task-reh-a",
+            e2e_task_passed: true,
+            error_count: 0,
+            latency_p95_ms: 5,
+            summary: "ok",
+        })
         .await
         .unwrap();
     assert!(reh.passed);

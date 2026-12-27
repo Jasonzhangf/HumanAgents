@@ -10,6 +10,7 @@ use ha_operators::subjects::s8_knowledge_design::{
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_daily_project_memory_audit_plan_pure, build_user_correction_memory_analysis_plan_pure,
+    UserCorrectionMemoryAnalysisInput,
     compose_explicit_persona_and_user_prompt_pure, format_memory_index_catalog_pure,
     plan_complete_memory_independent_review_pure, DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,
 };
@@ -350,16 +351,18 @@ fn ceo_delegated_auto_approve_fsm_settlement_and_review_verdict() {
 fn user_correction_memory_analysis_plan_includes_signals_and_five_questions() {
     let signals = vec!["- 怎么又让我手动登录，明明有固定脚本！".to_string()];
     let plan = build_user_correction_memory_analysis_plan_pure(
-        "task-src-1234567890",
-        "proj-93fbbb9c",
-        "xingchi-auto",
-        "proj-93fbbb9c:explicit",
-        "user.reply",
-        "检查账号签到状态",
-        &signals,
-        Some("我马上按自动登录脚本修正。"),
-        Some("/tmp/xingchi-auto"),
-        "abc12345",
+        UserCorrectionMemoryAnalysisInput {
+            source_task_id: "task-src-1234567890",
+            project_id: "proj-93fbbb9c",
+            project_name: "xingchi-auto",
+            triggering_agent: "proj-93fbbb9c:explicit",
+            trigger_tool: "user.reply",
+            task_directive_excerpt: "检查账号签到状态",
+            recent_user_signals: &signals,
+            agent_reply_excerpt: Some("我马上按自动登录脚本修正。"),
+            workspace_cwd: Some("/tmp/xingchi-auto"),
+            trigger_nonce: "abc12345",
+        },
     );
     assert_eq!(plan.memory_agent_key, "global:memory");
     assert_eq!(plan.project_id, "proj-93fbbb9c");
