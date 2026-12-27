@@ -33,11 +33,12 @@ pub use error_catalog::{
 pub use error_storm_op::{
     evaluate_admit_epoch_mismatch, evaluate_error_storm_admission_gate,
     evaluate_error_storm_backoff_ms, evaluate_error_storm_log_throttle,
-    AdmitEpochMismatchDisposition, ErrorStormAdmissionDisposition, ErrorStormDomain,
-    ErrorStormLogDisposition, ErrorStormOutcome, ErrorStormTracker, ADMIT_EPOCH_MISMATCH_TABLE,
-    ERROR_STORM_ADMISSION_BREAKER_STREAK, ERROR_STORM_ADMISSION_GATE_TABLE,
-    ERROR_STORM_BACKOFF_TABLE, ERROR_STORM_LOG_HEARTBEAT_MS, ERROR_STORM_LOG_THROTTLE_TABLE,
-    ERROR_STORM_TRACKER_MAX_KEYS,
+    evaluate_queue_epoch_mismatch, AdmitEpochMismatchDisposition,
+    ErrorStormAdmissionDisposition, ErrorStormDomain, ErrorStormLogDisposition,
+    ErrorStormOutcome, ErrorStormTracker, QueueEpochMismatchDisposition,
+    ADMIT_EPOCH_MISMATCH_TABLE, ERROR_STORM_ADMISSION_BREAKER_STREAK,
+    ERROR_STORM_ADMISSION_GATE_TABLE, ERROR_STORM_BACKOFF_TABLE, ERROR_STORM_LOG_HEARTBEAT_MS,
+    ERROR_STORM_LOG_THROTTLE_TABLE, ERROR_STORM_TRACKER_MAX_KEYS, QUEUE_EPOCH_MISMATCH_TABLE,
 };
 pub use execution_dag_op::{
     build_goal_update_receipt, evaluate_goal_update_advisory,

@@ -42,6 +42,13 @@ pub enum AdmitEpochMismatchDisposition {
     RejectCasConflict,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueEpochMismatchDisposition {
+    ReconcileWithCurrent,
+    AbsorbAlreadyQueued,
+    RejectCasConflict,
+}
+
 // @table:decisions id=error_storm_op.backoff object=ErrorStormBackoff hit=unique
 pub const ERROR_STORM_BACKOFF_TABLE: &[RangeBucketRow<u32, u64>] = &[
     RangeBucketRow { min_incl: None, max_excl: Some(2), out: 1_000 },
@@ -81,6 +88,15 @@ pub const ADMIT_EPOCH_MISMATCH_TABLE: &[FlagRow<AdmitEpochMismatchDisposition, 3
     FlagRow { when: [IS, NOT, IS], out: AdmitEpochMismatchDisposition::AbsorbStaleWakeup },
     FlagRow { when: [IS, NOT, NOT], out: AdmitEpochMismatchDisposition::RejectCasConflict },
     FlagRow { when: [NOT, ANY, ANY], out: AdmitEpochMismatchDisposition::RejectCasConflict },
+];
+
+// @table:decisions id=error_storm_op.queue_epoch_mismatch object=QueueEpochMismatch hit=unique
+// Fact vector: [same_owner, forward_epoch, already_queued]
+pub const QUEUE_EPOCH_MISMATCH_TABLE: &[FlagRow<QueueEpochMismatchDisposition, 3>] = &[
+    FlagRow { when: [IS, IS, IS], out: QueueEpochMismatchDisposition::AbsorbAlreadyQueued },
+    FlagRow { when: [IS, IS, NOT], out: QueueEpochMismatchDisposition::ReconcileWithCurrent },
+    FlagRow { when: [IS, NOT, ANY], out: QueueEpochMismatchDisposition::RejectCasConflict },
+    FlagRow { when: [NOT, ANY, ANY], out: QueueEpochMismatchDisposition::RejectCasConflict },
 ];
 
 pub fn evaluate_error_storm_backoff_ms(_domain: ErrorStormDomain, streak: u32) -> u64 {
@@ -147,6 +163,18 @@ pub fn evaluate_admit_epoch_mismatch(
     FlagRowPolicy { rules: ADMIT_EPOCH_MISMATCH_TABLE }
         .decide([same_owner, is_queued, is_absorbable_non_queued])
         .expect("exhaustive unique AdmitEpochMismatch table")
+}
+
+pub fn evaluate_queue_epoch_mismatch(
+    same_owner: bool,
+    forward_epoch: bool,
+    status: TaskStatus,
+    stage: Option<TaskStage>,
+) -> QueueEpochMismatchDisposition {
+    let already_queued = status == TaskStatus::Queued && stage != Some(TaskStage::Closed);
+    FlagRowPolicy { rules: QUEUE_EPOCH_MISMATCH_TABLE }
+        .decide([same_owner, forward_epoch, already_queued])
+        .expect("exhaustive unique QueueEpochMismatch table")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,5 +302,47 @@ impl ErrorStormTracker {
             ERROR_STORM_ADMISSION_BREAKER_STREAK,
             ERROR_STORM_LOG_HEARTBEAT_MS,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_epoch_mismatch_table_covers_all_dispositions() {
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(true, true, TaskStatus::Queued, None),
+            QueueEpochMismatchDisposition::AbsorbAlreadyQueued
+        );
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(true, true, TaskStatus::Waiting, None),
+            QueueEpochMismatchDisposition::ReconcileWithCurrent
+        );
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(
+                true,
+                true,
+                TaskStatus::Queued,
+                Some(TaskStage::Closed),
+            ),
+            QueueEpochMismatchDisposition::ReconcileWithCurrent
+        );
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(true, false, TaskStatus::Waiting, None),
+            QueueEpochMismatchDisposition::RejectCasConflict
+        );
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(true, false, TaskStatus::Queued, None),
+            QueueEpochMismatchDisposition::RejectCasConflict
+        );
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(false, true, TaskStatus::Waiting, None),
+            QueueEpochMismatchDisposition::RejectCasConflict
+        );
+        assert_eq!(
+            evaluate_queue_epoch_mismatch(false, true, TaskStatus::Queued, None),
+            QueueEpochMismatchDisposition::RejectCasConflict
+        );
     }
 }

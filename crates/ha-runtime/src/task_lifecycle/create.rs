@@ -521,11 +521,22 @@ impl KernelRuntime {
         }
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(req.task_id) {
+            let effective_snap = {
+                let mut sched = self.write_scheduler();
+                match sched.tasks.get(req.task_id) {
+                    Some(existing) if existing.owner_epoch > rebuilt.owner_epoch => {
+                        existing.as_ref().clone()
+                    }
+                    _ => {
+                        sched
+                            .tasks
+                            .insert(req.task_id.to_string(), Arc::new(rebuilt.clone()));
+                        rebuilt
+                    }
+                }
+            };
             post_action =
-                evaluate_session_delivery_wake_for_snapshot(&rebuilt, false, is_shared_main);
-            self.write_scheduler()
-                .tasks
-                .insert(req.task_id.to_string(), Arc::new(rebuilt));
+                evaluate_session_delivery_wake_for_snapshot(&effective_snap, false, is_shared_main);
         }
 
         let woke = match req.wake_mode {
@@ -807,6 +818,282 @@ mod tests {
             .consumed_delivery_ids
             .iter()
             .any(|id| id == "eid-preempt-1"));
+
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
+    }
+
+    fn setup_cas_test_runtime(label: &str) -> (Arc<KernelRuntime>, std::path::PathBuf) {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = temp_root.join(format!("ha-cas-{label}-{}", uuid::Uuid::new_v4().simple()));
+        ha_store::ensure_dir_exists(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, true), dir)
+    }
+
+    fn create_waiting_explicit_task(rt: &Arc<KernelRuntime>) -> (String, u64) {
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "explicit main session".into(),
+                    directive: "coordinate work".into(),
+                    project_id: Some("proj-cas".into()),
+                    creator_id: Some("human".into()),
+                    initial_owner: Some("proj-cas:explicit".into()),
+                    agent_key: Some("proj-cas:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create explicit task");
+        let tid = created.snapshot.task_id.clone();
+        rt.store
+            .append(
+                &rt.store.journal_path(&tid),
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String("proj-cas:explicit".into()))]),
+            )
+            .expect("append task.started");
+        rt.store
+            .append(
+                &rt.store.journal_path(&tid),
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), Value::String("ckpt-wait-seed".into())),
+                    ("outcome".into(), Value::String("waiting".into())),
+                    ("summary".into(), Value::String("waiting for child outcomes".into())),
+                    ("taskStatus".into(), Value::String("waiting".into())),
+                ]),
+            )
+            .expect("append waiting checkpoint");
+        let snap = rt.store.rebuild_task_snapshot(&tid).expect("waiting snapshot");
+        assert_eq!(snap.status, TaskStatus::Waiting);
+        assert_eq!(snap.current_owner.as_deref(), Some("proj-cas:explicit"));
+        let epoch = snap.owner_epoch;
+        rt.write_scheduler()
+            .tasks
+            .insert(tid.clone(), Arc::new(snap));
+        (tid, epoch)
+    }
+
+    #[test]
+    fn enqueue_reconciles_same_owner_forward_epoch_from_concurrent_delivery() {
+        // Branch 1: ReconcileWithCurrent (same owner, forward epoch, Waiting -> Queued)
+        let (rt, dir) = setup_cas_test_runtime("reconcile");
+        let (tid, base_epoch) = create_waiting_explicit_task(&rt);
+
+        rt.store
+            .cas_task_transition(&tid, base_epoch, "task.input", |_, _| {
+                BTreeMap::from([
+                    ("text".into(), Value::String("child outcome 1".into())),
+                    ("source".into(), Value::String("ticket_wakeup".into())),
+                    ("isHumanOrigin".into(), Value::Bool(false)),
+                    ("deliveryEventId".into(), Value::String("ckpt-1".into())),
+                ])
+            })
+            .expect("advance same-owner epoch via task.input");
+        let persisted_epoch = rt.store.rebuild_task_snapshot(&tid).unwrap().owner_epoch;
+        assert_eq!(persisted_epoch, base_epoch + 1);
+        assert_eq!(rt.read_scheduler().tasks[&tid].owner_epoch, base_epoch);
+
+        let queued = rt
+            .enqueue_without_drain(&tid)
+            .expect("same-owner forward epoch must reconcile instead of returning CasConflict");
+        assert!(queued);
+        let cached = rt.read_scheduler().tasks[&tid].clone();
+        assert_eq!(cached.owner_epoch, persisted_epoch);
+        assert_eq!(cached.status, TaskStatus::Queued);
+        assert!(rt.read_scheduler().queue.iter().any(|q| q == &tid));
+
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
+
+        // Branch 2: AbsorbAlreadyQueued (same owner, forward epoch, already Queued on disk)
+        let (rt2, dir2) = setup_cas_test_runtime("absorb-queued");
+        let (tid2, base_epoch2) = create_waiting_explicit_task(&rt2);
+
+        rt2.store
+            .cas_task_transition(&tid2, base_epoch2, "task.input", |_, _| {
+                BTreeMap::from([
+                    ("text".into(), Value::String("child outcome 2".into())),
+                    ("source".into(), Value::String("ticket_wakeup".into())),
+                    ("isHumanOrigin".into(), Value::Bool(false)),
+                    ("deliveryEventId".into(), Value::String("ckpt-2".into())),
+                ])
+            })
+            .expect("advance same-owner epoch via task.input");
+        rt2.store
+            .append(&rt2.store.journal_path(&tid2), "task.queued", BTreeMap::new())
+            .expect("persist task.queued without updating scheduler cache");
+        let persisted2 = rt2.store.rebuild_task_snapshot(&tid2).unwrap();
+        assert_eq!(persisted2.status, TaskStatus::Queued);
+        assert_eq!(persisted2.owner_epoch, base_epoch2 + 1);
+        assert_eq!(rt2.read_scheduler().tasks[&tid2].owner_epoch, base_epoch2);
+        let queued_events_before = rt2
+            .store
+            .replay(&rt2.store.journal_path(&tid2))
+            .iter()
+            .filter(|e| e.kind == "task.queued")
+            .count();
+
+        let absorbed = rt2
+            .enqueue_without_drain(&tid2)
+            .expect("already-queued same-owner forward epoch must absorb cleanly");
+        assert!(absorbed);
+        let cached2 = rt2.read_scheduler().tasks[&tid2].clone();
+        assert_eq!(cached2.owner_epoch, persisted2.owner_epoch);
+        assert_eq!(cached2.status, TaskStatus::Queued);
+        assert!(rt2.read_scheduler().queue.iter().any(|q| q == &tid2));
+        let queued_events_after = rt2
+            .store
+            .replay(&rt2.store.journal_path(&tid2))
+            .iter()
+            .filter(|e| e.kind == "task.queued")
+            .count();
+        assert_eq!(
+            queued_events_after, queued_events_before,
+            "AbsorbAlreadyQueued must not append a duplicate task.queued event"
+        );
+
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir2) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir2.display());
+        }
+    }
+
+    #[test]
+    fn enqueue_still_rejects_cross_owner_cas_epoch_conflict() {
+        let (rt, dir) = setup_cas_test_runtime("cross-owner");
+        let (tid, base_epoch) = create_waiting_explicit_task(&rt);
+
+        ha_operators::task_ops::task_handoff_op(
+            &rt.store,
+            &tid,
+            "proj-cas:explicit",
+            "proj-cas:implicit",
+            base_epoch,
+            TaskStage::Executing,
+            Some("simulate competing owner handoff"),
+            None,
+        )
+        .expect("persist cross-owner handoff");
+        let persisted_epoch = rt.store.rebuild_task_snapshot(&tid).unwrap().owner_epoch;
+        assert_eq!(persisted_epoch, base_epoch + 1);
+        assert_eq!(rt.read_scheduler().tasks[&tid].owner_epoch, base_epoch);
+
+        let err = rt
+            .enqueue_without_drain(&tid)
+            .expect_err("cross-owner epoch conflict must fail closed");
+        assert!(
+            matches!(
+                err,
+                KernelError::CasConflict {
+                    expected,
+                    actual,
+                    ..
+                } if expected == base_epoch && actual == persisted_epoch
+            ),
+            "expected CasConflict({base_epoch} -> {persisted_epoch}), got {err:?}"
+        );
+        assert!(
+            !rt.read_scheduler().queue.iter().any(|q| q == &tid),
+            "cross-owner CAS conflict must not enqueue task"
+        );
+
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
+    }
+
+    #[test]
+    fn deliver_and_wake_task_concurrent_deliveries_both_succeed_without_cas_drop() {
+        let (rt, dir) = setup_cas_test_runtime("concurrent-delivery");
+        for round in 0..5 {
+            let (tid, _) = create_waiting_explicit_task(&rt);
+            let eid1 = format!("ckpt-race-{round}-1");
+            let eid2 = format!("ckpt-race-{round}-2");
+            let rt1 = Arc::clone(&rt);
+            let rt2 = Arc::clone(&rt);
+            let tid1 = tid.clone();
+            let tid2 = tid.clone();
+            let eid1_c = eid1.clone();
+            let eid2_c = eid2.clone();
+
+            let (r1, r2) = std::thread::scope(|s| {
+                let h1 = s.spawn(move || {
+                    rt1.deliver_and_wake_task(SessionDeliveryRequest {
+                        task_id: &tid1,
+                        title: "child outcome 1",
+                        directive: "outcome 1",
+                        formatted_text: None,
+                        raw_user_text: Some("outcome 1"),
+                        ticket_id: None,
+                        images: &[],
+                        banner_tag: "派发结果回传",
+                        reopen_reason: "派发结果回传",
+                        input_source: "ticket_wakeup",
+                        delivery_event_id: Some(&eid1_c),
+                        wake_mode: SessionDeliveryWakeMode::Enqueue {
+                            drain_immediately: false,
+                            park_on_approval_wait: false,
+                        },
+                    })
+                });
+                let h2 = s.spawn(move || {
+                    rt2.deliver_and_wake_task(SessionDeliveryRequest {
+                        task_id: &tid2,
+                        title: "child outcome 2",
+                        directive: "outcome 2",
+                        formatted_text: None,
+                        raw_user_text: Some("outcome 2"),
+                        ticket_id: None,
+                        images: &[],
+                        banner_tag: "派发结果回传",
+                        reopen_reason: "派发结果回传",
+                        input_source: "ticket_wakeup",
+                        delivery_event_id: Some(&eid2_c),
+                        wake_mode: SessionDeliveryWakeMode::Enqueue {
+                            drain_immediately: false,
+                            park_on_approval_wait: false,
+                        },
+                    })
+                });
+                (h1.join().expect("thread 1"), h2.join().expect("thread 2"))
+            });
+
+            r1.expect("concurrent delivery 1 must succeed without CasConflict");
+            r2.expect("concurrent delivery 2 must succeed without CasConflict");
+
+            let persisted = rt.store.rebuild_task_snapshot(&tid).unwrap();
+            assert!(
+                persisted.consumed_delivery_ids.iter().any(|id| id == &eid1),
+                "round {round}: missing {eid1}"
+            );
+            assert!(
+                persisted.consumed_delivery_ids.iter().any(|id| id == &eid2),
+                "round {round}: missing {eid2}"
+            );
+            let sched = rt.read_scheduler();
+            assert_eq!(
+                sched.queue.iter().filter(|q| *q == &tid).count(),
+                1,
+                "round {round}: task must be queued exactly once"
+            );
+            assert_eq!(
+                sched.tasks[&tid].owner_epoch, persisted.owner_epoch,
+                "round {round}: cached epoch must not regress behind persisted epoch"
+            );
+        }
 
         if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
             eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());

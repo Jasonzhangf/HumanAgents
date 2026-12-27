@@ -22,6 +22,12 @@ pub(crate) struct ActiveTaskGuard {
     done: Arc<Notify>,
 }
 
+enum QueueCommitOutcome {
+    Queued(TaskSnapshot),
+    RefreshedNotQueueable(TaskSnapshot),
+    Unchanged,
+}
+
 fn commit_queue_transition(
     rt: &KernelRuntime,
     st: &mut TaskSchedulerState,
@@ -39,13 +45,29 @@ fn commit_queue_transition(
             return Ok(false);
         }
     }
-    let queued = rt.store.with_task_journal(id, |journal| {
+    let outcome = rt.store.with_task_journal(id, |journal| {
         let current = journal.rebuild_task_snapshot(id)
             .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-        if current.owner_epoch != cached.owner_epoch {
-            return Err(KernelError::CasConflict {
-                task_id: id.into(), expected: cached.owner_epoch, actual: current.owner_epoch,
-            });
+        let epoch_changed = current.owner_epoch != cached.owner_epoch;
+        if epoch_changed {
+            match ha_operators::fsm::evaluate_queue_epoch_mismatch(
+                current.current_owner == cached.current_owner,
+                current.owner_epoch > cached.owner_epoch,
+                current.status,
+                current.stage,
+            ) {
+                ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
+                    return Err(KernelError::CasConflict {
+                        task_id: id.into(),
+                        expected: cached.owner_epoch,
+                        actual: current.owner_epoch,
+                    });
+                }
+                ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
+                    return Ok(QueueCommitOutcome::Queued(current));
+                }
+                ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
+            }
         }
         let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
         let plan = if pending {
@@ -55,22 +77,39 @@ fn commit_queue_transition(
                 rt.has_unconsumed_midturn_input(id),
                 paused,
             ).map_err(KernelError::Invalid)? else {
-                return Ok(None);
+                return Ok(if epoch_changed {
+                    QueueCommitOutcome::RefreshedNotQueueable(current)
+                } else {
+                    QueueCommitOutcome::Unchanged
+                });
             };
             plan
         } else {
             let ctx = TaskOpContext { is_paused: paused, ..Default::default() };
             let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
-                return Ok(None);
+                return Ok(if epoch_changed {
+                    QueueCommitOutcome::RefreshedNotQueueable(current)
+                } else {
+                    QueueCommitOutcome::Unchanged
+                });
             };
             plan
         };
-        append_queue_plan(journal, id, plan, "pending_requeue_after_turn").map(Some)
+        append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
+            .map(QueueCommitOutcome::Queued)
     })??;
     st.pending_requeue.remove(id);
-    let Some(queued) = queued else { return Ok(false) };
-    publish_queued(st, id, queued);
-    Ok(true)
+    match outcome {
+        QueueCommitOutcome::Queued(queued) => {
+            publish_queued(st, id, queued);
+            Ok(true)
+        }
+        QueueCommitOutcome::RefreshedNotQueueable(fresh) => {
+            st.tasks.insert(id.into(), Arc::new(fresh));
+            Ok(false)
+        }
+        QueueCommitOutcome::Unchanged => Ok(false),
+    }
 }
 
 pub(crate) fn append_queue_plan(
