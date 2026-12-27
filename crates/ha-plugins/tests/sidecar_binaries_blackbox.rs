@@ -539,11 +539,16 @@ async fn real_agy_sidecar_full_rehearsal_promote_drain_and_rollback_e2e() {
     assert!(outcome.route_unbound);
     assert_eq!(outcome.entry.status, PluginLifecycleStatus::ReadyToPromote);
 
-    // 6. Medium-risk auto-promote drains v1 cleanly and moves prod traffic to v2 (Observing).
-    let promoted = host
+    // 6. Under strict Gate 2, Medium-risk plugins require explicit human confirmation before drain.
+    let gated = host
         .promote_plugin("ha-plugin-agy", "2.0.0", false)
         .await
-        .expect("auto-promote medium risk v2");
+        .expect("check gate 2 for medium risk v2");
+    assert!(matches!(gated, PromotePluginOutcome::RequiresHumanApproval { .. }));
+    let promoted = host
+        .promote_plugin("ha-plugin-agy", "2.0.0", true)
+        .await
+        .expect("human-confirmed promote medium risk v2");
     assert!(matches!(
         promoted,
         PromotePluginOutcome::PromotedToDraining {

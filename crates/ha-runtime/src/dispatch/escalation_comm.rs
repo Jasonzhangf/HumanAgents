@@ -122,20 +122,95 @@ pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
 pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        if let Some(target_tid) = ctx.args.trimmed("taskId") {
+        let raw_task_id = ctx
+            .args
+            .alias_str(&["targetTaskId", "taskId"])
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_to_agent = ctx
+            .args
+            .alias_str(&["toAgentKey", "toAddress", "to"])
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if raw_task_id.is_none() && raw_to_agent.is_none() {
+            return err_outcome(
+                AgentErrorCode::InvalidInput,
+                "swarm.send 缺少必填参数 targetTaskId。请使用 swarm.send(targetTaskId=\"task-xxx\", message=\"...\") 向活跃任务发送转向指令；若要给其他角色/Agent 发消息，请改用 comm.send(toAgentKey=\"...\", message=\"...\")。",
+            );
+        }
+        let caller_proj = ha_types::project_id_from_agent_key(ctx.holder);
+        let to_agent_differs = raw_to_agent.is_some_and(|to| !to.eq_ignore_ascii_case(ctx.holder));
+        let to_is_same_project_implicit = raw_to_agent.is_some_and(|to| {
+            let target_proj = ha_types::project_id_from_agent_key(to);
+            !caller_proj.is_empty()
+                && target_proj == caller_proj
+                && ha_types::ConsoleAgentRole::from_agent_key(to)
+                    == ha_types::ConsoleAgentRole::Implicit
+        });
+        let route_decision = ha_operators::fsm::evaluate_swarm_send_routing(
+            ha_operators::fsm::SwarmSendRoutingFacts {
+                has_task_id: raw_task_id.is_some(),
+                task_id_is_self: raw_task_id == Some(ctx.task_id),
+                has_to_agent_key: raw_to_agent.is_some(),
+                to_agent_differs_from_caller: to_agent_differs,
+                to_agent_is_same_project_implicit: to_is_same_project_implicit,
+            },
+        );
+        let delivery_mode_raw = ctx
+            .args
+            .trimmed("deliveryMode")
+            .map(str::to_ascii_lowercase);
+        let can_wake = ctx.args.bool_or("wake", true);
+
+        let resolved_target_tid: Option<String> = match route_decision {
+            ha_operators::fsm::SwarmSendRouteDecision::DenySelfSend => {
+                let inflight = ctx
+                    .rt
+                    .collect_project_inflight_tasks(ctx.task_id, ctx.caller_project_id());
+                return err_outcome(
+                    AgentErrorCode::InvalidInput,
+                    &ha_operators::fsm::format_self_send_error_hint(&inflight),
+                );
+            }
+            ha_operators::fsm::SwarmSendRouteDecision::RouteToTargetTaskId => {
+                raw_task_id.map(str::to_string)
+            }
+            ha_operators::fsm::SwarmSendRouteDecision::RouteToSameProjectImplicitActiveTaskOrComm => {
+                let should_direct = can_wake || delivery_mode_raw.as_deref() == Some("steer");
+                should_direct
+                    .then(|| raw_to_agent.and_then(|to| ctx.rt.find_active_implicit_root_task_id(to)))
+                    .flatten()
+            }
+            ha_operators::fsm::SwarmSendRouteDecision::RouteViaCommSend => None,
+        };
+
+        if let Some(target_tid_owned) = resolved_target_tid {
+            let target_tid = target_tid_owned.as_str();
             use ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
-            let msg = ctx.args.req_str_any_with(
-                &["message", "directive", "body"],
-                "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
-            )?;
+            let msg_opt = ctx.args.trimmed("message").filter(|s| !s.is_empty());
+            let body_opt = ctx.args.trimmed("body").filter(|s| !s.is_empty());
+            let dir_opt = ctx.args.trimmed("directive").filter(|s| !s.is_empty());
+            let msg = match (route_decision, msg_opt, body_opt, dir_opt) {
+                (
+                    ha_operators::fsm::SwarmSendRouteDecision::RouteToSameProjectImplicitActiveTaskOrComm,
+                    Some(m),
+                    Some(b),
+                    _,
+                ) if b.chars().count() > m.chars().count() => b,
+                (_, Some(m), _, _) => m,
+                (_, None, _, Some(d)) => d,
+                (_, None, Some(b), None) => b,
+                (_, None, None, None) => {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
+                    ));
+                }
+            };
             let existing = ctx.rt.get_task(target_tid).ok_or_else(|| {
                 err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {target_tid}"))
             })?;
-            let delivery_mode = ctx
-                .args
-                .trimmed("deliveryMode")
-                .map(str::to_ascii_lowercase);
-            let can_wake = ctx.args.bool_or("wake", true);
+            let delivery_mode = delivery_mode_raw;
             let action = ha_operators::fsm::evaluate_swarm_send_task_admission(
                 ctx.holder,
                 ctx.task_id,
@@ -382,7 +457,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             })?;
         let msg_body = ctx
             .args
-            .alias_str(&["body", "message", "directive"])
+            .alias_str(&["message", "body", "directive"])
             .unwrap_or("");
         if let Some((remote_dev_id, remote_nick, resolved_target_key)) =
             ctx.rt.resolve_machine_workspace_address(to)
@@ -567,9 +642,13 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .as_deref()
                     .is_some_and(|pid| ctx.rt.is_project_paused(pid));
             if !target_paused {
+                // Single External Ingress Routing: external role-addressed `comm.send` resolves
+                // EXCLUSIVELY to the target role's sole external ingress session (never random `.find()`).
+                let target_session_id = ctx.rt.resolve_external_ingress_session_id(&eff_owner);
                 // Single-Runtime Explicit/CEO Coalescing driven by COMM_SEND_ROUTE_TABLE:
                 // Match ALL live/open control-plane statuses (including Waiting/Blocked on ask.user)
-                // so repeated `comm.send(wake/autoFix)` NEVER spawns duplicate runtimes.
+                // within `target_session_id` so repeated `comm.send(wake/autoFix)` NEVER spawns
+                // duplicate runtimes and NEVER leaks into a different session.
                 let existing_single_rt = if route_rule.coalesce_single_runtime {
                     ctx.rt
                         .read_scheduler()
@@ -578,6 +657,8 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .find(|t| {
                             !t.archived
                                 && t.stage != Some(TaskStage::Closed)
+                                && ha_types::normalize_session_id(t.session_id.as_deref())
+                                    == target_session_id
                                 && matches!(
                                     t.status,
                                     ha_types::TaskStatus::Running
@@ -680,6 +761,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 creator_id: Some(eff_creator),
                                 initial_owner: Some(eff_owner.clone()),
                                 agent_key: Some(eff_owner),
+                                session_id: Some(target_session_id.clone()),
                                 workspace_cwd: target_cwd,
                                 delivery_event_id: explicit_delivery_id.map(ToString::to_string),
                                 ..Default::default()
@@ -690,6 +772,13 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .map_err(|e| format!("消息已投递，但唤醒/派发失败：{e}"))?;
                     dispatched_task_id = Some(t.snapshot.task_id);
                 }
+                return ok_payload(json!({
+                    "sent": true,
+                    "to": to,
+                    "targetSessionId": target_session_id,
+                    "wokenTaskId": dispatched_task_id,
+                    "autoFixTaskId": dispatched_task_id,
+                }));
             }
         }
         ok_payload(json!({
@@ -893,6 +982,16 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         presentations_json,
         batch.hide_fallback_content,
     );
+    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
+        .then(|| {
+            ctx.rt.trigger_user_correction_memory_analysis(
+                ctx.snap,
+                ctx.holder,
+                "user.present",
+                Some(content_for_chat),
+            )
+        })
+        .flatten();
 
     ok_payload(json!({
         "presented": true,
@@ -901,6 +1000,7 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         "focus": focus,
         "agentKey": ctx.holder,
         "items": batch.items,
+        "userCorrectionMemoryTaskId": user_correction_memory_task_id,
     }))
 }
 
@@ -1015,6 +1115,16 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         presentations_json,
         batch.hide_fallback_content,
     );
+    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
+        .then(|| {
+            ctx.rt.trigger_user_correction_memory_analysis(
+                ctx.snap,
+                ctx.holder,
+                "user.reply",
+                Some(content_for_chat),
+            )
+        })
+        .flatten();
     ok_payload(json!({
         "replied": true,
         "kind": kind,
@@ -1026,6 +1136,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "imageCount": image_count,
         "presentedCount": batch.items.len(),
         "agentKey": ctx.holder,
+        "userCorrectionMemoryTaskId": user_correction_memory_task_id,
     }))
 }
 
@@ -1047,12 +1158,24 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             q,
             &options,
         );
+        let user_correction_memory_task_id =
+            super::parse_needs_user_correction_flag(&ctx.call.arguments)
+                .then(|| {
+                    ctx.rt.trigger_user_correction_memory_analysis(
+                        ctx.snap,
+                        ctx.holder,
+                        "ask.user",
+                        Some(q),
+                    )
+                })
+                .flatten();
         return ok_payload(json!({
             "waiting": true,
             "routedVia": "ask.agent",
             "targetAgent": DEFAULT_CEO_AGENT_KEY,
             "question": q,
             "options": options,
+            "userCorrectionMemoryTaskId": user_correction_memory_task_id,
         }));
     }
     ha_operators::fsm::evaluate_task_transition(
@@ -1079,11 +1202,22 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             None,
         )
         .map_err(|e| e.to_string())?;
+    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
+        .then(|| {
+            ctx.rt.trigger_user_correction_memory_analysis(
+                ctx.snap,
+                ctx.holder,
+                "ask.user",
+                Some(&formatted_q),
+            )
+        })
+        .flatten();
     ok_payload(json!({
         "waiting": true,
         "question": formatted_q,
         "options": options,
         "multiSelect": multi_select,
+        "userCorrectionMemoryTaskId": user_correction_memory_task_id,
     }))
 }
 

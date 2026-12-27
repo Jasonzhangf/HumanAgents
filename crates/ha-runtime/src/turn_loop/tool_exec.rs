@@ -861,9 +861,37 @@ impl KernelRuntime {
                                 semantic: None,
                             })
                     });
+                let task_project_id = snap
+                    .project_id
+                    .as_deref()
+                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
                 let tr = if let Some(cached_tr) = cached_idempotent {
                     used_kernel_tool = true;
                     cached_tr
+                } else if let Some(plugin_res) = self
+                    .plugin_host
+                    .try_execute_tool_for_project(
+                        task_project_id,
+                        &call.name,
+                        &args_json,
+                        task_id,
+                        role_label,
+                        snap.workspace_cwd.as_deref(),
+                    )
+                    .await
+                {
+                    used_hot_tool = true;
+                    let (ok, output) = match plugin_res {
+                        Ok(out) => (true, out),
+                        Err(msg) => (false, msg),
+                    };
+                    ha_types::ToolResult {
+                        call_id: call.call_id.clone(),
+                        name: call.name.clone(),
+                        ok,
+                        output,
+                        semantic: None,
+                    }
                 } else if let Some(hot_res) = self.try_execute_hot_tool_override(
                     &call.name,
                     &args_json,
@@ -1354,6 +1382,15 @@ impl KernelRuntime {
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");
                 last_msg.content.push_str(&footer);
+                let ledger_entries = self.store.replay(&journal_path);
+                let ledger =
+                    ha_operators::closeout_checklist_op::derive_task_resource_ledger(&ledger_entries);
+                if let Some(reminder) =
+                    ha_operators::closeout_checklist_op::format_in_use_resource_reminder(&ledger)
+                {
+                    last_msg.content.push('\n');
+                    last_msg.content.push_str(&reminder);
+                }
             }
         }
         if let Some(spin_reason) = spin_reason {

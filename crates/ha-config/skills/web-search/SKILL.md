@@ -55,14 +55,14 @@ curl -fsSL --max-time 15 "https://r.jina.ai/https://example.com/docs"
   export NN_BROWSER_BACKEND=ego-browser NN_BROWSER_EGO_PROFILES='{"iso-search":"nn-browser"}'
   cli="$HOME/.local/bin/nn-browser"
   "$cli" doctor --profile-id iso-search
-  out="/Volumes/extension/tmp/humanagent/nn-search-$$"
-  mkdir -p "$out"
-  "$cli" run --db-path "$out/session.db" --goal "$GOAL_JSON"
+  "$cli" run --goal "$GOAL_JSON"
 )
 ```
 
+- 日常调用不指定数据库路径，样本默认写入 `~/.nn-node/nn_browser_state.sqlite3`。
 - 常见搜索引擎路由已预置 `~/.nn-node/share/nn-browser/search-routes.mjs`。
 - 禁止传 `Default`、`Profile 1` 或空 `profileId`。如需高阶算子细则，可按需 `read_file` `~/.agents/skills/nn-browser/SKILL.md` 或 `~/.agents/skills/ego-browser/SKILL.md`。
+- 交互式网页测试、QA、dogfooding 与视觉走查优先使用 `ego-browser`（后台 TaskSpace 管理，专为 Agent 设计），尽量避免直接拉起独立 Chrome/Playwright 桌面窗口；完成时调用 `task.finish({ keep: [] })` 收口。
 - 若本机已安装 `crwl`（Crawl4AI），可在动态文档站批量抽取 Markdown。
 
 ## 4. Android 端侧 WebView 搜索（PRoot / 独立模式）

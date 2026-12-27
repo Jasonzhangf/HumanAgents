@@ -1268,10 +1268,47 @@ impl KernelRuntime {
         }))
     }
 
+    /// Master switch for autonomous daily RSI / self-evolution (`runtime-settings.json`
+    /// key `"rsiAutoEvolveEnabled"`). Defaults strictly to `false` so autonomous evolution
+    /// never starts until explicitly enabled by a human operator.
+    pub fn is_rsi_auto_evolve_enabled(&self) -> bool {
+        let path = self.config.data_root.join("runtime-settings.json");
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|val| val.get("rsiAutoEvolveEnabled").and_then(Value::as_bool))
+            .unwrap_or(false)
+    }
+
+    /// Atomically updates `"rsiAutoEvolveEnabled"` in `runtime-settings.json`.
+    pub fn set_rsi_auto_evolve_enabled(&self, enabled: bool) -> Result<bool, String> {
+        let path = self.config.data_root.join("runtime-settings.json");
+        let mut settings = if path.is_file() {
+            let raw = std::fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?
+        } else {
+            json!({})
+        };
+        let obj = settings
+            .as_object_mut()
+            .ok_or_else(|| format!("{} must be a JSON object", path.display()))?;
+        obj.insert("rsiAutoEvolveEnabled".to_string(), Value::Bool(enabled));
+        let encoded = serde_json::to_string_pretty(&settings)
+            .map_err(|e| format!("failed to serialize runtime-settings.json: {e}"))?;
+        ha_types::atomic_fs::atomic_write_bytes(&path, encoded.as_bytes())
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        Ok(enabled)
+    }
+
     pub fn maybe_trigger_daily_tech_master_retrospective(
         self: &Arc<Self>,
         now_utc: DateTime<Utc>,
     ) -> Result<Option<String>, String> {
+        if !self.is_rsi_auto_evolve_enabled() {
+            return Ok(None);
+        }
         let (today_cst, hour_cst) = format_beijing_date_and_hour(now_utc);
         let should_trigger = {
             let _guard = self
@@ -1354,6 +1391,7 @@ impl KernelRuntime {
         Ok(json!({
             "ok": true,
             "root": self.tech_master_evolution_root().display().to_string(),
+            "rsiAutoEvolveEnabled": self.is_rsi_auto_evolve_enabled(),
             "state": state,
             "remainingVerifySecs": remaining_secs,
             "activeSkills": active_skills,

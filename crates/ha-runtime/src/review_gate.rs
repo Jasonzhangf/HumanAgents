@@ -1149,8 +1149,10 @@ impl KernelRuntime {
         reviewed_delivery_version: Option<u64>,
     ) -> Result<Option<String>, KernelError> {
         let task_id = effective_snap.task_id.as_str();
-        if self.complete_memory_independent_review(effective_snap, outcome, summary_note)
-            || self.complete_approval_independent_audit(effective_snap, outcome, summary_note)
+        if self.complete_memory_independent_review(effective_snap, outcome, summary_note) {
+            return Ok(Some("framework-memory-reviewer".to_string()));
+        }
+        if self.complete_approval_independent_audit(effective_snap, outcome, summary_note)
             || self.complete_memory_reconcile(effective_snap, outcome, summary_note)
         {
             return Ok(None);

@@ -83,6 +83,10 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.scope_menu_open = false;
     store.composer_plus_open = false;
     store.startup_gate_reason = None;
+    store.self_source_repo_path = None;
+    store.upgrade_inbox.clear();
+    store.upgrade_auto_promote_draft.clear();
+    store.cordis_graph = None;
 
     store.active_project_id.clear();
     store.ceo_agent_key = "global:ceo".to_string();
@@ -649,6 +653,15 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
     push_get_effect(store, "memory", "api/memory/pending");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
+    push_get_effect(store, "plugin_list", "api/query/plugin.list");
+    push_get_effect(
+        store,
+        "plugin_receipts",
+        "api/query/plugin.rehearsal_receipts?limit=20",
+    );
+    push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
+    push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+    queue_self_source_tech_master_sessions(store);
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "qqbot_status", "qqbot/status");
@@ -656,6 +669,24 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     queue_skills_hydration(store);
     let ak = store.active_agent_key.clone();
     queue_session_hydration(store, &ak);
+}
+
+pub(crate) fn queue_self_source_tech_master_sessions(store: &mut UiV2AppStore) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
+    let tm_keys: Vec<String> = store
+        .projects
+        .iter()
+        .filter(|p| p.is_self_source)
+        .map(|p| format!("{}:tech_master", p.id))
+        .collect();
+    for tm_key in tm_keys {
+        let enc = urlencode_component(&tm_key);
+        push_get_effect(
+            store,
+            &format!("agent_sessions:{tm_key}"),
+            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+        );
+    }
 }
 
 pub fn queue_zterm_hydration(store: &mut UiV2AppStore) {
@@ -682,6 +713,14 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
     push_get_effect(store, "vault_list", "vault/list");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
+    push_get_effect(store, "plugin_list", "api/query/plugin.list");
+    push_get_effect(
+        store,
+        "plugin_receipts",
+        "api/query/plugin.rehearsal_receipts?limit=20",
+    );
+    push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
+    push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "qqbot_status", "qqbot/status");
     when(is_storage_bridge_client(&store.bootstrap), || {

@@ -14,9 +14,10 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_chip_btn, render_dot_label, render_endpoint_account_chip_with_bootstrap,
-    render_mcp_picker_chip, render_planar_group_box, render_sec_label, ChipBtn, PlanarGroupRow,
-    TabOption,
+    render_chip_btn, render_dot_label, render_empty_group_notice,
+    render_endpoint_account_chip_with_bootstrap, render_entity_action_card,
+    render_mcp_picker_chip, render_planar_group_box, render_sec_label, render_sec_label_spaced,
+    ChipBtn, EntityCardSpec, PlanarGroupRow, TabOption,
 };
 use crate::ops::{
     escape_html, is_android_local_host_mode, is_remote_ui_only_client, is_storage_bridge_client,
@@ -1753,6 +1754,367 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
     out
 }
 
+fn upgrade_category_label(category: &str) -> &'static str {
+    match category {
+        "low_risk_plugin" => "低风险插件",
+        "high_risk_plugin" => "高风险插件",
+        "kernel_ota" => "内核 OTA",
+        _ => "高风险插件",
+    }
+}
+
+fn upgrade_status_meta(status: &str) -> (&'static str, DotSemantic) {
+    match status {
+        "pendingApproval" => ("待审批", DotSemantic::Abnormal),
+        "approved" => ("已批准", DotSemantic::Normal),
+        "inProgress" => ("施工中", DotSemantic::Normal),
+        "rehearsalPassed" => ("排练通过", DotSemantic::Normal),
+        "completed" => ("已完成", DotSemantic::Normal),
+        "rejected" => ("已拒绝", DotSemantic::None),
+        _ => ("未知", DotSemantic::None),
+    }
+}
+
+fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
+    // Section A: Self-source repo binding
+    let mut out = render_sec_label("A. 源码项目与专属升级官绑定", "Self-Source");
+    let repo_path = store
+        .self_source_repo_path
+        .as_deref()
+        .unwrap_or("");
+    let esc_repo_path = escape_html(repo_path);
+    let matched_proj = store.self_source_project();
+    let matched_label = mux::mux_opt_lazy(
+        matched_proj,
+        |p| format!("已匹配：{} ({}) · 专属升级官 {}:tech_master", p.name, p.id, p.id),
+        || "未匹配到源码项目（请在下方配置并保存源码仓库绝对路径）".to_string(),
+    );
+    let esc_matched_label = escape_html(&matched_label);
+    let matched_dot = mux::mux2(
+        matched_proj.is_some(),
+        DotSemantic::Normal,
+        DotSemantic::Abnormal,
+    );
+    out.push_str(&render_planar_group_box(&[PlanarGroupRow::static_kv(
+        "源码仓库绑定（isSelfSource）",
+        matched_label,
+        matched_dot,
+    )]));
+    out.push_str(&format!(
+        r#"<div class="group-box" style="margin-top:6px;"><div class="mono-field-row"><div class="v2-form-stack"><div class="v2-form-field"><label class="v2-form-label" for="input-self-source-repo">selfSourceRepoPath</label><input type="text" id="input-self-source-repo" class="mono-input" style="margin-top:0;font-family:var(--mono);" value="{esc_repo_path}" placeholder="/Volumes/extension/code/humanagent" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-form-hint">{esc_matched_label}</div><div class="v2-form-actions"><button type="button" class="mini-pill-action" data-bop-form="runtime-set-self-source-repo" style="background:var(--text);color:var(--bg);font-weight:650;">保存绑定</button></div></div></div></div>"#
+    ));
+
+    // Section B: Gate 1 Upgrade Approval Inbox
+    let pending_count = store.pending_upgrade_request_count();
+    out.push_str(&render_sec_label_spaced(
+        "B. 升级审批收件箱（Gate 1 准入审批）",
+        &format!("{pending_count} 待批 / 共 {} 项", store.upgrade_inbox.len()),
+        12,
+    ));
+    let inbox_html = mux::mux2_lazy(
+        store.upgrade_inbox.is_empty(),
+        (),
+        |_| render_empty_group_notice("暂无待审批或历史升级请求"),
+        |_| {
+            let mut sorted: Vec<&crate::store::UpgradeInboxItemVm> =
+                store.upgrade_inbox.iter().collect();
+            sorted.sort_by(|a, b| {
+                let a_p = a.status == "pendingApproval";
+                let b_p = b.status == "pendingApproval";
+                b_p.cmp(&a_p)
+                    .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            });
+            let mut list = String::new();
+            for item in sorted {
+                let (status_lbl, status_dot) = upgrade_status_meta(&item.status);
+                let cat_lbl = upgrade_category_label(&item.category);
+                let is_low_risk = item.category == "low_risk_plugin";
+                let is_pending = item.status == "pendingApproval";
+                let esc_req = escape_html(&item.request_id);
+                let esc_cat = escape_html(&item.category);
+                let esc_summary = escape_html(&item.summary);
+                let esc_cap = escape_html(&item.desired_capability);
+                let esc_reporters = escape_html(&item.reporters.join(", "));
+                let reporters_display = mux::mux2(
+                    item.reporters.is_empty(),
+                    "未知",
+                    esc_reporters.as_str(),
+                );
+                let title = format!("{} · {}", item.target_plugin, item.request_id);
+                let right_html = format!(
+                    r#"<span class="pill-tag">{cat_lbl} ({esc_cat})</span> {}"#,
+                    render_dot_label(status_dot, status_lbl, status_dot == DotSemantic::None),
+                );
+                let mut extra = String::new();
+                extra.push_str(&format!(
+                    r#"<div style="font-size:12.5px;color:var(--text);margin-top:4px;">{esc_summary}</div>"#
+                ));
+                if !item.desired_capability.trim().is_empty() {
+                    extra.push_str(&format!(
+                        r#"<div style="font-size:11.5px;color:var(--text-2);margin-top:3px;">目标能力：{esc_cap}</div>"#
+                    ));
+                }
+                extra.push_str(&format!(
+                    r#"<div style="font-size:11.5px;color:var(--text-3);margin-top:3px;">提报次数：{} · 提报方：{reporters_display}</div>"#,
+                    item.report_count,
+                ));
+                if let Some(triage) = item.triage_summary.as_deref() {
+                    extra.push_str(&format!(
+                        r#"<div style="font-size:11.5px;color:var(--text-2);margin-top:3px;">预审摘要：{}</div>"#,
+                        escape_html(triage)
+                    ));
+                }
+                if !item.evidence_refs.is_empty() {
+                    let ev = escape_html(&item.evidence_refs.join(" | "));
+                    extra.push_str(&format!(
+                        r#"<div style="font-size:11px;font-family:var(--mono);color:var(--text-3);margin-top:3px;">证据：{ev}</div>"#
+                    ));
+                }
+                if let Some(wt) = item.worktree_hint.as_deref() {
+                    extra.push_str(&format!(
+                        r#"<div style="font-size:11px;font-family:var(--mono);color:var(--text-3);margin-top:3px;">Worktree：{}</div>"#,
+                        escape_html(wt)
+                    ));
+                }
+                if let Some(rcpt) = item.rehearsal_receipt_id.as_deref() {
+                    extra.push_str(&format!(
+                        r#"<div style="font-size:11px;font-family:var(--mono);color:var(--text-3);margin-top:3px;">彩排回执：{}</div>"#,
+                        escape_html(rcpt)
+                    ));
+                }
+                if let Some(reason) = item.reject_reason.as_deref() {
+                    extra.push_str(&format!(
+                        r#"<div style="font-size:11.5px;color:var(--status-danger);margin-top:3px;">拒绝原因：{}</div>"#,
+                        escape_html(reason)
+                    ));
+                }
+                let auto_checked = is_low_risk
+                    && store
+                        .upgrade_auto_promote_draft
+                        .get(&item.request_id)
+                        .copied()
+                        .unwrap_or(item.auto_promote_low_risk);
+                if is_pending {
+                    let toggle_op = format!("upgrade_ui:{esc_req}:toggle_auto_promote");
+                    let box_mark = mux::mux2(auto_checked, "☑", "☐");
+                    let disabled_attr = mux::mux2(is_low_risk, "", " disabled");
+                    let hint = mux::mux2(
+                        is_low_risk,
+                        "低风险插件排练通过后自动热切",
+                        "低风险插件排练通过后自动热切（仅 low_risk_plugin 可启用）",
+                    );
+                    extra.push_str(&format!(
+                        r#"<div style="margin-top:8px;"><button type="button" role="checkbox" aria-checked="{auto_checked}" class="text-link-mini" data-bop="{toggle_op}"{disabled_attr}>{box_mark} {hint}</button></div>"#
+                    ));
+                }
+                let approve_op = format!("upgrade:{}:approve", item.request_id);
+                let reject_op = format!("upgrade:{}:reject", item.request_id);
+                let auto_arg = mux::mux2(auto_checked, "true", "false");
+                let mut btns = Vec::new();
+                if is_pending {
+                    btns.push(ChipBtn::bop("批准动工", &approve_op, Some(auto_arg), true));
+                    btns.push(ChipBtn {
+                        danger: true,
+                        ..ChipBtn::bop("拒绝", &reject_op, None, false)
+                    });
+                }
+                let subtitle = format!("{} · {}", item.target_plugin, item.category);
+                list.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &title,
+                    right_html: &right_html,
+                    subtitle: Some(&subtitle),
+                    mono_subtitle: true,
+                    extra_html: &extra,
+                    btns: &btns,
+                }));
+            }
+            list
+        },
+    );
+    out.push_str(&inbox_html);
+
+    // Section C: Gate 2 Cutover & Dynamic Plugin Registry
+    let auto_on = store.rsi_auto_evolve_enabled;
+    let auto_label = mux::mux2(
+        auto_on,
+        "已开启（每日 02:00 CST 自动回溯进化）",
+        "已暂停（仅手动演练与审批）",
+    );
+    let auto_btn_lbl = mux::mux2(auto_on, "暂停自动进化", "开启自动进化");
+    out.push_str(&render_sec_label_spaced(
+        "C. 待上线热切审批（Gate 2）与动态插件列表",
+        &format!("{} 项", store.dynamic_plugins.len()),
+        12,
+    ));
+    out.push_str(&render_planar_group_box(&[PlanarGroupRow {
+        leading_icon: Some((
+            IconId::SysGear,
+            mux::mux2(auto_on, DotSemantic::Normal, DotSemantic::None),
+        )),
+        title: format!("自主进化：{auto_label}"),
+        subtitle: Some(
+            "关闭时不触发每日自动回溯任务；高风险与内核插件始终需要人类在此审批 Gate 2 热切。".into(),
+        ),
+        trailing_text: Some(auto_btn_lbl.to_string()),
+        trailing_dot: DotSemantic::None,
+        action_attr: Some((
+            "data-bop".into(),
+            "plugin:global:set_auto_evolve".into(),
+        )),
+        highlighted: auto_on,
+    }]));
+
+    let plugins_html = mux::mux2_lazy(
+        store.dynamic_plugins.is_empty(),
+        (),
+        |_| render_empty_group_notice("当前尚未注册外部动态插件"),
+        |_| {
+            let mut list = String::new();
+            for p in &store.dynamic_plugins {
+                let active_lbl = mux::mux2(
+                    p.active_version.is_empty(),
+                    "无",
+                    p.active_version.as_str(),
+                );
+                let lkg_lbl = mux::mux2(p.lkg_version.is_empty(), "无", p.lkg_version.as_str());
+                let health_lbl = mux::mux_opt_lazy(
+                    p.sidecar_healthy,
+                    |ok| mux::mux2(ok, "Sidecar 健康", "Sidecar 异常").to_string(),
+                    || "按需/声明式".to_string(),
+                );
+                let subtitle = format!(
+                    "{} · 风险 {} · 状态 {} · 生效 {active_lbl} · LKG {lkg_lbl} · {health_lbl}",
+                    p.kind, p.risk_tier, p.status
+                );
+                let promote_ver = p
+                    .staged_versions
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let can_promote = p.status == "ready_to_promote" && !promote_ver.is_empty();
+                let can_rollback = !p.lkg_version.is_empty();
+                let promote_op = format!("plugin:{}:promote", p.plugin_id);
+                let rollback_op = format!("plugin:{}:rollback", p.plugin_id);
+                let mut btns = Vec::new();
+                btns.extend(can_promote.then(|| {
+                    ChipBtn::bop("批准热切", &promote_op, Some(promote_ver), true)
+                }));
+                btns.extend(can_rollback.then(|| {
+                    ChipBtn::bop("回滚 LKG", &rollback_op, None, false)
+                }));
+                list.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &p.plugin_id,
+                    right_html: "",
+                    subtitle: Some(&subtitle),
+                    mono_subtitle: true,
+                    extra_html: "",
+                    btns: &btns,
+                }));
+            }
+            list
+        },
+    );
+    out.push_str(&plugins_html);
+
+    out.push_str(&render_sec_label_spaced(
+        "近期彩排回执（RehearsalReceipt · 内核核验）",
+        &format!("{} 条", store.plugin_receipts.len()),
+        12,
+    ));
+    let receipts_html = mux::mux2_lazy(
+        store.plugin_receipts.is_empty(),
+        (),
+        |_| render_empty_group_notice("暂无插件彩排回执"),
+        |_| {
+            let rows: Vec<PlanarGroupRow> = store
+                .plugin_receipts
+                .iter()
+                .map(|r| {
+                    let dot = mux::mux2(r.passed, DotSemantic::Normal, DotSemantic::Abnormal);
+                    let badge = mux::mux2(r.passed, "通过", "未通过");
+                    PlanarGroupRow::static_kv(
+                        format!("{}@{} · {}", r.plugin_id, r.version, badge),
+                        format!(
+                            "任务 {} · 崩溃 {} · 错误 {} · p95 {}ms · {}",
+                            r.rehearsal_task_id, r.crash_count, r.error_count, r.latency_p95_ms, r.summary
+                        ),
+                        dot,
+                    )
+                })
+                .collect();
+            render_planar_group_box(&rows)
+        },
+    );
+    out.push_str(&receipts_html);
+
+    // Section D: Cordis Plugin Dependency Graph & Fiber Status
+    let lkg_retention = store
+        .cordis_graph
+        .as_ref()
+        .map(|g| g.lkg_retention)
+        .unwrap_or(3);
+    out.push_str(&render_sec_label_spaced(
+        "D. Cordis 插件依赖图与 Fiber 状态",
+        &format!("LKG 保留 {lkg_retention} 版本"),
+        12,
+    ));
+    let cordis_html = mux::mux_opt_lazy(
+        store.cordis_graph.as_ref(),
+        |g| {
+            let mut rows = Vec::new();
+            let scopes_text = mux::mux2_owned(
+                g.scopes.is_empty(),
+                "global".to_string(),
+                g.scopes.join(" / "),
+            );
+            rows.push(PlanarGroupRow::static_kv(
+                "隔离域（Scopes）与备份策略",
+                format!(
+                    "Scopes: {scopes_text} · LKG Retention: 保留最近 {} 个健康版本",
+                    g.lkg_retention
+                ),
+                DotSemantic::Normal,
+            ));
+            for f in &g.fibers {
+                let dot = match f.status.as_str() {
+                    "active" | "Active" => DotSemantic::Normal,
+                    "failed" | "Failed" => DotSemantic::Abnormal,
+                    _ => DotSemantic::None,
+                };
+                let prov = mux::mux2_owned(
+                    f.provides.is_empty(),
+                    "无".to_string(),
+                    f.provides.join(", "),
+                );
+                let inj = mux::mux2_owned(
+                    f.injects.is_empty(),
+                    "无".to_string(),
+                    f.injects.join(", "),
+                );
+                rows.push(PlanarGroupRow::static_kv(
+                    format!("Fiber {}@{} · {}", f.plugin_id, f.version, f.status),
+                    format!(
+                        "id={} · scope={} · provides=[{prov}] · injects=[{inj}]",
+                        f.fiber_id, f.scope
+                    ),
+                    dot,
+                ));
+            }
+            for s in &g.services {
+                rows.push(PlanarGroupRow::static_kv(
+                    format!("Service {}@{}", s.name, s.contract_version),
+                    format!("provider={} · scope={}", s.provider_fiber_id, s.scope),
+                    DotSemantic::Normal,
+                ));
+            }
+            render_planar_group_box(&rows)
+        },
+        || render_empty_group_notice("尚未获取到 Cordis 插件依赖图（将在连接守护进程后自动刷新）"),
+    );
+    out.push_str(&cordis_html);
+    out
+}
+
 fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
     let staged_label = store
         .remote_flags
@@ -2609,6 +2971,7 @@ pub const SETTINGS_PAGE_TABLE: &[(&'static str, &'static str)] = &[
     ("safety", "安全守卫与密码保险箱"),
     ("background", "后台运行与内置工具"),
     ("ota", "无感 OTA 与回滚"),
+    ("plugins", "动态插件与自进化"),
     ("appearance", "外观与调试"),
 ];
 
@@ -2714,6 +3077,35 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
         "ota",
         "",
     );
+    let pending_plugins = store
+        .dynamic_plugins
+        .iter()
+        .filter(|p| p.status == "ready_to_promote")
+        .count()
+        + store.pending_upgrade_request_count();
+    let plugins_meta = mux::mux2_owned(
+        pending_plugins > 0,
+        format!("{pending_plugins} 待批"),
+        format!("{} 个插件", store.dynamic_plugins.len()),
+    );
+    let plugins_row = render_settings_nav_row(
+        IconId::PanelInbox,
+        mux::mux2(
+            pending_plugins > 0,
+            DotSemantic::Abnormal,
+            mux::mux2(
+                store.rsi_auto_evolve_enabled,
+                DotSemantic::Normal,
+                DotSemantic::None,
+            ),
+        ),
+        "动态插件与自进化",
+        "查看 Sidecar/Wasm 插件健康、彩排回执与人工热切审批",
+        &plugins_meta,
+        "data-server-tab",
+        "plugins",
+        "",
+    );
 
     mux::mux2_lazy(
         is_remote_only,
@@ -2812,6 +3204,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
                 "",
             ));
             adv_rows.extend((!is_harmony).then(|| ota_row.as_str()));
+            adv_rows.push_str(&plugins_row);
 
             let mut out = String::with_capacity(3200);
             out.push_str(r#"<div class="v2-settings-home">"#);
@@ -3152,7 +3545,7 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
         "远端节点连接",
         lookup_settings_page_title(sub),
     );
-    let renderers: [(&str, fn(&UiV2AppStore) -> String); 14] = [
+    let renderers: [(&str, fn(&UiV2AppStore) -> String); 15] = [
         ("nodes", render_settings_nodes_page),
         ("zterm", render_zterm_remote_card),
         ("providers", render_providers_pool_page),
@@ -3166,6 +3559,7 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
         ("safety", render_safety_sub_tab),
         ("background", render_settings_background_page),
         ("ota", render_ota_sub_tab),
+        ("plugins", render_plugins_sub_tab),
         ("appearance", render_appearance_sub_tab),
     ];
     let body = renderers
@@ -4055,5 +4449,122 @@ mod tests {
         assert!(android_ota.contains(r#"data-ui-act="client-check-update""#));
         assert!(android_ota.contains("0.5.1"));
         assert!(android_ota.contains("检查升级"));
+    }
+
+    #[test]
+    fn plugins_sub_tab_defaults_auto_evolve_paused_and_renders_approval_controls() {
+        let mut store = UiV2AppStore::new(1280);
+        store.drawer.settings_layer = SettingsLayer::RemoteServerAndProviders;
+        store.drawer.settings_server_tab = "plugins".to_string();
+        store.dynamic_plugins.push(crate::store::DynamicPluginItem {
+            plugin_id: "ha-plugin-qqbot".to_string(),
+            kind: "edge_gateway".to_string(),
+            risk_tier: "high".to_string(),
+            status: "ready_to_promote".to_string(),
+            active_version: "0.1.0".to_string(),
+            lkg_version: "0.1.0".to_string(),
+            staged_versions: vec!["0.2.0".to_string()],
+            consecutive_failures: 0,
+            sidecar_healthy: Some(true),
+            in_flight: 0,
+        });
+        store.plugin_receipts.push(crate::store::PluginReceiptItem {
+            receipt_id: "rcpt-1".to_string(),
+            plugin_id: "ha-plugin-qqbot".to_string(),
+            version: "0.2.0".to_string(),
+            rehearsal_task_id: "task-reh-1".to_string(),
+            passed: true,
+            crash_count: 0,
+            error_count: 0,
+            latency_p95_ms: 42,
+            summary: "verified".to_string(),
+        });
+        let html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(html.contains("动态插件与自进化"), "{html}");
+        assert!(html.contains("已暂停（仅手动演练与审批）"), "{html}");
+        assert!(html.contains(r#"data-bop="plugin:global:set_auto_evolve""#), "{html}");
+        assert!(html.contains("批准热切"), "{html}");
+        assert!(html.contains(r#"data-bop="plugin:ha-plugin-qqbot:promote""#), "{html}");
+        assert!(html.contains(r#"data-bop-arg1="0.2.0""#), "{html}");
+        assert!(html.contains("回滚 LKG"), "{html}");
+        assert!(html.contains("task-reh-1"), "{html}");
+    }
+
+    #[test]
+    fn plugins_sub_tab_renders_all_four_upgrade_and_cordis_sections() {
+        let mut store = UiV2AppStore::new(1280);
+        store.drawer.settings_layer = SettingsLayer::RemoteServerAndProviders;
+        store.drawer.settings_server_tab = "plugins".to_string();
+        store.self_source_repo_path = Some("/Volumes/extension/code/humanagent".to_string());
+        store
+            .projects
+            .iter_mut()
+            .for_each(|p| p.is_self_source = p.id == "humanagent");
+        store.upgrade_inbox.push(crate::store::UpgradeInboxItemVm {
+            request_id: "upg-low-1".to_string(),
+            dedup_key: "ha-ui::button-fix".to_string(),
+            target_plugin: "ha-ui".to_string(),
+            category: "low_risk_plugin".to_string(),
+            summary: "Fix settings button spacing".to_string(),
+            desired_capability: "Cleaner mobile layout".to_string(),
+            evidence_refs: vec!["task:t-123".to_string()],
+            reporters: vec!["humanagent:explicit".to_string()],
+            report_count: 2,
+            triage_summary: Some("Low-risk CSS tweak".to_string()),
+            status: "pendingApproval".to_string(),
+            auto_promote_low_risk: false,
+            ..crate::store::UpgradeInboxItemVm::default()
+        });
+        store.cordis_graph = Some(crate::store::CordisGraphVm {
+            fibers: vec![crate::store::CordisFiberVm {
+                fiber_id: "fib-ui-1".to_string(),
+                plugin_id: "ha-ui".to_string(),
+                version: "1.0.0".to_string(),
+                scope: "global".to_string(),
+                status: "active".to_string(),
+                provides: vec!["ui.v2@1".to_string()],
+                injects: vec!["kernel.http@1".to_string()],
+            }],
+            services: vec![crate::store::CordisServiceSpecVm {
+                name: "ui.v2".to_string(),
+                contract_version: "1".to_string(),
+                provider_fiber_id: "fib-ui-1".to_string(),
+                scope: "global".to_string(),
+            }],
+            scopes: vec!["global".to_string(), "rehearsal:ha-ui:1.0.1".to_string()],
+            lkg_retention: 3,
+        });
+        let html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(html.contains("A. 源码项目与专属升级官绑定"), "{html}");
+        assert!(html.contains(r#"data-bop-form="runtime-set-self-source-repo""#), "{html}");
+        assert!(html.contains("/Volumes/extension/code/humanagent"), "{html}");
+        assert!(html.contains("humanagent:tech_master"), "{html}");
+        assert!(html.contains("B. 升级审批收件箱（Gate 1 准入审批）"), "{html}");
+        assert!(html.contains("批准动工"), "{html}");
+        assert!(html.contains(r#"data-bop="upgrade:upg-low-1:approve""#), "{html}");
+        assert!(html.contains("拒绝"), "{html}");
+        assert!(html.contains(r#"data-bop="upgrade:upg-low-1:reject""#), "{html}");
+        assert!(html.contains("低风险插件排练通过后自动热切"), "{html}");
+        assert!(html.contains(r#"data-bop="upgrade_ui:upg-low-1:toggle_auto_promote""#), "{html}");
+        assert!(html.contains("C. 待上线热切审批（Gate 2）与动态插件列表"), "{html}");
+        assert!(html.contains("D. Cordis 插件依赖图与 Fiber 状态"), "{html}");
+        assert!(html.contains("fib-ui-1"), "{html}");
+        assert!(html.contains("ui.v2@1"), "{html}");
+        assert!(html.contains("rehearsal:ha-ui:1.0.1"), "{html}");
+        assert!(html.contains("LKG 保留 3 版本"), "{html}");
+
+        // Toggle autoPromoteLowRisk via store action and verify button arg flips to true
+        crate::live_sync::on_generic_backend_op(
+            &mut store,
+            "upgrade_ui",
+            "upg-low-1",
+            "toggle_auto_promote",
+            "",
+            "",
+            "",
+        );
+        let toggled_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(toggled_html.contains(r#"aria-checked="true""#), "{toggled_html}");
+        assert!(toggled_html.contains(r#"data-bop-arg1="true""#), "{toggled_html}");
     }
 }

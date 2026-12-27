@@ -860,24 +860,14 @@ pub async fn get_agent_debug_context(
         .rev()
         .collect();
 
-    let is_subagent = latest
-        .as_ref()
-        .is_some_and(|t| t.snapshot.subagent_role.is_some());
-    let persona_prompt = if is_subagent {
-        String::new()
-    } else {
-        st.runtime
-            .build_explicit_persona_and_user_prompt(computed.proj.role)
-            .unwrap_or_default()
-    };
-    let memory_prompt = if is_subagent {
-        String::new()
-    } else {
-        st.runtime.build_scoped_core_memory_prompt(
-            computed.proj.role,
-            latest.as_ref().and_then(|t| t.snapshot.project_id.as_deref()),
-        )
-    };
+    let persona_prompt = st
+        .runtime
+        .build_explicit_persona_and_user_prompt(computed.proj.role)
+        .unwrap_or_default();
+    let memory_prompt = st.runtime.build_scoped_core_memory_prompt(
+        computed.proj.role,
+        latest.as_ref().and_then(|t| t.snapshot.project_id.as_deref()),
+    );
     let directive_text = latest
         .as_ref()
         .map(|t| t.snapshot.directive.clone())
@@ -914,9 +904,9 @@ pub async fn get_agent_debug_context(
         { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": system_prompt.len(), "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": system_prompt },
         { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
         { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools_tokens * 4, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
-        { "order": 4, "layer": "Persona (SOUL/USER)", "role": "persona", "bytes": persona_prompt.len(), "summary": if persona_prompt.is_empty() { "未加载" } else { "SOUL.md -> USER.md" }, "content": persona_prompt },
+        { "order": 4, "layer": "Persona (SOUL/USER)", "role": "persona", "bytes": persona_prompt.len(), "summary": if persona_prompt.is_empty() { "未加载" } else { "USER.md + user-preferences.md (index)" }, "content": persona_prompt },
         { "order": 5, "layer": "Directive (当前任务指令)", "role": "directive", "bytes": directive_text.len(), "summary": directive_title, "content": directive_text },
-        { "order": 6, "layer": "Memory (核心记忆)", "role": "memory", "bytes": memory_prompt.len(), "summary": if memory_prompt.is_empty() { "未加载" } else { "memory.md" }, "content": memory_prompt },
+        { "order": 6, "layer": "Memory (核心记忆)", "role": "memory", "bytes": memory_prompt.len(), "summary": if memory_prompt.is_empty() { "未加载" } else { "memory.md + global/project index" }, "content": memory_prompt },
         { "order": 7, "layer": "Checkpoints (append-only)", "role": "checkpoints", "bytes": history.len(), "summary": format!("{ckpt_count} checkpoints"), "content": history },
         { "order": 8, "layer": "Active (当前活动轮次)", "role": "live", "bytes": 0, "summary": directive_title, "content": latest.as_ref().map(|t| format!("task={}", t.snapshot.task_id)).unwrap_or_default() },
         { "order": 9, "layer": "CheckpointPointer (尾部指针)", "role": "pointer", "bytes": pointer_content.len(), "summary": active_ckpt_id.clone().unwrap_or_else(|| "无活跃交接".into()), "content": pointer_content },
@@ -1091,6 +1081,7 @@ pub async fn get_chat_history(
             None
         };
         let sessions_list = rt.list_sessions_json_for_agent(&eff_agent_key, false, Some(20));
+        let external_ingress_session_id = rt.resolve_external_ingress_session_id(&eff_agent_key);
         let current_session = sessions_list
             .iter()
             .find(|s| s.get("sessionId").and_then(Value::as_str) == Some(resolved_session_id.as_str()))
@@ -1098,7 +1089,7 @@ pub async fn get_chat_history(
         let session_policy = ha_types::lookup_chat_session_role_policy_by_key(&eff_agent_key);
         let session_policy_json = serde_json::to_value(session_policy).unwrap_or_else(|_| json!({}));
         let etag = format!(
-            "\"chat-{eff_agent_key}-{resolved_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
+            "\"chat-{eff_agent_key}-{resolved_session_id}-{external_ingress_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
             sessions_list.len(),
             q.before_seq.unwrap_or(0),
             limit,
@@ -1189,6 +1180,7 @@ pub async fn get_chat_history(
                 tasks,
                 context_budget.map(|cb| cb.context_budget),
                 resolved_session_id,
+                external_ingress_session_id,
                 is_main_session,
                 current_session,
                 sessions_list,
@@ -1212,6 +1204,7 @@ pub async fn get_chat_history(
         tasks,
         context_budget,
         resolved_session_id,
+        external_ingress_session_id,
         is_main_session,
         current_session,
         sessions_list,
@@ -1222,6 +1215,7 @@ pub async fn get_chat_history(
     json_with_etag(
         json!({
             "sessionId": resolved_session_id,
+            "externalIngressSessionId": external_ingress_session_id,
             "isMainSession": is_main_session,
             "session": current_session,
             "sessions": sessions_list,
@@ -1327,6 +1321,8 @@ pub struct ChatBody {
     images: Vec<ImageAttachment>,
     #[serde(default)]
     selected_mcp_servers: Vec<String>,
+    #[serde(default)]
+    confirm_transfer_ingress: bool,
 }
 
 pub(crate) async fn run_detached_kernel_call<F>(fut: F) -> Result<Value, String>
@@ -1360,6 +1356,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
         Err(err) => return api_error(StatusCode::BAD_REQUEST, &err),
     };
     let selected_mcp_servers = body.selected_mcp_servers;
+    let confirm_transfer_ingress = body.confirm_transfer_ingress;
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
             let res = rt
@@ -1375,6 +1372,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
                     interactive_mode,
                     delivery_event_id: delivery_id.as_deref(),
                     selected_mcp_servers,
+                    confirm_transfer_ingress,
                 })
                 .await;
             if res.is_ok() {

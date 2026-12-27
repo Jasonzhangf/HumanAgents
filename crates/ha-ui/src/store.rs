@@ -41,9 +41,20 @@ pub struct ChatSessionSummary {
     pub is_main: bool,
     pub is_sub_session: bool,
     pub has_live_task: bool,
+    pub accepts_external_ingress: bool,
     pub last_message_preview: String,
     pub updated_at: String,
     pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingIngressTransfer {
+    pub agent_key: String,
+    pub target_session_id: String,
+    pub target_title: String,
+    pub current_ingress_session_id: String,
+    pub current_ingress_title: String,
+    pub pending_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +84,7 @@ pub struct WorkspaceProjectEntry {
     pub running_count: u32,
     pub alert_count: u32,
     pub explicit_agent_key: String,
+    pub is_self_source: bool,
     pub agents: Vec<AgentSessionEntry>,
 }
 
@@ -422,6 +434,83 @@ pub struct UsageStatsSummary {
     pub by_task_rows: Vec<Vec<String>>,
     pub cache_anomaly_status: String,
     pub cache_anomaly_rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DynamicPluginItem {
+    pub plugin_id: String,
+    pub kind: String,
+    pub risk_tier: String,
+    pub status: String,
+    pub active_version: String,
+    pub lkg_version: String,
+    pub staged_versions: Vec<String>,
+    pub consecutive_failures: u32,
+    pub sidecar_healthy: Option<bool>,
+    pub in_flight: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PluginReceiptItem {
+    pub receipt_id: String,
+    pub plugin_id: String,
+    pub version: String,
+    pub rehearsal_task_id: String,
+    pub passed: bool,
+    pub crash_count: u32,
+    pub error_count: u32,
+    pub latency_p95_ms: u64,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpgradeInboxItemVm {
+    pub request_id: String,
+    pub dedup_key: String,
+    pub target_plugin: String,
+    pub category: String,
+    pub summary: String,
+    pub desired_capability: String,
+    pub evidence_refs: Vec<String>,
+    pub reporters: Vec<String>,
+    pub report_count: u32,
+    pub triage_summary: Option<String>,
+    pub status: String,
+    pub auto_promote_low_risk: bool,
+    pub worktree_hint: Option<String>,
+    pub rehearsal_receipt_id: Option<String>,
+    pub reject_reason: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub approved_at_ms: Option<u64>,
+    pub decided_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CordisServiceSpecVm {
+    pub name: String,
+    pub contract_version: String,
+    pub provider_fiber_id: String,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CordisFiberVm {
+    pub fiber_id: String,
+    pub plugin_id: String,
+    pub version: String,
+    pub scope: String,
+    pub status: String,
+    pub provides: Vec<String>,
+    pub injects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CordisGraphVm {
+    pub fibers: Vec<CordisFiberVm>,
+    pub services: Vec<CordisServiceSpecVm>,
+    pub scopes: Vec<String>,
+    pub lkg_retention: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -901,6 +990,13 @@ pub enum UiV2Action {
         agent_key: String,
         session_id: String,
     },
+    ReviveChatSession {
+        agent_key: String,
+        session_id: String,
+        confirm_transfer: bool,
+    },
+    ConfirmIngressTransfer,
+    CancelIngressTransfer,
     SetSessionFilter {
         query: String,
     },
@@ -1170,6 +1266,16 @@ impl UiV2Action {
                 agent_key: str_field("agent_key"),
                 session_id: str_field("session_id"),
             }),
+            "revive_chat_session" => Ok(Self::ReviveChatSession {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+                confirm_transfer: v
+                    .get("confirm_transfer")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            }),
+            "confirm_ingress_transfer" => Ok(Self::ConfirmIngressTransfer),
+            "cancel_ingress_transfer" => Ok(Self::CancelIngressTransfer),
             "set_session_filter" => Ok(Self::SetSessionFilter {
                 query: str_field("query"),
             }),
@@ -1461,6 +1567,7 @@ pub struct UiV2AppStore {
     pub sessions_by_agent: BTreeMap<String, Vec<ChatSessionSummary>>,
     pub active_session_by_agent: BTreeMap<String, String>,
     pub session_filter_query: String,
+    pub pending_ingress_transfer: Option<PendingIngressTransfer>,
     pub global_search_open: bool,
     pub global_search_query: String,
     pub global_search_scope: String,
@@ -1577,6 +1684,13 @@ pub struct UiV2AppStore {
     pub daemon_permissions: Vec<DaemonPermissionRow>,
     pub daemon_permissions_any_needs_restart: bool,
     pub safety_guard_raw_config: Option<serde_json::Value>,
+    pub rsi_auto_evolve_enabled: bool,
+    pub dynamic_plugins: Vec<DynamicPluginItem>,
+    pub plugin_receipts: Vec<PluginReceiptItem>,
+    pub self_source_repo_path: Option<String>,
+    pub upgrade_inbox: Vec<UpgradeInboxItemVm>,
+    pub upgrade_auto_promote_draft: BTreeMap<String, bool>,
+    pub cordis_graph: Option<CordisGraphVm>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -1627,6 +1741,7 @@ impl UiV2AppStore {
             sessions_by_agent: BTreeMap::new(),
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
+            pending_ingress_transfer: None,
             global_search_open: false,
             global_search_query: String::new(),
             global_search_scope: "all".to_string(),
@@ -1743,6 +1858,13 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            rsi_auto_evolve_enabled: false,
+            dynamic_plugins: Vec::new(),
+            plugin_receipts: Vec::new(),
+            self_source_repo_path: None,
+            upgrade_inbox: Vec::new(),
+            upgrade_auto_promote_draft: BTreeMap::new(),
+            cordis_graph: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -1841,6 +1963,7 @@ impl UiV2AppStore {
                 running_count: 2,
                 alert_count: 1,
                 explicit_agent_key: "humanagent:explicit".to_string(),
+                is_self_source: false,
                 agents: vec![
                     AgentSessionEntry {
                         key: "humanagent:explicit".to_string(),
@@ -1881,6 +2004,7 @@ impl UiV2AppStore {
                 running_count: 1,
                 alert_count: 0,
                 explicit_agent_key: "routecodex:explicit".to_string(),
+                is_self_source: false,
                 agents: vec![AgentSessionEntry {
                     key: "routecodex:explicit".to_string(),
                     role: "explicit".to_string(),
@@ -1907,6 +2031,7 @@ impl UiV2AppStore {
                 running_count: 1,
                 alert_count: 0,
                 explicit_agent_key: "zterm:explicit".to_string(),
+                is_self_source: false,
                 agents: vec![AgentSessionEntry {
                     key: "zterm:explicit".to_string(),
                     role: "explicit".to_string(),
@@ -2088,6 +2213,7 @@ impl UiV2AppStore {
             sessions_by_agent: BTreeMap::new(),
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
+            pending_ingress_transfer: None,
             global_search_open: false,
             global_search_query: String::new(),
             global_search_scope: "all".to_string(),
@@ -2207,6 +2333,13 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            rsi_auto_evolve_enabled: false,
+            dynamic_plugins: Vec::new(),
+            plugin_receipts: Vec::new(),
+            self_source_repo_path: None,
+            upgrade_inbox: Vec::new(),
+            upgrade_auto_promote_draft: BTreeMap::new(),
+            cordis_graph: None,
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2227,6 +2360,17 @@ impl UiV2AppStore {
 
     pub fn active_project(&self) -> Option<&WorkspaceProjectEntry> {
         self.projects.iter().find(|p| p.id == self.active_project_id)
+    }
+
+    pub fn self_source_project(&self) -> Option<&WorkspaceProjectEntry> {
+        self.projects.iter().find(|p| p.is_self_source)
+    }
+
+    pub fn pending_upgrade_request_count(&self) -> usize {
+        self.upgrade_inbox
+            .iter()
+            .filter(|item| item.status == "pendingApproval")
+            .count()
     }
 
     pub fn resolve_active_provider_scope(&self) -> UiV2ProviderScope {
@@ -3199,6 +3343,7 @@ impl UiV2AppStore {
             is_main: true,
             is_sub_session: false,
             has_live_task: false,
+            accepts_external_ingress: true,
             last_message_preview: String::new(),
             updated_at: String::new(),
             archived: false,
@@ -3794,6 +3939,27 @@ impl UiV2AppStore {
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 live_sync::on_chat_session_archived(self, &clean_ak, &sid);
+            }
+            UiV2Action::ReviveChatSession {
+                agent_key,
+                session_id,
+                confirm_transfer,
+            } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                let sid = ha_types::normalize_session_id(Some(&session_id));
+                live_sync::on_chat_session_revived(self, &clean_ak, &sid, confirm_transfer);
+            }
+            UiV2Action::ConfirmIngressTransfer => {
+                if let Some(pending) = self.pending_ingress_transfer.take() {
+                    live_sync::on_confirm_ingress_transfer(self, &pending);
+                }
+            }
+            UiV2Action::CancelIngressTransfer => {
+                self.pending_ingress_transfer = None;
             }
             UiV2Action::SetSessionFilter { query } => {
                 self.session_filter_query = query;

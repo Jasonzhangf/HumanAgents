@@ -105,6 +105,9 @@ impl KernelRuntime {
         if let Err(err) = self.ensure_user_habits_md_exists() {
             eprintln!("[ha-runtime][storage] ensure USER.md failed: {err}");
         }
+        if let Err(err) = self.ensure_core_memory_md_exists() {
+            eprintln!("[ha-runtime][storage] ensure memory.md failed: {err}");
+        }
     }
 
     /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`)

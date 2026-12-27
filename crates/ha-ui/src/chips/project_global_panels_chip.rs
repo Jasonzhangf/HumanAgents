@@ -841,7 +841,10 @@ fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
             bucket == TaskTimelineBucket::History || bucket == TaskTimelineBucket::Archived
         })
         .collect();
-    mux::mux2_lazy(
+    let mut out = String::from(
+        r#"<div class="ws-panel-top-bar ha-history-panel-bar"><button type="button" class="v2-settings-back-btn" data-center-tab="session" data-goto-panel="session">← 收起并返回对话</button></div>"#,
+    );
+    out.push_str(&mux::mux2_lazy(
         hist_tasks.is_empty(),
         (),
         |_| render_empty_group_notice("当前作用域暂无已完成任务历史"),
@@ -883,7 +886,8 @@ fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
                 },
             )
         },
-    )
+    ));
+    out
 }
 
 fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {

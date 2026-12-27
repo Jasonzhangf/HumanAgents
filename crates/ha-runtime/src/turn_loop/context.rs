@@ -793,11 +793,37 @@ impl KernelRuntime {
             prompt.push_str(&format_android_local_workspace_appendix(&self.config.data_root));
         }
 
-        // Layer 3 -> Layer 4: apply global hot-loaded prompt override (or task-scoped dry-run candidate),
-        // strictly before Layer 1 TechMaster-exclusive self-evolution overlay.
-        let (overridden_prompt, _prompt_src) =
-            self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
-        prompt = overridden_prompt;
+        // Layer 3 -> Layer 4: check unified PluginHost declarative prompt override first
+        // (routed strictly via PLUGIN_ROUTING_DECISION_TABLE for project/rehearsal isolation),
+        // falling back to legacy hot-loaded prompt override for non-plugin projects.
+        let project_scope = task_id
+            .and_then(|tid| self.store.rebuild_task_snapshot(tid))
+            .and_then(|s| s.project_id)
+            .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+        match self
+            .plugin_host
+            .resolve_declarative_prompt_override(&project_scope, profile.id)
+        {
+            Ok(Some((plugin_prompt, _src))) => {
+                prompt = plugin_prompt;
+            }
+            Ok(None) => {
+                let (overridden_prompt, _prompt_src) =
+                    self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
+                prompt = overridden_prompt;
+            }
+            Err(err) => {
+                eprintln!(
+                    "[plugin-host] declarative prompt override error for project='{project_scope}' role='{}': {err}",
+                    profile.id
+                );
+                if !project_scope.starts_with("rehearsal:") {
+                    let (overridden_prompt, _prompt_src) =
+                        self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
+                    prompt = overridden_prompt;
+                }
+            }
+        }
 
         // Strict isolation: ONLY TechMaster (standalone or subagent) loads its evolved
         // prompt overlay & exclusive skills; all other roles never read evolution state.
@@ -892,14 +918,10 @@ impl KernelRuntime {
             instructions_cwd.as_deref(),
             Some(task_id),
         );
-        let (mut memory_prompt, persona_prompt) = if policy_subagent_role.is_none() {
-            (
-                Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
-                self.build_explicit_persona_and_user_prompt(role),
-            )
-        } else {
-            (None, None)
-        };
+        let (mut memory_prompt, persona_prompt) = (
+            Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
+            self.build_explicit_persona_and_user_prompt(role),
+        );
         let mut subagent_boot_briefing: Option<String> = None;
         if crate::tech_master_evolution::is_tech_master_role(role, policy_subagent_role) {
             match self.build_tech_master_boot_briefing(chrono::Utc::now()) {
@@ -1000,20 +1022,9 @@ impl KernelRuntime {
                 ha_operators::context_op::format_user_triggered_skills_block(&refs)
             };
 
-        let subagent_memory_index: Option<String> = if policy_subagent_role.is_some()
-            && !snap.directive.contains("<project-memory-index")
-        {
-            snap.project_id
-                .as_deref()
-                .and_then(|pid| self.build_compact_project_memory_index_for_subagent(pid))
-        } else {
-            None
-        };
-
         let staged_snap_owned = if !snap.images.is_empty()
             || subagent_boot_briefing.is_some()
             || default_mcp_header.is_some()
-            || subagent_memory_index.is_some()
         {
             let mut next = snap.clone();
             if !snap.images.is_empty() {
@@ -1032,12 +1043,6 @@ impl KernelRuntime {
                     next.directive.push_str("\n\n");
                 }
                 next.directive.push_str(&briefing);
-            }
-            if let Some(mem_idx) = subagent_memory_index {
-                if !next.directive.is_empty() {
-                    next.directive.push_str("\n\n");
-                }
-                next.directive.push_str(&mem_idx);
             }
             if let Some(mcp_hdr) = default_mcp_header {
                 if !next.directive.is_empty() {
@@ -1226,43 +1231,93 @@ impl KernelRuntime {
             }
         }
 
-        // Dynamic tail live-children projection for Implicit Orchestrator wakeups (preserves BP1-BP4 KV prefix).
-        if !resumed_live
-            && role == ConsoleAgentRole::Implicit
-            && policy_subagent_role.is_none()
-            && !snap.is_design_member()
-        {
-            let mut live_ids = self.live_child_ids(task_id);
-            live_ids.sort();
-            let children_rows: Vec<(String, String, String)> = live_ids
-                .into_iter()
-                .filter_map(|cid| {
-                    let child = self.get_task(&cid)?;
-                    let status = format!("{:?}", child.snapshot.status).to_ascii_lowercase();
-                    Some((cid, status, child.snapshot.title))
-                })
-                .collect();
-            if let Some(digest) = ha_operators::fsm::format_live_children_digest(&children_rows) {
-                if let Some(last_user) = assembled
-                    .messages
-                    .iter_mut()
-                    .rev()
-                    .find(|m| m.role == MessageRole::User)
-                {
-                    if !last_user.content.contains("<live-children ") {
+        // Dynamic tail inflight-task & soft goal-update projection (preserves BP1-BP4 KV prefix).
+        if !resumed_live {
+            let role_is_coordinator = matches!(
+                role,
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::TechMaster
+            ) && policy_subagent_role.is_none();
+            let role_is_implicit_root =
+                role == ConsoleAgentRole::Implicit && policy_subagent_role.is_none();
+            let has_human_followup_input = role_is_coordinator
+                && (snap.turn_count > 0
+                    || journal_entries.iter().any(|e| {
+                        e.kind == "task.input"
+                            && e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true)
+                    }));
+            let proj_id = snap
+                .project_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
+            let coord_inflight = if role_is_coordinator && !snap.is_design_member() {
+                self.collect_project_inflight_tasks(task_id, proj_id)
+            } else {
+                Vec::new()
+            };
+            let implicit_live_ids = if role_is_implicit_root && !snap.is_design_member() {
+                let mut ids = self.live_child_ids(task_id);
+                ids.sort();
+                ids
+            } else {
+                Vec::new()
+            };
+            let has_inflight = if role_is_coordinator {
+                !coord_inflight.is_empty()
+            } else {
+                !implicit_live_ids.is_empty()
+            };
+            let proj_mode = ha_operators::fsm::evaluate_turn_context_inflight_projection(
+                role_is_coordinator,
+                role_is_implicit_root,
+                snap.is_design_member(),
+                has_inflight,
+                has_human_followup_input,
+            );
+            let tail_digest = match proj_mode {
+                ha_operators::fsm::TurnContextInflightProjectionMode::LiveChildrenOnly => {
+                    let children_rows: Vec<(String, String, String)> = implicit_live_ids
+                        .into_iter()
+                        .filter_map(|cid| {
+                            let child = self.get_task(&cid)?;
+                            let status = format!("{:?}", child.snapshot.status).to_ascii_lowercase();
+                            Some((cid, status, child.snapshot.title))
+                        })
+                        .collect();
+                    ha_operators::fsm::format_live_children_digest(&children_rows)
+                }
+                _ => ha_operators::fsm::format_coordinator_inflight_tail_digest(
+                    proj_mode,
+                    &coord_inflight,
+                ),
+            };
+            if let Some(digest) = tail_digest {
+                let already_present = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User
+                        && (m.content.contains("<live-children ")
+                            || m.content.contains("<inflight-project-tasks ")
+                            || m.content.contains("<goal-update-check>"))
+                });
+                if !already_present {
+                    if let Some(last_user) = assembled
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| m.role == MessageRole::User)
+                    {
                         if !last_user.content.is_empty() {
                             last_user.content.push_str("\n\n");
                         }
                         last_user.content.push_str(&digest);
+                    } else {
+                        assembled.messages.push(ha_types::ModelMessage {
+                            role: MessageRole::User,
+                            content: digest,
+                            tool_call_id: None,
+                            tool_calls: Vec::new(),
+                            images: Vec::new(),
+                        });
                     }
-                } else {
-                    assembled.messages.push(ha_types::ModelMessage {
-                        role: MessageRole::User,
-                        content: digest,
-                        tool_call_id: None,
-                        tool_calls: Vec::new(),
-                        images: Vec::new(),
-                    });
                 }
             }
         }
@@ -1352,6 +1407,43 @@ impl KernelRuntime {
                         {
                             text.push_str("\n\n");
                             text.push_str(&block);
+                        }
+                    }
+                    if spec.is_human_origin {
+                        if let Some(snap_opt) = self.read_scheduler().tasks.get(task_id).cloned() {
+                            let ak = snap_opt.agent_key.as_deref().unwrap_or("");
+                            let role = ConsoleAgentRole::from_agent_key(ak);
+                            let role_is_coordinator = matches!(
+                                role,
+                                ConsoleAgentRole::Explicit
+                                    | ConsoleAgentRole::Ceo
+                                    | ConsoleAgentRole::TechMaster
+                            ) && snap_opt.policy_subagent_role().is_none();
+                            if role_is_coordinator && !snap_opt.is_design_member() {
+                                let proj_id = snap_opt
+                                    .project_id
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| ha_types::project_id_from_agent_key(ak));
+                                let inflight =
+                                    self.collect_project_inflight_tasks(task_id, proj_id);
+                                let mode =
+                                    ha_operators::fsm::evaluate_turn_context_inflight_projection(
+                                        true,
+                                        false,
+                                        false,
+                                        !inflight.is_empty(),
+                                        true,
+                                    );
+                                if let Some(digest) =
+                                    ha_operators::fsm::format_coordinator_inflight_tail_digest(
+                                        mode, &inflight,
+                                    )
+                                {
+                                    text.push_str("\n\n");
+                                    text.push_str(&digest);
+                                }
+                            }
                         }
                     }
                     PreloadedSwarmPayload::PlainText(text)
@@ -2257,6 +2349,134 @@ mod checkpoint_version_transition_tests {
         assert_parity(0);
 
         ha_store::remove_dir_all_if_exists(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_user_followup_injects_inflight_project_tasks_and_soft_goal_update_hint() {
+        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ha-ctx-inflight-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp root");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let proj = "proj-ctx";
+        let exp_key = "proj-ctx:explicit";
+        let imp_key = "proj-ctx:implicit";
+
+        let exp = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Coordinator".into(),
+                    directive: "Initial goal A".into(),
+                    project_id: Some(proj.into()),
+                    creator_id: Some(exp_key.into()),
+                    initial_owner: Some(exp_key.into()),
+                    agent_key: Some(exp_key.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create explicit");
+        let imp = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Old acceptance orchestrator".into(),
+                    directive: "Run old acceptance".into(),
+                    project_id: Some(proj.into()),
+                    creator_id: Some(imp_key.into()),
+                    initial_owner: Some(imp_key.into()),
+                    agent_key: Some(imp_key.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create implicit");
+        let exp_tid = exp.snapshot.task_id;
+        let imp_tid = imp.snapshot.task_id;
+        rt.store
+            .append(
+                &rt.store.journal_path(&imp_tid),
+                "task.started",
+                BTreeMap::from([("holder".into(), json!(imp_key))]),
+            )
+            .expect("start implicit");
+        let imp_snap = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
+        rt.cache_task_snapshot(&imp_tid, imp_snap);
+        rt.write_scheduler().active.insert(imp_tid.clone());
+
+        rt.write_exec_pool().managed_exec_jobs.insert(
+            "exec-old-1".into(),
+            ha_types::ManagedExecJobRecord {
+                job_id: "exec-old-1".into(),
+                task_id: imp_tid.clone(),
+                holder_agent: imp_key.into(),
+                kind: ha_types::ManagedExecKind::LocalShell,
+                command: "node run-old-acceptance.mjs".into(),
+                device: None,
+                cwd: dir.to_string_lossy().to_string(),
+                purpose: None,
+                timeout_secs: 600,
+                wake_policy: ha_types::ManagedExecWakePolicy::Each,
+                status: ha_types::ManagedExecStatus::Running,
+                started_at: "2026-12-26T00:00:00Z".into(),
+                finished_at: None,
+                duration_ms: None,
+                exit_code: None,
+                log_path: String::new(),
+                output_preview: None,
+                error: None,
+                delivered: false,
+                delivery_event_id: None,
+                file_changes_recorded: 0,
+            },
+        );
+        let inflight = rt.collect_project_inflight_tasks(&exp_tid, proj);
+        assert_eq!(inflight.len(), 1);
+        assert_eq!(inflight[0].task_id, imp_tid);
+        let (jobs, _) = rt.collect_project_active_resources(&[imp_tid.clone()], &exp_tid);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].job_id, "exec-old-1");
+
+        let exp_jp = rt.store.journal_path(&exp_tid);
+        rt.store
+            .append(
+                &exp_jp,
+                "task.input",
+                BTreeMap::from([
+                    ("source".into(), json!("user_followup")),
+                    ("isHumanOrigin".into(), json!(true)),
+                    ("text".into(), json!("改成做上下文链呈现，不要再跑旧验收了")),
+                ]),
+            )
+            .expect("append human followup");
+        let exp_snap = rt.store.rebuild_task_snapshot(&exp_tid).unwrap();
+        let (msgs, _layout, _) = rt
+            .assemble_context(
+                &exp_tid,
+                &exp_snap,
+                &exp_key.to_string(),
+                ConsoleAgentRole::Explicit,
+                None,
+            )
+            .expect("assemble_context");
+        let combined: String = msgs
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(combined.contains("<inflight-project-tasks count=\"1\">"), "got={combined}");
+        assert!(combined.contains(&imp_tid), "got={combined}");
+        assert!(combined.contains("<goal-update-check>"), "got={combined}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

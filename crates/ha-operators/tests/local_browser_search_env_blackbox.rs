@@ -36,8 +36,8 @@ fn web_search_and_fetch_tool_contracts_are_ablated_and_browser_skills_are_routed
             "role=({role:?}, {sub:?}) missing routed skill `web-search`: {routed:?}"
         );
         assert!(
-            !routed.contains(&"nn-browser") && !routed.contains(&"ego-browser"),
-            "role=({role:?}, {sub:?}) should load nn-browser/ego-browser via `web-search` on demand"
+            !routed.contains(&"ego-browser"),
+            "role=({role:?}, {sub:?}) should load ego-browser via `web-search` on demand"
         );
     }
 }
@@ -98,6 +98,80 @@ fn static_system_prompt_omits_browser_env_and_web_search_skill_carries_it() {
     assert!(updated_skill.contains("nn_browser_over_ego"));
     assert!(updated_skill.contains("/Users/demo/.local/bin/nn-browser"));
     assert!(updated_skill.contains("iso-search"));
+    assert!(updated_skill.contains(r#""$cli" run --goal "$GOAL_JSON""#));
+    assert!(!updated_skill.contains("session.db"));
+    assert!(updated_skill.contains("~/.nn-node/nn_browser_state.sqlite3"));
+}
+
+#[test]
+fn seven_roles_prioritize_nn_skills_without_truncating_available_skills() {
+    use ha_operators::context_op_workspace_instructions::{
+        scan_workspace_instructions_from_disk_with_options, ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+        SKILLS_UNBOUNDED,
+    };
+    let root = PathBuf::from("/Volumes/extension/tmp/humanagent")
+        .join(format!("nn-route-{}", Uuid::new_v4()));
+    let candidates = ha_config::PROMPT_ROLE_COMPOSITION_TABLE.iter()
+        .flat_map(|spec| spec.routed_skills.iter().copied())
+        .chain(["nn-code", "nn-browser", "aaa-extra", "zzz-extra"])
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in &candidates {
+        let dir = root.join("skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: fixture\n---\n")).unwrap();
+    }
+    let mut builtin = scan_workspace_instructions_from_disk_with_options(Some(&root), &[], None);
+    let mut workspace = scan_workspace_instructions_from_disk_with_options(
+        Some(&root), &[], Some(root.to_str().unwrap()),
+    );
+    std::fs::create_dir(root.join("overrides")).unwrap();
+    std::fs::rename(root.join("skills"), root.join("overrides/skills")).unwrap();
+    let mut overrides = scan_workspace_instructions_from_disk_with_options(Some(&root), &[], None);
+    std::fs::remove_dir_all(&root).unwrap();
+    for (scan, scope) in [
+        (&mut builtin, "humanagent"),
+        (&mut overrides, "hot_override"),
+        (&mut workspace, "workspace"),
+    ] {
+        scan.global_agents = None;
+        scan.all_skills.retain(|s| s.scope == scope);
+        assert_eq!(scan.all_skills.len(), candidates.len());
+    }
+    for (role, sub) in [
+        (ConsoleAgentRole::Explicit, None),
+        (ConsoleAgentRole::Implicit, None),
+        (ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+        (ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+        (ConsoleAgentRole::Auditor, None),
+        (ConsoleAgentRole::Patrol, None),
+        (ConsoleAgentRole::TechMaster, None),
+    ] {
+        let profile = ha_config::prompt_profile(role, sub);
+        let routed = routed_skills_for_agent(role, sub).unwrap();
+        let policy = ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE.iter()
+            .find(|r| r.role_id == profile.id).unwrap();
+        assert_eq!(policy.max_skills, SKILLS_UNBOUNDED);
+        let expected = routed.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        for (scan, heading, available) in [
+            (&builtin, "## Available Skills (", &expected),
+            (&overrides, "## Available Skills (", &expected),
+            (&workspace, "## Workspace Skills", &candidates),
+        ] {
+            let prompt = assemble_static_system_prompt_from_scan(
+                profile.id, &profile.prompt, scan, Some(routed),
+            ).unwrap();
+            let section = prompt.split_once(heading).expect(heading).1;
+            let names: Vec<_> = section.lines().skip(1).take_while(|line| line.starts_with("- "))
+                .map(|line| line[2..].split_once(':').unwrap().0).collect();
+            assert_eq!(names.len(), available.len(), "{}", profile.id);
+            assert_eq!(&names.iter().copied().collect::<std::collections::BTreeSet<_>>(), available);
+            assert_eq!(names[..routed.len()].iter().copied().collect::<std::collections::BTreeSet<_>>(), expected);
+            for name in ["nn-code", "nn-browser"] {
+                assert!(names[..routed.len()].contains(&name), "{}: {name} not prioritized", profile.id);
+            }
+        }
+        eprintln!("{}: humanagent=hot_override=routed={} workspace={} max_skills=unbounded", profile.id, routed.len(), candidates.len());
+    }
 }
 
 #[cfg(target_os = "macos")]

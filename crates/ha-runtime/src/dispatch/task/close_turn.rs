@@ -3,9 +3,12 @@ use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::commit_checkpoint_with_task_status_and_closeout,
     closeout_checklist_op::{
-        already_prompted_for_epoch, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
-        has_side_effect_tool_since_last_checkpoint, is_delivery_outcome_exempt, is_role_exempt,
-        PreCloseChecklistDecision, PreCloseChecklistGateInput, PRE_CLOSE_PROMPTED_EVENT_KIND,
+        already_prompted_for_epoch, append_open_resources_handoff_note,
+        derive_task_resource_ledger, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
+        format_closeout_resource_reminder, has_side_effect_tool_since_last_checkpoint,
+        is_delivery_outcome_exempt, is_role_daemon_exempt, is_role_exempt,
+        note_acknowledges_resource_state, PreCloseChecklistDecision, PreCloseChecklistGateInput,
+        PRE_CLOSE_PROMPTED_EVENT_KIND,
     },
     fsm::AgentErrorCode,
     subjects::s5_close_turn_execution_plan::{
@@ -29,6 +32,10 @@ use ha_types::{CloseTurnEffectKind, KernelError, TaskStage};
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
 
+fn snapshot_role_suffix(snap: &ha_types::TaskSnapshot) -> Option<&str> {
+    snap.agent_key.as_deref().and_then(|k| k.rsplit(':').next())
+}
+
 fn snapshot_is_pre_close_exempt(snap: &ha_types::TaskSnapshot) -> bool {
     let subagent_exempt = match snap.subagent_role {
         Some(ha_types::SubagentRole::Reviewer) | Some(ha_types::SubagentRole::Auditor) => true,
@@ -37,10 +44,11 @@ fn snapshot_is_pre_close_exempt(snap: &ha_types::TaskSnapshot) -> bool {
     if subagent_exempt {
         return true;
     }
-    snap.agent_key
-        .as_deref()
-        .and_then(|k| k.rsplit(':').next())
-        .is_some_and(is_role_exempt)
+    snapshot_role_suffix(snap).is_some_and(is_role_exempt)
+}
+
+fn snapshot_is_daemon_exempt(snap: &ha_types::TaskSnapshot) -> bool {
+    snapshot_role_suffix(snap).is_some_and(is_role_daemon_exempt)
 }
 
 fn maybe_nudge_pre_close_checklist(
@@ -49,43 +57,52 @@ fn maybe_nudge_pre_close_checklist(
     is_terminal_closeout: bool,
     outcome: &str,
     delivery_outcome: Option<ha_types::DeliveryOutcome>,
-    checklist_provided: bool,
+    closeout: &mut ha_types::CloseoutMetadata,
 ) -> Result<(), String> {
     let is_synthetic = ctx.call.call_id.is_empty();
-    let outcome_is_succeeded = outcome.eq_ignore_ascii_case("succeeded");
-    let role_exempt = snapshot_is_pre_close_exempt(ctx.snap);
-    let delivery_outcome_exempt =
-        is_delivery_outcome_exempt(delivery_outcome.map(|d| d.as_str()));
-    if is_synthetic
-        || !is_terminal_closeout
-        || !outcome_is_succeeded
-        || role_exempt
-        || delivery_outcome_exempt
-        || checklist_provided
-    {
+    if is_synthetic || !is_terminal_closeout {
         return Ok(());
     }
+    let outcome_is_succeeded = outcome.eq_ignore_ascii_case("succeeded");
+    let role_exempt = snapshot_is_pre_close_exempt(ctx.snap);
+    let role_is_daemon_exempt = snapshot_is_daemon_exempt(ctx.snap);
+    let delivery_outcome_exempt =
+        is_delivery_outcome_exempt(delivery_outcome.map(|d| d.as_str()));
     let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
+    let ledger = derive_task_resource_ledger(&entries);
     let had_side_effect_tools =
         has_side_effect_tool_since_last_checkpoint(&entries, !ctx.turn_file_changes.is_empty());
     let already_prompted_this_epoch = already_prompted_for_epoch(&entries, ctx.snap.owner_epoch);
+    let retention_noted = note_acknowledges_resource_state(closeout.note.as_deref());
     let decision = evaluate_pre_close_checklist_gate(&PreCloseChecklistGateInput {
         is_synthetic_delegated_close: is_synthetic,
         is_terminal_closeout,
         outcome_is_succeeded,
         role_exempt,
+        role_is_daemon_exempt,
         delivery_outcome_exempt,
         had_side_effect_tools,
-        checklist_provided,
+        has_open_browser: ledger.has_open_browser(),
+        has_open_worktree: !ledger.open_worktrees.is_empty(),
+        has_soft_unverifiable_resources: ledger.has_soft_unverifiable(),
+        retention_noted,
+        checklist_provided: closeout.closeout_checklist.is_some(),
         already_prompted_this_epoch,
     });
     match decision {
-        PreCloseChecklistDecision::Allow => Ok(()),
-        PreCloseChecklistDecision::NudgeOnce { message } => {
-            let ev_data = std::collections::BTreeMap::from([
+        PreCloseChecklistDecision::Allow => {
+            closeout.note = append_open_resources_handoff_note(closeout.note.take(), &ledger);
+            Ok(())
+        }
+        PreCloseChecklistDecision::NudgeOnce { .. } => {
+            let message = format_closeout_resource_reminder(&ledger, outcome_is_succeeded);
+            let mut ev_data = std::collections::BTreeMap::from([
                 ("ownerEpoch".into(), serde_json::json!(ctx.snap.owner_epoch)),
                 ("tool".into(), serde_json::json!(tool_name)),
             ]);
+            if let Some(summary) = ledger.compact_open_summary() {
+                ev_data.insert("openResources".into(), serde_json::json!(summary));
+            }
             if let Err(err) = ctx.rt.store.append(
                 &ctx.rt.store.journal_path(ctx.task_id),
                 PRE_CLOSE_PROMPTED_EVENT_KIND,
@@ -107,7 +124,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let outcome = ctx.args.trimmed_or("outcome", "succeeded");
     let user_reply = ctx.args.opt_str_any(&["userReply", "user_reply", "report"]);
     let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
-    let closeout = extract_closeout_metadata(&ctx.call.arguments);
+    let mut closeout = extract_closeout_metadata(&ctx.call.arguments);
     let (target_snap, admitted) = crate::task_lifecycle::admit_task_close_tool_via_chip(
         ctx.rt, tid, ctx.task_id, ctx.holder, outcome, ctx.args.trimmed("summary"),
         user_reply, ctx.args.trimmed("stopReason"), ctx.args.trimmed("nextStep"),
@@ -120,7 +137,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         tid == ctx.task_id,
         &admitted.outcome,
         admitted.effective_delivery_outcome,
-        closeout.closeout_checklist.is_some(),
+        &mut closeout,
     )?;
     close_task(ctx, &target_snap, &admitted, closeout)
 }
@@ -277,6 +294,14 @@ fn close_task(
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             ctx.rt
                 .schedule_post_close_background_hooks(s.clone(), outcome.to_string());
+            if crate::dispatch::parse_needs_user_correction_flag(&ctx.call.arguments) {
+                drop(ctx.rt.trigger_user_correction_memory_analysis(
+                    &s,
+                    ctx.holder,
+                    "task.close",
+                    Some(effective_user_delivery),
+                ));
+            }
             ctx.rt.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
             ctx.rt.notify_dag_reevaluation(tid, "task_closed");
             ctx.rt.drain_queue();
@@ -310,7 +335,7 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let explicit_verdict = ctx.args.trimmed("verdict").map(str::to_ascii_lowercase);
-    let closeout = extract_closeout_metadata(&ctx.call.arguments);
+    let mut closeout = extract_closeout_metadata(&ctx.call.arguments);
     let effective_snap = match ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap) {
         Ok(cur) => cur,
         Err(_) => ctx.snap.clone(),
@@ -336,7 +361,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         is_terminal_closeout,
         &admitted.outcome,
         admitted.parsed_delivery_outcome,
-        closeout.closeout_checklist.is_some(),
+        &mut closeout,
     )?;
 
     if admitted.effect == CloseTurnEffectKind::Return && admitted.closing_self {
@@ -529,6 +554,14 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt.cancel_timers_for_task(ctx.task_id);
         ctx.rt
             .cancel_managed_exec_for_task(ctx.task_id, "任务轮次已交回/进入验收/终态，终止托管命令");
+    }
+    if crate::dispatch::parse_needs_user_correction_flag(&ctx.call.arguments) {
+        drop(ctx.rt.trigger_user_correction_memory_analysis(
+            &committed,
+            ctx.holder,
+            "turn.end",
+            (!admitted.user_summary.is_empty()).then_some(admitted.user_summary.as_str()),
+        ));
     }
     ok_payload(build_turn_end_ack_json_pure(
         &admitted, actual_returned_to.as_deref(), submitted_delivery.as_ref(), peer_handoff_receipt,

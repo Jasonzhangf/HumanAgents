@@ -243,7 +243,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_explicit",
         ],
-        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "implicit",
@@ -266,7 +266,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_implicit",
             "role_implicit",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "web-search"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "web-search", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "memory",
@@ -306,7 +306,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_patrol",
         ],
-        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "web-search", "mcp"],
+        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "web-search", "mcp", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "auditor",
@@ -324,7 +324,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_auditor",
         ],
-        routed_skills: &["internal-tools", "mcp"],
+        routed_skills: &["internal-tools", "mcp", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "worker",
@@ -344,7 +344,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua"],
+        routed_skills: &["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "reviewer",
@@ -363,7 +363,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_reviewer",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "mcp"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "mcp", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "tech_master",
@@ -398,6 +398,8 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "web-search",
             "mcp",
             "cua",
+            "nn-code",
+            "nn-browser",
         ],
     },
 ];

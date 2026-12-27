@@ -125,12 +125,18 @@ fn builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec
     }
 
     for role in ha_config::PROMPT_ROLE_COMPOSITION_TABLE {
+        let routes_nn = matches!(role.role_id,
+            "explicit" | "implicit" | "worker" | "reviewer" | "auditor" | "patrol" | "tech_master"
+        );
+        for skill in ["nn-code", "nn-browser"] {
+            assert_eq!(role.routed_skills.iter().filter(|&&s| s == skill).count(),
+                usize::from(routes_nn), "{}: {skill}", role.role_id);
+        }
         for removed in [
             "ceo-explicit-routing",
             "concurrent-dag-scheduling",
             "user-presentation",
             "qqbot-channel",
-            "nn-browser",
             "ego-browser",
         ] {
             assert!(

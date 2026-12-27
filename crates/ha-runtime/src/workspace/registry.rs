@@ -174,6 +174,7 @@ impl KernelRuntime {
         } else {
             None
         };
+        let self_source_repo_path = self.self_source_repo_path();
         let ws = WorkspaceNode {
             id: ws_id,
             name: resolved_name,
@@ -185,10 +186,15 @@ impl KernelRuntime {
         let ws_snap = {
             let mut st = self.write_workspaces();
             st.workspaces.workspaces.push(ws.clone());
+            reconcile_self_source_projects(&mut st.workspaces, self_source_repo_path.as_deref());
             st.workspaces.clone()
         };
         save_workspaces(&self.config.data_root, &ws_snap);
-        ws
+        ws_snap
+            .workspaces
+            .into_iter()
+            .find(|w| w.id == ws.id)
+            .unwrap_or(ws)
     }
 
     /// Idempotently create or reconcile a local workspace synced from a remote CEO / peer,
@@ -408,13 +414,95 @@ fn migrate_legacy_global_chat_and_agent_files(cfg: &KernelRuntimeConfig) {
     }
 }
 
+pub(crate) fn compiled_self_source_repo_root() -> Option<String> {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+pub(crate) fn effective_self_source_repo_path(configured: Option<&str>) -> Option<String> {
+    configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(compiled_self_source_repo_root)
+}
+
+fn canonicalize_path_for_match(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(trimmed);
+    std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| path.is_absolute().then(|| path.to_path_buf()))
+}
+
+pub(crate) fn reconcile_self_source_projects(
+    reg: &mut WorkspaceRegistry,
+    effective_repo_path: Option<&str>,
+) -> bool {
+    let target_canon = effective_repo_path.and_then(canonicalize_path_for_match);
+    let mut changed = false;
+    for p in &mut reg.global_projects {
+        if p.is_self_source {
+            p.is_self_source = false;
+            changed = true;
+        }
+        if ha_operators::runtime_policy_tables::reconcile_default_agents_scoped(
+            &mut p.agents,
+            &p.id,
+            true,
+            false,
+        ) {
+            changed = true;
+        }
+    }
+    let mut matched_one = false;
+    for ws in &mut reg.workspaces {
+        for p in &mut ws.projects {
+            let is_match = if matched_one {
+                false
+            } else if let (Some(ref target), Some(ref cwd)) =
+                (&target_canon, canonicalize_path_for_match(&p.cwd))
+            {
+                cwd == target
+            } else {
+                false
+            };
+            if is_match {
+                matched_one = true;
+            }
+            if p.is_self_source != is_match {
+                p.is_self_source = is_match;
+                changed = true;
+            }
+            if ha_operators::runtime_policy_tables::reconcile_default_agents_scoped(
+                &mut p.agents,
+                &p.id,
+                false,
+                is_match,
+            ) {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
-    let agents = ha_operators::runtime_policy_tables::default_agent_nodes_for_project(id, is_global);
+    let agents = ha_operators::runtime_policy_tables::default_agent_nodes_for_project_scoped(
+        id, is_global, false,
+    );
     ProjectNode {
         id: id.into(),
         name: name.into(),
         cwd: cwd.into(),
         name_locked: is_global,
+        is_self_source: false,
         live_task_count: 0,
         high_concurrency: true,
         max_concurrency: 8,
@@ -447,7 +535,11 @@ fn queued_prompts_table(
     ha_store::TypedStateTable::new(data_root.join("queued-prompts.json"))
 }
 
-pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
+pub(crate) fn load_or_init_workspaces(
+    cfg: &KernelRuntimeConfig,
+    configured_self_source_repo_path: Option<&str>,
+) -> WorkspaceRegistry {
+    let effective_repo = effective_self_source_repo_path(configured_self_source_repo_path);
     let table = workspaces_table(&cfg.data_root);
     let path = table.path();
     match table.read_optional() {
@@ -469,16 +561,9 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                         p.name = canonical_name.into();
                         migrated = true;
                     }
-                    if ha_operators::runtime_policy_tables::reconcile_default_agents(&mut p.agents, &p.id, true) {
-                        migrated = true;
-                    }
                 }
-                for ws in &mut reg.workspaces {
-                    for p in &mut ws.projects {
-                        if ha_operators::runtime_policy_tables::reconcile_default_agents(&mut p.agents, &p.id, false) {
-                            migrated = true;
-                        }
-                    }
+                if reconcile_self_source_projects(&mut reg, effective_repo.as_deref()) {
+                    migrated = true;
                 }
                 if migrated {
                     save_workspaces(&cfg.data_root, &reg);
@@ -539,10 +624,11 @@ pub(crate) fn load_runtime_settings(
     ha_types::BusyInputMode,
     String,
     Option<ha_types::MemoryAuditTriggerMode>,
+    Option<String>,
 ) {
     let default_tz = ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string();
     let Ok(Some(val)) = runtime_settings_table(data_root).read_optional() else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz, None, None);
     };
     let mode = val
         .get("sandboxMode")
@@ -569,9 +655,16 @@ pub(crate) fn load_runtime_settings(
     let memory_audit_trigger_mode = val
         .get("memoryAuditTriggerMode")
         .and_then(|v| serde_json::from_value::<ha_types::MemoryAuditTriggerMode>(v.clone()).ok());
-    (mode, overrides, save_success_logs, busy_input_mode, stats_timezone, memory_audit_trigger_mode)
+    let self_source_repo_path = val
+        .get("selfSourceRepoPath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    (mode, overrides, save_success_logs, busy_input_mode, stats_timezone, memory_audit_trigger_mode, self_source_repo_path)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_runtime_settings(
     data_root: &std::path::Path,
     mode: SandboxMode,
@@ -580,6 +673,7 @@ pub(crate) fn save_runtime_settings(
     busy_input_mode: ha_types::BusyInputMode,
     stats_timezone: &str,
     memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
+    self_source_repo_path: Option<&str>,
 ) {
     let payload = serde_json::json!({
         "sandboxMode": mode,
@@ -588,6 +682,7 @@ pub(crate) fn save_runtime_settings(
         "busyInputMode": busy_input_mode,
         "statsTimezone": stats_timezone,
         "memoryAuditTriggerMode": memory_audit_trigger_mode,
+        "selfSourceRepoPath": self_source_repo_path,
     });
     if let Err(e) = runtime_settings_table(data_root).write(&payload) {
         eprintln!("[ha-runtime] save_runtime_settings failed: {e}");

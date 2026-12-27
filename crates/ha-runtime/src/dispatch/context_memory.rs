@@ -1849,29 +1849,58 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         title,
         &full_content,
     );
-    ok_payload(json!({ "proposed": true, "entry": entry }))
+    let ceo_review = ctx
+        .rt
+        .request_memory_independent_review(&entry.id, true)
+        .ok()
+        .flatten();
+    ok_payload(json!({
+        "proposed": true,
+        "entry": entry,
+        "ceoDelegatedReview": ceo_review,
+    }))
 }
 
 pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let (path, content) = ctx.rt.read_user_habits_md();
+    let target = ctx.args.trimmed_or("target", "user");
+    let (path, content) = match target {
+        "user" | "" => ctx.rt.read_user_habits_md(),
+        "memory" => ctx.rt.read_core_memory_md(),
+        other => {
+            return Err(format!(
+                "user.habits_read 不支持的 target={other:?}（仅支持 user 或 memory）"
+            ));
+        }
+    };
     ok_payload(json!({
         "ok": true,
+        "target": if target.is_empty() { "user" } else { target },
         "path": path.display().to_string(),
         "content": content,
     }))
 }
 
 pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let target = ctx.args.trimmed_or("target", "user");
     let mode = ctx.args.trimmed_or("mode", "append");
     let section = ctx.args.trimmed("section");
     let content = ctx
         .args
         .trimmed("content")
         .ok_or_else(|| "user.habits_save 缺少必填参数 content".to_string())?;
-    let path = ctx.rt.update_user_habits_md(mode, section, content)?;
+    let path = match target {
+        "user" | "" => ctx.rt.update_user_habits_md(mode, section, content)?,
+        "memory" => ctx.rt.update_core_memory_md(mode, section, content)?,
+        other => {
+            return Err(format!(
+                "user.habits_save 不支持的 target={other:?}（仅支持 user 或 memory）"
+            ));
+        }
+    };
     ok_payload(json!({
         "ok": true,
         "saved": true,
+        "target": if target.is_empty() { "user" } else { target },
         "mode": mode,
         "section": section,
         "path": path.display().to_string(),

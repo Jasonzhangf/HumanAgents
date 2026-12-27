@@ -40,10 +40,12 @@ use std::collections::{BTreeMap, HashMap};
 pub struct MemoryApprovalPolicyTable {
     pub audit_title_max_chars: usize,
     pub inbox_summary_max_chars: usize,
+    pub core_memory_max_chars: usize,
     pub core_memory_head_bytes: usize,
     pub core_memory_toc_max_items: usize,
     pub soul_max_chars: usize,
     pub user_max_chars: usize,
+    pub approved_user_preferences_head_bytes: usize,
     pub proactive_max_chars: usize,
     pub context_stream_take: usize,
 }
@@ -53,10 +55,12 @@ pub const DEFAULT_MEMORY_APPROVAL_POLICY_TABLE: MemoryApprovalPolicyTable =
     MemoryApprovalPolicyTable {
         audit_title_max_chars: 40,
         inbox_summary_max_chars: 240,
+        core_memory_max_chars: 4000,
         core_memory_head_bytes: 1000,
         core_memory_toc_max_items: 40,
         soul_max_chars: 4000,
         user_max_chars: 4000,
+        approved_user_preferences_head_bytes: 2000,
         proactive_max_chars: 2000,
         context_stream_take: 24,
     };
@@ -190,6 +194,7 @@ pub fn build_daily_project_memory_audit_plan_pure(
     recent_closed_summaries: &[String],
     workspace_cwd: Option<&str>,
     git_diff_summary: Option<&str>,
+    recent_user_signals: &[String],
 ) -> DailyProjectMemoryAuditPlan {
     let marker = format!("[每日记忆审计:{day_key}]");
     let task_title = format!("{marker} {project_name} 全项目记忆与流程审计");
@@ -204,13 +209,21 @@ pub fn build_daily_project_memory_audit_plan_pure(
         .filter(|s| !s.is_empty())
         .map(|s| format!("\n\n代码仓库自上次记忆审计以来的 git diff 摘要：\n{s}"))
         .unwrap_or_default();
+    let user_signal_block = mux::mux2_owned(
+        recent_user_signals.is_empty(),
+        String::new(),
+        format!(
+            "\n\n[近期用户会话与纠偏信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
+            recent_user_signals.join("\n")
+        ),
+    );
     let scope_note = mux::mux2(
         is_global_project(project_id),
-        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作 Skill",
-        "本项目记忆（`project_memory`）、关联的跨项目协作规律与本项目/全局 ERP Skill",
+        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作规范",
+        "本项目记忆（`project_memory`）、用户偏好（`user_preference`）与跨项目通用规则",
     );
     let directive = format!(
-        "[每日定时触发 · 全项目记忆与 ERP 流程审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内待扫描的已结案任务摘要：\n{closed_block}{git_diff_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 先结合上述 `git diff` 变化与近期已结案任务，核查{scope_note}是否存在新增、冲突或过时规则（可按需运行只读 `git diff` 核对具体改动），仅当发现长期可复用的缺失规律或 Skill 摩擦改进时，调用 `memory.propose_approval` 提交人工审批；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值审批项）。"
+        "[每日定时触发 · 全项目记忆审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内待扫描的已结案任务摘要：\n{closed_block}{git_diff_block}{user_signal_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 先结合上述 `git diff` 变化、近期用户会话与纠偏信号及已结案任务，核查{scope_note}是否存在新增、冲突或过时规则，仅当发现长期可复用的缺失规律或用户纠偏时，调用 `memory.propose_approval` 提交 CEO 代审（通过即默认自动入库，用户事后可剔除或修改）；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值记忆项）。"
     );
     DailyProjectMemoryAuditPlan {
         marker,
@@ -222,6 +235,69 @@ pub fn build_daily_project_memory_audit_plan_pure(
             kind: DispatchPurposeKind::MemoryAudit,
             source_task_id: None,
             target_id: Some(format!("daily:{project_id}:{day_key}")),
+            scope_ids: vec![project_id.to_string()],
+            memory_review_trigger: None,
+            reconcile_scope: None,
+        },
+        workspace_cwd: workspace_cwd.map(ToString::to_string),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserCorrectionMemoryAnalysisPlan {
+    pub task_title: String,
+    pub directive: String,
+    pub project_id: String,
+    pub memory_agent_key: String,
+    pub dispatch_purpose: DispatchPurpose,
+    pub workspace_cwd: Option<String>,
+}
+
+/// Pure event-driven planner waking `global:memory` immediately when a user-facing response
+/// sets `needsUserCorrection=true` (1) upon user anger, dissatisfaction, correction, or praise.
+#[allow(clippy::too_many_arguments)]
+pub fn build_user_correction_memory_analysis_plan_pure(
+    source_task_id: &str,
+    project_id: &str,
+    project_name: &str,
+    triggering_agent: &str,
+    trigger_tool: &str,
+    task_directive_excerpt: &str,
+    recent_user_signals: &[String],
+    agent_reply_excerpt: Option<&str>,
+    workspace_cwd: Option<&str>,
+    trigger_nonce: &str,
+) -> UserCorrectionMemoryAnalysisPlan {
+    let memory_agent_key = canonical_memory_audit_agent_key();
+    let short_tid: String = source_task_id.chars().take(12).collect();
+    let task_title = format!("[用户情绪与纠偏即时复盘] {project_name} ({short_tid})");
+    let user_signal_block = mux::mux2_owned(
+        recent_user_signals.is_empty(),
+        "（未检索到近期用户聊天摘录，请结合来源任务指令与反馈内容核查。）".to_string(),
+        recent_user_signals.join("\n"),
+    );
+    let reply_block = agent_reply_excerpt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n触发时的反馈摘要（{trigger_tool}）：\n{s}"))
+        .unwrap_or_default();
+    let directive_block = mux::mux2_owned(
+        task_directive_excerpt.trim().is_empty(),
+        "（无原始任务指令摘录）".to_string(),
+        task_directive_excerpt.trim().to_string(),
+    );
+    let directive = format!(
+        "[事件触发 · 用户情绪与纠偏即时复盘（needsUserCorrection=1）]\n来源任务：{source_task_id}\n目标项目：{project_name}（{project_id}）\n触发节点：{triggering_agent} via `{trigger_tool}`\n\n近期用户消息与情绪信号：\n{user_signal_block}\n\n来源任务指令摘录：\n{directive_block}{reply_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 回答以下 5 个问题并采取最小必要动作：\n1. 为什么用户现在这次表达了这个情绪（愤怒 / 不满 / 纠偏 / 赞赏）？\n2. 这次交互里有什么值得学习或巩固的做法？\n3. 当前规则、流程或执行方式有什么需要修改的？\n4. 这些结论是否需要沉淀记下来（区分长期可复用规律 vs 一次性事件；若无长期价值直接 `turn.end`）？\n5. 如果要记下来，应该记在哪里（全局 `global_memory`、用户偏好 `user_preference`、项目记忆 `project_memory` 走 `memory.propose_approval` 经 CEO 代审默认入库；若属于极高优先级常驻精简规则需写入 `~/.humanagent/memory/memory.md` / `USER.md` 或项目 `<workspace>/AGENTS.md`，同步经 `comm.send(..., wake=false)` 向 `<projectId>:explicit` 或 `global:ceo` 附证据提出更新建议）？\n\n完成后调用 `turn.end` 输出简洁结论（说明原因归因、学习点、改进建议、是否入库及落盘位置）。"
+    );
+    UserCorrectionMemoryAnalysisPlan {
+        task_title,
+        directive,
+        project_id: project_id.to_string(),
+        memory_agent_key,
+        dispatch_purpose: DispatchPurpose {
+            kind: DispatchPurposeKind::MemoryAudit,
+            source_task_id: Some(source_task_id.to_string()),
+            target_id: Some(format!("user_correction:{source_task_id}:{trigger_nonce}")),
             scope_ids: vec![project_id.to_string()],
             memory_review_trigger: None,
             reconcile_scope: None,
@@ -302,9 +378,14 @@ pub fn format_two_tier_memory_doc_pure(
         .filter_map(|(idx, line)| {
             let ltrim = line.trim();
             let is_entry = ltrim.starts_with('#')
+                || ltrim.starts_with("- [已审批]")
+                || ltrim.starts_with("* [已审批]")
                 || (ltrim.contains("](")
                     && (ltrim.starts_with('-') || ltrim.starts_with('*')));
-            is_entry.then(|| format!("- L{}: {ltrim}", head_lines + idx + 1))
+            is_entry.then(|| {
+                let clipped: String = ltrim.chars().take(140).collect();
+                format!("- L{}: {clipped}", head_lines + idx + 1)
+            })
         })
         .collect();
     let keep = toc_max_items.max(1);
@@ -323,34 +404,147 @@ pub fn format_two_tier_memory_doc_pure(
     })
 }
 
+const APPROVED_MEMORY_BULLET_PREFIXES: &[&str] = &["- [已审批]", "* [已审批]"];
+
+const MEMORY_TEMPLATE_SUBHEADING_NOISE: &[&str] = &[
+    "### 适用场景",
+    "### 核心方法或抽象规则",
+    "### 价值与边界",
+];
+
+fn extract_approved_memory_title_pure(line_trimmed: &str) -> Option<String> {
+    let matched_prefix = APPROVED_MEMORY_BULLET_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| line_trimmed.starts_with(prefix))?;
+    let body = line_trimmed
+        .strip_prefix(matched_prefix)
+        .unwrap_or(line_trimmed)
+        .trim();
+    let before_colon = body
+        .split_once(':')
+        .or_else(|| body.split_once('：'))
+        .map(|(head, _)| head.trim())
+        .unwrap_or(body);
+    let clean = mux::mux2(before_colon.is_empty(), body, before_colon);
+    let clipped: String = clean.chars().take(80).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+fn is_template_subheading_noise_pure(line_trimmed: &str) -> bool {
+    MEMORY_TEMPLATE_SUBHEADING_NOISE
+        .iter()
+        .any(|noise| line_trimmed.starts_with(noise))
+}
+
+/// Pure Skills-style progressive index-only Markdown catalog renderer.
+/// Always emits ONLY path metadata, 1-based line numbers, and entry titles (ZERO body prose),
+/// regardless of document size.
+pub fn format_memory_index_catalog_pure(
+    raw: &str,
+    path_str: &str,
+    label: &str,
+    toc_max_items: usize,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    let approved_toc: Vec<String> = trimmed
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            extract_approved_memory_title_pure(line.trim())
+                .map(|title| format!("- L{}: {title}", idx + 1))
+        })
+        .collect();
+    let heading_toc: Vec<String> = trimmed
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let ltrim = line.trim();
+            let is_heading = ltrim.starts_with('#') && !is_template_subheading_noise_pure(ltrim);
+            let is_link = ltrim.contains("](") && (ltrim.starts_with('-') || ltrim.starts_with('*'));
+            (is_heading || is_link).then(|| {
+                let clipped: String = ltrim.chars().take(140).collect();
+                format!("- L{}: {clipped}", idx + 1)
+            })
+        })
+        .collect();
+    let first_line_fallback: Vec<String> = trimmed
+        .lines()
+        .enumerate()
+        .find(|(_, line)| {
+            let ltrim = line.trim();
+            !ltrim.is_empty() && !ltrim.starts_with("<!--")
+        })
+        .map(|(idx, line)| {
+            let clipped: String = line.trim().chars().take(80).collect();
+            format!("- L{}: {clipped}", idx + 1)
+        })
+        .into_iter()
+        .collect();
+    let active_toc = mux::mux2_owned(
+        !approved_toc.is_empty(),
+        approved_toc,
+        mux::mux2_owned(!heading_toc.is_empty(), heading_toc, first_line_fallback),
+    );
+    let total = active_toc.len();
+    let keep = toc_max_items.max(1);
+    let mut lines: Vec<String> = active_toc.into_iter().rev().take(keep).collect();
+    cmp::gt(total, keep)
+        .then(|| lines.push("- ... (更多历史条目请通过 read_file 展开)".to_string()));
+    (!trimmed.is_empty() && !lines.is_empty()).then(|| {
+        format!(
+            "# {label}（按需加载目录索引）\n来源：`{path_str}`（全文 {} 字节，共 {total} 条索引项；正文不预加载，按需使用 `read_file` 按路径与行号展开）\n\n{}",
+            trimmed.len(),
+            lines.join("\n")
+        )
+    })
+}
+
 /// Pure persona + user reference prompt composer driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
+/// - `SOUL.md` and `proactive-preferences.md` are strictly frontstage-only (`Ceo` / `Explicit`).
+/// - Slim `USER.md` loads directly with its fixed path header across ALL roles.
+/// - Extended `user-preferences.md` loads strictly as a Skills-style index catalog (zero body prose).
 pub fn compose_explicit_persona_and_user_prompt_pure(
     policy: &MemoryApprovalPolicyTable,
     role: ConsoleAgentRole,
     raw_soul: Option<&str>,
     raw_user: Option<&str>,
+    user_md_path: &str,
     raw_proactive: Option<&str>,
+    raw_approved_preferences: Option<&str>,
+    approved_preferences_path: &str,
 ) -> Option<String> {
-    lookup_memory_persona_role_policy(role)
-        .inject_soul_and_user_persona
-        .then(|| {
-            let soul = raw_soul.and_then(|s| clip_markdown_chars_pure(s, policy.soul_max_chars));
-            let user =
-                raw_user.and_then(|s| clip_markdown_chars_pure(s, policy.user_max_chars));
-            let proactive = raw_proactive
-                .and_then(|s| clip_markdown_chars_pure(s, policy.proactive_max_chars));
-            let user = proactive
-                .map(|p| {
-                    let section = format!("## Proactive & Notification Preferences\n{p}");
-                    user
-                        .as_ref()
-                        .map(|existing| format!("{existing}\n\n{section}"))
-                        .unwrap_or(section)
-                })
-                .or(user);
-            build_persona_and_user_reference_message(soul.as_deref(), user.as_deref())
-        })
+    let include_frontstage = lookup_memory_persona_role_policy(role).inject_soul_and_user_persona;
+    let soul = include_frontstage
+        .then_some(raw_soul)
         .flatten()
+        .and_then(|s| clip_markdown_chars_pure(s, policy.soul_max_chars));
+    let user_md = raw_user
+        .and_then(|s| clip_markdown_chars_pure(s, policy.user_max_chars))
+        .map(|body| {
+            format!(
+                "# 用户常驻习惯与审批红线 (USER.md)\n路径：`{user_md_path}`（固定常驻文件，仅存最高优先级规则；可用 `user.habits_save(target=\"user\", ...)` 更新）\n\n{body}"
+            )
+        });
+    let approved_prefs = raw_approved_preferences.and_then(|s| {
+        format_memory_index_catalog_pure(
+            s,
+            approved_preferences_path,
+            "已入库用户偏好 (user-preferences.md)",
+            policy.core_memory_toc_max_items,
+        )
+    });
+    let proactive = include_frontstage
+        .then_some(raw_proactive)
+        .flatten()
+        .and_then(|s| clip_markdown_chars_pure(s, policy.proactive_max_chars))
+        .map(|p| format!("## Proactive & Notification Preferences\n{p}"));
+    let parts: Vec<String> = [user_md, approved_prefs, proactive]
+        .into_iter()
+        .flatten()
+        .collect();
+    let combined_user = (!parts.is_empty()).then(|| parts.join("\n\n"));
+    build_persona_and_user_reference_message(soul.as_deref(), combined_user.as_deref())
 }
 
 
@@ -439,11 +633,21 @@ pub fn plan_memory_independent_review_pure(
         .to_string();
     let reviewer_key = reviewer_agent_for_project(&pid);
     let scope_label = lookup_memory_scope_spec(entry.scope.clone()).audit_label;
+    let mode_header = mux::mux2(
+        auto_reject,
+        "[记忆提案 CEO 代审 · 默认审计通过即自动入库]",
+        "[记忆提案独立审计 · 只读 Reviewer]",
+    );
+    let mode_note = mux::mux2(
+        auto_reject,
+        "本轮为 CEO 代审模式：`VERDICT: APPROVE` 将直接默认自动入库落盘（用户事后可在已入库记忆中随时剔除或修改）；`VERDICT: REJECT` 将自动拒绝。",
+        "请严格按四项标准执行只读核查：",
+    );
     let directive = format!(
-        "[记忆提案独立审计 · 只读 Reviewer]\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，建议直接批准入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
+        "{mode_header}\n            {mode_note}\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，CEO 代审模式下直接自动入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
         entry.title, entry.content
     );
-    let auto_suffix = mux::mux2(auto_reject, "（开启自动拒绝）", "");
+    let auto_suffix = mux::mux2(auto_reject, "（CEO 代审：通过即默认自动入库）", "");
     let initial_reason = format!("已并发派发独立 Reviewer 核查{auto_suffix}...");
     Some(IndependentMemoryReviewPlan {
         memory_id: id.to_string(),
@@ -471,6 +675,7 @@ pub fn plan_memory_independent_review_pure(
 pub struct CompletedMemoryReviewPlan {
     pub memory_id: String,
     pub should_auto_reject: bool,
+    pub should_auto_approve: bool,
     pub advice_status: &'static str,
     pub verdict_code: &'static str,
     pub reason: String,
@@ -520,9 +725,10 @@ pub fn plan_complete_memory_independent_review_pure(
             Value::String("framework-memory-reviewer".into()),
         );
         CompletedMemoryReviewPlan {
-        memory_id: mem_id,
-        should_auto_reject: rule.should_auto_reject,
-        advice_status: rule.advice_status,
+            memory_id: mem_id,
+            should_auto_reject: rule.should_auto_reject,
+            should_auto_approve: rule.should_auto_approve,
+            advice_status: rule.advice_status,
             verdict_code: rule.verdict_code,
             reason,
             close_journal_data,

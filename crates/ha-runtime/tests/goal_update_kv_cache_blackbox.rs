@@ -268,3 +268,186 @@ async fn task_op_update_goal_preserves_frozen_directive_and_folds_replace_then_a
 
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn task_update_goal_returns_soft_inflight_task_and_resource_reconcile_advisory() {
+    let (rt, dir) = make_temp_runtime("update-goal-soft-reconcile");
+    let proj = "proj-soft";
+    let explicit_key = "proj-soft:explicit";
+    let implicit_key = "proj-soft:implicit";
+
+    let (exp_tid, exp_snap) = create_running_task(
+        &rt,
+        explicit_key,
+        proj,
+        "旧验收协调",
+        "做旧版 UI 验收",
+    );
+    let (imp_tid, _imp_snap) = create_running_task(
+        &rt,
+        implicit_key,
+        proj,
+        "后台编排旧验收",
+        "编排旧版验收任务",
+    );
+    let worker_created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "旧验收浏览器子任务".into(),
+                directive: "跑旧验收".into(),
+                project_id: Some(proj.into()),
+                creator_id: Some(implicit_key.into()),
+                initial_owner: Some(implicit_key.into()),
+                agent_key: Some(implicit_key.into()),
+                parent_task_id: Some(imp_tid.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create worker");
+    let worker_tid = worker_created.snapshot.task_id;
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker_tid),
+            "task.started",
+            BTreeMap::from([("holder".into(), json!(implicit_key))]),
+        )
+        .expect("start worker");
+    let worker_snap = rt.store.rebuild_task_snapshot(&worker_tid).expect("rebuild worker");
+    rt.cache_task_snapshot(&worker_tid, worker_snap);
+    rt.cache_task_snapshot(&imp_tid, rt.store.rebuild_task_snapshot(&imp_tid).expect("rebuild imp"));
+    rt.cache_task_snapshot(&exp_tid, exp_snap.clone());
+    rt.enqueue_without_drain_for_plugin(&imp_tid).expect("queue imp");
+    rt.enqueue_without_drain_for_plugin(&worker_tid).expect("queue worker");
+
+    let replace_raw = mk_call(
+        "c-ug-soft",
+        "task.op",
+        json!({
+            "action": "update_goal",
+            "mode": "replace",
+            "goal": "停止旧验收，改做上下文链 UI 呈现",
+            "title": "转向上下文链呈现"
+        }),
+    );
+    let lowered = ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&replace_raw)
+        .expect("lower update_goal");
+    let res = rt
+        .handle_kernel_tool(&exp_tid, &exp_snap, explicit_key, &lowered, &[])
+        .await
+        .expect("handle update_goal");
+    assert!(res.ok, "update_goal failed: {}", res.output);
+
+    let val: Value = serde_json::from_str(&res.output).expect("json receipt");
+    assert_eq!(val["inflightTaskCount"], 2);
+    let tasks = val["inflightTasks"].as_array().expect("inflightTasks array");
+    assert_eq!(tasks[0]["taskId"].as_str(), Some(imp_tid.as_str()));
+    assert_eq!(tasks[0]["isImplicitRoot"], Value::Bool(true));
+    assert!(tasks.iter().any(|t| t["taskId"].as_str() == Some(worker_tid.as_str())));
+    assert_eq!(val["reconcileAdvisoryKind"], "SoftReplaceReconcileTasks");
+    assert!(val["reconcileAdvisory"].as_str().unwrap_or("").contains("未硬性中止"));
+
+    // Soft handling: dispatched tasks remain in-flight (Queued, not hard-killed).
+    let imp_after = rt.store.rebuild_task_snapshot(&imp_tid).expect("imp after");
+    assert_eq!(imp_after.status, ha_types::TaskStatus::Queued);
+    let worker_after = rt.store.rebuild_task_snapshot(&worker_tid).expect("worker after");
+    assert_eq!(worker_after.status, ha_types::TaskStatus::Queued);
+
+    // Zero synthetic task.input emitted on explicit task.
+    let exp_entries = rt.store.replay(&rt.store.journal_path(&exp_tid));
+    assert!(!exp_entries.iter().any(|e| e.kind == "task.input"));
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn swarm_send_self_task_id_with_implicit_target_routes_to_active_implicit_and_never_self_swallows() {
+    let (rt, dir) = make_temp_runtime("swarm-send-self-route");
+    let proj = "proj-ss";
+    let explicit_key = "proj-ss:explicit";
+    let implicit_key = "proj-ss:implicit";
+
+    let (exp_tid, exp_snap) = create_running_task(
+        &rt,
+        explicit_key,
+        proj,
+        "Explicit coordinator",
+        "Handle user pivot",
+    );
+    let (imp_tid, imp_snap) = create_running_task(
+        &rt,
+        implicit_key,
+        proj,
+        "Implicit orchestrator",
+        "Old acceptance flow",
+    );
+    rt.cache_task_snapshot(&exp_tid, exp_snap.clone());
+    rt.cache_task_snapshot(&imp_tid, imp_snap);
+    rt.enqueue_without_drain_for_plugin(&imp_tid).expect("queue imp");
+
+    // Exact novelmobile bug reproduction: taskId=SELF + toAgentKey="<proj>:implicit"
+    let send_call = mk_call(
+        "c-ss-pivot",
+        "swarm.send",
+        json!({
+            "taskId": exp_tid,
+            "toAgentKey": implicit_key,
+            "deliveryMode": "steer",
+            "message": "停旧验收",
+            "body": "详细转向指令：停旧验收并清理浏览器，改为上下文链 UI",
+            "wake": true
+        }),
+    );
+    let res = rt
+        .handle_kernel_tool(&exp_tid, &exp_snap, explicit_key, &send_call, &[])
+        .await
+        .expect("swarm.send redirect");
+    assert!(res.ok, "swarm.send redirect failed: {}", res.output);
+    let rv: Value = serde_json::from_str(&res.output).expect("json");
+    assert_eq!(rv["taskId"].as_str(), Some(imp_tid.as_str()));
+
+    let exp_entries = rt.store.replay(&rt.store.journal_path(&exp_tid));
+    assert!(
+        !exp_entries.iter().any(|e| {
+            e.kind == "task.input"
+                && e.data.get("source").and_then(Value::as_str) == Some("swarm_directed")
+        }),
+        "explicit must NOT self-swallow swarm_directed message"
+    );
+    let imp_entries = rt.store.replay(&rt.store.journal_path(&imp_tid));
+    assert!(
+        imp_entries.iter().any(|e| {
+            e.kind == "task.input"
+                && e.data
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("详细转向指令：停旧验收并清理浏览器"))
+        }),
+        "implicit must receive full steer body, entries={imp_entries:?}"
+    );
+
+    // Pure self-send with no external toAgentKey must fail closed with zero journal writes and list implicit_tid.
+    let exp_len_before = exp_entries.len();
+    let self_only = mk_call(
+        "c-ss-self",
+        "swarm.send",
+        json!({
+            "taskId": exp_tid,
+            "deliveryMode": "steer",
+            "message": "self message"
+        }),
+    );
+    let self_res = rt
+        .handle_kernel_tool(&exp_tid, &exp_snap, explicit_key, &self_only, &[])
+        .await
+        .expect("self send rejected");
+    assert!(!self_res.ok, "pure self-send must fail closed");
+    assert!(self_res.output.contains(&imp_tid), "error hint must mention implicit_tid: {}", self_res.output);
+    let exp_entries_after = rt.store.replay(&rt.store.journal_path(&exp_tid));
+    assert_eq!(exp_entries_after.len(), exp_len_before, "rejected self-send must write zero journal entries");
+
+    drop(std::fs::remove_dir_all(&dir));
+}

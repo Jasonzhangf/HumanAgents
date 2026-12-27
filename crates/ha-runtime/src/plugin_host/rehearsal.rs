@@ -10,6 +10,7 @@
 //!   version-bound `RehearsalReceipt`, transitions lifecycle via FSM, and unbinds the rehearsal
 //!   route cleanly.
 
+use super::cordis::{CordisScope, FiberSpec, ServiceSpec};
 use super::registry::{PluginRegistry, PromotePluginOutcome};
 use super::routing::{bind_rehearsal_project, unbind_rehearsal_project};
 use super::sidecar::SidecarSlotKey;
@@ -17,7 +18,7 @@ use super::PluginHost;
 use chrono::Utc;
 use ha_operators::fsm::{is_sidecar_transport, validate_plugin_manifest};
 use ha_types::{
-    PluginEntryState, PluginManifest, RehearsalReceipt, SidecarHealthReply,
+    PluginEntryState, PluginManifest, PluginTransport, RehearsalReceipt, SidecarHealthReply,
     DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS,
 };
 use serde::{Deserialize, Serialize};
@@ -27,9 +28,25 @@ use std::time::{Duration, Instant};
 
 /// Internal runtime metrics captured between `begin_rehearsal` and `complete_rehearsal`.
 #[derive(Debug, Clone)]
-pub(crate) struct RehearsalRunMetrics {
+pub struct RehearsalRunMetrics {
     pub crash_count: u32,
+    pub call_count: u32,
+    pub error_count: u32,
+    pub latency_samples_ms: Vec<u64>,
+    pub health_latency_ms: u64,
+    pub rehearsal_task_id: Option<String>,
     pub workspace_dir: PathBuf,
+}
+
+/// Computes the p95 latency in milliseconds from recorded call samples (falling back when empty).
+pub fn compute_p95_ms(samples: &[u64], fallback: u64) -> u64 {
+    if samples.is_empty() {
+        return fallback;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let idx = ((sorted.len() * 95).div_ceil(100)).saturating_sub(1);
+    sorted[idx.min(sorted.len() - 1)]
 }
 
 /// Snapshot returned when a plugin rehearsal session begins successfully.
@@ -39,6 +56,8 @@ pub struct RehearsalSession {
     pub plugin_id: String,
     pub version: String,
     pub rehearsal_project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rehearsal_task_id: Option<String>,
     pub workspace_dir: String,
     pub sessions_dir: String,
     pub rehearsal_mode: String,
@@ -225,6 +244,35 @@ pub async fn begin_rehearsal(
                     ));
                 }
             }
+        } else if manifest.transport == PluginTransport::WasmSandbox {
+            let started = Instant::now();
+            let wasm_path = version_dir.join(&manifest.entrypoint);
+            if let Err(err) = super::wasm_sandbox::validate_wasm_operator_module(&wasm_path) {
+                let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let failed_receipt = RehearsalReceipt {
+                    receipt_id: format!("rcpt-{plugin_id}-{version}-{}", now_ms()),
+                    plugin_id: plugin_id.to_string(),
+                    version: version.to_string(),
+                    rehearsal_project_id: project_id.clone(),
+                    rehearsal_task_id: "rehearsal-wasm-validate".to_string(),
+                    deterministic_checks_passed: false,
+                    e2e_task_passed: false,
+                    crash_count: 0,
+                    error_count: 1,
+                    latency_p95_ms: elapsed_ms,
+                    verified_at_ms: now_ms(),
+                    summary: format!("wasm operator validation failed: {err}"),
+                };
+                if let Err(rec_err) = host.registry.record_rehearsal_receipt(&failed_receipt) {
+                    eprintln!("[plugin-host][rehearsal] failed to record wasm validation failure receipt: {rec_err}");
+                }
+                cleanup_dir_best_effort(&workspace_dir);
+                return Err(format!(
+                    "rehearsal wasm validation failed for {plugin_id}@{version}: {err}"
+                ));
+            }
+            let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            (false, elapsed_ms, None)
         } else {
             (false, 0, None)
         };
@@ -245,6 +293,35 @@ pub async fn begin_rehearsal(
     }
 
     let key = SidecarSlotKey::new(plugin_id, version);
+    let scope = host.cordis.fork_scope(CordisScope::Rehearsal {
+        plugin_id: plugin_id.to_string(),
+        version: version.to_string(),
+    });
+    if host
+        .cordis
+        .snapshot()
+        .fibers
+        .iter()
+        .any(|f| f.fiber_id == project_id)
+    {
+        if let Err(err) = host.cordis.dispose_fiber(&project_id) {
+            eprintln!("[plugin-host][rehearsal] stale rehearsal fiber dispose for {project_id}: {err}");
+        }
+    }
+    let provides = vec![ServiceSpec {
+        name: format!("plugin:{plugin_id}"),
+        contract_version: manifest.protocol_version.to_string(),
+    }];
+    if let Err(err) = host.cordis.mount_fiber(FiberSpec {
+        fiber_id: project_id.clone(),
+        plugin_id: plugin_id.to_string(),
+        version: version.to_string(),
+        scope,
+        provides,
+        injects: Vec::new(),
+    }) {
+        eprintln!("[plugin-host][rehearsal] failed to mount rehearsal fiber {project_id}: {err}");
+    }
     host.rehearsal_sessions
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -252,6 +329,11 @@ pub async fn begin_rehearsal(
             key,
             RehearsalRunMetrics {
                 crash_count: 0,
+                call_count: 0,
+                error_count: 0,
+                latency_samples_ms: Vec::new(),
+                health_latency_ms,
+                rehearsal_task_id: None,
                 workspace_dir: workspace_dir.clone(),
             },
         );
@@ -260,6 +342,7 @@ pub async fn begin_rehearsal(
         plugin_id: plugin_id.to_string(),
         version: version.to_string(),
         rehearsal_project_id: project_id,
+        rehearsal_task_id: None,
         workspace_dir: workspace_dir.display().to_string(),
         sessions_dir: sessions_dir.display().to_string(),
         rehearsal_mode,
@@ -323,6 +406,9 @@ pub async fn complete_rehearsal(
 
     let entry = host.registry.record_rehearsal_receipt(&receipt)?;
     let route_unbound = unbind_rehearsal_project(&host.registry, &project_id, plugin_id)?.is_some();
+    if let Err(err) = host.cordis.dispose_fiber(&project_id) {
+        eprintln!("[plugin-host][rehearsal] failed to dispose rehearsal fiber {project_id}: {err}");
+    }
     let passed = ha_operators::fsm::is_rehearsal_receipt_valid(&receipt, plugin_id, version);
 
     if !passed {
@@ -353,17 +439,33 @@ pub async fn complete_rehearsal(
     })
 }
 
-/// Evaluates risk-tiered promotion (`PLUGIN_PROMOTION_AUTHORITY_TABLE`) and, on approval,
-/// drains the previous active Sidecar slot and transitions the plugin to `Observing`.
+/// Evaluates risk-tiered promotion (`PLUGIN_PROMOTION_AUTHORITY_TABLE`, defaulting
+/// `gate1_auto_promote_opted_in = false`) and, on approval, drains the previous active Sidecar
+/// slot and transitions the plugin to `Observing`.
 pub async fn promote_plugin_with_drain(
     host: &PluginHost,
     plugin_id: &str,
     version: &str,
     human_confirmed: bool,
 ) -> Result<PromotePluginOutcome, String> {
-    let outcome = host
-        .registry
-        .evaluate_and_promote_plugin(plugin_id, version, human_confirmed)?;
+    promote_plugin_with_drain_and_gate1(host, plugin_id, version, human_confirmed, false).await
+}
+
+/// Evaluates risk-tiered promotion honoring Gate 1 `autoPromoteLowRisk` opt-in for `Low` risk
+/// plugins and drains the previous active Sidecar slot on approval.
+pub async fn promote_plugin_with_drain_and_gate1(
+    host: &PluginHost,
+    plugin_id: &str,
+    version: &str,
+    human_confirmed: bool,
+    gate1_auto_promote_opted_in: bool,
+) -> Result<PromotePluginOutcome, String> {
+    let outcome = host.registry.evaluate_and_promote_plugin_with_gate1(
+        plugin_id,
+        version,
+        human_confirmed,
+        gate1_auto_promote_opted_in,
+    )?;
     let PromotePluginOutcome::PromotedToDraining {
         previous_active, ..
     } = outcome

@@ -1706,3 +1706,456 @@ pub(crate) fn hydrate_android_browser_op(store: &mut UiV2AppStore, val: &Value) 
             )
         });
 }
+
+pub(crate) fn hydrate_plugin_list(store: &mut UiV2AppStore, val: &Value) {
+    on_some(
+        val.get("rsiAutoEvolveEnabled").and_then(Value::as_bool),
+        |enabled| {
+            store.rsi_auto_evolve_enabled = enabled;
+        },
+    );
+    let mut sidecar_health: std::collections::BTreeMap<(String, String), (bool, u64)> =
+        std::collections::BTreeMap::new();
+    on_some(val.get("runningSidecars").and_then(Value::as_array), |arr| {
+        for item in arr {
+            let pid = item.get("pluginId").and_then(Value::as_str).unwrap_or("");
+            let ver = item.get("version").and_then(Value::as_str).unwrap_or("");
+            let healthy = item.get("healthy").and_then(Value::as_bool).unwrap_or(false);
+            let in_flight = item.get("inFlight").and_then(Value::as_u64).unwrap_or(0);
+            when(!pid.is_empty() && !ver.is_empty(), || {
+                sidecar_health.insert((pid.to_string(), ver.to_string()), (healthy, in_flight));
+            });
+        }
+    });
+    on_some(val.get("plugins").and_then(Value::as_object), |map| {
+        let mut items = Vec::with_capacity(map.len());
+        for (pid, entry) in map {
+            let active_version = entry
+                .get("activeVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let health_pair = sidecar_health.get(&(pid.clone(), active_version.clone()));
+            let staged_versions = entry
+                .get("stagedVersions")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            items.push(crate::store::DynamicPluginItem {
+                plugin_id: entry
+                    .get("pluginId")
+                    .and_then(Value::as_str)
+                    .unwrap_or(pid.as_str())
+                    .to_string(),
+                kind: entry.get("kind").and_then(Value::as_str).unwrap_or("").to_string(),
+                risk_tier: entry
+                    .get("riskTier")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                status: entry
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("staged")
+                    .to_string(),
+                active_version,
+                lkg_version: entry
+                    .get("lkgVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                staged_versions,
+                consecutive_failures: entry
+                    .get("consecutiveFailures")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32,
+                sidecar_healthy: health_pair.map(|p| p.0),
+                in_flight: health_pair.map_or(0, |p| p.1),
+            });
+        }
+        store.dynamic_plugins = items;
+    });
+}
+
+pub(crate) fn hydrate_plugin_receipts(store: &mut UiV2AppStore, val: &Value) {
+    on_some(val.get("receipts").and_then(Value::as_array), |arr| {
+        let mut items = Vec::with_capacity(arr.len());
+        for rec in arr {
+            let det_ok = rec
+                .get("deterministicChecksPassed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let e2e_ok = rec
+                .get("e2eTaskPassed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let crash_count = rec.get("crashCount").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let error_count = rec.get("errorCount").and_then(Value::as_u64).unwrap_or(0) as u32;
+            items.push(crate::store::PluginReceiptItem {
+                receipt_id: rec
+                    .get("receiptId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                plugin_id: rec
+                    .get("pluginId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                version: rec
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                rehearsal_task_id: rec
+                    .get("rehearsalTaskId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                passed: det_ok && e2e_ok && crash_count == 0 && error_count == 0,
+                crash_count,
+                error_count,
+                latency_p95_ms: rec.get("latencyP95Ms").and_then(Value::as_u64).unwrap_or(0),
+                summary: rec
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        store.plugin_receipts = items;
+    });
+}
+
+fn parse_string_list(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn format_cordis_scope_label(val: Option<&Value>) -> String {
+    let Some(scope) = val else {
+        return "global".to_string();
+    };
+    if let Some(s) = scope.as_str() {
+        return s.to_string();
+    }
+    if let Some(obj) = scope.as_object() {
+        if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
+            let pid = obj.get("pluginId").and_then(Value::as_str).unwrap_or("");
+            let ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
+            let proj = obj.get("projectId").and_then(Value::as_str).unwrap_or("");
+            if !pid.is_empty() && !ver.is_empty() {
+                return format!("{kind}:{pid}:{ver}");
+            }
+            if !proj.is_empty() {
+                return format!("{kind}:{proj}");
+            }
+            return kind.to_string();
+        }
+        if let Some(reh) = obj.get("rehearsal").or_else(|| obj.get("Rehearsal")) {
+            let pid = reh.get("pluginId").and_then(Value::as_str).unwrap_or("");
+            let ver = reh.get("version").and_then(Value::as_str).unwrap_or("");
+            return format!("rehearsal:{pid}:{ver}");
+        }
+        if let Some(can) = obj.get("canary").or_else(|| obj.get("Canary")) {
+            let proj = can.get("projectId").and_then(Value::as_str).unwrap_or("");
+            return format!("canary:{proj}");
+        }
+    }
+    "global".to_string()
+}
+
+fn parse_cordis_service_list(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    if let Some(s) = item.as_str() {
+                        let clean = s.trim();
+                        return (!clean.is_empty()).then(|| clean.to_string());
+                    }
+                    let name = item.get("name").and_then(Value::as_str)?.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let ver = item
+                        .get("contractVersion")
+                        .or_else(|| item.get("contract_version"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    Some(mux2_lazy(
+                        ver.is_empty(),
+                        || name.to_string(),
+                        || format!("{name}@{ver}"),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn hydrate_upgrade_inbox(store: &mut UiV2AppStore, val: &Value) {
+    on_some(
+        str_or(val, "selfSourceRepoPath", "self_source_repo_path"),
+        |path| {
+            store.self_source_repo_path = Some(path.to_string());
+        },
+    );
+    let arr_opt = val
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| val.get("requests").and_then(Value::as_array))
+        .or_else(|| val.as_array());
+    let Some(arr) = arr_opt else {
+        return;
+    };
+    let mut items = Vec::with_capacity(arr.len());
+    for rec in arr {
+        let request_id = rec
+            .get("requestId")
+            .or_else(|| rec.get("request_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let Some(()) = (!request_id.is_empty()).then_some(()) else {
+            continue;
+        };
+        let status = rec
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pendingApproval")
+            .trim()
+            .to_string();
+        let category = rec
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("high_risk_plugin")
+            .trim()
+            .to_string();
+        let auto_promote_low_risk = rec
+            .get("autoPromoteLowRisk")
+            .or_else(|| rec.get("auto_promote_low_risk"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        items.push(crate::store::UpgradeInboxItemVm {
+            request_id: request_id.to_string(),
+            dedup_key: rec
+                .get("dedupKey")
+                .or_else(|| rec.get("dedup_key"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            target_plugin: rec
+                .get("targetPlugin")
+                .or_else(|| rec.get("target_plugin"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            category,
+            summary: rec
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            desired_capability: rec
+                .get("desiredCapability")
+                .or_else(|| rec.get("desired_capability"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            evidence_refs: parse_string_list(
+                rec.get("evidenceRefs")
+                    .or_else(|| rec.get("evidence_refs")),
+            ),
+            reporters: parse_string_list(rec.get("reporters")),
+            report_count: rec
+                .get("reportCount")
+                .or_else(|| rec.get("report_count"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as u32,
+            triage_summary: rec
+                .get("triageSummary")
+                .or_else(|| rec.get("triage_summary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            status,
+            auto_promote_low_risk,
+            worktree_hint: rec
+                .get("worktreeHint")
+                .or_else(|| rec.get("worktree_hint"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            rehearsal_receipt_id: rec
+                .get("rehearsalReceiptId")
+                .or_else(|| rec.get("rehearsal_receipt_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            reject_reason: rec
+                .get("rejectReason")
+                .or_else(|| rec.get("reject_reason"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            created_at_ms: rec
+                .get("createdAtMs")
+                .or_else(|| rec.get("created_at_ms"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            updated_at_ms: rec
+                .get("updatedAtMs")
+                .or_else(|| rec.get("updated_at_ms"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            approved_at_ms: rec
+                .get("approvedAtMs")
+                .or_else(|| rec.get("approved_at_ms"))
+                .and_then(Value::as_u64),
+            decided_by: rec
+                .get("decidedBy")
+                .or_else(|| rec.get("decided_by"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+        });
+    }
+    items.sort_by(|a, b| {
+        let a_pending = a.status == "pendingApproval";
+        let b_pending = b.status == "pendingApproval";
+        b_pending
+            .cmp(&a_pending)
+            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+    });
+    store
+        .upgrade_auto_promote_draft
+        .retain(|req_id, _| items.iter().any(|it| it.request_id == *req_id && it.status == "pendingApproval"));
+    store.upgrade_inbox = items;
+}
+
+pub(crate) fn hydrate_cordis_graph(store: &mut UiV2AppStore, val: &Value) {
+    let root = val.get("graph").unwrap_or(val);
+    let mut fibers = Vec::new();
+    on_some(root.get("fibers").and_then(Value::as_array), |arr| {
+        for f in arr {
+            let fiber_id = f
+                .get("fiberId")
+                .or_else(|| f.get("fiber_id"))
+                .or_else(|| f.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let plugin_id = f
+                .get("pluginId")
+                .or_else(|| f.get("plugin_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let Some(()) = (!fiber_id.is_empty() || !plugin_id.is_empty()).then_some(()) else {
+                continue;
+            };
+            fibers.push(crate::store::CordisFiberVm {
+                fiber_id: mux2_lazy(
+                    fiber_id.is_empty(),
+                    || plugin_id.to_string(),
+                    || fiber_id.to_string(),
+                ),
+                plugin_id: plugin_id.to_string(),
+                version: f
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                scope: format_cordis_scope_label(f.get("scope")),
+                status: f
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pending")
+                    .to_string(),
+                provides: parse_cordis_service_list(f.get("provides")),
+                injects: parse_cordis_service_list(f.get("injects")),
+            });
+        }
+    });
+    let mut services = Vec::new();
+    on_some(root.get("services").and_then(Value::as_array), |arr| {
+        for s in arr {
+            if let Some(name) = s.as_str() {
+                let clean = name.trim();
+                when(!clean.is_empty(), || {
+                    services.push(crate::store::CordisServiceSpecVm {
+                        name: clean.to_string(),
+                        ..crate::store::CordisServiceSpecVm::default()
+                    });
+                });
+                continue;
+            }
+            let name = s
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let Some(()) = (!name.is_empty()).then_some(()) else {
+                continue;
+            };
+            services.push(crate::store::CordisServiceSpecVm {
+                name: name.to_string(),
+                contract_version: s
+                    .get("contractVersion")
+                    .or_else(|| s.get("contract_version"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                provider_fiber_id: s
+                    .get("providerFiberId")
+                    .or_else(|| s.get("provider_fiber_id"))
+                    .or_else(|| s.get("provider"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                scope: format_cordis_scope_label(s.get("scope")),
+            });
+        }
+    });
+    let scopes = root
+        .get("scopes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|item| format_cordis_scope_label(Some(item)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let lkg_retention = root
+        .get("lkgRetention")
+        .or_else(|| root.get("lkg_retention"))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(3);
+    store.cordis_graph = Some(crate::store::CordisGraphVm {
+        fibers,
+        services,
+        scopes,
+        lkg_retention,
+    });
+}

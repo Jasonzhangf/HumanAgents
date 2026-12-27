@@ -17,6 +17,7 @@ pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod compaction_hygiene_op;
 pub mod connection_route_fsm_op;
+pub mod cordis_fiber_fsm_op;
 pub mod design_fsm_op;
 pub mod deadline_guard_op;
 pub mod dispatch_policy_op;
@@ -24,6 +25,7 @@ pub mod edge_state_fsm_op;
 pub mod error_catalog;
 pub mod error_fsm_op;
 pub mod error_storm_op;
+pub mod execution_dag_op;
 pub mod hot_override_fsm_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
@@ -37,6 +39,24 @@ pub use error_storm_op::{
     ERROR_STORM_ADMISSION_BREAKER_STREAK, ERROR_STORM_ADMISSION_GATE_TABLE,
     ERROR_STORM_BACKOFF_TABLE, ERROR_STORM_LOG_HEARTBEAT_MS, ERROR_STORM_LOG_THROTTLE_TABLE,
     ERROR_STORM_TRACKER_MAX_KEYS,
+};
+pub use execution_dag_op::{
+    build_goal_update_receipt, evaluate_goal_update_advisory,
+    evaluate_project_inflight_task_class, evaluate_session_chat_intake_ingress,
+    evaluate_session_ingress_revive, evaluate_swarm_send_routing,
+    evaluate_task_update_goal_permission, evaluate_turn_context_inflight_projection,
+    format_coordinator_inflight_tail_digest, format_self_send_error_hint,
+    ActiveBrowserSessionSummary, ActiveManagedExecSummary, GoalUpdateAdvisoryKind,
+    GoalUpdateExecutionStep, InflightProjectTaskSummary, ProjectInflightTaskClass,
+    SessionChatIntakeIngressDecision, SessionChatIntakeIngressFacts,
+    SessionIngressReviveDecision, SessionIngressReviveFacts,
+    SwarmSendRouteDecision, SwarmSendRoutingFacts, TaskUpdateGoalPermission,
+    TurnContextInflightProjectionMode, GOAL_UPDATE_ADVISORY_POLICY_TABLE,
+    GOAL_UPDATE_EXECUTION_DAG_STEPS, MAX_RECEIPT_BROWSER_SESSIONS,
+    MAX_RECEIPT_INFLIGHT_TASKS, MAX_RECEIPT_MANAGED_EXEC_JOBS, MAX_TAIL_INFLIGHT_TASKS,
+    PROJECT_INFLIGHT_TASK_CLASS_TABLE, SESSION_CHAT_INTAKE_INGRESS_TABLE,
+    SESSION_INGRESS_REVIVE_POLICY_TABLE, SWARM_SEND_ROUTING_TABLE,
+    TASK_UPDATE_GOAL_PERMISSION_TABLE, TURN_CONTEXT_INFLIGHT_PROJECTION_TABLE,
 };
 pub mod inbox_fsm_op;
 pub mod managed_exec_fsm_op;
@@ -59,6 +79,7 @@ pub mod tech_master_evolution_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
+pub mod upgrade_inbox_fsm_op;
 
 pub use approval_policy_op::{
     authorize_approval_resolution, authorize_approval_resolution_with_role,
@@ -266,10 +287,17 @@ pub use plan_step_fsm_op::{
     evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
+pub use cordis_fiber_fsm_op::{
+    enabled_cordis_fiber_operations, evaluate_cordis_fiber_transition,
+    evaluate_cordis_upgrade_strategy, is_cordis_fiber_op_enabled, plan_lkg_retention_pruning,
+    CordisFiberOp, CordisFiberStatus, CordisUpgradeStrategy, ALL_CORDIS_FIBER_OPS,
+    CORDIS_UPGRADE_CASCADE_TABLE, DEFAULT_PLUGIN_HEALTHY_RETENTION,
+};
 pub use plugin_lifecycle_fsm_op::{
     default_risk_tier_for_kind, enabled_plugin_lifecycle_operations,
     evaluate_plugin_lifecycle_transition, evaluate_plugin_observation_verdict,
-    evaluate_plugin_promotion_authority, evaluate_plugin_routing_decision,
+    evaluate_plugin_promotion_authority, evaluate_plugin_promotion_authority_with_gate1,
+    evaluate_plugin_routing_decision,
     is_kind_transport_compatible, is_plugin_lifecycle_op_enabled, is_rehearsal_receipt_valid,
     is_risk_tier_high_or_kernel, is_sidecar_transport, validate_plugin_manifest,
     PluginLifecycleOp, PluginObservationVerdict, PluginPromotionDecision, PluginRouteTarget,
@@ -364,6 +392,13 @@ pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, resolve_role_tool_definitions,
     resolve_turn_tool_policy, ToolPolicyProfile, TurnToolAuthDecision, TurnToolPolicy,
     TurnToolPolicyInput,
+};
+pub use upgrade_inbox_fsm_op::{
+    classify_upgrade_target_category, compute_upgrade_dedup_key, enabled_upgrade_inbox_operations,
+    evaluate_upgrade_authority, evaluate_upgrade_inbox_transition, is_upgrade_inbox_op_enabled,
+    normalize_upgrade_category, UpgradeAuthorityVerdict, UpgradeInboxOp, ALL_UPGRADE_INBOX_OPS,
+    UPGRADE_AUTHORITY_DECISION_TABLE, UPGRADE_CATEGORY_HIGH_RISK, UPGRADE_CATEGORY_KERNEL_OTA,
+    UPGRADE_CATEGORY_LOW_RISK, UPGRADE_TARGET_CATEGORY_TABLE,
 };
 pub use compaction_hygiene_op::{
     compose_checkpoint_result_with_recent_quote, evaluate_compaction_pressure_backoff,

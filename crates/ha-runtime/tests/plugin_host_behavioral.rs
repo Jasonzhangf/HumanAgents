@@ -6,13 +6,15 @@
 use ha_runtime::plugin_host::registry::PromotePluginOutcome;
 use ha_runtime::plugin_host::routing::{bind_rehearsal_project, unbind_rehearsal_project, ResolvedPluginSlot};
 use ha_runtime::plugin_host::PluginHost;
+use ha_runtime::plugin_host::DEFAULT_OBSERVING_FAILURE_THRESHOLD;
 use ha_operators::fsm::{
     default_risk_tier_for_kind, HotOverrideEntryState, HotOverrideKind, HotOverrideRegistryState,
     HotOverrideStatus, PluginObservationVerdict,
 };
 use ha_types::{
-    PluginKind, PluginLifecycleStatus, PluginManifest, PluginTransport, RehearsalReceipt,
-    DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS, PLUGIN_PROTOCOL_VERSION,
+    PluginKind, PluginLifecycleStatus, PluginManifest, PluginRiskTier, PluginTransport,
+    RehearsalReceipt, DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS,
+    PLUGIN_PROTOCOL_VERSION,
 };
 use serde_json::json;
 use std::fs;
@@ -242,15 +244,23 @@ async fn dual_version_stdio_routing_and_graceful_drain() {
         }
     );
 
-    // 3. Rehearse & promote v2 (medium risk auto-promotes into Draining -> Observing).
+    // 3. Rehearse & promote v2 (strict Gate 2: Medium requires explicit human confirmation).
     host.registry.begin_rehearsal("mock-tool", "2.0.0").expect("begin rehearsal");
     host.registry
         .record_rehearsal_receipt(&valid_receipt("mock-tool", "2.0.0"))
         .expect("record receipt");
-    let promoted = host
+    let blocked = host
         .registry
         .evaluate_and_promote_plugin("mock-tool", "2.0.0", false)
-        .expect("promote v2");
+        .expect("medium without human confirmation requires approval");
+    assert!(matches!(
+        blocked,
+        PromotePluginOutcome::RequiresHumanApproval { .. }
+    ));
+    let promoted = host
+        .registry
+        .evaluate_and_promote_plugin("mock-tool", "2.0.0", true)
+        .expect("promote v2 with human confirmation");
     assert!(matches!(
         promoted,
         PromotePluginOutcome::PromotedToDraining {
@@ -598,11 +608,19 @@ async fn rehearsal_orchestrator_routes_vnext_promotes_medium_and_gates_high_risk
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].receipt_id, outcome.receipt.receipt_id);
 
-    // 3. Risk-tiered promote: Medium auto-promotes to Observing and drains v1.
-    let promoted = host
+    // 3. Strict Gate 2 promote: Medium requires explicit human confirmation.
+    let needs_human = host
         .promote_plugin("calc-tool", "2.0.0", false)
         .await
-        .expect("promote medium plugin");
+        .expect("medium plugin without confirmation");
+    assert!(matches!(
+        needs_human,
+        PromotePluginOutcome::RequiresHumanApproval { .. }
+    ));
+    let promoted = host
+        .promote_plugin("calc-tool", "2.0.0", true)
+        .await
+        .expect("promote medium plugin with human confirmation");
     match promoted {
         PromotePluginOutcome::PromotedToDraining { entry, previous_active } => {
             assert_eq!(previous_active.as_deref(), Some("1.0.0"));
@@ -610,7 +628,7 @@ async fn rehearsal_orchestrator_routes_vnext_promotes_medium_and_gates_high_risk
             assert_eq!(entry.active_version.as_deref(), Some("2.0.0"));
             assert!(entry.draining_version.is_none());
         }
-        other => panic!("expected auto-promotion for Medium plugin, got {other:?}"),
+        other => panic!("expected promotion for confirmed Medium plugin, got {other:?}"),
     }
     assert_eq!(
         host.sidecar.running_slots(),
@@ -771,4 +789,478 @@ fn reconcile_legacy_overrides_on_boot_imports_and_materializes_manifests_idempot
     // Legacy file untouched.
     let after_json = fs::read_to_string(&legacy_path).expect("re-read legacy state");
     assert_eq!(after_json, original_json);
+}
+
+#[tokio::test]
+async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observing_auto_rollbacks() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = PluginHost::new(tmp.path());
+
+    // 1. Declarative prompt override v1 active, v2 bound to rehearsal project.
+    let prompt_v1 = PluginManifest {
+        plugin_id: "override.prompt.explicit".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::Prompt,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::DeclarativeBundle,
+        entrypoint: "prompt.md".to_string(),
+        args: Vec::new(),
+        capabilities: Vec::new(),
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 15_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry.bootstrap_lkg_version(&prompt_v1).expect("bootstrap prompt v1");
+    fs::write(
+        host.registry.version_dir("override.prompt.explicit", "1.0.0").join("prompt.md"),
+        "PROD_V1",
+    )
+    .unwrap();
+
+    let mut prompt_v2 = prompt_v1.clone();
+    prompt_v2.version = "2.0.0".to_string();
+    host.registry
+        .stage_plugin_bundle(&prompt_v2, Some(&[("prompt.md", b"REHEARSAL_V2")]))
+        .expect("stage prompt v2");
+    host.begin_rehearsal("override.prompt.explicit", "2.0.0", None)
+        .await
+        .expect("begin prompt rehearsal");
+
+    let (prod_text, prod_src) = host
+        .resolve_declarative_prompt_override("prod-proj", "explicit")
+        .unwrap()
+        .unwrap();
+    assert_eq!(prod_text, "PROD_V1");
+    assert_eq!(prod_src, "plugin:override.prompt.explicit@1.0.0");
+
+    let (reh_text, reh_src) = host
+        .resolve_declarative_prompt_override("rehearsal:override.prompt.explicit:2.0.0", "explicit")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reh_text, "REHEARSAL_V2");
+    assert_eq!(reh_src, "plugin:override.prompt.explicit@2.0.0");
+
+    // 2. WasmOperator tool execution routed via PluginHost + Observing auto-rollback after 3 failures.
+    const ECHO_WAT: &str = r#"
+        (module
+            (memory (export "memory") 1)
+            (global $bump (mut i32) (i32.const 1024))
+            (func (export "ha_alloc") (param $len i32) (result i32)
+                (local $ptr i32)
+                (local.set $ptr (global.get $bump))
+                (global.set $bump (i32.add (global.get $bump) (local.get $len)))
+                (local.get $ptr)
+            )
+            (func (export "ha_eval") (param $ptr i32) (param $len i32) (result i64)
+                (i64.or
+                    (i64.shl (i64.extend_i32_u (local.get $ptr)) (i64.const 32))
+                    (i64.extend_i32_u (local.get $len))
+                )
+            )
+        )
+    "#;
+    let wasm_v1 = PluginManifest {
+        plugin_id: "echo-op".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::WasmOperator,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::WasmSandbox,
+        entrypoint: "op.wasm".to_string(),
+        args: Vec::new(),
+        capabilities: vec!["tool:echo_op".to_string()],
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry.bootstrap_lkg_version(&wasm_v1).expect("bootstrap wasm v1");
+    fs::write(host.registry.version_dir("echo-op", "1.0.0").join("op.wasm"), ECHO_WAT).unwrap();
+
+    let out = host
+        .try_execute_tool_for_project("prod-proj", "echo_op", &json!({"x": 7}), "t1", "worker", None)
+        .await
+        .expect("matched wasm tool")
+        .expect("wasm execution succeeded");
+    assert!(out.contains("\"x\":7"), "unexpected wasm tool output: {out}");
+
+    // Stage & rehearse & promote v2 into Observing, then trip 3 failures -> auto-rollback to v1.
+    let mut wasm_v2 = wasm_v1.clone();
+    wasm_v2.version = "2.0.0".to_string();
+    host.registry
+        .stage_plugin_bundle(&wasm_v2, Some(&[("op.wasm", ECHO_WAT.as_bytes())]))
+        .expect("stage wasm v2");
+    host.begin_rehearsal("echo-op", "2.0.0", None).await.expect("begin wasm v2");
+    let rcpt = host
+        .complete_rehearsal("echo-op", "2.0.0", "t-wasm-ok", true, 0, 5, "wasm ok")
+        .await
+        .expect("complete wasm v2");
+    assert!(rcpt.passed);
+    let low_without_opt_in = host
+        .promote_plugin("echo-op", "2.0.0", false)
+        .await
+        .expect("low risk without Gate 1 opt-in");
+    assert!(matches!(
+        low_without_opt_in,
+        PromotePluginOutcome::RequiresHumanApproval { .. }
+    ));
+    host.promote_plugin_with_gate1("echo-op", "2.0.0", false, true)
+        .await
+        .expect("promote wasm v2 with Gate 1 opt-in");
+
+    for _ in 0..DEFAULT_OBSERVING_FAILURE_THRESHOLD {
+        host.record_runtime_call_outcome("echo-op", "2.0.0", false, 10).await;
+    }
+    let after = host.registry.get_entry("echo-op").unwrap().unwrap();
+    assert_eq!(after.active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(after.status, PluginLifecycleStatus::RolledBack);
+}
+
+#[tokio::test]
+async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_grading() {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        let p = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let _ = std::fs::create_dir_all(&p);
+        p
+    } else {
+        std::env::temp_dir()
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("ha-rsi-verify-")
+        .tempdir_in(temp_root)
+        .expect("tempdir");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(tmp.path().to_path_buf()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = crate::KernelRuntime::new(cfg, true);
+
+    // 1. Autonomous daily self-evolution defaults strictly OFF and blocks retrospective spawn.
+    assert!(!rt.is_rsi_auto_evolve_enabled());
+    let two_am_cst = chrono::DateTime::parse_from_rfc3339("2026-12-26T18:10:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        rt.maybe_trigger_daily_tech_master_retrospective(two_am_cst).unwrap(),
+        None
+    );
+
+    // Toggle ON -> persists to runtime-settings.json.
+    assert!(rt.set_rsi_auto_evolve_enabled(true).unwrap());
+    assert!(rt.is_rsi_auto_evolve_enabled());
+
+    // 2. Kernel-verified rehearsal fails closed when WAL task is missing/not Succeeded.
+    let manifest = PluginManifest {
+        plugin_id: "verify-bundle".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::Skill,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::DeclarativeBundle,
+        entrypoint: "SKILL.md".to_string(),
+        args: Vec::new(),
+        capabilities: Vec::new(),
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    rt.plugin_host
+        .registry
+        .stage_plugin_bundle(&manifest, Some(&[("SKILL.md", b"# test")]))
+        .unwrap();
+    let session = rt
+        .begin_plugin_rehearsal_with_task("verify-bundle", "1.0.0", Some("smoke check"), true)
+        .await
+        .expect("begin rehearsal with spawned task");
+    let tid = session.rehearsal_task_id.expect("kernel task spawned");
+
+    // Calling complete with a mismatched forged task ID must fail.
+    let mismatch = rt
+        .complete_plugin_rehearsal_verified("verify-bundle", "1.0.0", Some("forged-id"), "fake")
+        .await;
+    assert!(mismatch.is_err());
+
+    // Calling complete before the kernel-spawned task reaches Succeeded must record a FAILED receipt.
+    let outcome = rt
+        .complete_plugin_rehearsal_verified("verify-bundle", "1.0.0", Some(&tid), "premature")
+        .await
+        .expect("complete returns failed outcome");
+    assert!(!outcome.passed);
+    assert!(!outcome.receipt.e2e_task_passed);
+    assert!(outcome.receipt.error_count >= 1);
+}
+
+#[test]
+fn cordis_bus_enforces_scopes_upgrades_and_lifo_effect_disposal() {
+    use super::cordis::{CordisScope, FiberSpec, ServiceSpec};
+    use ha_operators::fsm::{
+        CordisFiberStatus, CordisUpgradeStrategy, DEFAULT_PLUGIN_HEALTHY_RETENTION,
+    };
+    use std::sync::Mutex;
+
+    let tmp = TempTestDir::new("ph-cordis");
+    let host = PluginHost::new(tmp.path());
+
+    let reh_scope = host.cordis.fork_scope(CordisScope::Rehearsal {
+        plugin_id: "backend-agy".to_string(),
+        version: "2.0.0".to_string(),
+    });
+    let canary_scope = host.cordis.fork_scope(CordisScope::Canary {
+        project_id: "proj-canary".to_string(),
+    });
+
+    // Mount global provider v1 and a dependent consumer fiber.
+    host.cordis
+        .mount_fiber(FiberSpec {
+            fiber_id: "prov-v1".to_string(),
+            plugin_id: "backend-agy".to_string(),
+            version: "1.0.0".to_string(),
+            scope: CordisScope::Global,
+            provides: vec![ServiceSpec {
+                name: "llm.backend".to_string(),
+                contract_version: "1".to_string(),
+            }],
+            injects: Vec::new(),
+        })
+        .expect("mount prov-v1");
+    host.cordis
+        .mount_fiber(FiberSpec {
+            fiber_id: "consumer-1".to_string(),
+            plugin_id: "tool-router".to_string(),
+            version: "1.0.0".to_string(),
+            scope: CordisScope::Global,
+            provides: Vec::new(),
+            injects: vec![ServiceSpec {
+                name: "llm.backend".to_string(),
+                contract_version: "1".to_string(),
+            }],
+        })
+        .expect("mount consumer-1");
+
+    // Register effects in order: first, second, third -> LIFO disposal must run third, second, first.
+    let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    for label in ["first", "second", "third"] {
+        let log = Arc::clone(&order);
+        host.cordis
+            .register_effect(
+                "prov-v1",
+                label,
+                Box::new(move || log.lock().unwrap().push(label)),
+            )
+            .expect("register effect");
+    }
+
+    // Rehearsal scope provider with same service name is isolated from Global.
+    host.cordis
+        .mount_fiber(FiberSpec {
+            fiber_id: "reh-prov".to_string(),
+            plugin_id: "backend-agy".to_string(),
+            version: "2.0.0".to_string(),
+            scope: reh_scope.clone(),
+            provides: vec![ServiceSpec {
+                name: "llm.backend".to_string(),
+                contract_version: "2".to_string(),
+            }],
+            injects: Vec::new(),
+        })
+        .expect("mount isolated rehearsal provider");
+
+    // Upgrade 1: same contract version -> ShadowDrainInPlace (old enters Draining, consumer untouched).
+    let same_upgrade = host
+        .cordis
+        .upgrade_provider(FiberSpec {
+            fiber_id: "prov-v1-patch".to_string(),
+            plugin_id: "backend-agy".to_string(),
+            version: "1.0.1".to_string(),
+            scope: CordisScope::Global,
+            provides: vec![ServiceSpec {
+                name: "llm.backend".to_string(),
+                contract_version: "1".to_string(),
+            }],
+            injects: Vec::new(),
+        })
+        .expect("shadow drain upgrade");
+    assert_eq!(same_upgrade.strategy, CordisUpgradeStrategy::ShadowDrainInPlace);
+    assert_eq!(same_upgrade.draining_fibers, vec!["prov-v1".to_string()]);
+    assert!(same_upgrade.suspended_and_rebound_dependents.is_empty());
+
+    // Dispose draining old provider -> effects unwind in strict LIFO order.
+    let disposed = host.cordis.dispose_fiber("prov-v1").expect("dispose prov-v1");
+    assert_eq!(disposed, vec!["third", "second", "first"]);
+    assert_eq!(*order.lock().unwrap(), vec!["third", "second", "first"]);
+
+    // Upgrade 2: breaking contract version with dependent -> CascadeSuspendDependents.
+    let break_upgrade = host
+        .cordis
+        .upgrade_provider(FiberSpec {
+            fiber_id: "prov-v2".to_string(),
+            plugin_id: "backend-agy".to_string(),
+            version: "2.0.0".to_string(),
+            scope: CordisScope::Global,
+            provides: vec![ServiceSpec {
+                name: "llm.backend".to_string(),
+                contract_version: "2".to_string(),
+            }],
+            injects: Vec::new(),
+        })
+        .expect("cascade upgrade");
+    assert_eq!(
+        break_upgrade.strategy,
+        CordisUpgradeStrategy::CascadeSuspendDependents
+    );
+    assert_eq!(break_upgrade.draining_fibers, vec!["prov-v1-patch".to_string()]);
+    assert_eq!(
+        break_upgrade.suspended_and_rebound_dependents,
+        vec!["consumer-1".to_string()]
+    );
+
+    let snap = host.cordis_snapshot();
+    assert_eq!(snap.lkg_retention, DEFAULT_PLUGIN_HEALTHY_RETENTION);
+    assert!(snap.scopes.contains(&CordisScope::Global));
+    assert!(snap.scopes.contains(&reh_scope));
+    assert!(snap.scopes.contains(&canary_scope));
+    let consumer = snap
+        .fibers
+        .iter()
+        .find(|f| f.fiber_id == "consumer-1")
+        .expect("consumer-1 present");
+    assert_eq!(consumer.status, CordisFiberStatus::Active);
+    assert_eq!(consumer.injects[0].contract_version, "2");
+
+    let wire = serde_json::to_value(&snap).expect("serialize snapshot");
+    assert!(wire.get("fibers").is_some());
+    assert!(wire.get("services").is_some());
+    assert!(wire.get("scopes").is_some());
+    assert_eq!(wire["lkgRetention"], DEFAULT_PLUGIN_HEALTHY_RETENTION);
+}
+
+#[test]
+fn registry_rejects_immutable_overwrite_and_prunes_old_versions_keeping_active_lkg() {
+    let tmp = TempTestDir::new("ph-immutable");
+    let host = PluginHost::new(tmp.path());
+    let dummy_script = Path::new("/usr/bin/env");
+
+    let v1 = manifest_for(
+        "ret-tool",
+        "1.0.0",
+        PluginKind::Tool,
+        PluginTransport::SidecarStdio,
+        dummy_script,
+    );
+    host.registry.bootstrap_lkg_version(&v1).expect("bootstrap v1");
+
+    // Attempting to overwrite an existing immutable version directory must fail closed.
+    let overwrite_err = host.registry.stage_plugin_bundle(&v1, None).unwrap_err();
+    assert!(
+        overwrite_err.contains("immutable"),
+        "expected immutable overwrite error, got: {overwrite_err}"
+    );
+
+    for ver in ["2.0.0", "3.0.0", "4.0.0", "5.0.0"] {
+        let m = manifest_for(
+            "ret-tool",
+            ver,
+            PluginKind::Tool,
+            PluginTransport::SidecarStdio,
+            dummy_script,
+        );
+        host.registry.stage_plugin_bundle(&m, None).expect("stage version");
+    }
+
+    // Active=1.0.0, LKG=1.0.0, newest 3=[3.0.0, 4.0.0, 5.0.0] -> only 2.0.0 is pruned.
+    let pruned = host.registry.prune_old_versions("ret-tool", 3).expect("prune old");
+    assert_eq!(pruned, vec!["2.0.0".to_string()]);
+    assert!(host.registry.version_dir("ret-tool", "1.0.0").is_dir());
+    assert!(!host.registry.version_dir("ret-tool", "2.0.0").exists());
+    assert!(host.registry.version_dir("ret-tool", "3.0.0").is_dir());
+    assert!(host.registry.version_dir("ret-tool", "4.0.0").is_dir());
+    assert!(host.registry.version_dir("ret-tool", "5.0.0").is_dir());
+
+    // Promote 5.0.0 to Observing then confirm LKG via observation window -> prunes 1.0.0 automatically.
+    host.registry.begin_rehearsal("ret-tool", "5.0.0").expect("begin");
+    host.registry
+        .record_rehearsal_receipt(&valid_receipt("ret-tool", "5.0.0"))
+        .expect("receipt");
+    host.registry
+        .evaluate_and_promote_plugin("ret-tool", "5.0.0", true)
+        .expect("promote 5.0.0");
+    host.registry.complete_plugin_drain("ret-tool").expect("complete drain");
+    let (_, verdict) = host
+        .registry
+        .record_observation_outcome("ret-tool", true, u64::MAX / 2, 1_000, 3)
+        .expect("confirm lkg");
+    assert_eq!(verdict, PluginObservationVerdict::PromoteToLkg);
+    // Keep newest 3: 3.0.0, 4.0.0, 5.0.0; old 1.0.0 is no longer pinned and is pruned.
+    assert!(!host.registry.version_dir("ret-tool", "1.0.0").exists());
+    assert!(host.registry.version_dir("ret-tool", "3.0.0").is_dir());
+    assert!(host.registry.version_dir("ret-tool", "4.0.0").is_dir());
+    assert!(host.registry.version_dir("ret-tool", "5.0.0").is_dir());
+}
+
+#[tokio::test]
+async fn sidecar_discovery_skips_declarative_bundle_without_error_while_strict_load_rejects() {
+    use crate::plugin_host::SidecarPluginDiscovery;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = PluginHost::new(tmp.path());
+
+    let decl_manifest = PluginManifest {
+        plugin_id: "override.skill.web-search".to_string(),
+        version: "v0004".to_string(),
+        kind: PluginKind::Skill,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::DeclarativeBundle,
+        entrypoint: "SKILL.md".to_string(),
+        args: Vec::new(),
+        capabilities: Vec::new(),
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry
+        .stage_plugin_bundle(&decl_manifest, Some(&[("SKILL.md", b"# web search")]))
+        .expect("stage declarative bundle");
+
+    let sidecar_manifest = PluginManifest {
+        plugin_id: "ha-plugin-demo-sidecar".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::Tool,
+        risk_tier: PluginRiskTier::Medium,
+        transport: PluginTransport::SidecarStdio,
+        entrypoint: "/bin/echo".to_string(),
+        args: Vec::new(),
+        capabilities: vec!["demo.ping".to_string()],
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry
+        .stage_plugin_bundle(&sidecar_manifest, None)
+        .expect("stage sidecar bundle");
+
+    let decl_manifest_path = host
+        .registry
+        .version_dir("override.skill.web-search", "v0004")
+        .join("plugin.manifest.json");
+    let strict_err = SidecarPluginDiscovery::load_manifest_at(&decl_manifest_path)
+        .expect_err("strict load_manifest_at must still reject non-sidecar transport");
+    assert!(strict_err.contains("non-sidecar transport"), "{strict_err}");
+
+    let discovered =
+        SidecarPluginDiscovery::discover_installed(&host).expect("discover skips declarative");
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].manifest.plugin_id, "ha-plugin-demo-sidecar");
+
+    let report = SidecarPluginDiscovery::discover_and_start_active(&host)
+        .await
+        .expect("discover_and_start_active succeeds");
+    assert_eq!(report.discovered, 1);
+    assert!(report.errors.is_empty(), "unexpected errors: {:?}", report.errors);
 }

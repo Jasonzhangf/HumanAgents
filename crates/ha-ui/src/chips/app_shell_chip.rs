@@ -321,6 +321,13 @@ fn step_assemble_slots_opts(
         String::new,
     );
     let header_title_esc = escape_html(&header_title);
+    let show_center_panel =
+        store.active_center_tab != "session" && store.scene != PrimaryScene::ImplicitReadonlyDrill;
+    let center_back_btn = mux::mux2(
+        show_center_panel,
+        r#"<button type="button" class="v2-center-back-btn" id="btn-center-back-session" data-center-tab="session" data-goto-panel="session" aria-label="返回对话">← 返回对话</button>"#,
+        "",
+    );
     let mobile_space_btn = mux::mux2_lazy(
         proj.show_top_left_trigger,
         (),
@@ -466,14 +473,25 @@ fn step_assemble_slots_opts(
         },
         |_| String::new(),
     );
-    // Append global search modal at root level (outside sidebar & header stacking contexts).
+    // Append global search modal and external ingress transfer dialog at root level.
+    danger_modal_html.push_str(&mux::mux_opt_lazy(
+        store.pending_ingress_transfer.as_ref(),
+        |pending| {
+            format!(
+                r#"<div class="ha-danger-modal" id="ha-ingress-transfer-modal" role="alertdialog" aria-modal="true" aria-labelledby="ha-ingress-transfer-title"><div class="ha-danger-card"><div class="ha-danger-title" id="ha-ingress-transfer-title">转移外部接收权？</div><div class="ha-danger-body">项目当前由「{}」负责接收外部投递。确认复活「{}」并接管外部接收权后，原会话将停止接收后续外部投递（其当前正在执行的轮次仍会自然完成）。</div><div class="ha-danger-actions"><button type="button" class="mini-pill-action" data-ui-act="confirm-ingress-transfer" style="background:var(--text);color:var(--bg);font-weight:650;">确认转移并复活</button><button type="button" class="subtle-btn" data-ui-act="cancel-ingress-transfer">取消</button></div></div></div>"#,
+                escape_html(&pending.current_ingress_title),
+                escape_html(&pending.target_title),
+            )
+        },
+        String::new,
+    ));
     danger_modal_html.push_str(&render_global_search_modal(store));
 
     let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}{center_back_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;
@@ -483,8 +501,6 @@ fn step_assemble_slots_opts(
         |_| Ok(String::new()),
         |_| render_space_index_chip(store),
     )?;
-    let show_center_panel =
-        store.active_center_tab != "session" && store.scene != PrimaryScene::ImplicitReadonlyDrill;
     let (center_stream_html, bottom_composer_html) = mux::mux2_lazy(
         show_center_panel,
         store,
@@ -889,5 +905,34 @@ mod tests {
         store.bootstrap.capabilities.remote_ui_only = false;
         let android_menu = render_scope_menu(&store, "Demo", 0, None);
         assert!(android_menu.contains(r#"data-open-drawer="mobile_exec""#));
+    }
+
+    #[test]
+    fn center_history_panel_shows_back_to_session_controls_and_restores_composer() {
+        let mut store = UiV2AppStore::demo(1280);
+        let initial_html = render_app_shell_chip(&store).unwrap();
+        assert!(!initial_html.contains(r#"id="btn-center-back-session""#));
+        assert!(initial_html.contains(r#"id="ha-composer-input""#));
+
+        store
+            .apply_action(UiV2Action::OpenPanel {
+                panel_tab: "history".to_string(),
+            })
+            .unwrap();
+        let history_html = render_app_shell_chip(&store).unwrap();
+        assert!(history_html.contains(r#"id="btn-center-back-session""#), "{history_html}");
+        assert!(history_html.contains("← 返回对话"), "{history_html}");
+        assert!(history_html.contains("← 收起并返回对话"), "{history_html}");
+        assert!(history_html.contains(r#"data-goto-panel="session""#), "{history_html}");
+        assert!(!history_html.contains(r#"id="ha-composer-input""#));
+
+        store
+            .apply_action(UiV2Action::OpenPanel {
+                panel_tab: "session".to_string(),
+            })
+            .unwrap();
+        let back_html = render_app_shell_chip(&store).unwrap();
+        assert!(!back_html.contains(r#"id="btn-center-back-session""#));
+        assert!(back_html.contains(r#"id="ha-composer-input""#));
     }
 }

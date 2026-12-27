@@ -55,6 +55,9 @@ fn compile_param_schema_filtered(
             ParamType::StrMap => {
                 json!({ "type": "object", "additionalProperties": { "type": "string" } })
             }
+            ParamType::StrMapEnum(vals) => {
+                json!({ "type": "object", "additionalProperties": { "type": "string", "enum": vals } })
+            }
             ParamType::AnyObj => json!({ "type": "object" }),
             ParamType::Obj(sub) => compile_param_schema_filtered(sub, mask, include_desc),
             ParamType::ObjArray(sub) => json!({
@@ -105,6 +108,17 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
     if matches!(spec.name, "closeoutChecklist" | "learned" | "note") {
         return Ok(());
     }
+    if spec.name == "needsUserCorrection" {
+        let valid_flag = val.is_boolean() || val.as_i64().is_some_and(|n| n == 0 || n == 1);
+        return if valid_flag {
+            Ok(())
+        } else {
+            Err(format!(
+                "invalid parameter type for `{}` in `{op_name}`: expected boolean or 0/1",
+                spec.name
+            ))
+        };
+    }
     let ok = match spec.ty {
         ParamType::Str | ParamType::StrEnum(_) => val.is_string(),
         ParamType::Int => val.is_i64() || val.is_u64(),
@@ -120,7 +134,7 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
         ParamType::BoolMap => val
             .as_object()
             .is_some_and(|obj| obj.values().all(Value::is_boolean)),
-        ParamType::StrMap => val
+        ParamType::StrMap | ParamType::StrMapEnum(_) => val
             .as_object()
             .is_some_and(|obj| obj.values().all(Value::is_string)),
         ParamType::AnyObj => val.is_object(),

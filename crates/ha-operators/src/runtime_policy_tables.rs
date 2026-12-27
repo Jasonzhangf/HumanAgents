@@ -136,6 +136,7 @@ pub fn ext_cli_session_policy(has_transient_prompt: bool) -> ExtCliSessionPolicy
 pub enum AgentSeedScope {
     Global,
     Project,
+    SelfSourceProject,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +224,15 @@ pub const DEFAULT_AGENT_SEED_TABLE: &[DefaultAgentSeedRow] = &[
         report_channel: "独立审计会话",
         ensure_missing: true,
     },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::SelfSourceProject,
+        role: "tech_master",
+        project_role: Some(ConsoleAgentRole::TechMaster),
+        singleton_key: None,
+        name: "TechMaster · 升级官",
+        report_channel: "升级官专属会话",
+        ensure_missing: true,
+    },
 ];
 
 impl DefaultAgentSeedRow {
@@ -282,10 +292,21 @@ pub fn is_retired_standalone_agent_role(role: &str) -> bool {
 }
 
 pub fn default_agent_nodes_for_project(project_id: &str, is_global: bool) -> Vec<AgentNode> {
-    let scope = if is_global { AgentSeedScope::Global } else { AgentSeedScope::Project };
+    default_agent_nodes_for_project_scoped(project_id, is_global, false)
+}
+
+pub fn default_agent_nodes_for_project_scoped(
+    project_id: &str,
+    is_global: bool,
+    is_self_source: bool,
+) -> Vec<AgentNode> {
     DEFAULT_AGENT_SEED_TABLE
         .iter()
-        .filter(|row| row.scope == scope)
+        .filter(|row| match row.scope {
+            AgentSeedScope::Global => is_global,
+            AgentSeedScope::Project => !is_global,
+            AgentSeedScope::SelfSourceProject => !is_global && is_self_source,
+        })
         .map(|row| row.to_agent_node(project_id))
         .collect()
 }
@@ -295,11 +316,22 @@ pub fn reconcile_default_agents(
     project_id: &str,
     is_global: bool,
 ) -> bool {
+    reconcile_default_agents_scoped(agents, project_id, is_global, false)
+}
+
+pub fn reconcile_default_agents_scoped(
+    agents: &mut Vec<AgentNode>,
+    project_id: &str,
+    is_global: bool,
+    is_self_source: bool,
+) -> bool {
+    let allow_tech_master = !is_global && is_self_source;
     let mut changed = false;
     {
         let before = agents.len();
         agents.retain(|a| {
-            !is_retired_standalone_agent_role(&a.role)
+            let role_ok = allow_tech_master || !is_retired_standalone_agent_role(&a.role);
+            role_ok
                 && (is_global
                     || (!PROJECT_FORBIDDEN_AGENT_ROLE_TABLE.contains(&a.role.as_str())
                         && !ha_types::is_global_bg_singleton_agent_key(&a.key)))
@@ -308,8 +340,11 @@ pub fn reconcile_default_agents(
             changed = true;
         }
     }
-    let scope = if is_global { AgentSeedScope::Global } else { AgentSeedScope::Project };
-    for seed in DEFAULT_AGENT_SEED_TABLE.iter().filter(|row| row.scope == scope) {
+    for seed in DEFAULT_AGENT_SEED_TABLE.iter().filter(|row| match row.scope {
+        AgentSeedScope::Global => is_global,
+        AgentSeedScope::Project => !is_global,
+        AgentSeedScope::SelfSourceProject => allow_tech_master,
+    }) {
         let key = seed.agent_key(project_id);
         if let Some(existing) = agents.iter_mut().find(|a| a.key == key || a.role == seed.role) {
             if let Some(alias) = find_rule(LEGACY_AGENT_NAME_ALIAS_TABLE, |row| {

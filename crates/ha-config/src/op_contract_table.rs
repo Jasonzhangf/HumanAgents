@@ -187,6 +187,7 @@ pub enum ParamType {
     IntArray,
     BoolMap,
     StrMap,
+    StrMapEnum(&'static [&'static str]),
     AnyObj,
     Obj(&'static [ParamSpec]),
     ObjArray(&'static [ParamSpec]),
@@ -277,6 +278,20 @@ const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec
         required: false,
         desc,
         visible_roles: RoleSurfaceMask::ALL,
+    }
+}
+const fn req_for(
+    name: &'static str,
+    ty: ParamType,
+    desc: &'static str,
+    visible_roles: RoleSurfaceMask,
+) -> ParamSpec {
+    ParamSpec {
+        name,
+        ty,
+        required: true,
+        desc,
+        visible_roles,
     }
 }
 const fn opt_for(
@@ -637,11 +652,13 @@ const fn kr_exit_compat(
 
 use ParamType::{
     AnyObj, Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum, StrMap,
+    StrMapEnum,
 };
 use RoleSurfaceMask as R;
 use ToolGroupId as G;
 use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
 
+const DEP_REQ_ENUM: &[&str] = &["submitted", "accepted", "verified"];
 const SRC: &str = "crates/ha-config/src/op_contract_table.rs:1";
 const PURPOSE_DESC: &str = "Short purpose.";
 const TASK_KINDS: &[&str] = &[
@@ -799,7 +816,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt_for("leaderAgentKey", Str, "", R::MGR_PATROL),
     opt_for("parentTaskId", Str, "", R::IMPLICIT),
     opt("dependsOn", StrArray, ""),
-    opt_for("dependencyRequirements", StrMap, "", R::IMPLICIT),
+    opt_for("dependencyRequirements", StrMapEnum(DEP_REQ_ENUM), "", R::IMPLICIT),
     opt_for("requiresManagerAcceptance", Bool, "", R::IMPLICIT),
     opt("writeScope", StrArray, ""),
     opt("workspaceCwd", Str, ""),
@@ -883,11 +900,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
         .with_l2("Alias: task.create. Explicit may spawn 1 cohesive Worker (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Implicit and direct TechMaster default to 1 worker; use shards=[...] ONLY when >=2 disjoint, heavy slices bring large net speedup with low duplicate-context/merge waste. Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
-    kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Steer/message.",
-        &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
+    kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Steer task.",
+        &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
         .with_group(G::Swarm).expose(R::CONSOLE_ALL)
-        .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
+        .with_l2("Preferred Tier-1 mid-flight change: steer or queue an active task by targetTaskId instead of stopping. For messaging another role/agent without a taskId, use comm.send(toAgentKey, message). Example: swarm.send(targetTaskId=\"task-123\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
+    kr_mut("comm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Message role.",
+        &[req("toAgentKey", Str, ""), req("message", Str, ""), opt("subject", Str, ""), opt("wake", Bool, "")])
+        .with_group(G::Swarm).expose(R::CONSOLE_ALL)
+        .with_l2("Role-addressed messaging (never pass taskId or sessionId; kernel routes to the target role's sole external ingress session). Example: comm.send(toAgentKey=\"proj-abc:explicit\", message=\"Status update\", subject=\"Progress\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, ""), opt("compact", Bool, "")])
@@ -915,7 +937,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: swarm.model(taskId=\"t-1\", providerId=\"rcc\", model=\"gpt-5\", resume=true)."),
     kr_mut("swarm.rewire", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Mutate dependencies or directive of a queued/waiting/blocked task.",
-        &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMap, "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
+        &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMapEnum(DEP_REQ_ENUM), "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
         .with_group(G::Swarm).expose(R::IMPLICIT)
         .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
     kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
@@ -1006,7 +1028,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
-        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING)])
+        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
         .with_group(G::Task).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
         .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes require userReply. Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Synonymous outcomes (completed/done/ok/cancelled/blocked) are normalized automatically. If waiting on a human choice, call ask.user instead."),
 
@@ -1026,6 +1048,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("mermaid", Str, ""),
             opt("files", ObjArray(&[opt("label", Str, ""), req("path", Str, "")]), ""),
             opt("images", StrArray, ""),
+            req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING),
         ])
         .with_group(G::Approval).expose(R::USER_FACING)
         .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table: `{ caption?, headers, rows }`, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
@@ -1053,12 +1076,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
                 opt("label", Str, ""),
                 opt("description", Str, ""),
             ]), ""),
+            req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING),
         ])
         .with_group(G::Approval).expose(R::USER_FACING)
         .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables (`{ caption?, headers, rows }`), Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
         "Ask user.",
-        &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, "")])
+        &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, ""), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
         .with_group(G::Approval).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR).without(R::TECH_MASTER), perm("implicit", "routes_to_creator_only", SRC),
@@ -1094,12 +1118,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Memory).with_hot(R::NONE)
         .with_l2("Scopes: user_preference, global_memory, project_memory."),
     kr_ro("user.habits_read", R::MGR, perm("explicit", "readonly_query", SRC),
-        "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
-        &[])
+        "Read always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/ (auto-created if absent).",
+        &[opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md).")])
         .with_group(G::Memory).with_hot(R::NONE),
     kr_mut("user.habits_save", R::MGR, perm("explicit", "user_habits_local_md", SRC),
-        "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
-        &[req("content", Str, "Rule or habit entry to save."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
+        "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
+        &[req("content", Str, "Rule or core memory entry to save."), opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md)."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
         .with_group(G::Memory).with_hot(R::NONE),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8)
@@ -1417,42 +1441,74 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"tech_master.override_telemetry\", arguments={\"action\":\"audit_watched\",\"sinceHours\":24})."),
 
-    // 9d. Dynamic Plugin RSI Host (Layer-2 Cold Only — Isolated to TECH_MASTER, SUB_TECH_MASTER & CEO) (5)
-    kr_ro("plugin.inspect", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_read", SRC),
+    // 9d. Dynamic Plugin RSI Host (Layer-2 Cold Only — Writes exclusively restricted to self-source TECH_MASTER) (5)
+    kr_ro("plugin.inspect", R::TECH_MASTER.or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_read", SRC),
         "Inspect unified dynamic plugin registry state, live Sidecar health, rehearsal routes, and recent rehearsal receipts.",
         &[opt("pluginId", Str, "Optional plugin ID filter"), opt("limit", Int, "Max rehearsal receipts to return (default: 20)")])
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Read-only view over ~/.humanagent/plugins/state.json, active rehearsal routes, and version-bound RehearsalReceipts."),
-    kr_mut("plugin.stage", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_stage", SRC),
+    kr_mut("plugin.stage", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_stage", SRC),
         "Validate and stage an immutable dynamic plugin version bundle under ~/.humanagent/plugins/<id>/versions/<ver>/.",
         &[req("manifest", AnyObj, "Canonical PluginManifest JSON object"), opt("bundleFiles", StrMap, "Optional map of relative path -> UTF-8 file content")])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("Validates manifest against kind/transport/risk-tier floor before writing atomically. Does not change active version."),
-    kr_mut("plugin.rehearse", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rehearse", SRC),
-        "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with deterministic receipt gating.",
+        .with_l2("Exclusively allowed for self-source TechMaster. Validates manifest against kind/transport/risk-tier floor before writing atomically. Does not change active version."),
+    kr_mut("plugin.rehearse", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_rehearse", SRC),
+        "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with kernel-verified WAL receipt gating.",
         &[
             req("action", StrEnum(&["begin", "complete"]), "Rehearsal phase"),
             req("pluginId", Str, "Registered plugin ID"),
             req("version", Str, "Staged candidate version"),
             opt("smokeDirective", Str, "Optional smoke directive override for action='begin'"),
-            opt("e2eTaskId", Str, "Executed E2E rehearsal task ID for action='complete'"),
-            opt("e2eTaskPassed", Bool, "Deterministic E2E task result for action='complete'"),
-            opt("errorCount", Int, "Observed error count during rehearsal for action='complete'"),
-            opt("latencyP95Ms", Int, "Observed p95 latency in milliseconds for action='complete'"),
+            opt("spawnSubagent", Bool, "Spawn an isolated kernel rehearsal task for action='begin' (defaults true when smokeDirective is set)"),
+            opt("e2eTaskId", Str, "Optional task ID matching the kernel-bound rehearsal task for action='complete'"),
             opt("summary", Str, "Concise rehearsal summary for action='complete'"),
         ])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("action='begin' spawns candidate Sidecar with HA_PLUGIN_REHEARSAL_MODE and binds rehearsal:<id>:<ver>; action='complete' evaluates deterministic checks and persists a RehearsalReceipt."),
-    kr_mut("plugin.promote", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_promote", SRC),
+        .with_l2("Exclusively allowed for self-source TechMaster. action='begin' spawns candidate Sidecar (or validates WasmOperator), binds rehearsal:<id>:<ver>, and optionally spawns an isolated rehearsal task. action='complete' verifies task status/project from WAL and runtime call metrics directly (never trusts caller self-grading)."),
+    kr_mut("plugin.promote", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_promote", SRC),
         "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
-        &[req("pluginId", Str, "Registered plugin ID"), req("version", Str, "Candidate version with valid RehearsalReceipt")])
+        &[
+            req("pluginId", Str, "Registered plugin ID"),
+            req("version", Str, "Candidate version with valid RehearsalReceipt"),
+            opt("requestId", Str, "Optional human-approved UpgradeInbox requestId matching targetPlugin for Low-risk Gate 1 opt-in"),
+        ])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("Agent kernel calls never pass humanConfirmed=true; High/Kernel plugins return RequiresHumanApproval until confirmed from human UI."),
-    kr_mut("plugin.rollback", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rollback", SRC),
+        .with_l2("Exclusively allowed for self-source TechMaster. Agent kernel calls never pass humanConfirmed=true; High/Kernel plugins return RequiresHumanApproval until confirmed from human UI."),
+    kr_mut("plugin.rollback", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_rollback", SRC),
         "Roll back a dynamic plugin to its recorded LKG version, respawning LKG if needed and draining the failed version.",
         &[req("pluginId", Str, "Registered plugin ID"), opt("reason", Str, "Rollback reason")])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("Restores lkg_version immediately without restarting humanagent-rs."),
+        .with_l2("Exclusively allowed for self-source TechMaster. Restores lkg_version immediately without restarting humanagent-rs."),
+
+    // 9e. Human-Gated Upgrade Inbox Intake & Read-Only Triage (Layer-2 Cold Only) (3)
+    kr_mut("upgrade.request", R::ALL, perm("all_agents", "all_agents_dedup_intake", SRC),
+        "Submit a structured, deduplicated upgrade request to ~/.humanagent/upgrade_inbox.json (never starts execution until human Gate 1 approval).",
+        &[
+            req("targetPlugin", Str, "Target plugin, module, or kernel component name"),
+            req("summary", Str, "Concise problem or upgrade summary"),
+            req("desiredCapability", Str, "Desired new or fixed capability"),
+            req("evidenceRefs", StrArray, "At least one file:line, task ID, error log, or repro reference"),
+            opt("category", StrEnum(&["low_risk_plugin", "high_risk_plugin", "kernel_ota"]), "Optional risk category hint"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Deduplicates deterministically on normalized targetPlugin::signature (merges reporters and increments reportCount). Strictly intake-only."),
+    kr_ro("upgrade.inbox_list", R::TECH_MASTER, perm("self_source_tech_master", "self_source_tech_master_only", SRC),
+        "List upgrade requests from ~/.humanagent/upgrade_inbox.json (read-only).",
+        &[
+            opt("status", StrEnum(&["pendingApproval", "approved", "inProgress", "rehearsalPassed", "completed", "rejected"]), "Optional lifecycle status filter"),
+            opt("limit", Int, "Max records to return (default: 50)"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Read-only view over the human-gated upgrade inbox for self-source TechMaster."),
+    kr_mut("upgrade.triage", R::TECH_MASTER, perm("self_source_tech_master", "self_source_tech_master_only", SRC),
+        "Attach a read-only triageSummary and optional refined category to a pendingApproval upgrade request (zero code/worktree/plugin side effects).",
+        &[
+            req("requestId", Str, "Upgrade request ID in pendingApproval status"),
+            req("triageSummary", Str, "Read-only impact & risk triage summary"),
+            opt("category", StrEnum(&["low_risk_plugin", "high_risk_plugin", "kernel_ota"]), "Optional refined risk category"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Allowed only while status == pendingApproval. Never creates worktrees, edits files, compiles, or stages plugins before human Gate 1 approval."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
@@ -1462,7 +1518,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).expose(R::ALL)
         .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply to close."),
 
@@ -1553,6 +1609,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
             opt_for("userReply", Str, "", R::USER_FACING),
+            opt_for("needsUserCorrection", Bool, "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).", R::USER_FACING),
             opt_for("content", Str, "", R::SUB_REVIEWER),
             opt("steps", ObjArray(PLAN_STEP_PARAMS), ""),
             opt("params", AnyObj, ""),
@@ -2047,6 +2104,11 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[req("sessionId", Str, "")],
     ),
     http_op(
+        "agent.session_revive",
+        "human_ui_only",
+        &[req("sessionId", Str, ""), opt("confirmTransferIngress", Bool, "")],
+    ),
+    http_op(
         "agent.session_rename",
         "human_ui_only",
         &[req("sessionId", Str, ""), req("title", Str, "")],
@@ -2245,6 +2307,27 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("reason", Str, ""),
         ],
     ),
+    http_op(
+        "plugin.set_auto_evolve",
+        "human_ui_only",
+        &[req("enabled", Bool, "")],
+    ),
+    http_op(
+        "upgrade.approve",
+        "human_ui_only",
+        &[
+            req("requestId", Str, ""),
+            opt("autoPromoteLowRisk", Bool, ""),
+        ],
+    ),
+    http_op(
+        "upgrade.reject",
+        "human_ui_only",
+        &[
+            req("requestId", Str, ""),
+            opt("reason", Str, ""),
+        ],
+    ),
     http_op("qqbot.qr_start", "human_ui_only", &[]),
     http_op("qqbot.qr_cancel", "human_ui_only", &[]),
     http_op("qqbot.pair_code", "human_ui_only", &[]),
@@ -2284,6 +2367,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("runtime.set_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op("runtime.set_busy_input_mode", "human_ui_only", &[req("mode", Str, "")]),
     http_op("runtime.set_memory_audit_trigger_mode", "human_ui_only", &[req("mode", Str, "")]),
+    http_op("runtime.set_self_source_repo", "human_ui_only", &[opt("selfSourceRepoPath", Str, "")]),
     http_op(
         "runtime.resolve_startup_gate",
         "human_ui_only",

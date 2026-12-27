@@ -8,9 +8,9 @@
 use chrono::Utc;
 use ha_operators::fsm::{
     evaluate_plugin_lifecycle_transition, evaluate_plugin_observation_verdict,
-    evaluate_plugin_promotion_authority, is_rehearsal_receipt_valid, is_risk_tier_high_or_kernel,
-    validate_plugin_manifest, PluginLifecycleOp, PluginObservationVerdict,
-    PluginPromotionDecision,
+    evaluate_plugin_promotion_authority_with_gate1, is_rehearsal_receipt_valid,
+    plan_lkg_retention_pruning, validate_plugin_manifest, PluginLifecycleOp,
+    PluginObservationVerdict, PluginPromotionDecision, DEFAULT_PLUGIN_HEALTHY_RETENTION,
 };
 use ha_types::atomic_fs::atomic_write_str;
 use ha_types::{
@@ -115,6 +115,9 @@ impl PluginRegistry {
     }
 
     /// Validates and persists a versioned plugin manifest (and optional bundle files) atomically.
+    ///
+    /// Version directories are immutable: attempting to overwrite a version directory that already
+    /// contains `plugin.manifest.json` fails closed with an error.
     pub fn stage_plugin_bundle(
         &self,
         manifest: &PluginManifest,
@@ -123,6 +126,15 @@ impl PluginRegistry {
         validate_plugin_manifest(manifest)?;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let version_dir = self.version_dir(&manifest.plugin_id, &manifest.version);
+        let manifest_path = self.manifest_path(&manifest.plugin_id, &manifest.version);
+        if manifest_path.exists() {
+            return Err(format!(
+                "immutable version directory already exists for {}@{} ({}): refusing to overwrite",
+                manifest.plugin_id,
+                manifest.version,
+                version_dir.display()
+            ));
+        }
         ha_store::ensure_dir_exists(&version_dir)
             .map_err(|e| format!("failed to create {}: {e}", version_dir.display()))?;
 
@@ -139,7 +151,6 @@ impl PluginRegistry {
 
         let manifest_json = serde_json::to_string_pretty(manifest)
             .map_err(|e| format!("failed to serialize plugin manifest: {e}"))?;
-        let manifest_path = self.manifest_path(&manifest.plugin_id, &manifest.version);
         atomic_write_str(&manifest_path, &manifest_json)
             .map_err(|e| format!("failed to write {}: {e}", manifest_path.display()))?;
 
@@ -253,13 +264,24 @@ impl PluginRegistry {
         Ok(out)
     }
 
-    /// Enforces `PLUGIN_PROMOTION_AUTHORITY_TABLE` and `PLUGIN_LIFECYCLE_TRANSITIONS` before
-    /// advancing a candidate version into `Draining`.
+    /// Enforces `PLUGIN_PROMOTION_AUTHORITY_TABLE` (defaulting `gate1_auto_promote_opted_in = false`)
+    /// and `PLUGIN_LIFECYCLE_TRANSITIONS` before advancing a candidate version into `Draining`.
     pub fn evaluate_and_promote_plugin(
         &self,
         plugin_id: &str,
         version: &str,
         human_confirmed: bool,
+    ) -> Result<PromotePluginOutcome, String> {
+        self.evaluate_and_promote_plugin_with_gate1(plugin_id, version, human_confirmed, false)
+    }
+
+    /// Enforces Gate 2 promotion authority with explicit Gate 1 `autoPromoteLowRisk` opt-in.
+    pub fn evaluate_and_promote_plugin_with_gate1(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        human_confirmed: bool,
+        gate1_auto_promote_opted_in: bool,
     ) -> Result<PromotePluginOutcome, String> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state()?;
@@ -272,9 +294,13 @@ impl PluginRegistry {
             .last_receipt
             .as_ref()
             .is_some_and(|r| is_rehearsal_receipt_valid(r, plugin_id, version));
-        let is_high_or_kernel = is_risk_tier_high_or_kernel(entry.risk_tier);
 
-        match evaluate_plugin_promotion_authority(receipt_valid, is_high_or_kernel, human_confirmed) {
+        match evaluate_plugin_promotion_authority_with_gate1(
+            entry.risk_tier,
+            receipt_valid,
+            human_confirmed,
+            gate1_auto_promote_opted_in,
+        ) {
             PluginPromotionDecision::RejectMissingRehearsal => {
                 Ok(PromotePluginOutcome::RejectedMissingRehearsal {
                     reason: format!(
@@ -390,8 +416,112 @@ impl PluginRegistry {
         }
         entry.updated_at_ms = now_ms;
         let out = entry.clone();
+        if verdict == PluginObservationVerdict::PromoteToLkg {
+            self.prune_old_versions_locked(
+                &mut state,
+                plugin_id,
+                DEFAULT_PLUGIN_HEALTHY_RETENTION,
+            )?;
+        }
         self.save_state_locked(&mut state)?;
         Ok((out, verdict))
+    }
+
+    fn prune_old_versions_locked(
+        &self,
+        state: &mut PluginRegistryState,
+        plugin_id: &str,
+        keep_healthy: usize,
+    ) -> Result<Vec<String>, String> {
+        let versions_root = self.root.join(plugin_id).join("versions");
+        let (active, lkg, mut ordered_versions) = match state.plugins.get(plugin_id) {
+            Some(entry) => (
+                entry.active_version.clone(),
+                entry.lkg_version.clone(),
+                entry.staged_versions.clone(),
+            ),
+            None => (None, None, Vec::new()),
+        };
+
+        if versions_root.is_dir() {
+            let mut extra_disk: Vec<(std::time::SystemTime, String)> = Vec::new();
+            let read_dir = fs::read_dir(&versions_root).map_err(|e| {
+                format!(
+                    "failed to read plugin versions dir {}: {e}",
+                    versions_root.display()
+                )
+            })?;
+            for item in read_dir {
+                let dir_entry =
+                    item.map_err(|e| format!("failed to read version dir entry: {e}"))?;
+                let path = dir_entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(name) = dir_entry.file_name().to_str().map(ToString::to_string) else {
+                    continue;
+                };
+                if ordered_versions.iter().any(|v| v == &name) {
+                    continue;
+                }
+                let mtime = dir_entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                extra_disk.push((mtime, name));
+            }
+            extra_disk.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, name) in extra_disk {
+                ordered_versions.push(name);
+            }
+        }
+
+        let refs: Vec<&str> = ordered_versions.iter().map(String::as_str).collect();
+        let pruned = plan_lkg_retention_pruning(
+            &refs,
+            active.as_deref(),
+            lkg.as_deref(),
+            keep_healthy,
+        );
+        if pruned.is_empty() {
+            return Ok(pruned);
+        }
+
+        for ver in &pruned {
+            if ver.is_empty() || ver.contains("..") || ver.contains('/') || ver.contains('\\') {
+                return Err(format!("refusing to prune unsafe version name: '{ver}'"));
+            }
+            let dir = versions_root.join(ver);
+            if dir.exists() {
+                fs::remove_dir_all(&dir).map_err(|e| {
+                    format!("failed to prune old plugin version {}: {e}", dir.display())
+                })?;
+            }
+        }
+
+        if let Some(entry) = state.plugins.get_mut(plugin_id) {
+            entry
+                .staged_versions
+                .retain(|v| !pruned.iter().any(|p| p == v));
+            entry.updated_at_ms = Self::now_ms();
+        }
+        Ok(pruned)
+    }
+
+    /// Prunes older immutable plugin version directories while keeping `active`, `lkg`, and up to
+    /// `keep_healthy` newest versions.
+    pub fn prune_old_versions(
+        &self,
+        plugin_id: &str,
+        keep_healthy: usize,
+    ) -> Result<Vec<String>, String> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.load_state()?;
+        let pruned = self.prune_old_versions_locked(&mut state, plugin_id, keep_healthy)?;
+        if !pruned.is_empty() && state.plugins.contains_key(plugin_id) {
+            self.save_state_locked(&mut state)?;
+        }
+        Ok(pruned)
     }
 
     /// Explicitly rolls back `plugin_id` to its recorded `lkg_version`.

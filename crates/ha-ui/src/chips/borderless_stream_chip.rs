@@ -10,12 +10,12 @@ use crate::icons::{render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic,
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
     render_execution_chain_svg,
-    render_history_footer_link, render_planar_group_box,
+    render_history_task_tree_item_html, render_planar_group_box,
     render_present_deck_html, render_sec_label, render_sec_label_raw, render_tool_trace_fold,
     ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
-    escape_html, is_role_always_visible, is_task_currently_active,
+    build_task_tree_nodes, escape_html, is_role_always_visible, is_task_currently_active,
     is_task_runtime_actively_working, render_inline_image_card_html, render_safe_markdown_html,
     resolve_role_display_label, resolve_task_role_badge, task_dot_css_class, task_effective_dot_css_class,
     task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
@@ -61,6 +61,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub has_older_chat: bool,
     pub ceo_global_active_tasks: Vec<&'a TaskSnapshot>,
     pub project_active_tasks: Vec<&'a TaskSnapshot>,
+    pub project_history_tasks: Vec<&'a TaskSnapshot>,
     pub project_history_count: usize,
     pub turns: &'a [ConversationTurnEntry],
     pub selected_turn_id: Option<&'a str>,
@@ -111,6 +112,7 @@ struct StreamSceneProjection<'a> {
     header_subtitle: String,
     ceo_global_active_tasks: Vec<&'a TaskSnapshot>,
     project_active_tasks: Vec<&'a TaskSnapshot>,
+    project_history_tasks: Vec<&'a TaskSnapshot>,
     project_history_count: usize,
     role_tabs: Vec<RoleTabView>,
     drill_task: Option<&'a TaskSnapshot>,
@@ -140,6 +142,7 @@ fn project_ceo_scene<'a>(
             })
             .collect(),
         project_active_tasks: Vec::new(),
+        project_history_tasks: Vec::new(),
         project_history_count: 0,
         role_tabs: Vec::new(),
         drill_task: None,
@@ -190,10 +193,12 @@ fn project_project_scene<'a>(
         .copied()
         .filter(|t| is_task_currently_active(t))
         .collect();
-    let project_history_count = lane_tasks
+    let project_history_tasks: Vec<&TaskSnapshot> = lane_tasks
         .iter()
+        .copied()
         .filter(|t| !is_task_currently_active(t))
-        .count();
+        .collect();
+    let project_history_count = project_history_tasks.len();
 
     let role_tabs: Vec<RoleTabView> = agents
         .iter()
@@ -232,6 +237,7 @@ fn project_project_scene<'a>(
         ),
         ceo_global_active_tasks: Vec::new(),
         project_active_tasks,
+        project_history_tasks,
         project_history_count,
         role_tabs,
         drill_task: None,
@@ -280,6 +286,7 @@ fn project_drill_scene<'a>(store: &'a UiV2AppStore) -> StreamSceneProjection<'a>
         header_subtitle: format!("{drill_project_name} · {drill_role_label}"),
         ceo_global_active_tasks: Vec::new(),
         project_active_tasks: Vec::new(),
+        project_history_tasks: Vec::new(),
         project_history_count: 0,
         role_tabs: Vec::new(),
         drill_task,
@@ -315,6 +322,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         header_subtitle,
         ceo_global_active_tasks,
         project_active_tasks,
+        project_history_tasks,
         project_history_count,
         role_tabs,
         drill_task,
@@ -401,6 +409,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         has_older_chat,
         ceo_global_active_tasks,
         project_active_tasks,
+        project_history_tasks,
         project_history_count,
         turns,
         selected_turn_id: store.selected_turn_id.as_deref(),
@@ -724,7 +733,7 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
         },
         |step| {
             format!(
-                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row">{glyph}<span class="v2-live-step-title">{}</span>{ts_html}<span class="v2-live-step-chevron" aria-hidden="true">›</span></summary><pre class="v2-live-step-detail">{}</pre></details>"#,
+                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row">{glyph}<span class="v2-live-step-title">{}</span>{ts_html}<span class="v2-live-step-chevron" aria-hidden="true">▸</span></summary><pre class="v2-live-step-detail">{}</pre></details>"#,
                 escape_html(&step.title),
                 escape_html(&step.detail)
             )
@@ -888,7 +897,8 @@ fn render_live_turn_block_html(
         mux::mux2(is_running, "v2-live-breathe-dot", "v2-live-breathe-dot is-idle"),
     );
     let headline_cls = mux::mux2(is_running, "v2-live-headline is-active", "v2-live-headline");
-    let chevron = mux::mux2(is_open, "▾", "▸");
+    let (toggle_lbl, chevron) = mux::mux2(is_open, ("收起", "▾"), ("展开", "▸"));
+    let chev_open_cls = mux::mux2(is_open, " is-open", "");
 
     let mut out = format!(r#"<div class="v2-live-turn-box" data-live-task-id="{tid}">"#);
     out.push_str(&mux::mux2_lazy(
@@ -898,7 +908,7 @@ fn render_live_turn_block_html(
         |meta_html| format!(r#"<div class="v2-live-telemetry-row">{meta_html}</div>"#),
     ));
     out.push_str(&format!(
-        r#"<div class="v2-live-head-row"><button type="button" class="v2-live-headline-btn" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="{dot_cls}" aria-hidden="true"></span><span class="{headline_cls}">{}</span><span class="v2-live-chevron" aria-hidden="true">{chevron}</span></button><button type="button" class="v2-live-drill-link" data-drill-task="{tid}">查看轨迹 ›</button></div>"#,
+        r#"<div class="v2-live-head-row"><button type="button" class="v2-live-headline-btn" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="{dot_cls}" aria-hidden="true"></span><span class="{headline_cls}">{}</span><span class="v2-live-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button><button type="button" class="v2-live-drill-link" data-drill-task="{tid}">查看轨迹 ›</button></div>"#,
         escape_html(&fold_key),
         escape_html(headline)
     ));
@@ -1278,7 +1288,8 @@ fn render_live_inline_turn_html(
     );
     let fold_key = format!("live_stream:{}", task.task_id);
     let is_open = vm.folds.is_open(&fold_key);
-    let chevron = mux::mux2_lazy(is_open, (), |_| "▾", |_| "›");
+    let (toggle_lbl, chevron) = mux::mux2(is_open, ("收起", "▾"), ("展开", "▸"));
+    let chev_open_cls = mux::mux2(is_open, " is-open", "");
     let thinking_live = thinking_active || streaming_reasoning;
     // Collapsed: only the single header line (latest command or latest thinking).
     // Expanded: full thinking stream, step history, and prose.
@@ -1315,7 +1326,7 @@ fn render_live_inline_turn_html(
         },
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn" data-live-turn-task="{tid}"><div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span><button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -3078,13 +3089,41 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
             escape_html(&qp.text)
         ));
     }
-    out.push_str(&mux::mux2_lazy(vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0, (), |_| {
-            render_history_footer_link(&format!(
-                "已完成任务已收拢（{} 项）",
-                vm.project_history_count
-            ))
-        }, |_| String::new()));
+    out.push_str(&mux::mux2_lazy(
+        vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0,
+        vm,
+        render_inline_history_fold,
+        |_| String::new(),
+    ));
     out
+}
+
+fn render_inline_history_fold(vm: &StreamCanvasViewModel<'_>) -> String {
+    let fold_key = format!("chat_history:{}", vm.active_agent_key);
+    let fold_key_esc = escape_html(&fold_key);
+    let is_open = vm.folds.is_open(&fold_key);
+    let (badge_lbl, badge_arrow) = mux::mux2(is_open, ("收起", "▾"), ("展开", "▸"));
+    let open_cls = mux::mux2(is_open, " is-open", "");
+    let body_html = mux::mux2_lazy(
+        is_open,
+        (vm, fold_key_esc.as_str()),
+        |(vm, fold_key_esc)| {
+            let tree = build_task_tree_nodes(&vm.project_history_tasks);
+            let mut body = String::from(r#"<div class="v2-chat-history-body">"#);
+            for node in &tree {
+                body.push_str(&render_history_task_tree_item_html(node, vm.folds));
+            }
+            body.push_str(&format!(
+                r#"<div class="v2-chat-history-foot"><button type="button" class="v2-chat-history-collapse-btn" data-toggle-fold="{fold_key_esc}">收起历史任务 ▴</button></div></div>"#
+            ));
+            body
+        },
+        |_| String::new(),
+    );
+    format!(
+        r#"<section class="v2-chat-history-fold{open_cls}" data-chat-history-fold="1"><div class="v2-chat-history-head"><button type="button" class="v2-chat-history-toggle" data-toggle-fold="{fold_key_esc}" aria-expanded="{is_open}"><span class="v2-chat-history-label">已完成任务（{} 项）</span><span class="v2-fold-pill{open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{badge_lbl}</span><span class="v2-fold-badge-arrow">{badge_arrow}</span></span></button><button type="button" class="v2-chat-history-panel-link" data-goto-panel="history">查看任务历史 ›</button></div>{body_html}</section>"#,
+        vm.project_history_count
+    )
 }
 
 fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
@@ -3147,6 +3186,13 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     mux::mux2(s.title.trim().is_empty(), s.session_id.as_str(), s.title.as_str()),
                 );
                 let dot = mux::mux2(s.has_live_task, r#"<span class="dot live"></span>"#, "");
+                let ingress_tag = mux::mux2(
+                    !vm.session_strip_is_ceo
+                        && vm.session_strip_items.len() > 1
+                        && s.accepts_external_ingress,
+                    r#"<span class="v2-sess-ingress-tag" title="当前唯一外部接收会话" style="margin-left:5px;padding:0 5px;border-radius:999px;font-size:10px;border:1px solid var(--line-2);opacity:0.85;">外部接收</span>"#,
+                    "",
+                );
                 let arch = mux::mux2_lazy(
                     !(vm.session_strip_is_ceo && s.is_main),
                     s,
@@ -3160,7 +3206,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     |_| String::new(),
                 );
                 strip.push_str(&format!(
-                    r#"<div class="v2-sess-chip{act_cls}"><button type="button" class="v2-sess-chip-btn" data-select-chat-session="{}" data-chat-agent-key="{}">{dot}<span>{}</span></button>{arch}</div>"#,
+                    r#"<div class="v2-sess-chip{act_cls}"><button type="button" class="v2-sess-chip-btn" data-select-chat-session="{}" data-chat-agent-key="{}">{dot}<span>{}</span>{ingress_tag}</button>{arch}</div>"#,
                     escape_html(&s.session_id),
                     escape_html(vm.active_agent_key),
                     escape_html(label),
@@ -3182,6 +3228,36 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 |_| String::new(),
             ));
             strip.push_str("</div>");
+            let cur_non_ingress = (!vm.session_strip_is_ceo)
+                .then(|| {
+                    let active = vm
+                        .session_strip_items
+                        .iter()
+                        .find(|s| s.session_id == vm.active_session_id)?;
+                    let other_ingress = vm
+                        .session_strip_items
+                        .iter()
+                        .find(|s| s.accepts_external_ingress && s.session_id != vm.active_session_id)?;
+                    (!active.accepts_external_ingress).then_some(other_ingress)
+                })
+                .flatten();
+            strip.push_str(&mux::mux_opt_lazy(
+                cur_non_ingress,
+                |ing| {
+                    let ing_title = mux::mux2(
+                        ing.title.trim().is_empty(),
+                        ing.session_id.as_str(),
+                        ing.title.as_str(),
+                    );
+                    format!(
+                        r#"<div class="context-notice-pill v2-ingress-readonly-banner" role="status" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line-1);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span>历史会话（只读）· 当前外部接收由「{}」负责</span><button type="button" class="mini-pill-action" data-revive-chat-session="{}" data-chat-agent-key="{}">复活并接管外部接收</button></div>"#,
+                        escape_html(ing_title),
+                        escape_html(vm.active_session_id),
+                        escape_html(vm.active_agent_key),
+                    )
+                },
+                String::new,
+            ));
             strip
         },
         |_| String::new(),
@@ -3801,5 +3877,169 @@ mod tests {
         let busy_html = render_borderless_stream_chip(&store).unwrap();
         assert!(busy_html.contains(r#"class="session-view-toolbar""#));
         assert!(!busy_html.contains("is-idle-collapsed"));
+    }
+
+    #[test]
+    fn inline_chat_history_fold_expands_and_collapses_without_leaving_session() {
+        let mut store = UiV2AppStore::new(1280);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.active_project_id = "proj-hist".into();
+        store.active_agent_key = "proj-hist:explicit".into();
+        store.scene = PrimaryScene::ProjectExplicitSession;
+
+        let mut done_task =
+            test_live_task("task-hist-done", "已完成的构建任务", ha_types::TaskStatus::Succeeded);
+        done_task.project_id = Some("proj-hist".into());
+        done_task.agent_key = Some("proj-hist:explicit".into());
+        done_task.session_id = Some("main".into());
+        let _outcome = store.sse_store.upsert_task_snapshot(None, done_task);
+
+        let closed_html = render_borderless_stream_chip(&store).unwrap();
+        let closed_interactive = closed_html.split(r#"data-session-pane="orchestrator""#).next().unwrap();
+        assert!(closed_interactive.contains(r#"data-toggle-fold="chat_history:proj-hist:explicit""#), "{closed_interactive}");
+        assert!(closed_interactive.contains(r#"aria-expanded="false""#), "{closed_interactive}");
+        assert!(closed_interactive.contains("展开"), "{closed_interactive}");
+        assert!(!closed_interactive.contains("已完成的构建任务"), "collapsed inline history must stay hidden in interactive stream");
+        assert_eq!(closed_html.matches(r#"data-goto-panel="history""#).count(), 1);
+        assert!(closed_html.contains("查看任务历史"));
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "chat_history:proj-hist:explicit".into(),
+            })
+            .unwrap();
+        assert_eq!(store.scene, PrimaryScene::ProjectExplicitSession);
+        let open_html = render_borderless_stream_chip(&store).unwrap();
+        let open_interactive = open_html.split(r#"data-session-pane="orchestrator""#).next().unwrap();
+        assert!(open_interactive.contains(r#"v2-chat-history-body"#), "{open_interactive}");
+        assert!(open_interactive.contains("已完成的构建任务"), "{open_interactive}");
+        assert!(open_interactive.contains("收起历史任务 ▴"), "{open_interactive}");
+        assert!(open_interactive.contains("收起"), "{open_interactive}");
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "chat_history:proj-hist:explicit".into(),
+            })
+            .unwrap();
+        let reclosed_html = render_borderless_stream_chip(&store).unwrap();
+        let reclosed_interactive = reclosed_html.split(r#"data-session-pane="orchestrator""#).next().unwrap();
+        assert!(!reclosed_interactive.contains("v2-chat-history-body"), "{reclosed_interactive}");
+        assert!(!reclosed_interactive.contains("已完成的构建任务"), "{reclosed_interactive}");
+    }
+
+    #[test]
+    fn live_inline_stream_head_renders_explicit_expand_and_collapse_labels() {
+        let mut store = UiV2AppStore::new(1280);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_agent_key = "global:ceo".into();
+        let task = test_live_task("task-live-chev", "执行检查", ha_types::TaskStatus::Running);
+        let _outcome = store.sse_store.upsert_task_snapshot(None, task);
+
+        let closed_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(closed_html.contains(r#"data-toggle-fold="live_stream:task-live-chev" aria-expanded="false""#), "{closed_html}");
+        assert!(closed_html.contains(r#"<span class="v2-fold-badge-lbl">展开</span><span class="v2-fold-badge-arrow">▸</span>"#), "{closed_html}");
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_stream:task-live-chev".into(),
+            })
+            .unwrap();
+        let open_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(open_html.contains(r#"data-toggle-fold="live_stream:task-live-chev" aria-expanded="true""#), "{open_html}");
+        assert!(open_html.contains(r#"<span class="v2-fold-badge-lbl">收起</span><span class="v2-fold-badge-arrow">▾</span>"#), "{open_html}");
+
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_stream:task-live-chev".into(),
+            })
+            .unwrap();
+        let reclosed_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(reclosed_html.contains(r#"data-toggle-fold="live_stream:task-live-chev" aria-expanded="false""#), "{reclosed_html}");
+        assert!(reclosed_html.contains(r#"<span class="v2-fold-badge-lbl">展开</span><span class="v2-fold-badge-arrow">▸</span>"#), "{reclosed_html}");
+    }
+
+    #[test]
+    fn non_ingress_session_shows_revive_banner_and_confirm_modal_flow() {
+        let mut store = UiV2AppStore::new(1280);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.live_sync_enabled = true;
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "proj-ing".into();
+        store.active_agent_key = "proj-ing:explicit".into();
+        store.active_session_id = "main".into();
+        store.sessions_by_agent.insert(
+            "proj-ing:explicit".into(),
+            vec![
+                crate::store::ChatSessionSummary {
+                    session_id: "main".into(),
+                    title: "旧主会话".into(),
+                    is_main: true,
+                    is_sub_session: false,
+                    has_live_task: false,
+                    accepts_external_ingress: false,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-26T00:00:00Z".into(),
+                    archived: false,
+                },
+                crate::store::ChatSessionSummary {
+                    session_id: "sess-new".into(),
+                    title: "新活跃会话".into(),
+                    is_main: false,
+                    is_sub_session: false,
+                    has_live_task: true,
+                    accepts_external_ingress: true,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-26T01:00:00Z".into(),
+                    archived: false,
+                },
+            ],
+        );
+
+        let stream_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(stream_html.contains("外部接收"), "{stream_html}");
+        assert!(stream_html.contains("历史会话（只读）"), "{stream_html}");
+        assert!(stream_html.contains("新活跃会话"), "{stream_html}");
+        assert!(stream_html.contains(r#"data-revive-chat-session="main""#), "{stream_html}");
+
+        store.pending_ingress_transfer = Some(crate::store::PendingIngressTransfer {
+            agent_key: "proj-ing:explicit".into(),
+            target_session_id: "main".into(),
+            target_title: "旧主会话".into(),
+            current_ingress_session_id: "sess-new".into(),
+            current_ingress_title: "新活跃会话".into(),
+            pending_prompt: Some("继续旧任务".into()),
+        });
+        let shell_html = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(shell_html.contains(r#"id="ha-ingress-transfer-modal""#), "{shell_html}");
+        assert!(shell_html.contains(r#"data-ui-act="confirm-ingress-transfer""#), "{shell_html}");
+        assert!(shell_html.contains(r#"data-ui-act="cancel-ingress-transfer""#), "{shell_html}");
+
+        store.pending_http_effects.clear();
+        let _patches = store
+            .apply_action(UiV2Action::ConfirmIngressTransfer)
+            .unwrap();
+        assert!(store.pending_ingress_transfer.is_none());
+        assert_eq!(store.pending_http_effects.len(), 1);
+        assert_eq!(store.pending_http_effects[0].tag, "chat_send");
+        assert!(store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("\"confirmTransferIngress\":true"));
+
+        store.pending_ingress_transfer = Some(crate::store::PendingIngressTransfer {
+            agent_key: "proj-ing:explicit".into(),
+            target_session_id: "main".into(),
+            target_title: "旧主会话".into(),
+            current_ingress_session_id: "sess-new".into(),
+            current_ingress_title: "新活跃会话".into(),
+            pending_prompt: None,
+        });
+        let _patches = store
+            .apply_action(UiV2Action::CancelIngressTransfer)
+            .unwrap();
+        assert!(store.pending_ingress_transfer.is_none());
     }
 }
