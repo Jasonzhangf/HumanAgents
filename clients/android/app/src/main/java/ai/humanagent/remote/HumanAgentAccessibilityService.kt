@@ -426,10 +426,13 @@ class HumanAgentAccessibilityService : AccessibilityService() {
                 "global_action" -> svc.performNamedGlobalAction(
                     req.optCleanString("globalAction", req.optCleanString("key", "back")),
                 )
-                "wait_for_package" -> waitForPackage(
-                    targetPkg = req.optCleanString("packageName", "").trim(),
-                    timeoutMs = req.optLong("timeoutMs", 8_000L).coerceIn(200L, 30_000L),
-                )
+                "wait_for_package" -> JSONObject().apply {
+                    put("ok", false)
+                    put("blockedReason", "polling_delegated_to_kernel")
+                    put("error", "wait_for_package polling is owned by the Rust kernel via GET /a11y/status")
+                    put("foregroundPackage", currentPackageName())
+                    put("foregroundActivity", currentActivityClass())
+                }
                 else -> JSONObject().apply {
                     put("ok", false)
                     put("error", "Unsupported a11y action: $action")
@@ -466,26 +469,10 @@ class HumanAgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        private fun waitForPackage(targetPkg: String, timeoutMs: Long): JSONObject {
-            if (targetPkg.isEmpty()) return JSONObject().put("ok", false).put("error", "packageName required")
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (System.currentTimeMillis() < deadline) {
-                if (currentPackageName().equals(targetPkg, ignoreCase = true)) {
-                    return JSONObject()
-                        .put("ok", true)
-                        .put("foregroundPackage", currentPackageName())
-                        .put("foregroundActivity", currentActivityClass())
-                }
-                Thread.sleep(150L)
-            }
-            return JSONObject().apply {
-                put("ok", false)
-                put("error", "Timed out waiting for $targetPkg (current=${currentPackageName()})")
-                put("foregroundPackage", currentPackageName())
-                put("foregroundActivity", currentActivityClass())
-            }
-        }
-
+        /**
+         * Thin OS-constant mapper (Fail-Closed). Canonical alias normalization
+         * (`app_switch` -> `recents`, keycodes, etc.) lives in Rust `A11Y_GLOBAL_ACTION_ALIAS_TABLE`.
+         */
         internal fun mapGlobalActionId(name: String): Int? = when (name.trim().lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME

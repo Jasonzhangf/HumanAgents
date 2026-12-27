@@ -6,15 +6,18 @@
 //! port 10087 or forwarding to a peer.
 
 use crate::KernelRuntime;
+use ha_operators::android_storage_policy_op::resolve_android_export_plan;
 use ha_operators::mobile_device_op::{
     classify_a11y_action, classify_sensitive_package, detect_vscreen_conflict_state,
-    evaluate_mobile_security, evaluate_vscreen_conflict, resolve_android_search_engine,
+    evaluate_mobile_security, evaluate_vscreen_conflict, normalize_a11y_action_params,
+    normalize_vscreen_action_params, resolve_a11y_global_action_value,
+    resolve_android_search_engine, resolve_clamped_param_from_table,
     validate_mobile_device_security_config, vscreen_request_json, MobileActionClass,
     MobileDeviceSecurityConfig, MobilePolicyDecision, MobileSecurityVerdict,
-    VScreenConflictVerdict, VScreenHttpRequest, ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL,
-    ANDROID_BRIDGE_TOKEN_FILENAME, ANDROID_BRIDGE_TOKEN_HEADER, MOBILE_DEVICE_SECURITY_FILENAME,
-    VSCREEN_DEFAULT_LOOPBACK_URL, VSCREEN_DEFAULT_TIMEOUT_MS, VSCREEN_HEADER_CLUSTER_SECRET,
-    VSCREEN_TOKEN_FILENAME,
+    VScreenConflictVerdict, VScreenHttpRequest, A11Y_ACTION_DEFAULTS_TABLE,
+    ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL, ANDROID_BRIDGE_TOKEN_FILENAME,
+    ANDROID_BRIDGE_TOKEN_HEADER, MOBILE_DEVICE_SECURITY_FILENAME, VSCREEN_DEFAULT_LOOPBACK_URL,
+    VSCREEN_DEFAULT_TIMEOUT_MS, VSCREEN_HEADER_CLUSTER_SECRET, VSCREEN_TOKEN_FILENAME,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -148,43 +151,13 @@ fn strip_target_device_field(mut body: Value) -> Value {
 }
 
 fn map_android_keycode_to_global_action(raw: &Value) -> Option<&'static str> {
-    if let Some(code) = raw.as_u64() {
-        return match code {
-            3 => Some("home"),
-            4 => Some("back"),
-            24 => Some("volume_up"),
-            25 => Some("volume_down"),
-            26 => Some("power_dialog"),
-            82 => Some("menu"),
-            187 => Some("recents"),
-            223 => Some("lock_screen"),
-            _ => None,
-        };
-    }
-    let s = raw.as_str()?.trim().to_ascii_uppercase();
-    match s.as_str() {
-        "3" | "KEYCODE_HOME" | "HOME" => Some("home"),
-        "4" | "KEYCODE_BACK" | "BACK" => Some("back"),
-        "24" | "KEYCODE_VOLUME_UP" | "VOLUME_UP" => Some("volume_up"),
-        "25" | "KEYCODE_VOLUME_DOWN" | "VOLUME_DOWN" => Some("volume_down"),
-        "26" | "KEYCODE_POWER" | "POWER" | "POWER_DIALOG" => Some("power_dialog"),
-        "82" | "KEYCODE_MENU" | "MENU" => Some("menu"),
-        "187" | "KEYCODE_APP_SWITCH" | "RECENTS" | "APP_SWITCH" => Some("recents"),
-        "223" | "KEYCODE_SLEEP" | "SLEEP" | "LOCK_SCREEN" => Some("lock_screen"),
-        _ => None,
-    }
+    resolve_a11y_global_action_value(raw).ok()
 }
 
 fn is_power_or_sleep_key(raw: &Value) -> bool {
-    if let Some(code) = raw.as_u64() {
-        return matches!(code, 26 | 223);
-    }
-    let Some(s) = raw.as_str() else {
-        return false;
-    };
     matches!(
-        s.trim().to_ascii_uppercase().as_str(),
-        "26" | "KEYCODE_POWER" | "POWER" | "POWER_DIALOG" | "223" | "KEYCODE_SLEEP" | "SLEEP"
+        resolve_a11y_global_action_value(raw).ok(),
+        Some("power_dialog" | "lock_screen")
     )
 }
 
@@ -768,9 +741,23 @@ impl KernelRuntime {
             return (status, enrich_vscreen_ok_payload(val, &sec, Some(&target)));
         }
 
-        // Step 4: Display 0 routes directly to Accessibility bridge (avoiding invalid_display_id
+        // Step 4: Normalize action defaults/clamps via mobile_device_op tables (Fail-Closed).
+        let stripped_body = strip_target_device_field(body);
+        let forward_body = match normalize_vscreen_action_params(action, &stripped_body) {
+            Ok(v) => v,
+            Err(err) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "blockedReason": "invalid_vscreen_params",
+                        "error": err,
+                    }),
+                );
+            }
+        };
+        // Display 0 routes directly to Accessibility bridge (avoiding invalid_display_id
         // on VScreenServer); otherwise call local vscreen-server (127.0.0.1:10087) with token.
-        let forward_body = strip_target_device_field(body);
         if display_id == Some(0) {
             if let Some(fb) = self
                 .try_display0_a11y_fallback(action, &forward_body, is_remote_caller)
@@ -961,6 +948,19 @@ impl KernelRuntime {
         body: Option<&Value>,
         timeout_ms: u64,
     ) -> (u16, Value) {
+        let base_url = Self::android_bridge_base_url();
+        self.call_android_bridge_at(&base_url, method, path, body, timeout_ms)
+            .await
+    }
+
+    pub(crate) async fn call_android_bridge_at(
+        &self,
+        base_url: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout_ms: u64,
+    ) -> (u16, Value) {
         let Some(token) = self.read_android_bridge_token() else {
             return (
                 503,
@@ -974,7 +974,7 @@ impl KernelRuntime {
                 }),
             );
         };
-        let url = format!("{}{}", Self::android_bridge_base_url(), path);
+        let url = format!("{base_url}{path}");
         let mut req = self
             .client
             .request(method, &url)
@@ -1003,12 +1003,28 @@ impl KernelRuntime {
     }
 
     pub async fn android_a11y_status(&self) -> (u16, Value) {
-        self.call_android_bridge(reqwest::Method::GET, "/a11y/status", None, 6_000)
+        let base_url = Self::android_bridge_base_url();
+        self.android_a11y_status_at(&base_url).await
+    }
+
+    pub(crate) async fn android_a11y_status_at(&self, base_url: &str) -> (u16, Value) {
+        self.call_android_bridge_at(base_url, reqwest::Method::GET, "/a11y/status", None, 6_000)
             .await
     }
 
     pub async fn android_a11y_action(
         self: &Arc<Self>,
+        body: Value,
+        is_remote_caller: bool,
+    ) -> (u16, Value) {
+        let base_url = Self::android_bridge_base_url();
+        self.android_a11y_action_with_bridge_url(&base_url, body, is_remote_caller)
+            .await
+    }
+
+    pub(crate) async fn android_a11y_action_with_bridge_url(
+        self: &Arc<Self>,
+        bridge_url: &str,
         body: Value,
         is_remote_caller: bool,
     ) -> (u16, Value) {
@@ -1054,7 +1070,7 @@ impl KernelRuntime {
 
         // Always fetch authoritative foreground package/activity and takeover state from bridge
         // (including ObserveTree / ObserveScreenshot so banking/payment screens cannot be scraped).
-        let (st, info) = self.android_a11y_status().await;
+        let (st, info) = self.android_a11y_status_at(bridge_url).await;
         if (200..300).contains(&st) {
             if package_name.is_none() {
                 package_name = info
@@ -1083,7 +1099,7 @@ impl KernelRuntime {
         }
         if !user_takeover_active {
             let (hst, hval) = self
-                .call_android_bridge(reqwest::Method::GET, "/health", None, 2_000)
+                .call_android_bridge_at(bridge_url, reqwest::Method::GET, "/health", None, 2_000)
                 .await;
             if (200..300).contains(&hst)
                 && hval
@@ -1175,11 +1191,105 @@ impl KernelRuntime {
             }
         }
 
+        // Normalize action defaults/clamps and globalAction alias via mobile_device_op tables.
+        let normalized_body = match normalize_a11y_action_params(raw_action, &body) {
+            Ok(v) => v,
+            Err(err) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "blockedReason": "invalid_a11y_params",
+                        "error": err,
+                    }),
+                );
+            }
+        };
+
+        // `wait_for_package` polling is owned by the Rust kernel (async loop against single-shot
+        // GET /a11y/status) so Android AccessibilityService stays a single-shot atomic executor.
+        if raw_action.eq_ignore_ascii_case("wait_for_package") {
+            let target_pkg = normalized_body
+                .get("packageName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if target_pkg.is_empty() {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "packageName required" }),
+                );
+            }
+            let timeout_ms = resolve_clamped_param_from_table(
+                A11Y_ACTION_DEFAULTS_TABLE,
+                "wait_for_package",
+                "timeoutMs",
+                normalized_body.get("timeoutMs"),
+            )
+            .unwrap_or(8_000);
+            let poll_ms = resolve_clamped_param_from_table(
+                A11Y_ACTION_DEFAULTS_TABLE,
+                "wait_for_package",
+                "pollIntervalMs",
+                normalized_body.get("pollIntervalMs"),
+            )
+            .unwrap_or(150);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+            let mut last_pkg = String::new();
+            let mut last_act = String::new();
+            loop {
+                let (pst, pinfo) = self.android_a11y_status_at(bridge_url).await;
+                if (200..300).contains(&pst) {
+                    last_pkg = pinfo
+                        .get("foregroundPackage")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    last_act = pinfo
+                        .get("foregroundActivity")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if last_pkg.eq_ignore_ascii_case(&target_pkg) {
+                        return (
+                            200,
+                            enrich_vscreen_ok_payload(
+                                json!({
+                                    "ok": true,
+                                    "foregroundPackage": last_pkg,
+                                    "foregroundActivity": last_act,
+                                }),
+                                &sec,
+                                None,
+                            ),
+                        );
+                    }
+                }
+                if std::time::Instant::now() >= deadline {
+                    return (
+                        200,
+                        json!({
+                            "ok": false,
+                            "error": format!("Timed out waiting for {target_pkg} (current={last_pkg})"),
+                            "foregroundPackage": last_pkg,
+                            "foregroundActivity": last_act,
+                        }),
+                    );
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                tokio::time::sleep(remaining.min(std::time::Duration::from_millis(poll_ms))).await;
+            }
+        }
+
         let (mut status, mut val) = self
-            .call_android_bridge(
+            .call_android_bridge_at(
+                bridge_url,
                 reqwest::Method::POST,
                 "/a11y/action",
-                Some(&body),
+                Some(&normalized_body),
                 15_000,
             )
             .await;
@@ -1211,11 +1321,61 @@ impl KernelRuntime {
             .await
     }
 
+    pub fn android_export_plan(&self, file_name: &str, category: &str) -> (u16, Value) {
+        match resolve_android_export_plan(file_name, category) {
+            Ok(plan) => (
+                200,
+                json!({
+                    "ok": true,
+                    "category": plan.category,
+                    "relativeDir": plan.relative_dir,
+                    "sanitizedName": plan.sanitized_name,
+                }),
+            ),
+            Err(err) => (
+                400,
+                json!({
+                    "ok": false,
+                    "blockedReason": "invalid_export_plan",
+                    "error": err,
+                }),
+            ),
+        }
+    }
+
     pub async fn android_export_visible(&self, body: &Value) -> (u16, Value) {
+        let file_name = body
+            .get("fileName")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let category = body
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("download");
+        let plan = match resolve_android_export_plan(file_name, category) {
+            Ok(p) => p,
+            Err(err) => {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "blockedReason": "invalid_export_plan",
+                        "error": err,
+                    }),
+                );
+            }
+        };
+        let mut enriched = body.clone();
+        if let Some(obj) = enriched.as_object_mut() {
+            obj.insert("category".to_string(), json!(plan.category));
+            obj.insert("relativeDir".to_string(), json!(plan.relative_dir));
+            obj.insert("sanitizedName".to_string(), json!(plan.sanitized_name));
+            obj.insert("fileName".to_string(), json!(plan.sanitized_name));
+        }
         self.call_android_bridge(
             reqwest::Method::POST,
             "/storage/export-visible",
-            Some(body),
+            Some(&enriched),
             20_000,
         )
         .await
@@ -1537,6 +1697,104 @@ mod tests {
         assert_eq!(st_act, 403);
         assert_eq!(act_val["decision"], "deny");
 
+        // Negative observe param on a standard (non-banking) app fails closed before touching loopback
+        let (st_bad, bad_val) = rt
+            .vscreen_dispatch_mut_or_observe(
+                &base_url,
+                MobileActionClass::ObserveScreenshot,
+                "/api/vscreen/observe",
+                "/vscreen/observe",
+                json!({ "displayId": 2, "packageName": "com.android.chrome", "maxWidth": -1 }),
+                false,
+            )
+            .await;
+        assert_eq!(st_bad, 400);
+        assert_eq!(bad_val["blockedReason"], "invalid_vscreen_params");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn export_plan_and_export_visible_fail_closed_on_unknown_category() {
+        let (rt, _tmp) = make_test_runtime("export-plan");
+        let (ok_st, ok_val) = rt.android_export_plan("report:1.pdf", "document");
+        assert_eq!(ok_st, 200);
+        assert_eq!(ok_val["category"], "document");
+        assert_eq!(ok_val["relativeDir"], "Documents/HumanAgent");
+        assert_eq!(ok_val["sanitizedName"], "report_1.pdf");
+
+        let (bad_st, bad_val) = rt.android_export_plan("report.pdf", "unknown_cat");
+        assert_eq!(bad_st, 400);
+        assert_eq!(bad_val["blockedReason"], "invalid_export_plan");
+
+        let (vis_bad_st, vis_bad_val) = rt
+            .android_export_visible(&json!({ "fileName": "report.pdf", "category": "other" }))
+            .await;
+        assert_eq!(vis_bad_st, 400);
+        assert_eq!(vis_bad_val["blockedReason"], "invalid_export_plan");
+    }
+
+    #[tokio::test]
+    async fn wait_for_package_polls_single_shot_a11y_status_in_rust() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (rt, tmp) = make_test_runtime("wait-pkg");
+        ha_types::atomic_write_str(&tmp.path().join(ANDROID_BRIDGE_TOKEN_FILENAME), "bridge-tok-123\n").unwrap();
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_srv = Arc::clone(&polls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Remove distracting comment about env var
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let first_line = raw.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET /a11y/status ") {
+                    let c = polls_srv.fetch_add(1, Ordering::SeqCst);
+                    let pkg = if c >= 2 { "com.android.settings" } else { "com.android.launcher" };
+                    json!({
+                        "ok": true,
+                        "foregroundPackage": pkg,
+                        "foregroundActivity": ".Main",
+                        "userTakeoverActive": false
+                    })
+                    .to_string()
+                } else if first_line.starts_with("GET /health ") {
+                    json!({ "ok": true, "userTakeoverActive": false }).to_string()
+                } else {
+                    json!({ "ok": false, "error": "unexpected_route" }).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let (st, val) = rt
+            .android_a11y_action_with_bridge_url(
+                &format!("http://{addr}"),
+                json!({
+                    "action": "wait_for_package",
+                    "packageName": "com.android.settings",
+                    "timeoutMs": 2000,
+                    "pollIntervalMs": 50
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(st, 200);
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["foregroundPackage"], "com.android.settings");
+        assert!(polls.load(Ordering::SeqCst) >= 3);
         srv.abort();
     }
 }

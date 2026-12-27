@@ -97,8 +97,14 @@ class SafAndShareTest {
         )
         assertEquals(
             AndroidLocalBridgeServer.ExportCategory.DOWNLOAD,
-            AndroidLocalBridgeServer.resolveExportCategory("other"),
+            AndroidLocalBridgeServer.resolveExportCategory("download"),
         )
+        assertNull(AndroidLocalBridgeServer.resolveExportCategory("other"))
+        assertNull(AndroidLocalBridgeServer.resolveExportCategory(""))
+        assertTrue(AndroidLocalBridgeServer.isAllowedExportRelativeDir("Download/HumanAgent"))
+        assertTrue(AndroidLocalBridgeServer.isAllowedExportRelativeDir("Documents/HumanAgent"))
+        assertFalse(AndroidLocalBridgeServer.isAllowedExportRelativeDir("../escape"))
+        assertFalse(AndroidLocalBridgeServer.isAllowedExportRelativeDir("Download/Other"))
 
         val qp = AndroidLocalBridgeServer.parseQueryParams("alias=vault&subPath=notes%2Fdaily.md")
         assertEquals("vault", qp["alias"])
@@ -120,10 +126,20 @@ class SafAndShareTest {
             "custom" to "https://example.org/alpine",
             PRootSandboxManager.resolveMirror("https://example.org/alpine/"),
         )
-        assertEquals(
-            "official" to PRootSandboxManager.DEFAULT_ALPINE_MIRROR,
-            PRootSandboxManager.resolveMirror("http://bad.invalid"),
-        )
+        var rejectedInsecure = false
+        try {
+            PRootSandboxManager.resolveMirror("http://bad.invalid")
+        } catch (_: IllegalArgumentException) {
+            rejectedInsecure = true
+        }
+        assertTrue("Expected insecure http:// mirror to fail closed", rejectedInsecure)
+        var rejectedBlank = false
+        try {
+            PRootSandboxManager.resolveMirror("   ")
+        } catch (_: IllegalArgumentException) {
+            rejectedBlank = true
+        }
+        assertTrue("Expected blank mirror to fail closed", rejectedBlank)
 
         val policy = PRootSandboxManager.StoragePolicySnapshot(
             externalReadOnlyByDefault = true,

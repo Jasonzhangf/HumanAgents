@@ -16,7 +16,7 @@
 //! Zero `std::fs` / `std::process` calls in this module (enforced by `ha-operators/build.rs` G7).
 
 use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
-use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
+use pipeline_runtime::operators::{arith, cmp, logic, lut, mux, parse_gate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -1056,6 +1056,234 @@ pub fn classify_a11y_action(action: &str) -> Result<MobileActionClass, String> {
         .ok_or_else(|| format!("unsupported a11y action: {key}"))
 }
 
+// @table:protocols id=mobile_device_op.a11y_global_action_aliases direction=req_in protocol=a11y_global_action_alias
+pub const A11Y_GLOBAL_ACTION_ALIAS_TABLE: &[(&str, &str)] = &[
+    ("back", "back"),
+    ("keycode_back", "back"),
+    ("4", "back"),
+    ("home", "home"),
+    ("keycode_home", "home"),
+    ("3", "home"),
+    ("recents", "recents"),
+    ("app_switch", "recents"),
+    ("keycode_app_switch", "recents"),
+    ("187", "recents"),
+    ("notifications", "notifications"),
+    ("quick_settings", "quick_settings"),
+    ("power_dialog", "power_dialog"),
+    ("power", "power_dialog"),
+    ("keycode_power", "power_dialog"),
+    ("26", "power_dialog"),
+    ("lock_screen", "lock_screen"),
+    ("sleep", "lock_screen"),
+    ("keycode_sleep", "lock_screen"),
+    ("223", "lock_screen"),
+    ("take_screenshot", "take_screenshot"),
+    ("volume_up", "volume_up"),
+    ("keycode_volume_up", "volume_up"),
+    ("24", "volume_up"),
+    ("volume_down", "volume_down"),
+    ("keycode_volume_down", "volume_down"),
+    ("25", "volume_down"),
+    ("menu", "menu"),
+    ("keycode_menu", "menu"),
+    ("82", "menu"),
+];
+
+/// Resolves a global-action alias or Android keycode strictly via `A11Y_GLOBAL_ACTION_ALIAS_TABLE` (Fail-Closed).
+pub fn resolve_a11y_global_action_alias(raw: &str) -> Result<&'static str, String> {
+    let key = raw.trim().to_ascii_lowercase();
+    logic::not(key.is_empty())
+        .then_some(())
+        .ok_or_else(|| "global action alias must not be empty".to_string())?;
+    lut::lookup_value(A11Y_GLOBAL_ACTION_ALIAS_TABLE, &key.as_str())
+        .map_err(|code| format!("global action alias table error: {code}"))?
+        .ok_or_else(|| format!("unsupported globalAction/keycode: {key}"))
+}
+
+/// Resolves a JSON string or integer keycode through `A11Y_GLOBAL_ACTION_ALIAS_TABLE`.
+pub fn resolve_a11y_global_action_value(raw: &Value) -> Result<&'static str, String> {
+    let text = raw
+        .as_u64()
+        .map(|n| n.to_string())
+        .or_else(|| raw.as_str().map(str::to_string))
+        .ok_or_else(|| "globalAction/keycode must be string or non-negative integer".to_string())?;
+    resolve_a11y_global_action_alias(&text)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionParamBoundsRow {
+    pub action: &'static str,
+    pub param: &'static str,
+    pub default_value: u64,
+    pub min_value: u64,
+    pub max_value: u64,
+}
+
+// @table:config id=mobile_device_op.a11y_action_defaults
+pub const A11Y_ACTION_DEFAULTS_TABLE: &[ActionParamBoundsRow] = &[
+    ActionParamBoundsRow { action: "observe_tree", param: "maxNodes", default_value: 250, min_value: 10, max_value: 600 },
+    ActionParamBoundsRow { action: "find_elements", param: "maxResults", default_value: 50, min_value: 1, max_value: 200 },
+    ActionParamBoundsRow { action: "extract_text", param: "maxChars", default_value: 16_000, min_value: 200, max_value: 64_000 },
+    ActionParamBoundsRow { action: "screenshot", param: "maxWidth", default_value: 720, min_value: 240, max_value: 1_440 },
+    ActionParamBoundsRow { action: "screenshot", param: "quality", default_value: 75, min_value: 30, max_value: 95 },
+    ActionParamBoundsRow { action: "swipe", param: "durationMs", default_value: 300, min_value: 50, max_value: 5_000 },
+    ActionParamBoundsRow { action: "pinch", param: "durationMs", default_value: 400, min_value: 100, max_value: 3_000 },
+    ActionParamBoundsRow { action: "wait_for_package", param: "timeoutMs", default_value: 8_000, min_value: 200, max_value: 30_000 },
+    ActionParamBoundsRow { action: "wait_for_package", param: "pollIntervalMs", default_value: 150, min_value: 50, max_value: 2_000 },
+];
+
+// @table:config id=mobile_device_op.vscreen_action_defaults
+pub const VSCREEN_ACTION_DEFAULTS_TABLE: &[ActionParamBoundsRow] = &[
+    ActionParamBoundsRow { action: "launch", param: "settleDelayMs", default_value: 700, min_value: 0, max_value: 10_000 },
+    ActionParamBoundsRow { action: "observe", param: "maxNodes", default_value: 400, min_value: 10, max_value: 600 },
+    ActionParamBoundsRow { action: "observe", param: "maxWidth", default_value: 720, min_value: 160, max_value: 1_440 },
+    ActionParamBoundsRow { action: "observe", param: "quality", default_value: 75, min_value: 20, max_value: 95 },
+    ActionParamBoundsRow { action: "swipe", param: "durationMs", default_value: 300, min_value: 50, max_value: 5_000 },
+];
+
+/// Looks up and clamps a parameter using an `ActionParamBoundsRow` table (Fail-Closed on negative numbers).
+pub fn resolve_clamped_param_from_table(
+    table: &[ActionParamBoundsRow],
+    action: &str,
+    param: &str,
+    raw: Option<&Value>,
+) -> Result<u64, String> {
+    let row = appsdk_table_engine::find_rule(table, |r| {
+        logic::and(cmp::eq(r.action, action), cmp::eq(r.param, param))
+    })
+    .map_err(|code| format!("action defaults table error: {code}"))?
+    .ok_or_else(|| format!("missing defaults row for ({action}, {param})"))?;
+    let present = raw.filter(|v| logic::not(v.is_null()));
+    present.map_or(Ok(row.default_value), |v| {
+        v.as_u64()
+            .map(|n| arith::clamp_u64(n, row.min_value, row.max_value))
+            .ok_or_else(|| format!("invalid non-negative integer for {action}.{param}"))
+    })
+}
+
+/// Returns normalized `(action, params)` defaults for a VScreen request before dispatching to port 10087.
+pub fn normalize_vscreen_action_params(
+    action: MobileActionClass,
+    body: &Value,
+) -> Result<Value, String> {
+    let mut out = body.clone();
+    let is_launch = cmp::eq(action, MobileActionClass::VScreenLaunch);
+    let is_observe = logic::or(
+        cmp::eq(action, MobileActionClass::ObserveTree),
+        cmp::eq(action, MobileActionClass::ObserveScreenshot),
+    );
+    let is_swipe = logic::and(
+        cmp::eq(action, MobileActionClass::VScreenAct),
+        body.get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("swipe")),
+    );
+    let apply_obj = |v: &mut Value, k: &str, val: u64| {
+        v.as_object_mut().into_iter().for_each(|obj| {
+            obj.insert(k.to_string(), json!(val));
+        });
+    };
+    is_launch
+        .then(|| {
+            resolve_clamped_param_from_table(
+                VSCREEN_ACTION_DEFAULTS_TABLE,
+                "launch",
+                "settleDelayMs",
+                out.get("settleDelayMs"),
+            )
+            .map(|v| apply_obj(&mut out, "settleDelayMs", v))
+        })
+        .transpose()?;
+    is_observe
+        .then(|| {
+            let max_nodes = resolve_clamped_param_from_table(
+                VSCREEN_ACTION_DEFAULTS_TABLE,
+                "observe",
+                "maxNodes",
+                out.get("maxNodes"),
+            )?;
+            let max_width = resolve_clamped_param_from_table(
+                VSCREEN_ACTION_DEFAULTS_TABLE,
+                "observe",
+                "maxWidth",
+                out.get("maxWidth"),
+            )?;
+            let quality = resolve_clamped_param_from_table(
+                VSCREEN_ACTION_DEFAULTS_TABLE,
+                "observe",
+                "quality",
+                out.get("quality"),
+            )?;
+            apply_obj(&mut out, "maxNodes", max_nodes);
+            apply_obj(&mut out, "maxWidth", max_width);
+            apply_obj(&mut out, "quality", quality);
+            Ok::<(), String>(())
+        })
+        .transpose()?;
+    is_swipe
+        .then(|| {
+            let args_dur = out.get("args").and_then(|a| a.get("durationMs"));
+            let dur = resolve_clamped_param_from_table(
+                VSCREEN_ACTION_DEFAULTS_TABLE,
+                "swipe",
+                "durationMs",
+                args_dur,
+            )?;
+            out.as_object_mut()
+                .and_then(|o| o.get_mut("args"))
+                .and_then(Value::as_object_mut)
+                .into_iter()
+                .for_each(|args| {
+                    args.insert("durationMs".to_string(), json!(dur));
+                });
+            Ok::<(), String>(())
+        })
+        .transpose()?;
+    Ok(out)
+}
+
+/// Normalizes an Accessibility action payload against `A11Y_ACTION_DEFAULTS_TABLE` and
+/// `A11Y_GLOBAL_ACTION_ALIAS_TABLE` (Fail-Closed on negative numbers or unknown globalAction).
+pub fn normalize_a11y_action_params(raw_action: &str, body: &Value) -> Result<Value, String> {
+    let action_key = raw_action.trim().to_ascii_lowercase();
+    let mut out = body.clone();
+    let apply_table_params = |target: &mut Value, act: &str| -> Result<(), String> {
+        A11Y_ACTION_DEFAULTS_TABLE
+            .iter()
+            .filter(|r| cmp::eq(r.action, act))
+            .try_for_each(|row| {
+                let val = resolve_clamped_param_from_table(
+                    A11Y_ACTION_DEFAULTS_TABLE,
+                    act,
+                    row.param,
+                    target.get(row.param),
+                )?;
+                target.as_object_mut().into_iter().for_each(|obj| {
+                    obj.insert(row.param.to_string(), json!(val));
+                });
+                Ok(())
+            })
+    };
+    apply_table_params(&mut out, &action_key)?;
+    let is_global = cmp::eq(action_key.as_str(), "global_action");
+    is_global
+        .then(|| {
+            let key_val = out
+                .get("globalAction")
+                .or_else(|| out.get("key"))
+                .or_else(|| out.get("keycode"))
+                .ok_or_else(|| "globalAction is required".to_string())?;
+            let canonical = resolve_a11y_global_action_value(key_val)?;
+            out.as_object_mut().into_iter().for_each(|obj| {
+                obj.insert("globalAction".to_string(), json!(canonical));
+            });
+            Ok::<(), String>(())
+        })
+        .transpose()?;
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AndroidSearchEngineRow {
     pub engine: &'static str,
@@ -1388,5 +1616,66 @@ mod tests {
         assert_eq!(resolve_android_search_engine(Some("BAIDU")).unwrap().0, "baidu");
         assert_eq!(resolve_android_search_engine(Some("google")).unwrap().0, "google");
         assert!(resolve_android_search_engine(Some("unknown_engine")).is_err());
+    }
+
+    #[test]
+    fn a11y_global_action_aliases_and_action_defaults_are_table_driven_and_fail_closed() {
+        assert_eq!(resolve_a11y_global_action_alias("app_switch").unwrap(), "recents");
+        assert_eq!(resolve_a11y_global_action_alias("187").unwrap(), "recents");
+        assert_eq!(resolve_a11y_global_action_alias("KEYCODE_HOME").unwrap(), "home");
+        assert_eq!(resolve_a11y_global_action_alias("223").unwrap(), "lock_screen");
+        assert!(resolve_a11y_global_action_alias("unknown_action").is_err());
+        assert_eq!(resolve_a11y_global_action_value(&json!(26)).unwrap(), "power_dialog");
+        assert!(resolve_a11y_global_action_value(&json!(-5)).is_err());
+
+        let vs_obs = normalize_vscreen_action_params(
+            MobileActionClass::ObserveScreenshot,
+            &json!({ "displayId": 2, "maxWidth": 9999, "quality": 5 }),
+        )
+        .unwrap();
+        assert_eq!(vs_obs["maxNodes"], 400);
+        assert_eq!(vs_obs["maxWidth"], 1440);
+        assert_eq!(vs_obs["quality"], 20);
+
+        let vs_launch = normalize_vscreen_action_params(
+            MobileActionClass::VScreenLaunch,
+            &json!({ "displayId": 2, "packageName": "com.android.chrome" }),
+        )
+        .unwrap();
+        assert_eq!(vs_launch["settleDelayMs"], 700);
+
+        let vs_swipe = normalize_vscreen_action_params(
+            MobileActionClass::VScreenAct,
+            &json!({ "displayId": 2, "action": "swipe", "args": { "x": 10, "y": 20, "x2": 10, "y2": 200, "durationMs": 99999 } }),
+        )
+        .unwrap();
+        assert_eq!(vs_swipe["args"]["durationMs"], 5000);
+
+        assert!(normalize_vscreen_action_params(
+            MobileActionClass::ObserveScreenshot,
+            &json!({ "displayId": 2, "maxWidth": -10 }),
+        )
+        .is_err());
+
+        let a11y_global = normalize_a11y_action_params(
+            "global_action",
+            &json!({ "action": "global_action", "globalAction": "app_switch" }),
+        )
+        .unwrap();
+        assert_eq!(a11y_global["globalAction"], "recents");
+
+        let a11y_wait = normalize_a11y_action_params(
+            "wait_for_package",
+            &json!({ "action": "wait_for_package", "packageName": "com.android.settings", "timeoutMs": 50000 }),
+        )
+        .unwrap();
+        assert_eq!(a11y_wait["timeoutMs"], 30000);
+        assert_eq!(a11y_wait["pollIntervalMs"], 150);
+
+        assert!(normalize_a11y_action_params(
+            "global_action",
+            &json!({ "action": "global_action", "globalAction": "bogus" }),
+        )
+        .is_err());
     }
 }

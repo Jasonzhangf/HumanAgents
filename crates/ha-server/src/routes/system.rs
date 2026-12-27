@@ -545,17 +545,87 @@ pub async fn get_android_sandbox_status(
         Ok(method) => method,
         Err(resp) => return resp,
     };
-    match st.runtime.proot_sandbox_status() {
-        Ok(status) => {
-            let mut val = json!(status);
+    match st.runtime.proot_sandbox_plan(None) {
+        Ok(plan) => {
+            let mut val = json!(plan.status);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("authMethod".into(), json!(auth_method));
+                obj.insert("mirrorPresets".into(), json!(plan.mirror_presets));
+                obj.insert("defaultAlpineBranch".into(), json!(plan.default_alpine_branch));
+                obj.insert("seccompRetryExitCodes".into(), json!(plan.seccomp_retry_exit_codes));
+                obj.insert("seccompEarlyExitMs".into(), json!(plan.seccomp_early_exit_ms));
+                obj.insert("tmpMaxAgeSecs".into(), json!(plan.tmp_max_age_secs));
+                obj.insert("tmpMaxBytes".into(), json!(plan.tmp_max_bytes));
+                obj.insert("defaultWritableAllowlist".into(), json!(plan.default_writable_allowlist));
+            }
+            Json(val).into_response()
+        }
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidSandboxPlanBody {
+    #[serde(default)]
+    pub mirror: Option<String>,
+}
+
+pub async fn post_android_sandbox_plan(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    body: Option<Json<AndroidSandboxPlanBody>>,
+) -> Response {
+    let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    let mirror = body.and_then(|Json(b)| b.mirror);
+    match st.runtime.proot_sandbox_plan(mirror.as_deref()) {
+        Ok(plan) => {
+            let mut val = json!(plan);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("ok".into(), json!(true));
                 obj.insert("authMethod".into(), json!(auth_method));
             }
             Json(val).into_response()
         }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidStorageExportPlanBody {
+    pub file_name: String,
+    #[serde(default)]
+    pub category: String,
+}
+
+pub async fn post_android_storage_export_plan(
+    State(st): State<AppState>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<AndroidStorageExportPlanBody>,
+) -> Response {
+    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
+        &st,
+        connect_info.as_ref(),
+        &headers,
+    ) {
+        return resp;
+    }
+    let (status_code, val) = st
+        .runtime
+        .android_export_plan(&body.file_name, &body.category);
+    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(val)).into_response()
 }
 
 pub async fn post_android_sandbox_toggle(
