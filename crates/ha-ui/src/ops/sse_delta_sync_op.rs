@@ -54,7 +54,7 @@ impl SseDeltaStore {
     pub fn upsert_task_snapshot(
         &mut self,
         seq: Option<u64>,
-        incoming: TaskSnapshot,
+        mut incoming: TaskSnapshot,
     ) -> SseMergeOutcome {
         if !self.admit_seq(seq) {
             return SseMergeOutcome::DuplicateOrStaleSeq;
@@ -66,6 +66,7 @@ impl SseDeltaStore {
             {
                 return SseMergeOutcome::StaleTaskEpoch;
             }
+            preserve_non_empty_plan_steps(existing, &mut incoming);
         }
         self.tasks.insert(incoming.task_id.clone(), incoming);
         SseMergeOutcome::Applied
@@ -148,7 +149,10 @@ impl SseDeltaStore {
                 self.last_tasks_version = v;
             }
         }
-        for snap in snapshots {
+        for mut snap in snapshots {
+            if let Some(existing) = self.tasks.get(&snap.task_id) {
+                preserve_non_empty_plan_steps(existing, &mut snap);
+            }
             self.tasks.insert(snap.task_id.clone(), snap);
         }
     }
@@ -167,11 +171,24 @@ impl SseDeltaStore {
         let incoming: Vec<TaskSnapshot> = active_snapshots.into_iter().collect();
         let fresh_ids: std::collections::BTreeSet<String> =
             incoming.iter().map(|s| s.task_id.clone()).collect();
-        for snap in incoming {
+        for mut snap in incoming {
+            if let Some(existing) = self.tasks.get(&snap.task_id) {
+                preserve_non_empty_plan_steps(existing, &mut snap);
+            }
             self.tasks.insert(snap.task_id.clone(), snap);
         }
         self.tasks
             .retain(|id, t| fresh_ids.contains(id) || t.archived || t.status.is_terminal());
+    }
+}
+
+fn preserve_non_empty_plan_steps(existing: &TaskSnapshot, incoming: &mut TaskSnapshot) {
+    if incoming.plan_steps.is_empty()
+        && !existing.plan_steps.is_empty()
+        && incoming.turn_count <= existing.turn_count
+        && incoming.updated_at <= existing.updated_at
+    {
+        incoming.plan_steps = existing.plan_steps.clone();
     }
 }
 
@@ -271,6 +288,48 @@ mod tests {
             SseMergeOutcome::StaleTaskEpoch
         );
         assert_eq!(store.get_task("t-1").unwrap().owner_epoch, 2);
+    }
+
+    #[test]
+    fn preserve_non_empty_plan_steps_prevents_stale_empty_poll_flicker() {
+        let mut store = SseDeltaStore::new();
+        let mut with_plan: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "t-plan",
+            "title": "Plan",
+            "directive": "run",
+            "ownerEpoch": 2,
+            "status": "running",
+            "turnCount": 5,
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:02:00Z"
+        }))
+        .unwrap();
+        with_plan.plan_steps = vec![ha_types::PlanStep {
+            id: "s1".into(),
+            title: "步骤一".into(),
+            status: ha_types::PlanStepStatus::InProgress,
+            previous_title: None,
+        }];
+        assert_eq!(
+            store.upsert_task_snapshot(Some(1), with_plan),
+            SseMergeOutcome::Applied
+        );
+
+        let stale_empty: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "t-plan",
+            "title": "Plan",
+            "directive": "run",
+            "ownerEpoch": 2,
+            "status": "running",
+            "turnCount": 5,
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z"
+        }))
+        .unwrap();
+        store.merge_tasks(Some(2), [stale_empty.clone()]);
+        assert_eq!(store.get_task("t-plan").unwrap().plan_steps.len(), 1);
+        store.reconcile_active_tasks(Some(3), [stale_empty]);
+        assert_eq!(store.get_task("t-plan").unwrap().plan_steps.len(), 1);
     }
 
     #[test]

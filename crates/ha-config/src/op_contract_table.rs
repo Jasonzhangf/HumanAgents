@@ -2154,6 +2154,16 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[req("sessionId", Str, "")],
     ),
     http_op(
+        "agent.session_restore",
+        "human_ui_only",
+        &[req("sessionId", Str, "")],
+    ),
+    http_op(
+        "agent.session_delete",
+        "human_ui_only",
+        &[req("sessionId", Str, "")],
+    ),
+    http_op(
         "agent.session_remove",
         "human_ui_only",
         &[opt("seq", Int, ""), opt("sessionId", Str, "")],

@@ -131,6 +131,30 @@ pub fn on_chat_session_archived(store: &mut UiV2AppStore, agent_key: &str, sessi
     );
 }
 
+pub fn on_chat_session_deleted(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    push_op_json(
+        store,
+        &format!("op:agent.session_delete:{agent_key}"),
+        "agent",
+        agent_key,
+        "session_delete",
+        &format!("\"sessionId\":{}", q(session_id)),
+    );
+}
+
+pub fn on_chat_session_restored(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    push_op_json(
+        store,
+        &format!("op:agent.session_restore:{agent_key}"),
+        "agent",
+        agent_key,
+        "session_restore",
+        &format!("\"sessionId\":{}", q(session_id)),
+    );
+}
+
 pub fn on_chat_session_revived(
     store: &mut UiV2AppStore,
     agent_key: &str,
@@ -1306,6 +1330,8 @@ pub fn ingest_http_response(
     });
     let has_create_prefix = tag.starts_with("op:agent.session_create:");
     let has_archive_prefix = tag.starts_with("op:agent.session_archive:");
+    let has_delete_prefix = tag.starts_with("op:agent.session_delete:");
+    let has_restore_prefix = tag.starts_with("op:agent.session_restore:");
     let has_revive_prefix = tag.starts_with("op:agent.session_revive:");
     when(has_create_prefix, || {
         let ak = tag
@@ -1355,6 +1381,79 @@ pub fn ingest_http_response(
             &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
         );
         queue_session_hydration(store, &ak);
+        when(store.global_search_open, || {
+            queue_session_search(store);
+        });
+    });
+    when(has_delete_prefix, || {
+        let ak = tag
+            .strip_prefix("op:agent.session_delete:")
+            .unwrap_or(&store.active_agent_key)
+            .to_string();
+        let deleted_sid = str_or(&val, "deletedSessionId", "sessionId").map(str::to_string);
+        on_some(deleted_sid.as_deref(), |dsid| {
+            on_some(store.sessions_by_agent.get_mut(&ak), |list| {
+                list.retain(|s| s.session_id != dsid);
+            });
+            store
+                .global_search_hits
+                .retain(|h| !(h.agent_key == ak && h.session_id == dsid));
+        });
+        on_some(str_or(&val, "nextSessionId", "next_session_id"), |next_sid| {
+            when(
+                store.active_agent_key == ak
+                    && deleted_sid.as_deref() == Some(store.active_session_id.as_str()),
+                || {
+                    let norm_next = ha_types::normalize_session_id(Some(next_sid));
+                    store.active_session_id = norm_next.clone();
+                    when(!store.is_ceo_agent_key(&ak), || {
+                        store
+                            .active_session_by_agent
+                            .insert(ak.clone(), norm_next);
+                    });
+                },
+            );
+        });
+        store.remote_flags.status_notice = Some("会话已删除".to_string());
+        let enc = urlencode_component(&ak);
+        push_get_effect(
+            store,
+            &format!("agent_sessions:{ak}"),
+            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+        );
+        queue_session_hydration(store, &ak);
+        when(store.global_search_open, || {
+            queue_session_search(store);
+        });
+    });
+    when(has_restore_prefix, || {
+        let ak = tag
+            .strip_prefix("op:agent.session_restore:")
+            .unwrap_or(&store.active_agent_key)
+            .to_string();
+        let restored_sid = str_or(&val, "restoredSessionId", "sessionId").map(str::to_string);
+        on_some(val.get("sessions").and_then(Value::as_array), |arr| {
+            store
+                .sessions_by_agent
+                .insert(ak.clone(), parse_session_summary_list(arr));
+        });
+        on_some(restored_sid.as_deref(), |rsid| {
+            for h in &mut store.global_search_hits {
+                when(h.agent_key == ak && h.session_id == rsid, || {
+                    h.archived = false;
+                });
+            }
+        });
+        store.remote_flags.status_notice = Some("会话已恢复".to_string());
+        let enc = urlencode_component(&ak);
+        push_get_effect(
+            store,
+            &format!("agent_sessions:{ak}"),
+            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+        );
+        when(store.global_search_open, || {
+            queue_session_search(store);
+        });
     });
     when(has_revive_prefix, || {
         let ak = tag
@@ -1521,6 +1620,7 @@ pub fn ingest_sse_event(
                     let steps = parse_plan_steps_value(holder);
                     let detail_steps: Vec<(String, String)> = steps
                         .iter()
+                        .filter(|s| s.status != ha_types::PlanStepStatus::Removed)
                         .map(|s| (plan_step_status_str(s.status).to_string(), s.title.clone()))
                         .collect();
                     let _updated = store.sse_store.update_task_plan_steps(tid, steps);

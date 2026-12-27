@@ -74,8 +74,9 @@ pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProject
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{
-    AgentNode, CallChainStallDiagnosis, ProjectCenterOptions, ProjectNode, ProjectedTask,
-    TaskLiveStats, WorkspaceNode, WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
+    compact_snapshot_for_list_preserving_active_plan, AgentNode, CallChainStallDiagnosis,
+    ProjectCenterOptions, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode,
+    WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
 };
 pub use task_lifecycle::CreateTrustLevel;
 pub use workspace::EnqueuePromptRequest;

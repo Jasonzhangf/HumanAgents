@@ -1079,6 +1079,14 @@ pub enum UiV2Action {
         agent_key: String,
         session_id: String,
     },
+    DeleteChatSession {
+        agent_key: String,
+        session_id: String,
+    },
+    RestoreChatSession {
+        agent_key: String,
+        session_id: String,
+    },
     ReviveChatSession {
         agent_key: String,
         session_id: String,
@@ -1355,6 +1363,14 @@ impl UiV2Action {
                 kind: str_field("kind"),
             }),
             "archive_chat_session" => Ok(Self::ArchiveChatSession {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+            }),
+            "delete_chat_session" => Ok(Self::DeleteChatSession {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+            }),
+            "restore_chat_session" => Ok(Self::RestoreChatSession {
                 agent_key: str_field("agent_key"),
                 session_id: str_field("session_id"),
             }),
@@ -4234,7 +4250,99 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
+                let protected_ceo_main =
+                    self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
+                if !protected_ceo_main {
+                    if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
+                        for s in list.iter_mut() {
+                            if s.session_id == sid {
+                                s.archived = true;
+                            }
+                        }
+                    }
+                    for h in &mut self.global_search_hits {
+                        if h.agent_key == clean_ak && h.session_id == sid {
+                            h.archived = true;
+                        }
+                    }
+                    if self.active_agent_key == clean_ak && self.active_session_id == sid {
+                        let next_sid = self
+                            .sessions_by_agent
+                            .get(&clean_ak)
+                            .and_then(|list| {
+                                list.iter()
+                                    .find(|s| !s.archived && s.session_id != sid)
+                                    .map(|s| s.session_id.clone())
+                            })
+                            .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                        self.active_session_id = next_sid.clone();
+                        if !self.is_ceo_agent_key(&clean_ak) {
+                            self.active_session_by_agent.insert(clean_ak.clone(), next_sid);
+                        }
+                    }
+                }
                 live_sync::on_chat_session_archived(self, &clean_ak, &sid);
+            }
+            UiV2Action::DeleteChatSession {
+                agent_key,
+                session_id,
+            } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                let sid = ha_types::normalize_session_id(Some(&session_id));
+                let protected_ceo_main =
+                    self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
+                if !protected_ceo_main {
+                    if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
+                        list.retain(|s| s.session_id != sid);
+                    }
+                    self.global_search_hits
+                        .retain(|h| !(h.agent_key == clean_ak && h.session_id == sid));
+                    if self.active_agent_key == clean_ak && self.active_session_id == sid {
+                        let next_sid = self
+                            .sessions_by_agent
+                            .get(&clean_ak)
+                            .and_then(|list| {
+                                list.iter()
+                                    .find(|s| !s.archived)
+                                    .map(|s| s.session_id.clone())
+                            })
+                            .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                        self.active_session_id = next_sid.clone();
+                        if !self.is_ceo_agent_key(&clean_ak) {
+                            self.active_session_by_agent.insert(clean_ak.clone(), next_sid);
+                        }
+                    }
+                }
+                live_sync::on_chat_session_deleted(self, &clean_ak, &sid);
+            }
+            UiV2Action::RestoreChatSession {
+                agent_key,
+                session_id,
+            } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                let sid = ha_types::normalize_session_id(Some(&session_id));
+                if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
+                    for s in list.iter_mut() {
+                        if s.session_id == sid {
+                            s.archived = false;
+                        }
+                    }
+                }
+                for h in &mut self.global_search_hits {
+                    if h.agent_key == clean_ak && h.session_id == sid {
+                        h.archived = false;
+                    }
+                }
+                self.remote_flags.status_notice = Some("已恢复会话".to_string());
+                live_sync::on_chat_session_restored(self, &clean_ak, &sid);
             }
             UiV2Action::ReviveChatSession {
                 agent_key,

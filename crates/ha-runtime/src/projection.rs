@@ -54,6 +54,12 @@ fn projection_snapshot_version(t: &ProjectedTask) -> u64 {
     t.snapshot.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()).hash(&mut h);
     t.snapshot.pending_approval.is_some().hash(&mut h);
     t.snapshot.archived.hash(&mut h);
+    t.snapshot.plan_steps.len().hash(&mut h);
+    for step in &t.snapshot.plan_steps {
+        step.id.hash(&mut h);
+        format!("{:?}", step.status).hash(&mut h);
+        step.title.hash(&mut h);
+    }
     format!("{:?}{:?}", t.snapshot.status, t.snapshot.stage).hash(&mut h);
     format!("{:?}", t.runtime_status).hash(&mut h);
     t.semantic_stage.hash(&mut h);
@@ -94,6 +100,26 @@ fn projection_live_stats_epoch(t: &ProjectedTask) -> u64 {
     h.finish()
 }
 
+/// Compacts a `TaskSnapshot` for list/snapshot responses while preserving up to 24 active
+/// (non-`Removed`) plan steps. Frozen `ha_operators::projection_op::compact_snapshot_for_list`
+/// truncates `plan_steps` to 8 *before* filtering `Removed`, which caused SSE/poll oscillation.
+pub fn compact_snapshot_for_list_preserving_active_plan(snap: &mut ha_types::TaskSnapshot) {
+    let active_plan_steps: Vec<ha_types::PlanStep> = snap
+        .plan_steps
+        .iter()
+        .filter(|s| s.status != ha_types::PlanStepStatus::Removed)
+        .take(24)
+        .map(|s| ha_types::PlanStep {
+            id: s.id.clone(),
+            title: s.title.chars().take(120).collect(),
+            status: s.status.clone(),
+            previous_title: None,
+        })
+        .collect();
+    ha_operators::projection_op::compact_snapshot_for_list(snap);
+    snap.plan_steps = active_plan_steps;
+}
+
 impl KernelRuntime {
     /// Serialize one compact list projection through the byte cache. Returned `Bytes` are
     /// ref-counted and concatenated directly into list responses without re-encoding.
@@ -110,7 +136,7 @@ impl KernelRuntime {
                 }
             }
         }
-        ha_operators::projection_op::compact_snapshot_for_list(&mut t.snapshot);
+        compact_snapshot_for_list_preserving_active_plan(&mut t.snapshot);
         let value = serde_json::to_value(&t)
             .map(|v| ha_operators::projection_op::enrich_task_projection_json(v, &t.snapshot))
             .unwrap_or_else(|_| serde_json::json!({}));
@@ -2310,6 +2336,86 @@ impl KernelRuntime {
     };
     (ctx, req)
 }
+}
 
+#[cfg(test)]
+mod plan_compaction_tests {
+    use super::*;
 
+    fn sample_projected_task(plan_steps: Vec<ha_types::PlanStep>) -> ProjectedTask {
+        let mut snap: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-plan-compact",
+            "title": "Plan compaction check",
+            "directive": "verify active plan steps preserved",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z"
+        }))
+        .expect("task snapshot json");
+        snap.plan_steps = plan_steps;
+        ProjectedTask {
+            snapshot: snap,
+            runtime_status: AgentRuntimeStatus::Busy,
+            semantic_stage: String::new(),
+            waiting_on_timer: false,
+            waiting_on_managed_exec: false,
+            running_managed_exec_count: 0,
+            last_activity_at: String::new(),
+            last_execution_at: String::new(),
+            board_lane: ha_operators::fsm::BoardLane::Running,
+            live_stats: ha_types::TaskLiveStats::default(),
+            available_operations: Vec::new(),
+            audit_advice: None,
+            target_path: None,
+            execution_phase: None,
+            tree_effective_status: None,
+            tree_descendant_count: 0,
+            tree_live_descendant_count: 0,
+            attributed_project_id: None,
+            attributed_agent_key: None,
+            stall_diagnosis: None,
+            milestone: None,
+        }
+    }
+
+    #[test]
+    fn compact_snapshot_preserves_active_plan_steps_and_invalidates_cache() {
+        let mut steps = Vec::new();
+        for i in 0..4 {
+            steps.push(ha_types::PlanStep {
+                id: format!("old-{i}"),
+                title: format!("Removed {i}"),
+                status: ha_types::PlanStepStatus::Removed,
+                previous_title: None,
+            });
+        }
+        for i in 0..10 {
+            steps.push(ha_types::PlanStep {
+                id: format!("cur-{i}"),
+                title: format!("Active {i}"),
+                status: if i < 2 {
+                    ha_types::PlanStepStatus::Done
+                } else {
+                    ha_types::PlanStepStatus::Pending
+                },
+                previous_title: None,
+            });
+        }
+        let mut pt = sample_projected_task(steps);
+        let v1 = projection_snapshot_version(&pt);
+        pt.snapshot.plan_steps[6].status = ha_types::PlanStepStatus::InProgress;
+        let v2 = projection_snapshot_version(&pt);
+        assert_ne!(v1, v2, "plan step change must invalidate cached projection bytes");
+
+        compact_snapshot_for_list_preserving_active_plan(&mut pt.snapshot);
+        assert_eq!(pt.snapshot.plan_steps.len(), 10);
+        assert!(pt
+            .snapshot
+            .plan_steps
+            .iter()
+            .all(|s| s.status != ha_types::PlanStepStatus::Removed));
+        assert_eq!(pt.snapshot.plan_steps[0].id, "cur-0");
+        assert_eq!(pt.snapshot.plan_steps[9].id, "cur-9");
+    }
 }
