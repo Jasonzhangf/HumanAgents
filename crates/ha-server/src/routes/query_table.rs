@@ -619,16 +619,18 @@ fn q_plugin_list((st, _q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
-fn q_plugin_cordis_graph((_st, _q): ResourceQueryCall) -> QueryFuture {
-    // TODO(merge): wire rt.plugin_host.cordis_snapshot()
-    sync_json(|| {
-        json!({
-            "ok": true,
-            "fibers": [],
-            "services": [],
-            "scopes": [],
-            "lkgRetention": 3,
-        })
+fn q_plugin_cordis_graph((st, _q): ResourceQueryCall) -> QueryFuture {
+    sync_json(move || {
+        let snapshot = st.runtime.plugin_host.cordis_snapshot();
+        match serde_json::to_value(snapshot) {
+            Ok(mut v) => {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("ok".to_string(), json!(true));
+                }
+                v
+            }
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        }
     })
 }
 

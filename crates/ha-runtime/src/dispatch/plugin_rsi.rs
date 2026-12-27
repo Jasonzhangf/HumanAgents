@@ -324,11 +324,32 @@ pub(crate) async fn op_plugin_promote(ctx: KernelToolCtx<'_>) -> Result<String, 
     let version = ctx
         .args
         .req_str_with("version", "missing required `version`")?;
+    let request_id = ctx.args.opt_str("requestId").filter(|s| !s.trim().is_empty());
+    let gate1_auto_promote_opted_in = match request_id {
+        Some(rid) => ctx
+            .rt
+            .upgrade_inbox
+            .get_request(rid)
+            .ok()
+            .flatten()
+            .is_some_and(|rec| {
+                rec.auto_promote_low_risk
+                    && matches!(
+                        rec.status,
+                        ha_types::UpgradeInboxStatus::Approved
+                            | ha_types::UpgradeInboxStatus::InProgress
+                            | ha_types::UpgradeInboxStatus::RehearsalPassed
+                    )
+            }),
+        None => false,
+    };
     // Kernel tool callers are agents and must NEVER self-grant human confirmation.
+    // `gate1_auto_promote_opted_in` is read solely from the human-approved inbox record,
+    // and only authorizes `Low` risk plugins after verified rehearsal.
     match ctx
         .rt
         .plugin_host
-        .promote_plugin(plugin_id, version, false)
+        .promote_plugin_with_gate1(plugin_id, version, false, gate1_auto_promote_opted_in)
         .await
         .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?
     {
