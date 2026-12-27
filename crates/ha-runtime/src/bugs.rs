@@ -1722,35 +1722,37 @@ pub fn dispatch_bug_via_chip_with_mode(
                 actor,
             )?;
         }
-        if task.snapshot.status == TaskStatus::Created {
-            rt.enqueue_created_task_verified(task_ref.as_str(), &explicit)?;
-        } else if task.snapshot.status == TaskStatus::Queued {
-            // Re-dispatch of an already queued bug task must still actively wake the
-            // explicit Agent queue (never leave it parked after a daemon freeze/restart).
-            let queued_in_queue = {
-                let st = rt.read_scheduler();
-                st.queue.iter().any(|id| id == &task.snapshot.task_id)
-            };
-            if !queued_in_queue {
-                let mut st = rt.write_scheduler();
-                if !st.active.contains(&task.snapshot.task_id)
-                    && st.tasks.contains_key(&task.snapshot.task_id)
-                {
-                    st.queue.push_back(task.snapshot.task_id.clone());
-                }
+        match ha_operators::fsm::bug_dispatch_op::resolve_bug_task_dispatch_action(
+            task.snapshot.status,
+        ) {
+            ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::EnqueueCreated => {
+                rt.enqueue_created_task_verified(task_ref.as_str(), &explicit)?;
             }
-            rt.drain_queue();
+            ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::WakeQueued => {
+                // Re-dispatch of an already queued bug task must still actively wake the
+                // explicit Agent queue (never leave it parked after a daemon freeze/restart).
+                let queued_in_queue = {
+                    let st = rt.read_scheduler();
+                    st.queue.iter().any(|id| id == &task.snapshot.task_id)
+                };
+                if !queued_in_queue {
+                    let mut st = rt.write_scheduler();
+                    if !st.active.contains(&task.snapshot.task_id)
+                        && st.tasks.contains_key(&task.snapshot.task_id)
+                    {
+                        st.queue.push_back(task.snapshot.task_id.clone());
+                    }
+                }
+                rt.drain_queue();
+            }
+            ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::Noop => {}
         }
         let after = rt
             .get_task(task_ref.as_str())
             .map(|p| p.snapshot)
             .unwrap_or_else(|| task.snapshot.clone());
-        let delivery_state = match after.status {
-            TaskStatus::Running => "running",
-            TaskStatus::Queued => "queued",
-            TaskStatus::Created => "created_waiting_resume",
-            _ => "accepted",
-        };
+        let delivery_state =
+            ha_operators::fsm::bug_dispatch_op::resolve_bug_delivery_state_label(after.status);
         Ok(json!({
             "bugId": bug_ref,
             "taskId": task_ref,
@@ -1828,35 +1830,35 @@ pub fn dispatch_bugs_batch_to_explicit(
             if force {
                 new_indices.extend(0..valid.len());
             } else {
+                let snap_refs: Vec<&ha_types::TaskSnapshot> =
+                    existing_tasks.iter().map(|t| &t.snapshot).collect();
                 for (idx, (bug, _, _, _)) in valid.iter().enumerate() {
-                    let existing = existing_tasks.iter().find(|t| {
-                        let s = &t.snapshot;
-                        !s.archived
-                            && s.stage != Some(TaskStage::Closed)
-                            && s.task_category.is_standard()
-                            && s.subagent_role.is_none()
-                            && s.agent_key.as_deref() == Some(explicit.as_str())
-                            && s.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(&bug.bug_id))
-                    });
+                    let existing = ha_operators::fsm::bug_dispatch_op::find_matching_bug_task_index(
+                        &snap_refs,
+                        &explicit,
+                        &bug.bug_id,
+                    )
+                    .map(|i| &existing_tasks[i]);
                     match existing {
-                        Some(t) if matches!(
+                        Some(t) => match ha_operators::fsm::bug_dispatch_op::resolve_bug_task_reuse_bucket(
                             t.snapshot.status,
-                            TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
-                        ) => {
-                            reused_groups
-                                .entry(t.snapshot.task_id.clone())
-                                .or_default()
-                                .push(idx);
-                        }
-                        Some(t) => {
-                            errors.push(json!({
-                                "bugId": bug.bug_id,
-                                "error": format!(
-                                    "Bug {} 已有任务 {} 处于 {:?}，复用不会重新触发执行；如需重新投递请使用「强制再派发」",
-                                    bug.bug_id, t.snapshot.task_id, t.snapshot.status
-                                )
-                            }));
-                        }
+                        ) {
+                            ha_operators::fsm::bug_dispatch_op::BugTaskReuseBucket::ReuseActive => {
+                                reused_groups
+                                    .entry(t.snapshot.task_id.clone())
+                                    .or_default()
+                                    .push(idx);
+                            }
+                            ha_operators::fsm::bug_dispatch_op::BugTaskReuseBucket::ConflictNonActive => {
+                                errors.push(json!({
+                                    "bugId": bug.bug_id,
+                                    "error": format!(
+                                        "Bug {} 已有任务 {} 处于 {:?}，复用不会重新触发执行；如需重新投递请使用「强制再派发」",
+                                        bug.bug_id, t.snapshot.task_id, t.snapshot.status
+                                    )
+                                }));
+                            }
+                        },
                         None => new_indices.push(idx),
                     }
                 }
@@ -1886,11 +1888,13 @@ pub fn dispatch_bugs_batch_to_explicit(
                 let task = rt.get_task(task_id.as_str()).ok_or_else(|| {
                     KernelError::UnknownTask(task_id.clone())
                 })?;
-                match task.snapshot.status {
-                    TaskStatus::Created => {
+                match ha_operators::fsm::bug_dispatch_op::resolve_bug_task_dispatch_action(
+                    task.snapshot.status,
+                ) {
+                    ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::EnqueueCreated => {
                         rt.enqueue_created_task_verified(task_id.as_str(), &explicit)?;
                     }
-                    TaskStatus::Queued => {
+                    ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::WakeQueued => {
                         let queued = {
                             let st = rt.read_scheduler();
                             st.queue.iter().any(|id| id == &task_id)
@@ -1903,18 +1907,16 @@ pub fn dispatch_bugs_batch_to_explicit(
                         }
                         rt.drain_queue();
                     }
-                    _ => {}
+                    ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::Noop => {}
                 }
                 let after = rt
                     .get_task(task_id.as_str())
                     .map(|p| p.snapshot)
                     .unwrap_or_else(|| task.snapshot.clone());
-                let delivery_state = match after.status {
-                    TaskStatus::Running => "running",
-                    TaskStatus::Queued => "queued",
-                    TaskStatus::Created => "created_waiting_resume",
-                    _ => "accepted",
-                };
+                let delivery_state =
+                    ha_operators::fsm::bug_dispatch_op::resolve_bug_delivery_state_label(
+                        after.status,
+                    );
                 let group_ids: Vec<String> = indices
                     .iter()
                     .map(|&idx| valid[idx].0.bug_id.clone())
@@ -2015,31 +2017,35 @@ pub fn dispatch_bugs_batch_to_explicit(
                         )?;
                     }
                 }
-                if task.snapshot.status == TaskStatus::Created {
-                    rt.enqueue_created_task_verified(task_id.as_str(), &explicit)?;
-                } else if task.snapshot.status == TaskStatus::Queued {
-                    let queued = {
-                        let st = rt.read_scheduler();
-                        st.queue.iter().any(|id| id == &task_id)
-                    };
-                    if !queued {
-                        let mut st = rt.write_scheduler();
-                        if !st.active.contains(&task_id) && st.tasks.contains_key(&task_id) {
-                            st.queue.push_back(task_id.clone());
-                        }
+                match ha_operators::fsm::bug_dispatch_op::resolve_bug_task_dispatch_action(
+                    task.snapshot.status,
+                ) {
+                    ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::EnqueueCreated => {
+                        rt.enqueue_created_task_verified(task_id.as_str(), &explicit)?;
                     }
-                    rt.drain_queue();
+                    ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::WakeQueued => {
+                        let queued = {
+                            let st = rt.read_scheduler();
+                            st.queue.iter().any(|id| id == &task_id)
+                        };
+                        if !queued {
+                            let mut st = rt.write_scheduler();
+                            if !st.active.contains(&task_id) && st.tasks.contains_key(&task_id) {
+                                st.queue.push_back(task_id.clone());
+                            }
+                        }
+                        rt.drain_queue();
+                    }
+                    ha_operators::fsm::bug_dispatch_op::BugTaskDispatchAction::Noop => {}
                 }
                 let after = rt
                     .get_task(task_id.as_str())
                     .map(|p| p.snapshot)
                     .unwrap_or_else(|| task.snapshot.clone());
-                let delivery_state = match after.status {
-                    TaskStatus::Running => "running",
-                    TaskStatus::Queued => "queued",
-                    TaskStatus::Created => "created_waiting_resume",
-                    _ => "accepted",
-                };
+                let delivery_state =
+                    ha_operators::fsm::bug_dispatch_op::resolve_bug_delivery_state_label(
+                        after.status,
+                    );
                 for &idx in &new_indices {
                     let bug = &valid[idx].0;
                     dispatched.push(json!({

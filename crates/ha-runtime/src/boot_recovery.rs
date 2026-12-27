@@ -32,32 +32,9 @@ pub fn should_sweep_stale_live_turn_context_on_boot(
     !snap.checkpoints.is_empty()
 }
 
-/// Deterministic per-task poison-pill evaluation outcome (ADR §5.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PoisonPillDecision {
-    Healthy,
-    AlreadyQuarantined,
-    QuarantineCrashLoop { strikes: usize },
-    QuarantineRetryExhausted { retry_count: u64 },
-}
-
-pub(crate) fn evaluate_poison_pill_quarantine(
-    already_quarantined: bool,
-    consecutive_crash_strikes: usize,
-    retry_count: u64,
-) -> PoisonPillDecision {
-    if already_quarantined {
-        PoisonPillDecision::AlreadyQuarantined
-    } else if consecutive_crash_strikes >= ha_types::POISON_PILL_CRASH_THRESHOLD {
-        PoisonPillDecision::QuarantineCrashLoop {
-            strikes: consecutive_crash_strikes,
-        }
-    } else if retry_count >= ha_types::POISON_PILL_RETRY_THRESHOLD {
-        PoisonPillDecision::QuarantineRetryExhausted { retry_count }
-    } else {
-        PoisonPillDecision::Healthy
-    }
-}
+pub(crate) use ha_operators::fsm::poison_pill_op::{
+    evaluate_poison_pill_quarantine, PoisonPillDecision,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

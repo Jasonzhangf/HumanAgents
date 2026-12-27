@@ -219,7 +219,6 @@ impl KernelRuntime {
     }
 
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_task_input_with_delivery_id(
         &self,
         task_id: &str,

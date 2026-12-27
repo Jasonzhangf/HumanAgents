@@ -123,7 +123,7 @@ impl PluginRegistry {
         validate_plugin_manifest(manifest)?;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let version_dir = self.version_dir(&manifest.plugin_id, &manifest.version);
-        fs::create_dir_all(&version_dir)
+        ha_store::ensure_dir_exists(&version_dir)
             .map_err(|e| format!("failed to create {}: {e}", version_dir.display()))?;
 
         if let Some(files) = bundle_files {

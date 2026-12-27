@@ -127,15 +127,11 @@ fn build_rehearsal_manifest(manifest: &PluginManifest, version_dir: &Path) -> Pl
 }
 
 fn cleanup_dir_best_effort(dir: &Path) {
-    if dir.exists() {
-        if let Err(err) = fs::remove_dir_all(dir) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[plugin-host][rehearsal] failed to remove dir {}: {err}",
-                    dir.display()
-                );
-            }
-        }
+    if let Err(err) = ha_store::remove_dir_all_if_exists(dir) {
+        eprintln!(
+            "[plugin-host][rehearsal] failed to remove dir {}: {err}",
+            dir.display()
+        );
     }
 }
 
@@ -156,8 +152,8 @@ pub async fn begin_rehearsal(
 
     let entry = host.registry.begin_rehearsal(plugin_id, version)?;
 
-    if let Err(err) = fs::create_dir_all(&workspace_dir)
-        .and_then(|()| fs::create_dir_all(&sessions_dir))
+    if let Err(err) = ha_store::ensure_dir_exists(&workspace_dir)
+        .and_then(|()| ha_store::ensure_dir_exists(&sessions_dir))
     {
         let failed_receipt = RehearsalReceipt {
             receipt_id: format!("rcpt-{plugin_id}-{version}-{}", now_ms()),
@@ -279,7 +275,6 @@ pub async fn begin_rehearsal(
 /// transitions the plugin lifecycle via `PLUGIN_LIFECYCLE_TRANSITIONS`, and unbinds the
 /// isolated rehearsal route. On failure, stops the candidate sidecar and cleans its workspace;
 /// on pass, keeps the candidate sidecar warm for immediate `promote`.
-#[allow(clippy::too_many_arguments)]
 pub async fn complete_rehearsal(
     host: &PluginHost,
     plugin_id: &str,

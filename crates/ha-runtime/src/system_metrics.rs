@@ -31,7 +31,6 @@ pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
     data_root.join("power-mode.json")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn load_initial_power_mode(
     data_root: &Path,
     cfg_default_enabled: bool,
