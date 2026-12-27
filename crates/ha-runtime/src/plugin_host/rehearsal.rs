@@ -17,7 +17,7 @@ use super::PluginHost;
 use chrono::Utc;
 use ha_operators::fsm::{is_sidecar_transport, validate_plugin_manifest};
 use ha_types::{
-    PluginEntryState, PluginManifest, RehearsalReceipt, SidecarHealthReply,
+    PluginEntryState, PluginManifest, PluginTransport, RehearsalReceipt, SidecarHealthReply,
     DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS,
 };
 use serde::{Deserialize, Serialize};
@@ -27,9 +27,25 @@ use std::time::{Duration, Instant};
 
 /// Internal runtime metrics captured between `begin_rehearsal` and `complete_rehearsal`.
 #[derive(Debug, Clone)]
-pub(crate) struct RehearsalRunMetrics {
+pub struct RehearsalRunMetrics {
     pub crash_count: u32,
+    pub call_count: u32,
+    pub error_count: u32,
+    pub latency_samples_ms: Vec<u64>,
+    pub health_latency_ms: u64,
+    pub rehearsal_task_id: Option<String>,
     pub workspace_dir: PathBuf,
+}
+
+/// Computes the p95 latency in milliseconds from recorded call samples (falling back when empty).
+pub fn compute_p95_ms(samples: &[u64], fallback: u64) -> u64 {
+    if samples.is_empty() {
+        return fallback;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let idx = ((sorted.len() * 95).div_ceil(100)).saturating_sub(1);
+    sorted[idx.min(sorted.len() - 1)]
 }
 
 /// Snapshot returned when a plugin rehearsal session begins successfully.
@@ -39,6 +55,8 @@ pub struct RehearsalSession {
     pub plugin_id: String,
     pub version: String,
     pub rehearsal_project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rehearsal_task_id: Option<String>,
     pub workspace_dir: String,
     pub sessions_dir: String,
     pub rehearsal_mode: String,
@@ -229,6 +247,35 @@ pub async fn begin_rehearsal(
                     ));
                 }
             }
+        } else if manifest.transport == PluginTransport::WasmSandbox {
+            let started = Instant::now();
+            let wasm_path = version_dir.join(&manifest.entrypoint);
+            if let Err(err) = super::wasm_sandbox::validate_wasm_operator_module(&wasm_path) {
+                let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let failed_receipt = RehearsalReceipt {
+                    receipt_id: format!("rcpt-{plugin_id}-{version}-{}", now_ms()),
+                    plugin_id: plugin_id.to_string(),
+                    version: version.to_string(),
+                    rehearsal_project_id: project_id.clone(),
+                    rehearsal_task_id: "rehearsal-wasm-validate".to_string(),
+                    deterministic_checks_passed: false,
+                    e2e_task_passed: false,
+                    crash_count: 0,
+                    error_count: 1,
+                    latency_p95_ms: elapsed_ms,
+                    verified_at_ms: now_ms(),
+                    summary: format!("wasm operator validation failed: {err}"),
+                };
+                if let Err(rec_err) = host.registry.record_rehearsal_receipt(&failed_receipt) {
+                    eprintln!("[plugin-host][rehearsal] failed to record wasm validation failure receipt: {rec_err}");
+                }
+                cleanup_dir_best_effort(&workspace_dir);
+                return Err(format!(
+                    "rehearsal wasm validation failed for {plugin_id}@{version}: {err}"
+                ));
+            }
+            let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            (false, elapsed_ms, None)
         } else {
             (false, 0, None)
         };
@@ -256,6 +303,11 @@ pub async fn begin_rehearsal(
             key,
             RehearsalRunMetrics {
                 crash_count: 0,
+                call_count: 0,
+                error_count: 0,
+                latency_samples_ms: Vec::new(),
+                health_latency_ms,
+                rehearsal_task_id: None,
                 workspace_dir: workspace_dir.clone(),
             },
         );
@@ -264,6 +316,7 @@ pub async fn begin_rehearsal(
         plugin_id: plugin_id.to_string(),
         version: version.to_string(),
         rehearsal_project_id: project_id,
+        rehearsal_task_id: None,
         workspace_dir: workspace_dir.display().to_string(),
         sessions_dir: sessions_dir.display().to_string(),
         rehearsal_mode,

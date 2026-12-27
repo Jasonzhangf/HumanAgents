@@ -14,9 +14,10 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_chip_btn, render_dot_label, render_endpoint_account_chip_with_bootstrap,
-    render_mcp_picker_chip, render_planar_group_box, render_sec_label, ChipBtn, PlanarGroupRow,
-    TabOption,
+    render_chip_btn, render_dot_label, render_empty_group_notice,
+    render_endpoint_account_chip_with_bootstrap, render_entity_action_card,
+    render_mcp_picker_chip, render_planar_group_box, render_sec_label, render_sec_label_spaced,
+    ChipBtn, EntityCardSpec, PlanarGroupRow, TabOption,
 };
 use crate::ops::{
     escape_html, is_android_local_host_mode, is_remote_ui_only_client, is_storage_bridge_client,
@@ -1753,6 +1754,123 @@ fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
     out
 }
 
+fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
+    let auto_on = store.rsi_auto_evolve_enabled;
+    let auto_label = mux::mux2(
+        auto_on,
+        "已开启（每日 02:00 CST 自动回溯进化）",
+        "已暂停（仅手动演练与审批）",
+    );
+    let auto_btn_lbl = mux::mux2(auto_on, "暂停自动进化", "开启自动进化");
+    let mut out = render_sec_label("自主进化总开关（默认关闭）", "RSI");
+    out.push_str(&render_planar_group_box(&[PlanarGroupRow {
+        leading_icon: Some((
+            IconId::SysGear,
+            mux::mux2(auto_on, DotSemantic::Normal, DotSemantic::None),
+        )),
+        title: format!("自主进化：{auto_label}"),
+        subtitle: Some(
+            "关闭时不触发每日自动回溯任务；高风险与内核插件始终需要人类在此审批。".into(),
+        ),
+        trailing_text: Some(auto_btn_lbl.to_string()),
+        trailing_dot: DotSemantic::None,
+        action_attr: Some((
+            "data-bop".into(),
+            "plugin:global:set_auto_evolve".into(),
+        )),
+        highlighted: auto_on,
+    }]));
+
+    out.push_str(&render_sec_label_spaced(
+        "动态插件注册表（Sidecar / Wasm / 声明式）",
+        &format!("{} 项", store.dynamic_plugins.len()),
+        12,
+    ));
+    let plugins_html = mux::mux2_lazy(
+        store.dynamic_plugins.is_empty(),
+        (),
+        |_| render_empty_group_notice("当前尚未注册外部动态插件"),
+        |_| {
+            let mut list = String::new();
+            for p in &store.dynamic_plugins {
+                let active_lbl = mux::mux2(
+                    p.active_version.is_empty(),
+                    "无",
+                    p.active_version.as_str(),
+                );
+                let lkg_lbl = mux::mux2(p.lkg_version.is_empty(), "无", p.lkg_version.as_str());
+                let health_lbl = mux::mux_opt_lazy(
+                    p.sidecar_healthy,
+                    |ok| mux::mux2(ok, "Sidecar 健康", "Sidecar 异常").to_string(),
+                    || "按需/声明式".to_string(),
+                );
+                let subtitle = format!(
+                    "{} · 风险 {} · 状态 {} · 生效 {active_lbl} · LKG {lkg_lbl} · {health_lbl}",
+                    p.kind, p.risk_tier, p.status
+                );
+                let promote_ver = p
+                    .staged_versions
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let can_promote = p.status == "ready_to_promote" && !promote_ver.is_empty();
+                let can_rollback = !p.lkg_version.is_empty();
+                let promote_op = format!("plugin:{}:promote", p.plugin_id);
+                let rollback_op = format!("plugin:{}:rollback", p.plugin_id);
+                let mut btns = Vec::new();
+                btns.extend(can_promote.then(|| {
+                    ChipBtn::bop("批准热切", &promote_op, Some(promote_ver), true)
+                }));
+                btns.extend(can_rollback.then(|| {
+                    ChipBtn::bop("回滚 LKG", &rollback_op, None, false)
+                }));
+                list.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &p.plugin_id,
+                    right_html: "",
+                    subtitle: Some(&subtitle),
+                    mono_subtitle: true,
+                    extra_html: "",
+                    btns: &btns,
+                }));
+            }
+            list
+        },
+    );
+    out.push_str(&plugins_html);
+
+    out.push_str(&render_sec_label_spaced(
+        "近期彩排回执（RehearsalReceipt · 内核核验）",
+        &format!("{} 条", store.plugin_receipts.len()),
+        12,
+    ));
+    let receipts_html = mux::mux2_lazy(
+        store.plugin_receipts.is_empty(),
+        (),
+        |_| render_empty_group_notice("暂无插件彩排回执"),
+        |_| {
+            let rows: Vec<PlanarGroupRow> = store
+                .plugin_receipts
+                .iter()
+                .map(|r| {
+                    let dot = mux::mux2(r.passed, DotSemantic::Normal, DotSemantic::Abnormal);
+                    let badge = mux::mux2(r.passed, "通过", "未通过");
+                    PlanarGroupRow::static_kv(
+                        format!("{}@{} · {}", r.plugin_id, r.version, badge),
+                        format!(
+                            "任务 {} · 崩溃 {} · 错误 {} · p95 {}ms · {}",
+                            r.rehearsal_task_id, r.crash_count, r.error_count, r.latency_p95_ms, r.summary
+                        ),
+                        dot,
+                    )
+                })
+                .collect();
+            render_planar_group_box(&rows)
+        },
+    );
+    out.push_str(&receipts_html);
+    out
+}
+
 fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
     let staged_label = store
         .remote_flags
@@ -2609,6 +2727,7 @@ pub const SETTINGS_PAGE_TABLE: &[(&'static str, &'static str)] = &[
     ("safety", "安全守卫与密码保险箱"),
     ("background", "后台运行与内置工具"),
     ("ota", "无感 OTA 与回滚"),
+    ("plugins", "动态插件与自进化"),
     ("appearance", "外观与调试"),
 ];
 
@@ -2714,6 +2833,34 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
         "ota",
         "",
     );
+    let pending_plugins = store
+        .dynamic_plugins
+        .iter()
+        .filter(|p| p.status == "ready_to_promote")
+        .count();
+    let plugins_meta = mux::mux2_owned(
+        pending_plugins > 0,
+        format!("{pending_plugins} 待批"),
+        format!("{} 个插件", store.dynamic_plugins.len()),
+    );
+    let plugins_row = render_settings_nav_row(
+        IconId::PanelInbox,
+        mux::mux2(
+            pending_plugins > 0,
+            DotSemantic::Abnormal,
+            mux::mux2(
+                store.rsi_auto_evolve_enabled,
+                DotSemantic::Normal,
+                DotSemantic::None,
+            ),
+        ),
+        "动态插件与自进化",
+        "查看 Sidecar/Wasm 插件健康、彩排回执与人工热切审批",
+        &plugins_meta,
+        "data-server-tab",
+        "plugins",
+        "",
+    );
 
     mux::mux2_lazy(
         is_remote_only,
@@ -2812,6 +2959,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
                 "",
             ));
             adv_rows.extend((!is_harmony).then(|| ota_row.as_str()));
+            adv_rows.push_str(&plugins_row);
 
             let mut out = String::with_capacity(3200);
             out.push_str(r#"<div class="v2-settings-home">"#);
@@ -3152,7 +3300,7 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
         "远端节点连接",
         lookup_settings_page_title(sub),
     );
-    let renderers: [(&str, fn(&UiV2AppStore) -> String); 14] = [
+    let renderers: [(&str, fn(&UiV2AppStore) -> String); 15] = [
         ("nodes", render_settings_nodes_page),
         ("zterm", render_zterm_remote_card),
         ("providers", render_providers_pool_page),
@@ -3166,6 +3314,7 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
         ("safety", render_safety_sub_tab),
         ("background", render_settings_background_page),
         ("ota", render_ota_sub_tab),
+        ("plugins", render_plugins_sub_tab),
         ("appearance", render_appearance_sub_tab),
     ];
     let body = renderers
@@ -4055,5 +4204,44 @@ mod tests {
         assert!(android_ota.contains(r#"data-ui-act="client-check-update""#));
         assert!(android_ota.contains("0.5.1"));
         assert!(android_ota.contains("检查升级"));
+    }
+
+    #[test]
+    fn plugins_sub_tab_defaults_auto_evolve_paused_and_renders_approval_controls() {
+        let mut store = UiV2AppStore::new(1280);
+        store.drawer.settings_layer = SettingsLayer::RemoteServerAndProviders;
+        store.drawer.settings_server_tab = "plugins".to_string();
+        store.dynamic_plugins.push(crate::store::DynamicPluginItem {
+            plugin_id: "ha-plugin-qqbot".to_string(),
+            kind: "edge_gateway".to_string(),
+            risk_tier: "high".to_string(),
+            status: "ready_to_promote".to_string(),
+            active_version: "0.1.0".to_string(),
+            lkg_version: "0.1.0".to_string(),
+            staged_versions: vec!["0.2.0".to_string()],
+            consecutive_failures: 0,
+            sidecar_healthy: Some(true),
+            in_flight: 0,
+        });
+        store.plugin_receipts.push(crate::store::PluginReceiptItem {
+            receipt_id: "rcpt-1".to_string(),
+            plugin_id: "ha-plugin-qqbot".to_string(),
+            version: "0.2.0".to_string(),
+            rehearsal_task_id: "task-reh-1".to_string(),
+            passed: true,
+            crash_count: 0,
+            error_count: 0,
+            latency_p95_ms: 42,
+            summary: "verified".to_string(),
+        });
+        let html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(html.contains("动态插件与自进化"), "{html}");
+        assert!(html.contains("已暂停（仅手动演练与审批）"), "{html}");
+        assert!(html.contains(r#"data-bop="plugin:global:set_auto_evolve""#), "{html}");
+        assert!(html.contains("批准热切"), "{html}");
+        assert!(html.contains(r#"data-bop="plugin:ha-plugin-qqbot:promote""#), "{html}");
+        assert!(html.contains(r#"data-bop-arg1="0.2.0""#), "{html}");
+        assert!(html.contains("回滚 LKG"), "{html}");
+        assert!(html.contains("task-reh-1"), "{html}");
     }
 }

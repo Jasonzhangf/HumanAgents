@@ -1469,10 +1469,18 @@ fn op_plugin_rehearse((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         match action.as_str() {
             "begin" => {
                 let smoke = opt_str(&body, "smokeDirective").map(ToString::to_string);
+                let spawn_subagent = body
+                    .get("spawnSubagent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| smoke.is_some());
                 match st
                     .runtime
-                    .plugin_host
-                    .begin_rehearsal(&plugin_id, &version, smoke.as_deref())
+                    .begin_plugin_rehearsal_with_task(
+                        &plugin_id,
+                        &version,
+                        smoke.as_deref(),
+                        spawn_subagent,
+                    )
                     .await
                 {
                     Ok(session) => {
@@ -1483,26 +1491,14 @@ fn op_plugin_rehearse((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                 }
             }
             "complete" => {
-                let e2e_task_id = opt_str(&body, "e2eTaskId").unwrap_or("").trim().to_string();
-                let Some(e2e_task_passed) = body.get("e2eTaskPassed").and_then(Value::as_bool)
-                else {
-                    return super::json_ok_or_bad_request::<String>(Err(
-                        "action='complete' requires boolean `e2eTaskPassed`".into(),
-                    ));
-                };
-                let error_count = body.get("errorCount").and_then(Value::as_u64).unwrap_or(0) as u32;
-                let latency_p95_ms = body.get("latencyP95Ms").and_then(Value::as_u64).unwrap_or(0);
+                let e2e_task_id = opt_str(&body, "e2eTaskId").map(ToString::to_string);
                 let summary = opt_str(&body, "summary").unwrap_or("").to_string();
                 match st
                     .runtime
-                    .plugin_host
-                    .complete_rehearsal(
+                    .complete_plugin_rehearsal_verified(
                         &plugin_id,
                         &version,
-                        &e2e_task_id,
-                        e2e_task_passed,
-                        error_count,
-                        latency_p95_ms,
+                        e2e_task_id.as_deref(),
                         &summary,
                     )
                     .await
@@ -1601,6 +1597,18 @@ fn op_plugin_rollback((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             Ok(entry) => Json(json!({ "ok": true, "reason": reason, "entry": entry })).into_response(),
             Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
         }
+    })
+}
+
+fn op_plugin_set_auto_evolve((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return ResourceOpOutcome::Ready(super::json_ok_or_bad_request::<String>(Err(
+            "plugin.set_auto_evolve requires boolean `enabled`".into(),
+        )));
+    };
+    ResourceOpOutcome::Ready(match st.runtime.set_rsi_auto_evolve_enabled(enabled) {
+        Ok(val) => Json(json!({ "ok": true, "rsiAutoEvolveEnabled": val })).into_response(),
+        Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
     })
 }
 
@@ -2193,6 +2201,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("plugin.rehearse", "DynamicPlugin", None, "human_ui_only", op_plugin_rehearse),
     op_row("plugin.promote", "DynamicPlugin", None, "human_ui_only", op_plugin_promote),
     op_row("plugin.rollback", "DynamicPlugin", None, "human_ui_only", op_plugin_rollback),
+    op_row("plugin.set_auto_evolve", "DynamicPlugin", None, "human_ui_only", op_plugin_set_auto_evolve),
     op_row("qqbot.qr_start", "Gateway", None, "human_ui_only", op_qqbot_qr_start),
     op_row("qqbot.qr_cancel", "Gateway", None, "human_ui_only", op_qqbot_qr_cancel),
     op_row("qqbot.pair_code", "Gateway", None, "human_ui_only", op_qqbot_pair_code),

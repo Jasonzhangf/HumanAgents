@@ -5,11 +5,141 @@
 //! be approved through the authenticated `human_ui_only` HTTP governance route.
 
 use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
-use crate::plugin_host::PromotePluginOutcome;
+use crate::plugin_host::{
+    rehearsal::{compute_p95_ms, RehearsalOutcome, RehearsalSession},
+    rehearsal_project_id, PromotePluginOutcome,
+};
 use crate::tech_master_evolution::is_tech_master_role;
+use crate::{CreateTrustLevel, KernelRuntime};
 use ha_operators::fsm::AgentErrorCode;
-use ha_types::{ConsoleAgentRole, PluginManifest};
+use ha_operators::task_ops::TaskCreateInput;
+use ha_types::{ConsoleAgentRole, PluginManifest, TaskStatus};
 use serde_json::{json, Value};
+
+use std::sync::Arc;
+
+impl KernelRuntime {
+    /// Begins an isolated plugin rehearsal session and optionally spawns a kernel-tracked
+    /// sub-agent task bound to `rehearsal:<pluginId>:<version>`.
+    pub async fn begin_plugin_rehearsal_with_task(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        version: &str,
+        smoke_directive: Option<&str>,
+        spawn_subagent: bool,
+    ) -> Result<RehearsalSession, String> {
+        let mut session = self
+            .plugin_host
+            .begin_rehearsal(plugin_id, version, smoke_directive)
+            .await?;
+        if spawn_subagent {
+            let directive = session.smoke_directive.clone().unwrap_or_else(|| {
+                format!(
+                    "Run an isolated rehearsal smoke verification for plugin `{plugin_id}` version `{version}` in project `{}` and yield via turn.end.",
+                    session.rehearsal_project_id
+                )
+            });
+            let owner_key = format!("{}:explicit", session.rehearsal_project_id);
+            let created = self
+                .create_task(
+                    TaskCreateInput {
+                        title: format!("Plugin Rehearsal {plugin_id}@{version}"),
+                        directive,
+                        project_id: Some(session.rehearsal_project_id.clone()),
+                        workspace_cwd: Some(session.workspace_dir.clone()),
+                        initial_owner: Some(owner_key.clone()),
+                        agent_key: Some(owner_key),
+                        ..Default::default()
+                    },
+                    true,
+                    CreateTrustLevel::Internal,
+                )
+                .map_err(|e| format!("failed to spawn isolated rehearsal task: {e}"))?;
+            let tid = created.snapshot.task_id;
+            self.plugin_host
+                .attach_rehearsal_task_id(plugin_id, version, &tid);
+            session.rehearsal_task_id = Some(tid);
+        }
+        Ok(session)
+    }
+
+    /// Completes a plugin rehearsal session strictly from kernel-authoritative WAL task state
+    /// and `PluginHost` runtime call/crash/latency metrics — never trusting caller self-grading.
+    pub async fn complete_plugin_rehearsal_verified(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        requested_task_id: Option<&str>,
+        summary: &str,
+    ) -> Result<RehearsalOutcome, String> {
+        let expected_project = rehearsal_project_id(plugin_id, version);
+        let metrics = self
+            .plugin_host
+            .rehearsal_metrics_snapshot(plugin_id, version);
+        let bound_task_id = metrics
+            .as_ref()
+            .and_then(|m| m.rehearsal_task_id.as_deref())
+            .map(str::to_string);
+        let requested_clean = requested_task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let (Some(bound), Some(req)) = (bound_task_id.as_deref(), requested_clean.as_deref()) {
+            if bound != req {
+                return Err(format!(
+                    "e2eTaskId mismatch: caller supplied '{req}' but kernel bound rehearsal task '{bound}'"
+                ));
+            }
+        }
+
+        let effective_task_id = bound_task_id
+            .or(requested_clean)
+            .ok_or_else(|| "no rehearsal task bound; supply `e2eTaskId` or begin with `spawnSubagent=true`".to_string())?;
+
+        let snap_opt = self
+            .get_task(&effective_task_id)
+            .map(|p| p.snapshot)
+            .or_else(|| self.store.rebuild_task_snapshot(&effective_task_id));
+        let e2e_task_passed = snap_opt.as_ref().is_some_and(|s| {
+            s.project_id.as_deref() == Some(expected_project.as_str())
+                && s.status == TaskStatus::Succeeded
+        });
+
+        let recorded_errors = metrics.as_ref().map_or(0, |m| m.error_count);
+        let latency_p95_ms = metrics.as_ref().map_or(0, |m| {
+            compute_p95_ms(&m.latency_samples_ms, m.health_latency_ms)
+        });
+        let authoritative_errors = recorded_errors.saturating_add(u32::from(!e2e_task_passed));
+        let effective_summary = if !summary.trim().is_empty() {
+            summary.to_string()
+        } else {
+            match snap_opt.as_ref() {
+                None => format!("rehearsal task '{effective_task_id}' not found in WAL"),
+                Some(s) if s.project_id.as_deref() != Some(expected_project.as_str()) => format!(
+                    "rehearsal task '{effective_task_id}' belongs to wrong project {:?}",
+                    s.project_id
+                ),
+                Some(s) => format!(
+                    "kernel-verified rehearsal task '{effective_task_id}' status={:?}",
+                    s.status
+                ),
+            }
+        };
+
+        self.plugin_host
+            .complete_rehearsal(
+                plugin_id,
+                version,
+                &effective_task_id,
+                e2e_task_passed,
+                authoritative_errors,
+                latency_p95_ms,
+                &effective_summary,
+            )
+            .await
+    }
+}
 
 fn require_plugin_rsi_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
     let role = ConsoleAgentRole::from_agent_key(ctx.holder);
@@ -121,10 +251,20 @@ pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String,
     match action {
         "begin" => {
             let smoke_directive = ctx.args.opt_trimmed("smokeDirective");
+            let spawn_subagent = ctx
+                .args
+                .0
+                .get("spawnSubagent")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| smoke_directive.is_some());
             let session = ctx
                 .rt
-                .plugin_host
-                .begin_rehearsal(plugin_id, version, smoke_directive)
+                .begin_plugin_rehearsal_with_task(
+                    plugin_id,
+                    version,
+                    smoke_directive,
+                    spawn_subagent,
+                )
                 .await
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(json!({
@@ -134,35 +274,11 @@ pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String,
             }))
         }
         "complete" => {
-            let e2e_task_id = ctx
-                .args
-                .req_str_with("e2eTaskId", "action='complete' requires `e2eTaskId`")?;
-            let e2e_task_passed = ctx
-                .args
-                .0
-                .get("e2eTaskPassed")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| {
-                    err_text(
-                        AgentErrorCode::InvalidInput,
-                        "action='complete' requires boolean `e2eTaskPassed`",
-                    )
-                })?;
-            let error_count = ctx.args.opt_u64("errorCount").unwrap_or(0) as u32;
-            let latency_p95_ms = ctx.args.opt_u64("latencyP95Ms").unwrap_or(0);
+            let e2e_task_id = ctx.args.opt_trimmed("e2eTaskId");
             let summary = ctx.args.opt_trimmed("summary").unwrap_or("");
             let outcome = ctx
                 .rt
-                .plugin_host
-                .complete_rehearsal(
-                    plugin_id,
-                    version,
-                    e2e_task_id,
-                    e2e_task_passed,
-                    error_count,
-                    latency_p95_ms,
-                    summary,
-                )
+                .complete_plugin_rehearsal_verified(plugin_id, version, e2e_task_id, summary)
                 .await
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(json!({

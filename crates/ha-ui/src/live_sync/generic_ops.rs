@@ -2259,6 +2259,57 @@ pub fn on_generic_backend_op(
             "",
         );
     });
+    when(resource == "plugin" && op == "set_auto_evolve", || {
+        let next = !store.rsi_auto_evolve_enabled;
+        store.rsi_auto_evolve_enabled = next;
+        let msg = mux2_lazy(
+            next,
+            || "已开启每日自主进化巡检",
+            || "已暂停每日自主进化巡检",
+        );
+        notify_push_op(
+            store,
+            msg,
+            "op:plugin.set_auto_evolve",
+            "plugin",
+            "global",
+            "set_auto_evolve",
+            &format!("\"enabled\":{next}"),
+        );
+    });
+    when(resource == "plugin" && op == "promote", || {
+        let pid = target_id.trim();
+        let ver = arg1.trim();
+        when(!pid.is_empty() && !ver.is_empty(), || {
+            notify_push_op(
+                store,
+                format!("正在批准热切插件 `{pid}` -> `{ver}`..."),
+                "op:plugin.promote",
+                "plugin",
+                pid,
+                "promote",
+                &format!(
+                    "\"pluginId\":{},\"version\":{},\"humanConfirmed\":true",
+                    q(pid),
+                    q(ver)
+                ),
+            );
+        });
+    });
+    when(resource == "plugin" && op == "rollback", || {
+        let pid = target_id.trim();
+        when(!pid.is_empty(), || {
+            notify_push_op(
+                store,
+                format!("正在回滚插件 `{pid}` 至 LKG 版本..."),
+                "op:plugin.rollback",
+                "plugin",
+                pid,
+                "rollback",
+                &format!("\"pluginId\":{},\"reason\":\"human_ui_rollback\"", q(pid)),
+            );
+        });
+    });
     when(resource == "vault" && op == "save", || {
         let (dk, user, pw) = (target_id.trim(), arg1.trim(), arg2);
         let kind = mux2_lazy(arg3.is_empty(), || "login", || arg3);

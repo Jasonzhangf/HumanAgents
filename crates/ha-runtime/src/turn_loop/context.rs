@@ -793,11 +793,37 @@ impl KernelRuntime {
             prompt.push_str(&format_android_local_workspace_appendix(&self.config.data_root));
         }
 
-        // Layer 3 -> Layer 4: apply global hot-loaded prompt override (or task-scoped dry-run candidate),
-        // strictly before Layer 1 TechMaster-exclusive self-evolution overlay.
-        let (overridden_prompt, _prompt_src) =
-            self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
-        prompt = overridden_prompt;
+        // Layer 3 -> Layer 4: check unified PluginHost declarative prompt override first
+        // (routed strictly via PLUGIN_ROUTING_DECISION_TABLE for project/rehearsal isolation),
+        // falling back to legacy hot-loaded prompt override for non-plugin projects.
+        let project_scope = task_id
+            .and_then(|tid| self.store.rebuild_task_snapshot(tid))
+            .and_then(|s| s.project_id)
+            .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+        match self
+            .plugin_host
+            .resolve_declarative_prompt_override(&project_scope, profile.id)
+        {
+            Ok(Some((plugin_prompt, _src))) => {
+                prompt = plugin_prompt;
+            }
+            Ok(None) => {
+                let (overridden_prompt, _prompt_src) =
+                    self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
+                prompt = overridden_prompt;
+            }
+            Err(err) => {
+                eprintln!(
+                    "[plugin-host] declarative prompt override error for project='{project_scope}' role='{}': {err}",
+                    profile.id
+                );
+                if !project_scope.starts_with("rehearsal:") {
+                    let (overridden_prompt, _prompt_src) =
+                        self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
+                    prompt = overridden_prompt;
+                }
+            }
+        }
 
         // Strict isolation: ONLY TechMaster (standalone or subagent) loads its evolved
         // prompt overlay & exclusive skills; all other roles never read evolution state.
