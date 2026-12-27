@@ -716,7 +716,25 @@ fn op_agent_session_select((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
         let sid = req_str(&body, "sessionId")?;
         st.runtime
             .select_chat_session(&id, sid)
-            .map(|rec| json!({ "ok": true, "sessionId": rec.session_id, "session": rec }))
+            .map(|rec| json!({
+                "ok": true,
+                "sessionId": rec.session_id,
+                "externalIngressSessionId": st.runtime.resolve_external_ingress_session_id(&id),
+                "session": rec,
+            }))
+            .map_err(err_str)
+    })()))
+}
+
+fn op_agent_session_revive((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_resp(super::json_ok_or_bad_request((|| {
+        let sid = req_str(&body, "sessionId")?;
+        let confirm = body
+            .get("confirmTransferIngress")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        st.runtime
+            .revive_chat_session(&id, sid, confirm)
             .map_err(err_str)
     })()))
 }
@@ -2164,6 +2182,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("agent.remove_path", "AgentAllowedPathsAndNicknames", None, "path_required", op_agent_remove_path),
     op_row("agent.session_create", "Task", None, "human_ui_only", op_agent_session_create),
     op_row("agent.session_select", "Task", None, "human_ui_only", op_agent_session_select),
+    op_row("agent.session_revive", "Task", None, "human_ui_only", op_agent_session_revive),
     op_row("agent.session_rename", "Task", None, "human_ui_only", op_agent_session_rename),
     op_row("agent.session_archive", "Task", None, "human_ui_only", op_agent_session_archive),
     op_row("agent.session_remove", "Task", None, "human_ui_only", op_agent_session_remove),

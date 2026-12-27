@@ -473,7 +473,18 @@ fn step_assemble_slots_opts(
         },
         |_| String::new(),
     );
-    // Append global search modal at root level (outside sidebar & header stacking contexts).
+    // Append global search modal and external ingress transfer dialog at root level.
+    danger_modal_html.push_str(&mux::mux_opt_lazy(
+        store.pending_ingress_transfer.as_ref(),
+        |pending| {
+            format!(
+                r#"<div class="ha-danger-modal" id="ha-ingress-transfer-modal" role="alertdialog" aria-modal="true" aria-labelledby="ha-ingress-transfer-title"><div class="ha-danger-card"><div class="ha-danger-title" id="ha-ingress-transfer-title">转移外部接收权？</div><div class="ha-danger-body">项目当前由「{}」负责接收外部投递。确认复活「{}」并接管外部接收权后，原会话将停止接收后续外部投递（其当前正在执行的轮次仍会自然完成）。</div><div class="ha-danger-actions"><button type="button" class="mini-pill-action" data-ui-act="confirm-ingress-transfer" style="background:var(--text);color:var(--bg);font-weight:650;">确认转移并复活</button><button type="button" class="subtle-btn" data-ui-act="cancel-ingress-transfer">取消</button></div></div></div>"#,
+                escape_html(&pending.current_ingress_title),
+                escape_html(&pending.target_title),
+            )
+        },
+        String::new,
+    ));
     danger_modal_html.push_str(&render_global_search_modal(store));
 
     let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);

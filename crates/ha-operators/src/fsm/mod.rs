@@ -40,16 +40,20 @@ pub use error_storm_op::{
 };
 pub use execution_dag_op::{
     build_goal_update_receipt, evaluate_goal_update_advisory,
-    evaluate_project_inflight_task_class, evaluate_swarm_send_routing,
+    evaluate_project_inflight_task_class, evaluate_session_chat_intake_ingress,
+    evaluate_session_ingress_revive, evaluate_swarm_send_routing,
     evaluate_task_update_goal_permission, evaluate_turn_context_inflight_projection,
     format_coordinator_inflight_tail_digest, format_self_send_error_hint,
     ActiveBrowserSessionSummary, ActiveManagedExecSummary, GoalUpdateAdvisoryKind,
     GoalUpdateExecutionStep, InflightProjectTaskSummary, ProjectInflightTaskClass,
+    SessionChatIntakeIngressDecision, SessionChatIntakeIngressFacts,
+    SessionIngressReviveDecision, SessionIngressReviveFacts,
     SwarmSendRouteDecision, SwarmSendRoutingFacts, TaskUpdateGoalPermission,
     TurnContextInflightProjectionMode, GOAL_UPDATE_ADVISORY_POLICY_TABLE,
     GOAL_UPDATE_EXECUTION_DAG_STEPS, MAX_RECEIPT_BROWSER_SESSIONS,
     MAX_RECEIPT_INFLIGHT_TASKS, MAX_RECEIPT_MANAGED_EXEC_JOBS, MAX_TAIL_INFLIGHT_TASKS,
-    PROJECT_INFLIGHT_TASK_CLASS_TABLE, SWARM_SEND_ROUTING_TABLE,
+    PROJECT_INFLIGHT_TASK_CLASS_TABLE, SESSION_CHAT_INTAKE_INGRESS_TABLE,
+    SESSION_INGRESS_REVIVE_POLICY_TABLE, SWARM_SEND_ROUTING_TABLE,
     TASK_UPDATE_GOAL_PERMISSION_TABLE, TURN_CONTEXT_INFLIGHT_PROJECTION_TABLE,
 };
 pub mod inbox_fsm_op;

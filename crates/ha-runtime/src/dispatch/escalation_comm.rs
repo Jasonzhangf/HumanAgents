@@ -122,12 +122,22 @@ pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
 pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let raw_task_id = ctx.args.trimmed("taskId").filter(|s| !s.is_empty());
+        let raw_task_id = ctx
+            .args
+            .alias_str(&["targetTaskId", "taskId"])
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let raw_to_agent = ctx
             .args
             .alias_str(&["toAgentKey", "toAddress", "to"])
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        if raw_task_id.is_none() && raw_to_agent.is_none() {
+            return err_outcome(
+                AgentErrorCode::InvalidInput,
+                "swarm.send 缺少必填参数 targetTaskId。请使用 swarm.send(targetTaskId=\"task-xxx\", message=\"...\") 向活跃任务发送转向指令；若要给其他角色/Agent 发消息，请改用 comm.send(toAgentKey=\"...\", message=\"...\")。",
+            );
+        }
         let caller_proj = ha_types::project_id_from_agent_key(ctx.holder);
         let to_agent_differs = raw_to_agent.is_some_and(|to| !to.eq_ignore_ascii_case(ctx.holder));
         let to_is_same_project_implicit = raw_to_agent.is_some_and(|to| {
@@ -447,7 +457,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             })?;
         let msg_body = ctx
             .args
-            .alias_str(&["body", "message", "directive"])
+            .alias_str(&["message", "body", "directive"])
             .unwrap_or("");
         if let Some((remote_dev_id, remote_nick, resolved_target_key)) =
             ctx.rt.resolve_machine_workspace_address(to)
@@ -632,9 +642,13 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .as_deref()
                     .is_some_and(|pid| ctx.rt.is_project_paused(pid));
             if !target_paused {
+                // Single External Ingress Routing: external role-addressed `comm.send` resolves
+                // EXCLUSIVELY to the target role's sole external ingress session (never random `.find()`).
+                let target_session_id = ctx.rt.resolve_external_ingress_session_id(&eff_owner);
                 // Single-Runtime Explicit/CEO Coalescing driven by COMM_SEND_ROUTE_TABLE:
                 // Match ALL live/open control-plane statuses (including Waiting/Blocked on ask.user)
-                // so repeated `comm.send(wake/autoFix)` NEVER spawns duplicate runtimes.
+                // within `target_session_id` so repeated `comm.send(wake/autoFix)` NEVER spawns
+                // duplicate runtimes and NEVER leaks into a different session.
                 let existing_single_rt = if route_rule.coalesce_single_runtime {
                     ctx.rt
                         .read_scheduler()
@@ -643,6 +657,8 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .find(|t| {
                             !t.archived
                                 && t.stage != Some(TaskStage::Closed)
+                                && ha_types::normalize_session_id(t.session_id.as_deref())
+                                    == target_session_id
                                 && matches!(
                                     t.status,
                                     ha_types::TaskStatus::Running
@@ -745,6 +761,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 creator_id: Some(eff_creator),
                                 initial_owner: Some(eff_owner.clone()),
                                 agent_key: Some(eff_owner),
+                                session_id: Some(target_session_id.clone()),
                                 workspace_cwd: target_cwd,
                                 delivery_event_id: explicit_delivery_id.map(ToString::to_string),
                                 ..Default::default()
@@ -755,6 +772,13 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .map_err(|e| format!("消息已投递，但唤醒/派发失败：{e}"))?;
                     dispatched_task_id = Some(t.snapshot.task_id);
                 }
+                return ok_payload(json!({
+                    "sent": true,
+                    "to": to,
+                    "targetSessionId": target_session_id,
+                    "wokenTaskId": dispatched_task_id,
+                    "autoFixTaskId": dispatched_task_id,
+                }));
             }
         }
         ok_payload(json!({

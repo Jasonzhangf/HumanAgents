@@ -174,14 +174,41 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
     }
 
     // Verify L1 token counts stay reported; assert tight ceiling per tool-schema-v2 baseline
-    // (raised from 2_500 to 2_650 for typed closeoutChecklist + learned/note, then to 2_710 for swarm.board exposure across swarm roles).
+    // (raised from 2_500 to 2_650 for typed closeoutChecklist + learned/note, 2_710 for swarm.board exposure,
+    // and 2_730 for splitting swarm.send(targetTaskId, message) from role-addressed comm.send(toAgentKey, message)).
+    let explicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::EXPLICIT);
+    let prop_keys = |name: &str| -> Vec<String> {
+        let mut keys: Vec<String> = explicit_defs
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+            .parameters["properties"]
+            .as_object()
+            .expect("object properties")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        prop_keys("swarm.send"),
+        vec!["deliveryMode", "message", "targetTaskId"],
+        "swarm.send L1 schema must be task-targeted only without toAgentKey/body/directive noise"
+    );
+    assert_eq!(
+        prop_keys("comm.send"),
+        vec!["message", "subject", "toAgentKey", "wake"],
+        "comm.send L1 schema must be role-addressed only without taskId/sessionId/autoFix noise"
+    );
+
     let mut report = Vec::new();
     for row in ROLE_TOOL_SURFACE_BUDGET_TABLE {
         let defs = core_tool_definitions_for_mask(row.mask);
         let tokens = tool_tokens(&defs);
         report.push(format!("{}={}/{}", row.name, tokens, row.max_l1_tokens));
         assert!(
-            tokens <= 2_710,
+            tokens <= 2_730,
             "role {} unexpectedly bloated L1 surface: {}",
             row.name,
             tokens
