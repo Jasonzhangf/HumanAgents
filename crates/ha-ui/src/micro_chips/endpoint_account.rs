@@ -7,7 +7,8 @@ use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroup
 use crate::micro_chips::section_fold::{render_sec_label, render_sec_label_raw};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
-    escape_html, is_android_local_host_mode, lookup_remote_auth_issue_meta, ui_l0_dom_projection,
+    escape_html, is_android_local_host_mode, is_remote_ui_only_client,
+    lookup_remote_auth_issue_meta, supports_client_app_ota, ui_l0_dom_projection,
     ui_l0_view_guard, ClientBootstrap, ClientConnectionState, ConnProfileKind,
     RemoteAuthIssueKind, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
     UI_V2_CHIP_POLICY_TABLE,
@@ -191,7 +192,7 @@ fn emit_endpoint_account_chip(
                 hosts,
                 active_auth_issue,
                 &manual_fields_html,
-                bootstrap.and_then(|b| b.app_version_name.as_deref()),
+                bootstrap,
             )
         });
     out.push_str(&body);
@@ -413,8 +414,11 @@ fn emit_desktop_endpoint_body(
     hosts: &[DiscoveredHostNode],
     active_auth_issue: Option<RemoteAuthIssueKind>,
     manual_fields_html: &str,
-    app_version_name: Option<&str>,
+    bootstrap: Option<&ClientBootstrap>,
 ) -> String {
+    let remote_only = bootstrap.is_some_and(is_remote_ui_only_client);
+    let show_app_ota = bootstrap.is_some_and(supports_client_app_ota);
+    let app_version_name = bootstrap.and_then(|b| b.app_version_name.as_deref());
     let latency_text = conn
         .last_probe_latency_ms
         .map(|ms| format!("{ms} ms"))
@@ -463,15 +467,17 @@ fn emit_desktop_endpoint_body(
             )
         }),
     );
-    presets.push((
-        ConnProfileKind::Localhost,
-        ConnProfileKind::Localhost.label().to_string(),
-        "127.0.0.1:10086".to_string(),
-        "本机",
-    ));
+    presets.extend((!remote_only).then(|| {
+        (
+            ConnProfileKind::Localhost,
+            ConnProfileKind::Localhost.label().to_string(),
+            "127.0.0.1:10086".to_string(),
+            "本机",
+        )
+    }));
 
     out.push_str(&render_sec_label_raw(
-        "选择当前机器（本机 / 远端）",
+        mux::mux2(remote_only, "选择远端节点", "选择当前机器（本机 / 远端）"),
         &render_dot_label(conn.status_dot(), &latency_text, false),
     ));
 
@@ -539,7 +545,7 @@ fn emit_desktop_endpoint_body(
             DotSemantic::Abnormal,
             mux::mux2(is_cur, DotSemantic::Normal, DotSemantic::None),
         );
-        let scope_tag = mux::mux2(h.is_self, "本机", "远端");
+        let scope_tag = mux::mux2(h.is_self, mux::mux2(remote_only, "当前", "本机"), "远端");
         account_rows.push(PlanarGroupRow::interactive(
             Some((IconId::SysHost, dot)),
             format!("[{scope_tag}] {}（{}）", h.display_name, h.lease_role_label),
@@ -551,7 +557,8 @@ fn emit_desktop_endpoint_body(
     }
     out.push_str(&render_planar_group_box(&account_rows));
 
-    let footer_rows = vec![
+    let mut footer_rows = Vec::new();
+    footer_rows.extend(show_app_ota.then(|| {
         PlanarGroupRow::interactive(
             None,
             "App 客户端版本检查",
@@ -559,16 +566,20 @@ fn emit_desktop_endpoint_body(
             client_version_check_label(app_version_name),
             "data-ui-act",
             "client-check-update",
-        ),
-        PlanarGroupRow::interactive(
-            Some((IconId::SysProvider, DotSemantic::Normal)),
+        )
+    }));
+    footer_rows.push(PlanarGroupRow::interactive(
+        Some((IconId::SysProvider, DotSemantic::Normal)),
+        mux::mux2(
+            remote_only,
+            "配置当前远端服务器（Provider 与模型）",
             "配置当前远端服务器（Provider / MCP / QQBot / OTA）",
-            None,
-            "去配置 Provider →",
-            "data-server-tab",
-            "providers",
         ),
-    ];
+        None,
+        "去配置 Provider →",
+        "data-server-tab",
+        "providers",
+    ));
     out.push_str(&render_planar_group_box(&footer_rows));
     out
 }
@@ -672,5 +683,47 @@ mod tests {
         assert!(remote_html.contains("配置远端 Provider 与模型"));
         assert!(remote_html.contains("100.88.14.22:10086"));
         assert!(remote_html.contains("远端机器列表"));
+    }
+
+    #[test]
+    fn harmony_remote_only_hides_localhost_client_ota_and_local_host_badge() {
+        use crate::ops::{ClientCapabilities, ClientPlatform};
+
+        let mut conn = ClientConnectionState::default();
+        conn.set_endpoint("http://100.88.14.22:10086").unwrap();
+        conn.connected_host_id = "mac-studio".into();
+        let harmony_boot = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Harmony,
+            mode: "remote-ui-only".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: true,
+                can_host_local_daemon: false,
+                supports_endpoint_switcher: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://100.88.14.22:10086".to_string(),
+            endpoints: Vec::new(),
+            app_version_name: Some("0.1.14".to_string()),
+        };
+        let hosts = vec![DiscoveredHostNode {
+            host_id: "mac-studio".into(),
+            display_name: "Mac Studio".into(),
+            lease_role_label: "主控".into(),
+            tailscale_host: "100.88.14.22".into(),
+            lan_host: "192.168.31.18".into(),
+            online: true,
+            is_self: true,
+        }];
+        let html =
+            render_endpoint_account_chip_with_bootstrap(&conn, &hosts, None, Some(&harmony_boot));
+        assert!(html.contains("选择远端节点"));
+        assert!(!html.contains("127.0.0.1:10086"));
+        assert!(!html.contains("client-check-update"));
+        assert!(!html.contains("App 客户端版本检查"));
+        assert!(!html.contains("[本机]"));
+        assert!(html.contains("[当前] Mac Studio"));
+        assert!(html.contains("配置当前远端服务器（Provider 与模型）"));
+        assert!(!html.contains("OTA"));
     }
 }

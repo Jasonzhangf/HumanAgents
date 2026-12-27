@@ -14,12 +14,14 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_chip_btn, render_endpoint_account_chip_with_bootstrap, render_mcp_picker_chip,
-    render_planar_group_box, render_sec_label, ChipBtn, PlanarGroupRow, TabOption,
+    render_chip_btn, render_dot_label, render_endpoint_account_chip_with_bootstrap,
+    render_mcp_picker_chip, render_planar_group_box, render_sec_label, ChipBtn, PlanarGroupRow,
+    TabOption,
 };
 use crate::ops::{
-    escape_html, is_android_local_host_mode, is_storage_bridge_client, ui_l0_dom_projection,
-    ui_l0_view_guard, ConnProfileKind, SettingsLayer, UiL0DomProjection, UiL0ViewGuard,
+    escape_html, is_android_local_host_mode, is_remote_ui_only_client, is_storage_bridge_client,
+    lookup_remote_auth_issue_meta, supports_client_app_ota, ui_l0_dom_projection, ui_l0_view_guard,
+    ClientPlatform, ConnProfileKind, SettingsLayer, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{
@@ -1301,8 +1303,13 @@ fn render_routing_tab(store: &UiV2AppStore) -> String {
 }
 
 fn render_pool_tab(store: &UiV2AppStore) -> String {
-    let mut out = String::from(
-        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">刷新 / 探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加 Provider</button></div></div><div class="context-notice-pill" style="margin-bottom:8px;font-size:11.5px;color:var(--text-2);">支持添加 OpenAI 兼容接口（BYOM / RCC），本机离线与远端节点各自独立配置。</div>"#,
+    let pool_hint = mux::mux2(
+        is_remote_ui_only_client(&store.bootstrap),
+        "支持添加 OpenAI 兼容接口（BYOM / RCC），配置保存至当前所连远端节点。",
+        "支持添加 OpenAI 兼容接口（BYOM / RCC），本机离线与远端节点各自独立配置。",
+    );
+    let mut out = format!(
+        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">刷新 / 探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加 Provider</button></div></div><div class="context-notice-pill" style="margin-bottom:8px;font-size:11.5px;color:var(--text-2);">{pool_hint}</div>"#,
     );
 
     let editor_open = store
@@ -1753,7 +1760,26 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
         .as_deref()
         .unwrap_or("无待切换版本");
     let has_staged = store.remote_flags.ota_staged_version.is_some();
-    let ota_rows = vec![
+    let mut ota_rows = Vec::new();
+    ota_rows.extend(supports_client_app_ota(&store.bootstrap).then(|| {
+        let trailing = store
+            .bootstrap
+            .app_version_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|v| format!("当前 {v} · 检查升级 ›"))
+            .unwrap_or_else(|| "检查升级 ›".to_string());
+        PlanarGroupRow::interactive(
+            Some((IconId::SysOta, DotSemantic::Normal)),
+            "App 客户端升级检查",
+            Some("检查最新 APK 安装包并下载升级".into()),
+            trailing,
+            "data-ui-act",
+            "client-check-update",
+        )
+    }));
+    ota_rows.extend([
         PlanarGroupRow::static_kv(
             "当前运行守护进程版本",
             store.remote_flags.active_daemon_version.clone(),
@@ -1782,7 +1808,7 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
             "CLI: humanagent-rs daemon rollback",
             DotSemantic::Normal,
         ),
-    ];
+    ]);
     render_planar_group_box(&ota_rows)
 }
 
@@ -2626,6 +2652,9 @@ fn render_settings_section(title: &str, rows_html: &str) -> String {
 }
 
 fn render_settings_home(store: &UiV2AppStore) -> String {
+    let is_remote_only = is_remote_ui_only_client(&store.bootstrap);
+    let is_harmony = store.bootstrap.platform == ClientPlatform::Harmony;
+    let is_android_ota = supports_client_app_ota(&store.bootstrap);
     let is_bridge = is_storage_bridge_client(&store.bootstrap);
     let is_local_android = is_connected_to_local_android(store);
 
@@ -2661,206 +2690,13 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
         "已开启",
         "未开启",
     );
-
-    let mut conn_rows = String::new();
-    conn_rows.push_str(&render_settings_nav_row(
-        IconId::SpaceMenu,
-        host_dot,
-        "本机与远端节点",
-        "切换 Tailscale / LAN / 本机内核连接与访问令牌",
-        host_label,
-        "data-server-tab",
-        "nodes",
-        "",
-    ));
-    conn_rows.push_str(&render_settings_nav_row(
-        IconId::AgentExplicit,
-        zt_dot,
-        "ZTerm 跨机账号",
-        "管理中继账号、远端设备列表与快速执行",
-        &zt_meta,
-        "data-server-tab",
-        "zterm",
-        "",
-    ));
-
-    let mut model_rows = String::new();
-    model_rows.push_str(&render_settings_nav_row(
-        IconId::PanelOverview,
-        mux::mux2(enabled_provs > 0, DotSemantic::Normal, DotSemantic::Abnormal),
-        "Provider 连接池",
-        "增删服务商、API Key、协议类型与模型发现",
-        &prov_meta,
-        "data-server-tab",
-        "providers",
-        "",
-    ));
-    model_rows.push_str(&render_settings_nav_row(
-        IconId::SysGear,
-        DotSemantic::None,
-        "角色路由与回退",
-        "配置交互 Agent / 编排 / Worker / 审查模型与回退",
-        &default_route_meta,
-        "data-server-tab",
-        "routing",
-        "",
-    ));
-
-    let mut runtime_rows = String::new();
-    runtime_rows.push_str(&render_settings_nav_row(
-        IconId::PanelInbox,
-        DotSemantic::None,
-        "MCP 插件池",
-        "管理 MCP 工具服务器、探测状态与外部导入",
-        &mcp_meta,
-        "data-server-tab",
-        "mcp",
-        "",
-    ));
-    runtime_rows.push_str(&render_settings_nav_row(
-        IconId::AgentExplicit,
-        mux::mux2(
-            store.remote_flags.qq_gateway_on,
-            DotSemantic::Normal,
-            DotSemantic::None,
-        ),
-        "QQ Bot 与通道",
-        "配置私有隔离凭据、配对码与跨端消息通道",
-        qq_meta,
-        "data-server-tab",
-        "channels",
-        "",
-    ));
-    runtime_rows.extend(is_local_android.then(|| {
-        let sb_badge = sandbox_status_badge(store.sandbox_state.installed, store.sandbox_state.enabled);
-        render_settings_nav_row(
-            IconId::SysGear,
-            mux::mux2(
-                store.sandbox_state.installed && store.sandbox_state.enabled,
-                DotSemantic::Normal,
-                DotSemantic::None,
-            ),
-            "本地 Linux 环境（PRoot Alpine）",
-            "镜像源切换、沙箱启停、重置与命令测试",
-            sb_badge.label,
-            "data-server-tab",
-            "sandbox",
-            "",
-        )
-    }));
-
-    let storage_section = mux::mux2_lazy(
-        is_bridge,
-        (),
-        |_| {
-            let mut s_rows = String::new();
-            s_rows.push_str(&render_settings_nav_row(
-                IconId::PanelOverview,
-                DotSemantic::None,
-                "本地文件与存储空间",
-                "浏览工作区、分享文件与空间占用清理",
-                "打开",
-                "data-android-cmd",
-                "openFileBrowser",
-                r#"data-android-tab="workspace""#,
-            ));
-            let wl_meta = format!("{} 项可写", store.android_storage_policy.writable_allowlist.len());
-            s_rows.push_str(&render_settings_nav_row(
-                IconId::ToolGuard,
-                mux::mux2(
-                    store.android_storage_policy.permission_granted,
-                    DotSemantic::Normal,
-                    DotSemantic::Abnormal,
-                ),
-                "外部目录挂载（SAF）与白名单",
-                "默认只读保护、添加可写目录与系统选择器挂载",
-                &wl_meta,
-                "data-server-tab",
-                "storage",
-                "",
-            ));
-            render_settings_section("存储与文件", &s_rows)
-        },
-        |_| String::new(),
-    );
-
-    let mut perm_rows = String::new();
-    perm_rows.extend(is_bridge.then(|| {
-        let mut block = String::new();
-        block.push_str(&render_settings_nav_row(
-            IconId::ToolGuard,
-            DotSemantic::Normal,
-            "系统权限（一键申请）",
-            "通知、所有文件访问、悬浮窗、安装、电池与无障碍",
-            "向导",
-            "data-android-cmd",
-            "openPermissionSetup",
-            "",
-        ));
-        block.push_str(&render_settings_nav_row(
-            IconId::SysGear,
-            DotSemantic::Normal,
-            "Shizuku 提权与无障碍",
-            "免 Root 一键授予全部权限、修复无障碍与虚拟屏",
-            "无需 Root",
-            "data-android-cmd",
-            "openShizukuSetup",
-            "",
-        ));
-        block
-    }));
-    perm_rows.extend(is_local_android.then(|| {
-        let vs_badge = vscreen_channel_badge(&store.vscreen_state.channel);
-        render_settings_nav_row(
-            IconId::ToolGuard,
-            mux::mux2(
-                store.vscreen_state.channel == "shizuku_adb" || store.vscreen_state.channel == "root",
-                DotSemantic::Normal,
-                DotSemantic::None,
-            ),
-            "手机控制与后台虚拟屏",
-            "切换主力机/备用机策略、预览与操控后台副屏",
-            vs_badge.label,
-            "data-server-tab",
-            "vscreen",
-            "",
-        )
-    }));
     let vault_meta = format!("{} 台凭证", store.vault_entries.len());
-    perm_rows.push_str(&render_settings_nav_row(
-        IconId::ToolGuard,
-        mux::mux2(
-            store.remote_flags.sandbox_fence_on,
-            DotSemantic::Normal,
-            DotSemantic::Abnormal,
-        ),
-        "安全守卫与密码保险箱",
-        "破坏性命令拦截守卫与私有隔离凭证保险箱",
-        &vault_meta,
-        "data-server-tab",
-        "safety",
-        "",
-    ));
-
-    let mut sys_rows = String::new();
-    sys_rows.extend(is_local_android.then(|| {
-        render_settings_nav_row(
-            IconId::SysGear,
-            DotSemantic::Normal,
-            "后台运行与内置工具",
-            "本地内核控制、内置浏览器与快捷入口",
-            "本机内核",
-            "data-server-tab",
-            "background",
-            "",
-        )
-    }));
     let ota_meta = mux::mux2_owned(
         store.remote_flags.ota_staged_version.is_some(),
         "有新版本".to_string(),
         store.remote_flags.active_daemon_version.clone(),
     );
-    sys_rows.push_str(&render_settings_nav_row(
+    let ota_row = render_settings_nav_row(
         IconId::SysOta,
         mux::mux2(
             store.remote_flags.ota_staged_version.is_some(),
@@ -2868,33 +2704,355 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
             DotSemantic::None,
         ),
         "无感 OTA 与回滚",
-        "查看守护进程版本、待切换更新包与双备份灾备",
+        mux::mux2(
+            is_android_ota,
+            "检查 App 客户端升级、守护进程版本与待切换更新包",
+            "查看守护进程版本、待切换更新包与双备份灾备",
+        ),
         &ota_meta,
         "data-server-tab",
         "ota",
         "",
-    ));
-    sys_rows.push_str(&render_settings_nav_row(
-        IconId::ActTheme,
-        DotSemantic::None,
-        "外观与调试",
-        "切换深浅主题、调试模式与客户端信息",
-        "主题 / 调试",
-        "data-server-tab",
-        "appearance",
-        "",
-    ));
+    );
 
-    let mut out = String::with_capacity(4800);
-    out.push_str(r#"<div class="v2-settings-home">"#);
-    out.push_str(&render_settings_section("连接与节点", &conn_rows));
-    out.push_str(&render_settings_section("模型与 Provider", &model_rows));
-    out.push_str(&render_settings_section("Agent 运行时", &runtime_rows));
-    out.push_str(&storage_section);
-    out.push_str(&render_settings_section("权限与设备控制", &perm_rows));
-    out.push_str(&render_settings_section("后台、更新与外观", &sys_rows));
-    out.push_str("</div>");
-    out
+    mux::mux2_lazy(
+        is_remote_only,
+        (),
+        |_| {
+            let mut primary_rows = String::new();
+            primary_rows.push_str(&render_settings_nav_row(
+                IconId::SpaceMenu,
+                host_dot,
+                "远端节点连接",
+                "切换 Tailscale / LAN / 中继节点与访问令牌",
+                host_label,
+                "data-server-tab",
+                "nodes",
+                "",
+            ));
+            primary_rows.push_str(&render_settings_nav_row(
+                IconId::PanelOverview,
+                mux::mux2(enabled_provs > 0, DotSemantic::Normal, DotSemantic::Abnormal),
+                "Provider 连接池",
+                "增删远端服务商、API Key 与模型发现",
+                &prov_meta,
+                "data-server-tab",
+                "providers",
+                "",
+            ));
+            primary_rows.push_str(&render_settings_nav_row(
+                IconId::SysGear,
+                DotSemantic::None,
+                "角色路由与回退",
+                "配置交互 Agent / 编排 / Worker / 审查模型",
+                &default_route_meta,
+                "data-server-tab",
+                "routing",
+                "",
+            ));
+
+            let pref_rows = render_settings_nav_row(
+                IconId::ActTheme,
+                DotSemantic::None,
+                "外观与调试",
+                "切换深浅主题、调试模式与连接信息",
+                "主题 / 调试",
+                "data-server-tab",
+                "appearance",
+                "",
+            );
+
+            let mut adv_rows = String::new();
+            adv_rows.push_str(&render_settings_nav_row(
+                IconId::AgentExplicit,
+                zt_dot,
+                "ZTerm 跨机账号",
+                "管理中继账号、远端设备列表与快速执行",
+                &zt_meta,
+                "data-server-tab",
+                "zterm",
+                "",
+            ));
+            adv_rows.push_str(&render_settings_nav_row(
+                IconId::PanelInbox,
+                DotSemantic::None,
+                "MCP 插件池",
+                "管理 MCP 工具服务器、探测状态与外部导入",
+                &mcp_meta,
+                "data-server-tab",
+                "mcp",
+                "",
+            ));
+            adv_rows.push_str(&render_settings_nav_row(
+                IconId::AgentExplicit,
+                mux::mux2(
+                    store.remote_flags.qq_gateway_on,
+                    DotSemantic::Normal,
+                    DotSemantic::None,
+                ),
+                "QQ Bot 与通道",
+                "配置私有隔离凭据、配对码与跨端消息通道",
+                qq_meta,
+                "data-server-tab",
+                "channels",
+                "",
+            ));
+            adv_rows.push_str(&render_settings_nav_row(
+                IconId::ToolGuard,
+                mux::mux2(
+                    store.remote_flags.sandbox_fence_on,
+                    DotSemantic::Normal,
+                    DotSemantic::Abnormal,
+                ),
+                "安全守卫与密码保险箱",
+                "破坏性命令拦截守卫与私有隔离凭证保险箱",
+                &vault_meta,
+                "data-server-tab",
+                "safety",
+                "",
+            ));
+            adv_rows.extend((!is_harmony).then(|| ota_row.as_str()));
+
+            let mut out = String::with_capacity(3200);
+            out.push_str(r#"<div class="v2-settings-home">"#);
+            out.extend(store.auth_issue.map(|issue_kind| {
+                let meta = lookup_remote_auth_issue_meta(issue_kind);
+                format!(
+                    r#"<button type="button" class="context-notice-pill" data-server-tab="nodes" style="width:100%;text-align:left;cursor:pointer;flex-direction:column;align-items:flex-start;gap:4px;margin-bottom:8px;"><div>{}</div><div style="font-size:11.5px;color:var(--text-2);">{}</div></button>"#,
+                    render_dot_label(meta.dot, meta.title, true),
+                    escape_html(meta.guidance)
+                )
+            }));
+            out.push_str(&render_settings_section("远端连接与模型", &primary_rows));
+            out.push_str(&render_settings_section("外观与偏好", &pref_rows));
+            out.push_str(&format!(
+                r#"<details class="v2-settings-section" style="margin-top:4px;"><summary class="v2-settings-section-title" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;"><span>远端服务器管理（高级）</span><span style="font-size:11px;opacity:0.7;">展开 ▾</span></summary><div class="v2-settings-list">{adv_rows}</div></details>"#
+            ));
+            out.push_str("</div>");
+            out
+        },
+        |_| {
+            let mut conn_rows = String::new();
+            conn_rows.push_str(&render_settings_nav_row(
+                IconId::SpaceMenu,
+                host_dot,
+                "本机与远端节点",
+                "切换 Tailscale / LAN / 本机内核连接与访问令牌",
+                host_label,
+                "data-server-tab",
+                "nodes",
+                "",
+            ));
+            conn_rows.push_str(&render_settings_nav_row(
+                IconId::AgentExplicit,
+                zt_dot,
+                "ZTerm 跨机账号",
+                "管理中继账号、远端设备列表与快速执行",
+                &zt_meta,
+                "data-server-tab",
+                "zterm",
+                "",
+            ));
+
+            let mut model_rows = String::new();
+            model_rows.push_str(&render_settings_nav_row(
+                IconId::PanelOverview,
+                mux::mux2(enabled_provs > 0, DotSemantic::Normal, DotSemantic::Abnormal),
+                "Provider 连接池",
+                "增删服务商、API Key、协议类型与模型发现",
+                &prov_meta,
+                "data-server-tab",
+                "providers",
+                "",
+            ));
+            model_rows.push_str(&render_settings_nav_row(
+                IconId::SysGear,
+                DotSemantic::None,
+                "角色路由与回退",
+                "配置交互 Agent / 编排 / Worker / 审查模型与回退",
+                &default_route_meta,
+                "data-server-tab",
+                "routing",
+                "",
+            ));
+
+            let mut runtime_rows = String::new();
+            runtime_rows.push_str(&render_settings_nav_row(
+                IconId::PanelInbox,
+                DotSemantic::None,
+                "MCP 插件池",
+                "管理 MCP 工具服务器、探测状态与外部导入",
+                &mcp_meta,
+                "data-server-tab",
+                "mcp",
+                "",
+            ));
+            runtime_rows.push_str(&render_settings_nav_row(
+                IconId::AgentExplicit,
+                mux::mux2(
+                    store.remote_flags.qq_gateway_on,
+                    DotSemantic::Normal,
+                    DotSemantic::None,
+                ),
+                "QQ Bot 与通道",
+                "配置私有隔离凭据、配对码与跨端消息通道",
+                qq_meta,
+                "data-server-tab",
+                "channels",
+                "",
+            ));
+            runtime_rows.extend(is_local_android.then(|| {
+                let sb_badge =
+                    sandbox_status_badge(store.sandbox_state.installed, store.sandbox_state.enabled);
+                render_settings_nav_row(
+                    IconId::SysGear,
+                    mux::mux2(
+                        store.sandbox_state.installed && store.sandbox_state.enabled,
+                        DotSemantic::Normal,
+                        DotSemantic::None,
+                    ),
+                    "本地 Linux 环境（PRoot Alpine）",
+                    "镜像源切换、沙箱启停、重置与命令测试",
+                    sb_badge.label,
+                    "data-server-tab",
+                    "sandbox",
+                    "",
+                )
+            }));
+
+            let storage_section = mux::mux2_lazy(
+                is_bridge,
+                (),
+                |_| {
+                    let mut s_rows = String::new();
+                    s_rows.push_str(&render_settings_nav_row(
+                        IconId::PanelOverview,
+                        DotSemantic::None,
+                        "本地文件与存储空间",
+                        "浏览工作区、分享文件与空间占用清理",
+                        "打开",
+                        "data-android-cmd",
+                        "openFileBrowser",
+                        r#"data-android-tab="workspace""#,
+                    ));
+                    let wl_meta = format!(
+                        "{} 项可写",
+                        store.android_storage_policy.writable_allowlist.len()
+                    );
+                    s_rows.push_str(&render_settings_nav_row(
+                        IconId::ToolGuard,
+                        mux::mux2(
+                            store.android_storage_policy.permission_granted,
+                            DotSemantic::Normal,
+                            DotSemantic::Abnormal,
+                        ),
+                        "外部目录挂载（SAF）与白名单",
+                        "默认只读保护、添加可写目录与系统选择器挂载",
+                        &wl_meta,
+                        "data-server-tab",
+                        "storage",
+                        "",
+                    ));
+                    render_settings_section("存储与文件", &s_rows)
+                },
+                |_| String::new(),
+            );
+
+            let mut perm_rows = String::new();
+            perm_rows.extend(is_bridge.then(|| {
+                let mut block = String::new();
+                block.push_str(&render_settings_nav_row(
+                    IconId::ToolGuard,
+                    DotSemantic::Normal,
+                    "系统权限（一键申请）",
+                    "通知、所有文件访问、悬浮窗、安装、电池与无障碍",
+                    "向导",
+                    "data-android-cmd",
+                    "openPermissionSetup",
+                    "",
+                ));
+                block.push_str(&render_settings_nav_row(
+                    IconId::SysGear,
+                    DotSemantic::Normal,
+                    "Shizuku 提权与无障碍",
+                    "免 Root 一键授予全部权限、修复无障碍与虚拟屏",
+                    "无需 Root",
+                    "data-android-cmd",
+                    "openShizukuSetup",
+                    "",
+                ));
+                block
+            }));
+            perm_rows.extend(is_local_android.then(|| {
+                let vs_badge = vscreen_channel_badge(&store.vscreen_state.channel);
+                render_settings_nav_row(
+                    IconId::ToolGuard,
+                    mux::mux2(
+                        store.vscreen_state.channel == "shizuku_adb"
+                            || store.vscreen_state.channel == "root",
+                        DotSemantic::Normal,
+                        DotSemantic::None,
+                    ),
+                    "手机控制与后台虚拟屏",
+                    "切换主力机/备用机策略、预览与操控后台副屏",
+                    vs_badge.label,
+                    "data-server-tab",
+                    "vscreen",
+                    "",
+                )
+            }));
+            perm_rows.push_str(&render_settings_nav_row(
+                IconId::ToolGuard,
+                mux::mux2(
+                    store.remote_flags.sandbox_fence_on,
+                    DotSemantic::Normal,
+                    DotSemantic::Abnormal,
+                ),
+                "安全守卫与密码保险箱",
+                "破坏性命令拦截守卫与私有隔离凭证保险箱",
+                &vault_meta,
+                "data-server-tab",
+                "safety",
+                "",
+            ));
+
+            let mut sys_rows = String::new();
+            sys_rows.extend(is_local_android.then(|| {
+                render_settings_nav_row(
+                    IconId::SysGear,
+                    DotSemantic::Normal,
+                    "后台运行与内置工具",
+                    "本地内核控制、内置浏览器与快捷入口",
+                    "本机内核",
+                    "data-server-tab",
+                    "background",
+                    "",
+                )
+            }));
+            sys_rows.push_str(&ota_row);
+            sys_rows.push_str(&render_settings_nav_row(
+                IconId::ActTheme,
+                DotSemantic::None,
+                "外观与调试",
+                "切换深浅主题、调试模式与客户端信息",
+                "主题 / 调试",
+                "data-server-tab",
+                "appearance",
+                "",
+            ));
+
+            let mut out = String::with_capacity(4800);
+            out.push_str(r#"<div class="v2-settings-home">"#);
+            out.push_str(&render_settings_section("连接与节点", &conn_rows));
+            out.push_str(&render_settings_section("模型与 Provider", &model_rows));
+            out.push_str(&render_settings_section("Agent 运行时", &runtime_rows));
+            out.push_str(&storage_section);
+            out.push_str(&render_settings_section("权限与设备控制", &perm_rows));
+            out.push_str(&render_settings_section("后台、更新与外观", &sys_rows));
+            out.push_str("</div>");
+            out
+        },
+    )
 }
 
 fn render_background_tools_sub_tab() -> String {
@@ -2979,9 +3137,21 @@ fn render_settings_background_page(_store: &UiV2AppStore) -> String {
 }
 
 fn render_settings_subpage(store: &UiV2AppStore) -> String {
+    let is_remote_only = is_remote_ui_only_client(&store.bootstrap);
+    let is_harmony = store.bootstrap.platform == ClientPlatform::Harmony;
     let raw_tab = store.drawer.settings_server_tab.as_str();
-    let sub = mux::mux2(raw_tab.is_empty(), "providers", raw_tab);
-    let page_title = lookup_settings_page_title(sub);
+    let requested = mux::mux2(raw_tab.is_empty(), "providers", raw_tab);
+    let is_blocked_for_remote = is_remote_only
+        && (matches!(
+            requested,
+            "sandbox" | "storage" | "vscreen" | "mobile" | "background"
+        ) || (is_harmony && requested == "ota"));
+    let sub = mux::mux2(is_blocked_for_remote, "nodes", requested);
+    let page_title = mux::mux2(
+        is_remote_only && sub == "nodes",
+        "远端节点连接",
+        lookup_settings_page_title(sub),
+    );
     let renderers: [(&str, fn(&UiV2AppStore) -> String); 14] = [
         ("nodes", render_settings_nodes_page),
         ("zterm", render_zterm_remote_card),
@@ -3807,5 +3977,83 @@ mod tests {
         assert!(browser_html.contains(r#"data-android-cmd="openBrowser""#));
         assert!(browser_html.contains(r#"data-bop="android_browser:local:open" data-bop-arg1="https://example.com""#));
         assert!(browser_html.contains("data:image/jpeg;base64,/9j/4AAQ"));
+    }
+
+    #[test]
+    fn harmony_settings_declutters_local_and_ota_while_android_shows_client_upgrade_check() {
+        use crate::ops::{ClientBootstrap, ClientCapabilities};
+
+        let mut store = UiV2AppStore::new(390);
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Harmony,
+            mode: "remote-ui-only".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: true,
+                can_host_local_daemon: false,
+                supports_endpoint_switcher: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://100.88.14.22:10086".to_string(),
+            endpoints: Vec::new(),
+            app_version_name: Some("0.1.14".to_string()),
+        };
+        store.drawer.settings_layer = SettingsLayer::ClientConnectionAndAccount;
+        let harmony_home = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(harmony_home.contains("远端节点连接"));
+        assert!(harmony_home.contains("Provider 连接池"));
+        assert!(harmony_home.contains("角色路由与回退"));
+        assert!(harmony_home.contains("外观与调试"));
+        assert!(harmony_home.contains(r#"<details class="v2-settings-section""#));
+        assert!(harmony_home.contains("远端服务器管理（高级）"));
+        assert!(!harmony_home.contains("本地 Linux 环境"));
+        assert!(!harmony_home.contains("外部目录挂载"));
+        assert!(!harmony_home.contains("无感 OTA 与回滚"));
+        assert!(!harmony_home.contains("本机与远端节点"));
+        assert!(!harmony_home.contains("App 客户端版本检查"));
+
+        // Harmony subpage requests for unsupported OTA or local tabs safely fall back to nodes.
+        store.drawer.settings_layer = SettingsLayer::RemoteServerAndProviders;
+        for blocked in ["ota", "sandbox", "storage", "vscreen", "mobile", "background"] {
+            store.drawer.settings_server_tab = blocked.to_string();
+            let sub_html = render_dual_layer_settings_chip(&store).unwrap();
+            assert!(
+                sub_html.contains("远端节点连接"),
+                "harmony tab `{blocked}` should fall back to nodes"
+            );
+            assert!(
+                !sub_html.contains("确认更新重启"),
+                "harmony tab `{blocked}` must not render OTA controls"
+            );
+        }
+
+        // Harmony provider pool notice omits offline/local framing.
+        store.drawer.settings_server_tab = "providers".to_string();
+        let prov_html = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(prov_html.contains("配置保存至当前所连远端节点"));
+        assert!(!prov_html.contains("本机离线"));
+
+        // Android OTA subpage exposes explicit App client upgrade check.
+        store.bootstrap = ClientBootstrap {
+            protocol_version: 1,
+            platform: ClientPlatform::Android,
+            mode: "local-host-and-ui".to_string(),
+            capabilities: ClientCapabilities {
+                remote_ui_only: false,
+                can_host_local_daemon: true,
+                supports_endpoint_switcher: true,
+                supports_storage_bridge: true,
+                ..ClientCapabilities::default()
+            },
+            active_endpoint: "http://127.0.0.1:10086".to_string(),
+            endpoints: Vec::new(),
+            app_version_name: Some("0.5.1".to_string()),
+        };
+        store.drawer.settings_server_tab = "ota".to_string();
+        let android_ota = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(android_ota.contains("App 客户端升级检查"));
+        assert!(android_ota.contains(r#"data-ui-act="client-check-update""#));
+        assert!(android_ota.contains("0.5.1"));
+        assert!(android_ota.contains("检查升级"));
     }
 }
