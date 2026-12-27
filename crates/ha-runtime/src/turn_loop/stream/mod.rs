@@ -19,7 +19,7 @@ impl KernelRuntime {
     ) -> Result<(), RetryError> {
         let mut receipt = BTreeMap::from([
             ("attempt".to_string(), json!(attempt)),
-            ("maxRetries".into(), json!(ha_operators::retry_op::MAX_TRANSIENT_RETRIES)),
+            ("maxRetries".into(), json!(self.bedrock_tunables().turn_loop.max_transient_retries)),
             ("delayMs".into(), json!(delay_ms)),
             ("errorCode".into(), json!(err.code)),
             ("errorKind".into(), json!(ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message))),

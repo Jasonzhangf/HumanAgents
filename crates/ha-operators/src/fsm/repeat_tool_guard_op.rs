@@ -139,11 +139,26 @@ pub fn classify_repeat_tool(tool_name: &str) -> RepeatToolClass {
     .expect("REPEAT_TOOL_CLASS_TABLE has terminal wildcard rule")
 }
 
-fn lookup_reminder_tier(count: u32) -> RepeatReminderTier {
-    appsdk_table_engine::find_rule(REPEAT_TOOL_THRESHOLD_TABLE, |r| cmp::eq(r.0, count))
-        .ok()
-        .flatten()
-        .map_or(RepeatReminderTier::None, |r| r.1)
+fn lookup_reminder_tier_with_thresholds(
+    count: u32,
+    gentle_threshold: u32,
+    detailed_threshold: u32,
+) -> RepeatReminderTier {
+    let third_threshold = detailed_threshold.saturating_add(gentle_threshold);
+    let table = [
+        (gentle_threshold, RepeatReminderTier::Gentle),
+        (detailed_threshold, RepeatReminderTier::Detailed),
+        (third_threshold, RepeatReminderTier::Detailed),
+    ];
+    appsdk_table_engine::decide(
+        &table.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |r| cmp::eq(r.0, count),
+        |r| Ok(*r),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map_or(RepeatReminderTier::None, |r| r.1)
 }
 
 fn lookup_transition_action(
@@ -197,13 +212,15 @@ fn format_reminder(tier: RepeatReminderTier, tool_name: &str, count: u32, canoni
     )
 }
 
-/// Evaluates one completed tool call against the per-turn/agent repeat chain.
-/// Returns a non-blocking advisory reminder message when a threshold is hit.
-pub fn evaluate_repeat_tool_call(
+/// Evaluates one completed tool call against the per-turn/agent repeat chain using explicit
+/// gentle and detailed thresholds. Returns a non-blocking advisory reminder when a threshold hits.
+pub fn evaluate_repeat_tool_call_with_thresholds(
     chain: &mut RepeatToolChain,
     tool_name: &str,
     canonical_args: &str,
     call_ok: bool,
+    gentle_threshold: u32,
+    detailed_threshold: u32,
 ) -> Option<String> {
     let normalized = tool_name.trim();
     let key = format!("{normalized}\0{canonical_args}");
@@ -231,10 +248,37 @@ pub fn evaluate_repeat_tool_call(
                     let next_count = mux::mux2(is_increment, c.count.saturating_add(1), 1);
                     c.last_key = Some(key);
                     c.count = next_count;
-                    format_reminder(lookup_reminder_tier(next_count), normalized, next_count, canonical_args)
+                    format_reminder(
+                        lookup_reminder_tier_with_thresholds(
+                            next_count,
+                            gentle_threshold,
+                            detailed_threshold,
+                        ),
+                        normalized,
+                        next_count,
+                        canonical_args,
+                    )
                 },
             )
         },
+    )
+}
+
+/// Evaluates one completed tool call against the per-turn/agent repeat chain.
+/// Returns a non-blocking advisory reminder message when a threshold is hit.
+pub fn evaluate_repeat_tool_call(
+    chain: &mut RepeatToolChain,
+    tool_name: &str,
+    canonical_args: &str,
+    call_ok: bool,
+) -> Option<String> {
+    evaluate_repeat_tool_call_with_thresholds(
+        chain,
+        tool_name,
+        canonical_args,
+        call_ok,
+        REPEAT_TOOL_THRESHOLD_TABLE[0].0,
+        REPEAT_TOOL_THRESHOLD_TABLE[1].0,
     )
 }
 
@@ -274,6 +318,32 @@ const ROLE_STEP_REMINDER_EXEMPT_TOOLS: &[&str] = &[
     "checkpoint.op",
 ];
 
+/// Emits a non-blocking soft responsibility reminder after an orchestrator role exceeds
+/// `threshold` steps in a single turn. Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn evaluate_role_step_responsibility_reminder_with_threshold(
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    operation: &str,
+    turn_steps_used: usize,
+    threshold: usize,
+) -> Option<String> {
+    let eligible = subagent_role.is_none()
+        && !is_design_agent
+        && !ROLE_STEP_REMINDER_EXEMPT_TOOLS.contains(&operation);
+    eligible
+        .then(|| {
+            appsdk_table_engine::find_rule(ROLE_STEP_REMINDER_POLICY_TABLE, |r| {
+                r.0 == role && turn_steps_used > threshold
+            })
+            .expect("ROLE_STEP_REMINDER_POLICY_TABLE must stay unique")
+            .map(|(_, _, guidance)| {
+                format!("[职责提醒 · 当前已执行 {turn_steps_used} 步] {guidance}")
+            })
+        })
+        .flatten()
+}
+
 /// Emits a non-blocking soft responsibility reminder after an orchestrator role exceeds 10 steps
 /// in a single turn. Pure circuit (zero I/O, zero hand-written discrete control flow).
 pub fn evaluate_role_step_responsibility_reminder(
@@ -283,20 +353,14 @@ pub fn evaluate_role_step_responsibility_reminder(
     operation: &str,
     turn_steps_used: usize,
 ) -> Option<String> {
-    let eligible = subagent_role.is_none()
-        && !is_design_agent
-        && !ROLE_STEP_REMINDER_EXEMPT_TOOLS.contains(&operation);
-    eligible
-        .then(|| {
-            appsdk_table_engine::find_rule(ROLE_STEP_REMINDER_POLICY_TABLE, |r| {
-                r.0 == role && turn_steps_used > r.1
-            })
-            .expect("ROLE_STEP_REMINDER_POLICY_TABLE must stay unique")
-            .map(|(_, _, guidance)| {
-                format!("[职责提醒 · 当前已执行 {turn_steps_used} 步] {guidance}")
-            })
-        })
-        .flatten()
+    evaluate_role_step_responsibility_reminder_with_threshold(
+        role,
+        subagent_role,
+        is_design_agent,
+        operation,
+        turn_steps_used,
+        ROLE_STEP_REMINDER_THRESHOLD,
+    )
 }
 
 /// Formats the canonical execution slot label (`<holder>` or `<holder>/<subagent_role>`).
@@ -390,19 +454,29 @@ const WORKER_PROGRESS_WRITE_OPS: &[&str] = &[
 ];
 
 /// Advisory non-blocking convergence reminder for `SubagentRole::Worker` when running consecutive
-/// pure read-only steps with zero writes. Pure circuit (zero I/O, zero hand-written branches).
-pub fn evaluate_worker_readonly_exploration_streak(
+/// pure read-only steps with zero writes, using explicit gentle/detailed thresholds.
+/// Pure circuit (zero I/O, zero hand-written branches).
+pub fn evaluate_worker_readonly_exploration_streak_with_thresholds(
     state: &mut ReadonlyExplorationState,
     subagent_role: Option<ha_types::SubagentRole>,
     is_design_agent: bool,
     operation: &str,
     tool_ok: bool,
+    gentle_threshold: u32,
+    detailed_threshold: u32,
 ) -> Option<String> {
     let eligible = logic::and(
         subagent_role == Some(ha_types::SubagentRole::Worker),
         logic::not(is_design_agent),
     );
     let is_write_progress = logic::and(tool_ok, WORKER_PROGRESS_WRITE_OPS.contains(&operation));
+    let third_threshold =
+        detailed_threshold.saturating_add(detailed_threshold.saturating_sub(gentle_threshold));
+    let threshold_table = [
+        (gentle_threshold, RepeatReminderTier::Gentle),
+        (detailed_threshold, RepeatReminderTier::Detailed),
+        (third_threshold, RepeatReminderTier::Detailed),
+    ];
     eligible
         .then(|| {
             mux::mux2_lazy(
@@ -418,11 +492,14 @@ pub fn evaluate_worker_readonly_exploration_streak(
                         .then(|| {
                             let next = s.consecutive_readonly_steps.saturating_add(1);
                             s.consecutive_readonly_steps = next;
-                            appsdk_table_engine::find_rule(
-                                WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE,
-                                |&(threshold, _)| threshold == next,
+                            appsdk_table_engine::decide(
+                                &threshold_table.iter().collect::<Vec<_>>(),
+                                appsdk_table_engine::Mode::Ordered,
+                                |&&(threshold, _)| threshold == next,
+                                |r| Ok(*r),
                             )
-                            .expect("WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE must stay unique")
+                            .ok()
+                            .and_then(|v| v.into_iter().next())
                             .map(|&(_, tier)| {
                                 mux::mux2_lazy(
                                     tier == RepeatReminderTier::Gentle,
@@ -445,6 +522,26 @@ pub fn evaluate_worker_readonly_exploration_streak(
             )
         })
         .flatten()
+}
+
+/// Advisory non-blocking convergence reminder for `SubagentRole::Worker` when running consecutive
+/// pure read-only steps with zero writes. Pure circuit (zero I/O, zero hand-written branches).
+pub fn evaluate_worker_readonly_exploration_streak(
+    state: &mut ReadonlyExplorationState,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    operation: &str,
+    tool_ok: bool,
+) -> Option<String> {
+    evaluate_worker_readonly_exploration_streak_with_thresholds(
+        state,
+        subagent_role,
+        is_design_agent,
+        operation,
+        tool_ok,
+        WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE[0].0,
+        WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE[1].0,
+    )
 }
 
 pub const CONTEXT_WATERMARK_SUGGEST_PERCENT: usize = 45;
@@ -569,39 +666,56 @@ pub fn evaluate_proactive_compaction_nudge(
     )
 }
 
-/// Builds the single non-blocking end-of-round execution info footer using explicit relative
-/// context watermark offsets. Pure circuit (zero I/O, zero hand-written discrete control flow).
-#[allow(clippy::too_many_arguments)]
-pub fn format_tool_round_execution_footer_with_context_and_offsets(
-    slot_name: &str,
-    local_rfc3339: &str,
-    utc_rfc3339: &str,
-    role: ha_types::ConsoleAgentRole,
-    subagent_role: Option<ha_types::SubagentRole>,
-    is_design_agent: bool,
-    turn_steps_used: usize,
-    swarm_slot_tag: Option<&str>,
-    watermark: Option<ContextWatermarkTelemetry>,
-    suggest_offset_percent: u8,
-    urgent_offset_percent: u8,
+/// Bundled parameters for formatting the end-of-round execution info footer.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolRoundFooterParams<'a> {
+    pub slot_name: &'a str,
+    pub local_rfc3339: &'a str,
+    pub utc_rfc3339: &'a str,
+    pub role: ha_types::ConsoleAgentRole,
+    pub subagent_role: Option<ha_types::SubagentRole>,
+    pub is_design_agent: bool,
+    pub turn_steps_used: usize,
+    pub swarm_slot_tag: Option<&'a str>,
+    pub watermark: Option<ContextWatermarkTelemetry>,
+    pub suggest_offset_percent: u8,
+    pub urgent_offset_percent: u8,
+    pub role_step_reminder_threshold: usize,
+}
+
+/// Builds the single non-blocking end-of-round execution info footer from `ToolRoundFooterParams`.
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn format_tool_round_execution_footer_from_params(
+    params: &ToolRoundFooterParams<'_>,
 ) -> String {
-    let slot_segment = swarm_slot_tag
+    let slot_name = params.slot_name;
+    let local_rfc3339 = params.local_rfc3339;
+    let utc_rfc3339 = params.utc_rfc3339;
+    let role = params.role;
+    let subagent_role = params.subagent_role;
+    let is_design_agent = params.is_design_agent;
+    let turn_steps_used = params.turn_steps_used;
+    let limit = params.role_step_reminder_threshold;
+    let slot_segment = params
+        .swarm_slot_tag
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| format!(" | {s}"))
         .unwrap_or_default();
-    let watermark_segment = watermark
+    let watermark_segment = params
+        .watermark
         .filter(|w| cmp::gt(w.window_tokens, 0))
         .map(|w| format!(" | {}", format_context_watermark_segment(w)))
         .unwrap_or_default();
-    let compact_nudge_suffix = watermark
+    let compact_nudge_suffix = params
+        .watermark
         .and_then(|w| {
             evaluate_proactive_compaction_nudge_with_offsets(
                 w,
                 subagent_role,
                 turn_steps_used,
-                suggest_offset_percent,
-                urgent_offset_percent,
+                params.suggest_offset_percent,
+                params.urgent_offset_percent,
             )
         })
         .map(|msg| format!(" {msg}"))
@@ -614,7 +728,7 @@ pub fn format_tool_round_execution_footer_with_context_and_offsets(
         })
         .flatten();
     policy
-        .map(|&(_, limit, guidance)| {
+        .map(|&(_, _, guidance)| {
             let under = turn_steps_used < limit;
             let exact = turn_steps_used == limit;
             under
@@ -645,11 +759,41 @@ pub fn format_tool_round_execution_footer_with_context_and_offsets(
         })
 }
 
+/// Builds the single non-blocking end-of-round execution info footer using explicit relative
+/// context watermark offsets. Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn format_tool_round_execution_footer_with_context_and_offsets(
+    slot_name: &str,
+    local_rfc3339: &str,
+    utc_rfc3339: &str,
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+    is_design_agent: bool,
+    turn_steps_used: usize,
+    swarm_slot_tag: Option<&str>,
+    watermark: Option<ContextWatermarkTelemetry>,
+    suggest_offset_percent: u8,
+    urgent_offset_percent: u8,
+) -> String {
+    format_tool_round_execution_footer_from_params(&ToolRoundFooterParams {
+        slot_name,
+        local_rfc3339,
+        utc_rfc3339,
+        role,
+        subagent_role,
+        is_design_agent,
+        turn_steps_used,
+        swarm_slot_tag,
+        watermark,
+        suggest_offset_percent,
+        urgent_offset_percent,
+        role_step_reminder_threshold: ROLE_STEP_REMINDER_THRESHOLD,
+    })
+}
+
 /// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
 /// optional Swarm slot occupancy tag, optional context watermark segment, inline-step countdown
 /// or >10-step role reminder, and proactive compaction nudge).
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).
-#[allow(clippy::too_many_arguments)]
 pub fn format_tool_round_execution_footer_with_context(
     slot_name: &str,
     local_rfc3339: &str,
@@ -751,12 +895,112 @@ mod tests {
         assert_eq!(evaluate_proactive_compaction_nudge(mk(60, 90), None, 1), Some(suggest_msg));
         assert_eq!(evaluate_proactive_compaction_nudge(mk(77, 90), None, 1), Some(urgent_msg));
     }
+    #[test]
+    fn custom_repeat_readonly_and_role_step_thresholds_alter_behavior() {
+        let mut chain = RepeatToolChain::default();
+        assert!(evaluate_repeat_tool_call_with_thresholds(
+            &mut chain, "exec_command", "{}", true, 2, 4
+        )
+        .is_none());
+        let gentle = evaluate_repeat_tool_call_with_thresholds(
+            &mut chain, "exec_command", "{}", true, 2, 4,
+        )
+        .expect("custom gentle threshold 2");
+        assert!(gentle.contains("重复调用"));
+        assert!(evaluate_repeat_tool_call_with_thresholds(
+            &mut chain, "exec_command", "{}", true, 2, 4
+        )
+        .is_none());
+        let detailed = evaluate_repeat_tool_call_with_thresholds(
+            &mut chain, "exec_command", "{}", true, 2, 4,
+        )
+        .expect("custom detailed threshold 4");
+        assert!(detailed.contains("consecutive_calls: 4"));
+
+        let mut ro_state = ReadonlyExplorationState::default();
+        assert!(evaluate_worker_readonly_exploration_streak_with_thresholds(
+            &mut ro_state,
+            Some(ha_types::SubagentRole::Worker),
+            false,
+            "read_file",
+            true,
+            2,
+            4,
+        )
+        .is_none());
+        let ro_gentle = evaluate_worker_readonly_exploration_streak_with_thresholds(
+            &mut ro_state,
+            Some(ha_types::SubagentRole::Worker),
+            false,
+            "read_file",
+            true,
+            2,
+            4,
+        )
+        .expect("custom readonly gentle threshold 2");
+        assert!(ro_gentle.contains("已连续 2 步"));
+        assert!(evaluate_worker_readonly_exploration_streak_with_thresholds(
+            &mut ro_state,
+            Some(ha_types::SubagentRole::Worker),
+            false,
+            "read_file",
+            true,
+            2,
+            4,
+        )
+        .is_none());
+        let ro_detailed = evaluate_worker_readonly_exploration_streak_with_thresholds(
+            &mut ro_state,
+            Some(ha_types::SubagentRole::Worker),
+            false,
+            "read_file",
+            true,
+            2,
+            4,
+        )
+        .expect("custom readonly detailed threshold 4");
+        assert!(ro_detailed.contains("已连续 4 步"));
+
+        assert!(evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::Explicit,
+            None,
+            false,
+            "read_file",
+            3,
+            3,
+        )
+        .is_none());
+        assert!(evaluate_role_step_responsibility_reminder_with_threshold(
+            ha_types::ConsoleAgentRole::Explicit,
+            None,
+            false,
+            "read_file",
+            4,
+            3,
+        )
+        .is_some());
+
+        let footer = format_tool_round_execution_footer_from_params(&ToolRoundFooterParams {
+            slot_name: "p:explicit",
+            local_rfc3339: "2026-12-26T10:00:00+08:00",
+            utc_rfc3339: "2026-12-26T02:00:00Z",
+            role: ha_types::ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            turn_steps_used: 4,
+            swarm_slot_tag: None,
+            watermark: None,
+            suggest_offset_percent: CONTEXT_WATERMARK_SUGGEST_OFFSET_PERCENT,
+            urgent_offset_percent: CONTEXT_WATERMARK_URGENT_OFFSET_PERCENT,
+            role_step_reminder_threshold: 3,
+        });
+        assert!(footer.contains("4/3 步（已超 1 次）"));
+    }
 }
 
 /// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
 /// optional Swarm slot occupancy tag, and inline-step countdown or >10-step role reminder).
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).
-#[allow(clippy::too_many_arguments)]
 pub fn format_tool_round_execution_footer_with_slots(
     slot_name: &str,
     local_rfc3339: &str,

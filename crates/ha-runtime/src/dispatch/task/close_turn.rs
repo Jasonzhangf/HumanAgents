@@ -460,8 +460,17 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     )?;
 
     if post_plan.ensure_checkpoint_index {
-        if let Err(err) = ctx.rt.store.ensure_hierarchical_checkpoint_index(
-            ctx.task_id, 0, ctx.rt.config.context_window_tokens,
+        let ckpt_batch_size = ctx
+            .rt
+            .bedrock_tunables()
+            .storage_and_boot
+            .checkpoint_index_batch_size;
+        if let Err(err) = ctx.rt.store.ensure_hierarchical_checkpoint_index_with_tunables(
+            ctx.task_id,
+            0,
+            ctx.rt.config.context_window_tokens,
+            ckpt_batch_size,
+            ctx.rt.config.compact_threshold_percent as u8,
         ) {
             eprintln!("checkpoint index {}: {err}", ctx.task_id);
         }

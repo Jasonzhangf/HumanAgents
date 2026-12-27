@@ -420,7 +420,6 @@ pub struct KernelRuntime {
     pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
     pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
     pub(crate) last_backup_mount_warn_epoch: std::sync::atomic::AtomicI64,
-    pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) exec_sync_grace_ms: std::sync::atomic::AtomicU64,
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) skip_recovery: bool,
@@ -682,11 +681,6 @@ impl KernelRuntime {
             last_auto_audit: std::sync::Mutex::new(HashMap::new()),
             last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
             last_backup_mount_warn_epoch: std::sync::atomic::AtomicI64::new(0),
-            notification_coalesce_window_ms: std::sync::atomic::AtomicU64::new(if skip_recovery {
-                0
-            } else {
-                60_000
-            }),
             exec_sync_grace_ms: std::sync::atomic::AtomicU64::new(
                 ha_operators::fsm::DEFAULT_EXEC_SYNC_GRACE_MS,
             ),

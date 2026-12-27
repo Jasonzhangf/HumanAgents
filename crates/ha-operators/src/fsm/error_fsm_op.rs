@@ -388,24 +388,32 @@ fn retry_action_matches(
     }
 }
 
-/// `failed_attempt` is one-based. A retry after failure ten is request eleven.
+/// `failed_attempt` is one-based. A retry after failure `max_transient_retries` is terminal.
 /// Design's explicit 4xx allowance counts attempts, not retries.
-pub fn evaluate_retry_policy(
+pub fn evaluate_retry_policy_with_max_transient(
     kind: ErrorKind,
     failed_attempt: usize,
     _used_failover: bool,
     is_design: bool,
+    max_transient_retries: usize,
 ) -> ErrorRetryDecision {
     use ErrorRetryDecision::*;
     let limit = appsdk_table_engine::find_rule(ERROR_RETRY_LIMIT_TABLE, |r| {
         r.kind == kind && (!r.design_only || is_design)
     })
-    .expect("unique table rule");
+    .expect("unique table rule")
+    .map(|r| {
+        if r.design_only {
+            (r.allowed_retries, r.reported_limit)
+        } else {
+            (max_transient_retries, max_transient_retries)
+        }
+    });
     let action = appsdk_table_engine::decide(
         ERROR_RETRY_ACTION_TABLE,
         appsdk_table_engine::Mode::Ordered,
         |(predicate, _)| {
-            retry_action_matches(*predicate, kind, limit.map(|r| r.allowed_retries), failed_attempt)
+            retry_action_matches(*predicate, kind, limit.map(|(allowed, _)| allowed), failed_attempt)
         },
         |row| Ok(*row),
     )
@@ -416,14 +424,31 @@ pub fn evaluate_retry_policy(
     match action {
         RetryPolicyAction::Cancel => Abort,
         RetryPolicyAction::Stop => StopNoRetry,
-        RetryPolicyAction::Limit => Exhausted { max_attempts: limit.expect("bounded policy").reported_limit },
+        RetryPolicyAction::Limit => Exhausted { max_attempts: limit.expect("bounded policy").1 },
         RetryPolicyAction::Backoff => Retry {
             delay_secs: crate::retry_op::compute_backoff_delay_ms(
                 failed_attempt, 2_000, crate::retry_op::DEFAULT_MAX_BACKOFF_MS, 20,
             ) / 1_000,
-            max_attempts: limit.expect("bounded policy").reported_limit,
+            max_attempts: limit.expect("bounded policy").1,
         },
     }
+}
+
+/// `failed_attempt` is one-based. A retry after failure ten is request eleven.
+/// Design's explicit 4xx allowance counts attempts, not retries.
+pub fn evaluate_retry_policy(
+    kind: ErrorKind,
+    failed_attempt: usize,
+    used_failover: bool,
+    is_design: bool,
+) -> ErrorRetryDecision {
+    evaluate_retry_policy_with_max_transient(
+        kind,
+        failed_attempt,
+        used_failover,
+        is_design,
+        crate::retry_op::MAX_TRANSIENT_RETRIES,
+    )
 }
 
 /// Pure terminal failure escalation planner (single source of truth for `escalate_terminal_task_failure`).
@@ -462,6 +487,28 @@ pub fn evaluate_terminal_escalation(input: &TerminalEscalationInput<'_>) -> Term
         wake_live_parent,
         checkpoint_process_note: "Provider 请求在当前重试预算后失败，恢复责任已保留",
         parent_escalation_message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_max_transient_retries_alters_error_retry_policy() {
+        assert!(matches!(
+            evaluate_retry_policy_with_max_transient(ErrorKind::Upstream5xx, 3, false, false, 2),
+            ErrorRetryDecision::Exhausted { max_attempts: 2 }
+        ));
+        assert!(matches!(
+            evaluate_retry_policy_with_max_transient(ErrorKind::Upstream5xx, 3, false, false, 5),
+            ErrorRetryDecision::Retry { max_attempts: 5, .. }
+        ));
+        // Design 4xx keeps its explicit table allowance regardless of transient retry limit.
+        assert!(matches!(
+            evaluate_retry_policy_with_max_transient(ErrorKind::Client4xx, 2, false, true, 1),
+            ErrorRetryDecision::Retry { max_attempts: DESIGN_MAX_4XX_RETRY_ATTEMPTS, .. }
+        ));
     }
 }
 
