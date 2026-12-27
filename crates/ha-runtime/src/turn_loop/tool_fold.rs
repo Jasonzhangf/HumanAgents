@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use ha_types::{MessageRole, ModelMessage};
 use std::path::Path;
 

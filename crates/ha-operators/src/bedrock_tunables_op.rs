@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure zero-IO bounds, clamping, strict validation, and relative watermark math
 //! for `BedrockTunables`.
 

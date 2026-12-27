@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Rehearsal Sub-Agent Project Orchestrator for dynamic plugins.
 //!
 //! Owns isolated rehearsal lifecycle orchestration on top of `PluginRegistry`, `SidecarHost`,

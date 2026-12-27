@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Single owner for Project-level & Agent-level Inference Pause / Resume
 //! (`<data_root>/inference-pause.json`).
 //! Pausing a project or agent immediately halts live model inference while preserving the exact

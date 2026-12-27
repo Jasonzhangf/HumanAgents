@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure zero-IO ontology-bound FSM and decision tables for the human-gated
 //! `UpgradeInbox` lifecycle, exclusive self-source `TechMaster` authority verdicts,
 //! deterministic deduplication keys (no SHA-256), and target risk categorization.

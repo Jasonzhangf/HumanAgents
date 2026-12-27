@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure Table-Driven Advisory Repeat-Tool Call Detector (inspired by DSH `repeat-tool-reminder`).
 //!
 //! Tracks consecutive identical `(operation, canonical_arguments)` calls per turn/agent chain.

@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Cold archive `.pack.jsonl` + `.pack.jsonl.idx` O(1) lookup and cache invalidation for `JsonlStore`.
 //!
 //! When `ha_runtime::compactor` packs closed historical task directories (`tasks/<task_id>/...`)

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="0d314de23537a36e" />
+  <meta name="ha-ui-build-id" content="32457bc0fbba9d8c" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2800,6 +2800,12 @@
           if (!path) return;
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'runtime', target_id: 'global', op: 'set_self_source_repo', arg1: path, arg2: '', arg3: '' });
+        }
+        if (f === 'runtime-set-bedrock-tunables') {
+          const jsonText = valOf('input-bedrock-tunables');
+          if (!jsonText) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'runtime', target_id: 'global', op: 'set_bedrock_tunables', arg1: jsonText, arg2: '', arg3: '' });
         }
         if (f === 'browser-open') {
           const u = valOf('input-browser-url');

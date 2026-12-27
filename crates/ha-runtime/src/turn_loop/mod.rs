@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Owns execution of an admitted task from lease acquisition through turn finalization.
 //! `run_task` composes `context`, `stream`, `tool_exec`, and `finalize`.
 //! Coordinates model and tool effects through operators and journal storage;

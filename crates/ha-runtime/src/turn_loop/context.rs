@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use std::sync::Arc;
 use super::*;
 use ha_operators::context_op::budget::Budget;

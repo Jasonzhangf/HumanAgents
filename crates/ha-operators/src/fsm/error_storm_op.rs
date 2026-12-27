@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Unified zero-branch error anti-storm policy tables and bounded streak tracker.
 //! Built exclusively with canonical `pipeline_runtime::operators` row types
 //! (`RangeBucketRow` + `FlagRow`) and zero hand-written discrete control flow.

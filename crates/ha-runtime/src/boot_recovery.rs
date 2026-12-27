@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Boot recovery, startup restart-storm gate, and ticket-holder wakeup helpers.
 
 use std::sync::Arc;

@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure zero-IO ontology-bound FSM and decision tables for dynamic plugin lifecycle,
 //! risk-tiered promotion authority, observation verdict, and project-scoped rehearsal routing.
 

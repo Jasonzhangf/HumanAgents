@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 //! Pure Table-Driven Output-Cap Fitting & Truncation Recovery Policies
 //! (inspired by DSH `LlmRuntime.fitOutputCap` + `agent/request-finish`).
 //! Zero I/O, zero hand-written `if`/`else`/`match`/`for`/`while`.

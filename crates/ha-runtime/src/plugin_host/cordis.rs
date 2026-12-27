@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Native Cordis-inspired composition bus attached to `PluginHost`.
 //!
 //! Provides:

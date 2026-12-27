@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Single authoritative atomic file & JSON document persistence, stale `.tmp-*` orphan reaper,
 //! and `(len, mtime_ns)` file-stamp cache operator for `ha-store`.
 //! Eliminates dual-track raw JSON writes, process-global `OnceLock` mutex duplication,

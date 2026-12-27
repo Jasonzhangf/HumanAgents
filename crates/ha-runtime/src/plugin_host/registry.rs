@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Sole authoritative filesystem owner for `~/.humanagent/plugins/`:
 //! - `state.json`
 //! - `<plugin_id>/versions/<version>/plugin.manifest.json`

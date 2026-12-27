@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Unified RSI Dynamic Plugin Host (`~/.humanagent/plugins/`).
 //!
 //! Composes five single-owner components:

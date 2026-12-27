@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Lossless compaction of historical HumanAgent data-root files.
 //!
 //! Every mutation is written to `*.compact.tmp`, fsynced, then atomically renamed.

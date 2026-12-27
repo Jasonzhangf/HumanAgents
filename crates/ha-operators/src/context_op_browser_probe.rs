@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use crate::subjects::s5_turn_context_plan::context_op::*;
 
 pub(crate) fn is_executable_browser_file(path: &std::path::Path) -> bool {

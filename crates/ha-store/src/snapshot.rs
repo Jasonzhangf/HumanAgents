@@ -1,4 +1,5 @@
 // @chip:circuit-pure
+// @evolution:slow-bedrock
 use crate::JsonlStore;
 use ha_types::{
     ApprovalResolution, CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry,

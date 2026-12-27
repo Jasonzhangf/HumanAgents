@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 use crate::JsonlStore;
 use chrono::Utc;
 use ha_types::{CheckpointData, CheckpointIndexLayer, IndexCompressionTrigger, JournalEntry, KernelError, ModelMessage, TimeRange};

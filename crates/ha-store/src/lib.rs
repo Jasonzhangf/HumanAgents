@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Owns append-only JSONL journals, checkpoint indexes, and task snapshot reconstruction.
 //! JsonlStore is the entry point for the journal, checkpoint, and snapshot modules.
 //! Persists ha-types data; runtime orchestration stays with callers and journals remain authoritative.

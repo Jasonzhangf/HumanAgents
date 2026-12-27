@@ -1,3 +1,4 @@
+// @evolution:slow-bedrock
 //! Sole owner for the persisted human-gated Upgrade Inbox (`~/.humanagent/upgrade_inbox.json`).
 //! Uses Atomic Write-Rename (`ha_store::TypedStateTable::write`) for every state mutation.
 //! Zero custom SHA-256 hashes; deduplication uses normalized `<target_plugin>::<signature>`.
