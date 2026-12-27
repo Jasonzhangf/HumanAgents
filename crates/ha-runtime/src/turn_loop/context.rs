@@ -836,6 +836,10 @@ impl KernelRuntime {
             routed_skills,
         )
         .expect("S5StaticSystemPromptPlan is infallible over static policy rows");
+        prompt = ha_operators::context_op::normalize_workspace_skill_prompt_paths(
+            &prompt,
+            workspace_cwd,
+        );
 
         // On Android Local Edition, pin the direct-CEO role + user-visible directory contract
         // inside the static BP1 prefix so KV-cache never shifts across turns.

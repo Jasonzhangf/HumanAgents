@@ -534,9 +534,370 @@ impl StickyTurnStateTable {
     }
 }
 
+/// TTL for a warmed shared prefix key before another cold concurrent batch elects a warmup leader.
+pub const PREFIX_WARMUP_TTL_MS: u64 = SLOT_IDLE_TTL_MS;
+/// Maximum time (ms) a sibling subagent waits on an active warmup leader before proceeding.
+pub const PREFIX_WARMUP_LEADER_MAX_WAIT_MS: u64 = 60_000;
+/// Default max concurrent in-flight requests for local-deployed model providers when unconfigured.
+pub const DEFAULT_LOCAL_PROVIDER_MAX_INFLIGHT: usize = 4;
+
+const LOCAL_MODEL_ENGINE_MARKERS: &[&str] = &[
+    "omlx",
+    "ollama",
+    "vllm",
+    "lmstudio",
+    "llama.cpp",
+    "llamacpp",
+    "mlx",
+    "sglang",
+    "local-image",
+    "local-model",
+];
+
+const LOCAL_MODEL_INFERENCE_PORTS: &[u16] = &[11434, 1234, 8000, 8080, 10000];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefixWarmupDisposition {
+    ProceedWarm,
+    LeadWarmup,
+    WaitWarmupLeader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixWarmupGateInput {
+    pub is_first_step: bool,
+    pub is_concurrent_subagent: bool,
+    pub has_fresh_warm_prefix: bool,
+    pub has_active_leader: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixWarmupGatePolicyRow {
+    pub is_first_step: Option<bool>,
+    pub is_concurrent_subagent: Option<bool>,
+    pub has_fresh_warm_prefix: Option<bool>,
+    pub has_active_leader: Option<bool>,
+    pub disposition: PrefixWarmupDisposition,
+}
+
+// @table:decisions object=PrefixWarmupGate module=cache_slot_op
+pub const PREFIX_WARMUP_GATE_TABLE: &[PrefixWarmupGatePolicyRow] = &[
+    PrefixWarmupGatePolicyRow {
+        is_first_step: Some(false),
+        is_concurrent_subagent: None,
+        has_fresh_warm_prefix: None,
+        has_active_leader: None,
+        disposition: PrefixWarmupDisposition::ProceedWarm,
+    },
+    PrefixWarmupGatePolicyRow {
+        is_first_step: Some(true),
+        is_concurrent_subagent: Some(false),
+        has_fresh_warm_prefix: None,
+        has_active_leader: None,
+        disposition: PrefixWarmupDisposition::ProceedWarm,
+    },
+    PrefixWarmupGatePolicyRow {
+        is_first_step: Some(true),
+        is_concurrent_subagent: Some(true),
+        has_fresh_warm_prefix: Some(true),
+        has_active_leader: None,
+        disposition: PrefixWarmupDisposition::ProceedWarm,
+    },
+    PrefixWarmupGatePolicyRow {
+        is_first_step: Some(true),
+        is_concurrent_subagent: Some(true),
+        has_fresh_warm_prefix: Some(false),
+        has_active_leader: Some(false),
+        disposition: PrefixWarmupDisposition::LeadWarmup,
+    },
+    PrefixWarmupGatePolicyRow {
+        is_first_step: Some(true),
+        is_concurrent_subagent: Some(true),
+        has_fresh_warm_prefix: Some(false),
+        has_active_leader: Some(true),
+        disposition: PrefixWarmupDisposition::WaitWarmupLeader,
+    },
+];
+
+/// Evaluates whether a step should proceed immediately, become the cold prefix warmup leader,
+/// or wait for the current warmup leader to populate KV cache.
+pub fn evaluate_prefix_warmup_gate(input: PrefixWarmupGateInput) -> PrefixWarmupDisposition {
+    appsdk_table_engine::find_rule(PREFIX_WARMUP_GATE_TABLE, |row| {
+        row.is_first_step.is_none_or(|v| v == input.is_first_step)
+            && row
+                .is_concurrent_subagent
+                .is_none_or(|v| v == input.is_concurrent_subagent)
+            && row
+                .has_fresh_warm_prefix
+                .is_none_or(|v| v == input.has_fresh_warm_prefix)
+            && row
+                .has_active_leader
+                .is_none_or(|v| v == input.has_active_leader)
+    })
+    .expect("PREFIX_WARMUP_GATE_TABLE must be disjoint")
+    .expect("PREFIX_WARMUP_GATE_TABLE must be exhaustive")
+    .disposition
+}
+
+/// Builds a normalized prefix warmup key shared by concurrent subagents targeting the same
+/// `(provider_id, model, project_scope, role_tag)`.
+pub fn build_prefix_warmup_key(
+    provider_id: &str,
+    model: &str,
+    project_scope: &str,
+    role_tag: &str,
+) -> String {
+    format!(
+        "warm:{}:{}:{}:{}",
+        sanitize_id_segment(provider_id),
+        sanitize_id_segment(model),
+        sanitize_project_scope(project_scope),
+        sanitize_id_segment(role_tag),
+    )
+}
+
+fn contains_local_engine_marker(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    LOCAL_MODEL_ENGINE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn extract_host_and_port(base_url: &str) -> (String, Option<u16>) {
+    let trimmed = base_url.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map_or(trimmed, |(_, rest)| rest);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, hp)| hp);
+    let bracketed_v6 = host_port
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'));
+    bracketed_v6
+        .map(|(h, tail)| {
+            let port = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+            (h.to_ascii_lowercase(), port)
+        })
+        .unwrap_or_else(|| {
+            host_port
+                .rsplit_once(':')
+                .and_then(|(h, p)| p.parse::<u16>().ok().map(|port| (h.to_ascii_lowercase(), Some(port))))
+                .unwrap_or_else(|| (host_port.to_ascii_lowercase(), None))
+        })
+}
+
+fn is_non_public_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    let loopback = matches!(trimmed, "localhost" | "127.0.0.1" | "::1");
+    let octets: Option<[u8; 4]> = trimmed
+        .parse::<std::net::Ipv4Addr>()
+        .ok()
+        .map(|ip| ip.octets());
+    let private_v4 = octets.is_some_and(|[a, b, _, _]| {
+        a == 10
+            || a == 127
+            || (a == 192 && b == 168)
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 100 && (64..=127).contains(&b))
+    });
+    loopback || private_v4
+}
+
+/// Pure classifier identifying local-deployed model providers (never matches cloud proxies such
+/// as `rcc-responses` on `http://127.0.0.1:4444` with `model = "auto"`).
+pub fn is_local_deployed_provider(
+    provider_id: &str,
+    base_url: &str,
+    label: &str,
+    model: &str,
+    models: &[String],
+) -> bool {
+    let marker_hit = contains_local_engine_marker(provider_id)
+        || contains_local_engine_marker(label)
+        || contains_local_engine_marker(model)
+        || models.iter().any(|m| contains_local_engine_marker(m));
+    let (host, port) = extract_host_and_port(base_url);
+    let host_port_hit = is_non_public_host(&host)
+        && port.is_some_and(|p| LOCAL_MODEL_INFERENCE_PORTS.contains(&p));
+    marker_hit || host_port_hit
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaselineCapKind {
+    ExplicitUnlimited,
+    ExplicitFixed,
+    LocalDefault,
+    RemoteUnlimited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderMaxInflightPolicyRow {
+    pub has_configured_cap: bool,
+    pub configured_is_zero: Option<bool>,
+    pub is_local_deployed: Option<bool>,
+    pub kind: BaselineCapKind,
+}
+
+// @table:decisions object=ProviderEffectiveMaxInflight module=cache_slot_op
+pub const PROVIDER_EFFECTIVE_MAX_INFLIGHT_TABLE: &[ProviderMaxInflightPolicyRow] = &[
+    ProviderMaxInflightPolicyRow {
+        has_configured_cap: true,
+        configured_is_zero: Some(true),
+        is_local_deployed: None,
+        kind: BaselineCapKind::ExplicitUnlimited,
+    },
+    ProviderMaxInflightPolicyRow {
+        has_configured_cap: true,
+        configured_is_zero: Some(false),
+        is_local_deployed: None,
+        kind: BaselineCapKind::ExplicitFixed,
+    },
+    ProviderMaxInflightPolicyRow {
+        has_configured_cap: false,
+        configured_is_zero: None,
+        is_local_deployed: Some(true),
+        kind: BaselineCapKind::LocalDefault,
+    },
+    ProviderMaxInflightPolicyRow {
+        has_configured_cap: false,
+        configured_is_zero: None,
+        is_local_deployed: Some(false),
+        kind: BaselineCapKind::RemoteUnlimited,
+    },
+];
+
+/// Resolves effective provider `max_in_flight` by combining explicit config, local-deployed
+/// baseline (`DEFAULT_LOCAL_PROVIDER_MAX_INFLIGHT = 4`), and AIMD `congestion_cap`.
+/// `0` means unlimited.
+pub fn resolve_effective_provider_max_inflight(
+    configured_cap: Option<usize>,
+    is_local_deployed: bool,
+    congestion_cap: usize,
+) -> usize {
+    let has_configured_cap = configured_cap.is_some();
+    let configured_is_zero = configured_cap.map(|n| n == 0);
+    let kind = appsdk_table_engine::find_rule(PROVIDER_EFFECTIVE_MAX_INFLIGHT_TABLE, |row| {
+        row.has_configured_cap == has_configured_cap
+            && row
+                .configured_is_zero
+                .is_none_or(|v| Some(v) == configured_is_zero)
+            && row
+                .is_local_deployed
+                .is_none_or(|v| v == is_local_deployed)
+    })
+    .expect("PROVIDER_EFFECTIVE_MAX_INFLIGHT_TABLE must be disjoint")
+    .expect("PROVIDER_EFFECTIVE_MAX_INFLIGHT_TABLE must be exhaustive")
+    .kind;
+    let baseline = match kind {
+        BaselineCapKind::ExplicitUnlimited | BaselineCapKind::RemoteUnlimited => 0,
+        BaselineCapKind::ExplicitFixed => configured_cap.unwrap_or(0),
+        BaselineCapKind::LocalDefault => DEFAULT_LOCAL_PROVIDER_MAX_INFLIGHT,
+    };
+    let both_bounded = baseline > 0 && congestion_cap > 0;
+    mux::mux2(
+        both_bounded,
+        baseline.min(congestion_cap),
+        baseline.max(congestion_cap),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_warmup_gate_table_covers_all_combinations() {
+        assert_eq!(
+            evaluate_prefix_warmup_gate(PrefixWarmupGateInput {
+                is_first_step: false,
+                is_concurrent_subagent: true,
+                has_fresh_warm_prefix: false,
+                has_active_leader: true,
+            }),
+            PrefixWarmupDisposition::ProceedWarm
+        );
+        assert_eq!(
+            evaluate_prefix_warmup_gate(PrefixWarmupGateInput {
+                is_first_step: true,
+                is_concurrent_subagent: false,
+                has_fresh_warm_prefix: false,
+                has_active_leader: true,
+            }),
+            PrefixWarmupDisposition::ProceedWarm
+        );
+        assert_eq!(
+            evaluate_prefix_warmup_gate(PrefixWarmupGateInput {
+                is_first_step: true,
+                is_concurrent_subagent: true,
+                has_fresh_warm_prefix: true,
+                has_active_leader: true,
+            }),
+            PrefixWarmupDisposition::ProceedWarm
+        );
+        assert_eq!(
+            evaluate_prefix_warmup_gate(PrefixWarmupGateInput {
+                is_first_step: true,
+                is_concurrent_subagent: true,
+                has_fresh_warm_prefix: false,
+                has_active_leader: false,
+            }),
+            PrefixWarmupDisposition::LeadWarmup
+        );
+        assert_eq!(
+            evaluate_prefix_warmup_gate(PrefixWarmupGateInput {
+                is_first_step: true,
+                is_concurrent_subagent: true,
+                has_fresh_warm_prefix: false,
+                has_active_leader: true,
+            }),
+            PrefixWarmupDisposition::WaitWarmupLeader
+        );
+    }
+
+    #[test]
+    fn local_deployed_provider_classifier_and_effective_cap_table() {
+        assert!(is_local_deployed_provider(
+            "rcc-10000",
+            "http://100.66.1.82:10000",
+            "RCC 10000 (oMLX Qwen4 35B)",
+            "omlx/Qwen4-35B-A3B-oQ8e-mtp",
+            &[],
+        ));
+        assert!(is_local_deployed_provider(
+            "local-ollama",
+            "http://127.0.0.1:11434",
+            "Ollama",
+            "qwen3:32b",
+            &[],
+        ));
+        assert!(!is_local_deployed_provider(
+            "rcc-responses",
+            "http://127.0.0.1:4444",
+            "RCC Responses",
+            "auto",
+            &["gpt-6.2-sol".into()],
+        ));
+        assert!(!is_local_deployed_provider(
+            "openai-official",
+            "https://api.openai.com/v1",
+            "OpenAI Official",
+            "gpt-5.4",
+            &[],
+        ));
+        assert_eq!(resolve_effective_provider_max_inflight(None, true, 0), 4);
+        assert_eq!(resolve_effective_provider_max_inflight(None, true, 2), 2);
+        assert_eq!(resolve_effective_provider_max_inflight(None, true, 1), 1);
+        assert_eq!(resolve_effective_provider_max_inflight(None, true, 8), 4);
+        assert_eq!(resolve_effective_provider_max_inflight(Some(2), true, 0), 2);
+        assert_eq!(resolve_effective_provider_max_inflight(Some(0), true, 0), 0);
+        assert_eq!(resolve_effective_provider_max_inflight(None, false, 0), 0);
+        assert_eq!(resolve_effective_provider_max_inflight(None, false, 3), 3);
+    }
 
     #[test]
     fn id_builders_preserve_format_and_clamp_to_64_chars() {

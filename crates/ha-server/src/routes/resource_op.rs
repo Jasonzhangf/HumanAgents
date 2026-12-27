@@ -1828,8 +1828,32 @@ fn op_daemon_apply_update_restart((st, _id, body): ResourceOpCall) -> ResourceOp
 
 fn op_provider_upsert((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        let entry: ha_config::ProviderPoolEntry = parse_body(&body)?;
-        st.runtime.upsert_provider_pool_entry(entry).map_err(err_str)
+        let raw: Value = parse_body(&body)?;
+        let entry: ha_config::ProviderPoolEntry =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("invalid provider entry: {e}"))?;
+        let provider_id = entry.id.clone();
+        let max_inflight_update = raw.as_object().and_then(|obj| {
+            obj.get("maxInFlight")
+                .or_else(|| obj.get("max_in_flight"))
+                .map(|v| {
+                    if v.is_null() {
+                        Ok(None)
+                    } else {
+                        v.as_u64()
+                            .map(|n| Some(n as usize))
+                            .ok_or_else(|| "maxInFlight must be a non-negative integer or null".to_string())
+                    }
+                })
+        });
+        let view = st.runtime.upsert_provider_pool_entry(entry).map_err(err_str)?;
+        if let Some(cap_res) = max_inflight_update {
+            let cap = cap_res?;
+            return st
+                .runtime
+                .set_provider_max_inflight(&provider_id, cap)
+                .map_err(err_str);
+        }
+        Ok(view)
     })())
 }
 

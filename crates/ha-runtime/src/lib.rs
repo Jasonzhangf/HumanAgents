@@ -287,6 +287,9 @@ pub(crate) struct ManagedExecPoolState {
 /// Lock ordering: L1 -> L2 -> L3 -> L4 -> L5 -> L6 -> L7.
 pub(crate) struct ProviderRouterState {
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
+    pub(crate) provider_max_inflight: BTreeMap<String, usize>,
+    pub(crate) prefix_warmup_last_warmed_ms: HashMap<String, u64>,
+    pub(crate) prefix_warmup_active_leader: HashMap<String, String>,
     pub(crate) provider_health:
         BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
@@ -429,6 +432,7 @@ pub struct KernelRuntime {
     pub(crate) skip_recovery: bool,
     pub(crate) patrol_jobs_started: std::sync::atomic::AtomicBool,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
+    pub(crate) prefix_warmup_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
 }
 
@@ -510,6 +514,7 @@ impl KernelRuntime {
             .unwrap_or_else(|_| Client::new());
         let initial_playground_dir = config.playground_dir.clone();
         let initial_provider_pool = config.provider_pool.clone();
+        let initial_provider_max_inflight = config.provider_max_inflight.clone();
         let initial_subagent_defaults = config.subagent_defaults.clone();
         let initial_project_provider_overrides = config.project_provider_overrides.clone();
         let initial_image_generation = config.image_generation.clone();
@@ -618,6 +623,9 @@ impl KernelRuntime {
             }),
             provider_state: RwLock::new(ProviderRouterState {
                 provider_pool: initial_provider_pool,
+                provider_max_inflight: initial_provider_max_inflight,
+                prefix_warmup_last_warmed_ms: HashMap::new(),
+                prefix_warmup_active_leader: HashMap::new(),
                 provider_health: BTreeMap::new(),
                 subagent_defaults: initial_subagent_defaults,
                 project_provider_overrides: initial_project_provider_overrides,
@@ -696,6 +704,7 @@ impl KernelRuntime {
             skip_recovery,
             patrol_jobs_started: std::sync::atomic::AtomicBool::new(false),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
+            prefix_warmup_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
         });
         runtime.load_and_recover(skip_recovery);

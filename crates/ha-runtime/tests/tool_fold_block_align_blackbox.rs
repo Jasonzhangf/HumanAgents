@@ -160,8 +160,24 @@ fn aligned_tool_fold_preserves_sealed_8192_block_and_prunes_stale_anchors() {
         .map(|&i| msgs[i].content.clone())
         .collect();
 
-    let ctx = ContextTunables::default();
-    assert_eq!(ctx.tool_fold_cache_block_align_tokens, 8_192);
+    let default_ctx = ContextTunables::default();
+    assert_eq!(default_ctx.tool_fold_cache_block_align_tokens, 8_192);
+    assert_eq!(default_ctx.tool_fold_min_context_tokens, 60_000);
+    // Below the 60k default minimum context watermark, folding is skipped to protect KV cache.
+    let skipped = fold_old_tool_outputs_aligned_with_tunables(
+        "task-align-skip",
+        &spill_dir,
+        2,
+        &mut msgs,
+        &default_ctx,
+        &mut cache_state,
+    );
+    assert_eq!(skipped.folded_count, 0);
+
+    let ctx = ContextTunables {
+        tool_fold_min_context_tokens: 0,
+        ..ContextTunables::default()
+    };
     let report = fold_old_tool_outputs_aligned_with_tunables(
         "task-align-a",
         &spill_dir,
@@ -227,6 +243,7 @@ fn aligned_tool_fold_preserves_sealed_8192_block_and_prunes_stale_anchors() {
     msgs.push(tool_msg("after-c-5", "G".repeat(4_000)));
     let legacy_ctx = ContextTunables {
         tool_fold_cache_block_align_tokens: 0,
+        tool_fold_min_context_tokens: 0,
         ..ContextTunables::default()
     };
     let report_c = fold_old_tool_outputs_aligned_with_tunables(

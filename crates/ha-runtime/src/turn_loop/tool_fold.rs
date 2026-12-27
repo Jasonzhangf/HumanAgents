@@ -161,6 +161,18 @@ pub fn fold_old_tool_outputs_aligned_with_tunables(
     ctx: &ha_types::ContextTunables,
     cache_state: &mut ToolFoldCacheAnchorState,
 ) -> ToolOutputFoldReport {
+    let min_ctx = ctx.tool_fold_min_context_tokens;
+    if min_ctx > 0 {
+        let cur_tokens = if let Some(&(_, t)) = cache_state.anchors.last() {
+            t
+        } else {
+            messages.iter().map(|m| m.content.chars().count()).sum::<usize>() / 4
+        };
+        if cur_tokens < min_ctx {
+            return ToolOutputFoldReport::default();
+        }
+    }
+
     let align = ctx.tool_fold_cache_block_align_tokens;
     if align == 0 || cache_state.anchors.is_empty() {
         return fold_old_tool_outputs_amortized_with_tunables(
