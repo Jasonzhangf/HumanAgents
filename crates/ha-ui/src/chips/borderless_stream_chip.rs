@@ -1086,11 +1086,18 @@ fn latest_thinking_line(thinking: &str) -> String {
     line.chars().take(140).collect()
 }
 
+const PLAN_HEADER_GLYPH_SVG: &str = r#"<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 5.5h7M4.5 8h7M4.5 10.5h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg>"#;
+const PLAN_CHECK_DONE_SVG: &str = r#"<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1" y="1" width="14" height="14" rx="2" fill="currentColor"/><path d="M4.2 8.2l2.5 2.6 5.1-5.4" fill="none" stroke="var(--bg)" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"/></svg>"#;
+const PLAN_CHECK_ACTIVE_SVG: &str = r#"<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="4.8" y="4.8" width="6.4" height="6.4" rx="0.5" fill="currentColor"/></svg>"#;
+const PLAN_CHECK_PENDING_SVG: &str = r#"<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>"#;
+const PLAN_CHECK_FAIL_SVG: &str = r#"<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 5l6 6M11 5l-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>"#;
+const PLAN_CHECK_MUTED_SVG: &str = r#"<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.5 2"/><path d="M4.8 8h6.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg>"#;
+
 struct PlanStepVisualMeta {
     zh_label: &'static str,
     row_cls: &'static str,
-    dot_cls: &'static str,
-    dot_semantic: DotSemantic,
+    check_cls: &'static str,
+    check_svg: &'static str,
     is_done: bool,
     is_active: bool,
 }
@@ -1101,8 +1108,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "已完成",
             row_cls: "is-done",
-            dot_cls: "dot ok",
-            dot_semantic: DotSemantic::Normal,
+            check_cls: "is-done",
+            check_svg: PLAN_CHECK_DONE_SVG,
             is_done: true,
             is_active: false,
         },
@@ -1112,8 +1119,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "已完成",
             row_cls: "is-done",
-            dot_cls: "dot ok",
-            dot_semantic: DotSemantic::Normal,
+            check_cls: "is-done",
+            check_svg: PLAN_CHECK_DONE_SVG,
             is_done: true,
             is_active: false,
         },
@@ -1123,8 +1130,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "进行中",
             row_cls: "is-active",
-            dot_cls: "dot live",
-            dot_semantic: DotSemantic::Normal,
+            check_cls: "is-active",
+            check_svg: PLAN_CHECK_ACTIVE_SVG,
             is_done: false,
             is_active: true,
         },
@@ -1134,8 +1141,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "进行中",
             row_cls: "is-active",
-            dot_cls: "dot live",
-            dot_semantic: DotSemantic::Normal,
+            check_cls: "is-active",
+            check_svg: PLAN_CHECK_ACTIVE_SVG,
             is_done: false,
             is_active: true,
         },
@@ -1145,8 +1152,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "失败",
             row_cls: "is-fail",
-            dot_cls: "dot alert",
-            dot_semantic: DotSemantic::Abnormal,
+            check_cls: "is-fail",
+            check_svg: PLAN_CHECK_FAIL_SVG,
             is_done: false,
             is_active: false,
         },
@@ -1156,8 +1163,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "已跳过",
             row_cls: "is-muted",
-            dot_cls: "dot idle",
-            dot_semantic: DotSemantic::None,
+            check_cls: "is-muted",
+            check_svg: PLAN_CHECK_MUTED_SVG,
             is_done: false,
             is_active: false,
         },
@@ -1167,8 +1174,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "已移除",
             row_cls: "is-muted",
-            dot_cls: "dot idle",
-            dot_semantic: DotSemantic::None,
+            check_cls: "is-muted",
+            check_svg: PLAN_CHECK_MUTED_SVG,
             is_done: false,
             is_active: false,
         },
@@ -1178,8 +1185,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
         PlanStepVisualMeta {
             zh_label: "已调整",
             row_cls: "is-pending",
-            dot_cls: "dot idle",
-            dot_semantic: DotSemantic::None,
+            check_cls: "is-pending",
+            check_svg: PLAN_CHECK_PENDING_SVG,
             is_done: false,
             is_active: false,
         },
@@ -1189,8 +1196,8 @@ const PLAN_STEP_VISUAL_TABLE: &[(&str, PlanStepVisualMeta)] = &[
 const DEFAULT_PLAN_STEP_VISUAL: PlanStepVisualMeta = PlanStepVisualMeta {
     zh_label: "待办",
     row_cls: "is-pending",
-    dot_cls: "dot idle",
-    dot_semantic: DotSemantic::None,
+    check_cls: "is-pending",
+    check_svg: PLAN_CHECK_PENDING_SVG,
     is_done: false,
     is_active: false,
 };
@@ -1201,6 +1208,27 @@ fn plan_step_visual_meta(status: &str) -> &'static PlanStepVisualMeta {
         .expect("unique PLAN_STEP_VISUAL_TABLE rule")
         .map(|(_, v)| v)
         .unwrap_or(&DEFAULT_PLAN_STEP_VISUAL)
+}
+
+fn render_plan_checklist_items_html(steps: &[(String, String)]) -> String {
+    let items: String = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, (st, title))| {
+            let meta = plan_step_visual_meta(st);
+            let step_no = idx + 1;
+            format!(
+                r#"<li class="v2-live-plan-item {}" data-plan-step-state="{}"><span class="v2-live-plan-check {}" aria-hidden="true">{}</span><span class="v2-live-plan-idx tabular">{step_no:02}</span><span class="v2-live-plan-step-title">{}</span><span class="v2-live-plan-step-status">{}</span></li>"#,
+                meta.row_cls,
+                meta.check_cls,
+                meta.check_cls,
+                meta.check_svg,
+                escape_html(title),
+                meta.zh_label,
+            )
+        })
+        .collect();
+    format!(r#"<ol class="v2-live-plan-list">{items}</ol>"#)
 }
 
 fn render_live_plan_card_html(
@@ -1239,6 +1267,8 @@ fn render_live_plan_card_html(
                 .iter()
                 .filter(|(st, _)| plan_step_visual_meta(st).is_done)
                 .count();
+            let progress_pct = mux::mux2(total == 0, 0usize, done_count.saturating_mul(100) / total);
+            let all_done_cls = mux::mux2(total > 0 && done_count == total, " is-complete", "");
             let active_title = steps
                 .iter()
                 .find(|(st, _)| plan_step_visual_meta(st).is_active)
@@ -1247,7 +1277,7 @@ fn render_live_plan_card_html(
             let fold_key = format!("live_plan:{}", task.task_id);
             let esc_fold_key = escape_html(&fold_key);
             let is_open = folds.is_open_or(&fold_key, true);
-            let (toggle_lbl, chevron) = mux::mux2(is_open, ("收起", "▾"), ("展开", "▸"));
+            let (toggle_lbl, toggle_mark) = mux::mux2(is_open, ("收起", "−"), ("展开", "+"));
             let open_cls = mux::mux2(is_open, " is-open", "");
             let collapsed_hint = mux::mux2_lazy(
                 is_open,
@@ -1269,24 +1299,11 @@ fn render_live_plan_card_html(
             let list_html = mux::mux2_lazy(
                 is_open,
                 (),
-                |_| {
-                    let mut items = String::with_capacity(steps.len() * 140);
-                    for (st, title) in &steps {
-                        let meta = plan_step_visual_meta(st);
-                        items.push_str(&format!(
-                            r#"<li class="v2-live-plan-item {}"><span class="{}" aria-hidden="true"></span><span class="v2-live-plan-step-title">{}</span><span class="v2-live-plan-step-status">{}</span></li>"#,
-                            meta.row_cls,
-                            meta.dot_cls,
-                            escape_html(title),
-                            meta.zh_label,
-                        ));
-                    }
-                    format!(r#"<ol class="v2-live-plan-list">{items}</ol>"#)
-                },
+                |_| render_plan_checklist_items_html(&steps),
                 |_| String::new(),
             );
             format!(
-                r#"<section class="v2-live-plan-card" data-live-plan-task="{tid}"><button type="button" class="v2-live-plan-head" data-toggle-fold="{esc_fold_key}" aria-expanded="{is_open}"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-title">执行计划</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span>{collapsed_hint}</span><span class="v2-fold-pill{open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{list_html}</section>"#
+                r#"<section class="v2-live-plan-card{all_done_cls}" data-live-plan-task="{tid}"><button type="button" class="v2-live-plan-head" data-toggle-fold="{esc_fold_key}" aria-expanded="{is_open}"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-glyph" aria-hidden="true">{PLAN_HEADER_GLYPH_SVG}</span><span class="v2-live-plan-kicker">PLAN</span><span class="v2-live-plan-title">执行计划</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span>{collapsed_hint}</span><span class="v2-live-plan-toggle{open_cls}" aria-hidden="true"><span class="v2-live-plan-toggle-mark">{toggle_mark}</span><span>{toggle_lbl}</span></span></button><div class="v2-live-plan-bar" aria-hidden="true"><div class="v2-live-plan-bar-fill{all_done_cls}" style="width:{progress_pct}%"></div></div>{list_html}</section>"#
             )
         },
     )
@@ -2164,18 +2181,18 @@ fn render_drill_detail_sections(
         (),
         |_| String::new(),
         |_| {
-            let rows: Vec<PlanarGroupRow> = detail
+            let total = detail.plan_steps.len();
+            let done_count = detail
                 .plan_steps
                 .iter()
-                .map(|(st, step)| {
-                    let meta = plan_step_visual_meta(st);
-                    PlanarGroupRow::static_kv(step.clone(), meta.zh_label.to_string(), meta.dot_semantic)
-                })
-                .collect();
+                .filter(|(st, _)| plan_step_visual_meta(st).is_done)
+                .count();
+            let progress_pct = mux::mux2(total == 0, 0usize, done_count.saturating_mul(100) / total);
+            let all_done_cls = mux::mux2(total > 0 && done_count == total, " is-complete", "");
+            let list_html = render_plan_checklist_items_html(&detail.plan_steps);
             format!(
-                r#"{}{}"#,
+                r#"{}<section class="v2-live-plan-card is-drill{all_done_cls}"><div class="v2-live-plan-head is-static"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-glyph" aria-hidden="true">{PLAN_HEADER_GLYPH_SVG}</span><span class="v2-live-plan-kicker">PLAN</span><span class="v2-live-plan-title">执行计划</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span></span></div><div class="v2-live-plan-bar" aria-hidden="true"><div class="v2-live-plan-bar-fill{all_done_cls}" style="width:{progress_pct}%"></div></div>{list_html}</section>"#,
                 render_sec_label("计划步骤", ""),
-                render_planar_group_box(&rows)
             )
         },
     ));
@@ -4299,5 +4316,52 @@ mod tests {
                 && stream_mode.contains("<span>技术大师</span>"),
             "subview tab must show 技术大师 when active_tech_master_mode is on: {stream_mode}"
         );
+    }
+
+    #[test]
+    fn plan_checklist_renders_hard_edged_square_checkboxes_without_dots_in_live_and_drill() {
+        let steps = vec![
+            ("done".to_string(), "Step one".to_string()),
+            ("in_progress".to_string(), "Step two".to_string()),
+            ("pending".to_string(), "Step three".to_string()),
+            ("failed".to_string(), "Step four".to_string()),
+            ("skipped".to_string(), "Step five".to_string()),
+        ];
+        let list_html = render_plan_checklist_items_html(&steps);
+        assert!(!list_html.contains(r#"class="dot "#), "plan checklist must not use circular dots: {list_html}");
+        assert!(!list_html.contains("status-dot"), "plan checklist must not use status-dot: {list_html}");
+        for expected in [
+            r#"v2-live-plan-check is-done"#,
+            r#"v2-live-plan-check is-active"#,
+            r#"v2-live-plan-check is-pending"#,
+            r#"v2-live-plan-check is-fail"#,
+            r#"v2-live-plan-check is-muted"#,
+            r#"<span class="v2-live-plan-idx tabular">01</span>"#,
+            r#"<span class="v2-live-plan-idx tabular">05</span>"#,
+            r#"stroke-dasharray="2.5 2""#,
+        ] {
+            assert!(list_html.contains(expected), "missing `{expected}` in {list_html}");
+        }
+
+        let mut store = UiV2AppStore::new(1280);
+        store.scene = PrimaryScene::ImplicitReadonlyDrill;
+        store.active_drill_task_id = Some("task-drill-plan".into());
+        store.task_details.insert(
+            "task-drill-plan".into(),
+            crate::store::TaskDetailView {
+                task_id: "task-drill-plan".into(),
+                plan_steps: steps,
+                ..crate::store::TaskDetailView::default()
+            },
+        );
+        let drill_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(drill_html.contains(r#"class="v2-live-plan-card is-drill""#), "{drill_html}");
+        let start = drill_html.find(r#"class="v2-live-plan-card is-drill""#).unwrap();
+        let section_end = drill_html[start..].find("</section>").unwrap() + start;
+        let plan_section = &drill_html[start..section_end];
+        assert!(!plan_section.contains(r#"class="dot "#), "drill plan must not use circular dots: {plan_section}");
+        assert!(!plan_section.contains("status-dot"), "drill plan must not use status-dot: {plan_section}");
+        assert!(plan_section.contains(r#"class="v2-live-plan-kicker">PLAN</span>"#), "{plan_section}");
+        assert!(plan_section.contains(r#"class="v2-live-plan-bar-fill""#), "{plan_section}");
     }
 }

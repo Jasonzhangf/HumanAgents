@@ -110,8 +110,35 @@ fn live_plan_card_hydrates_renders_expanded_by_default_toggles_and_updates_via_s
     );
     assert!(html_open.contains(r#"<ol class="v2-live-plan-list""#), "{html_open}");
     assert!(html_open.contains("1/3"), "progress must read 1/3: {html_open}");
-    for expected in ["Inspect logs", "Implement plan card", "Verify tests", "已完成", "进行中", "待办"] {
-        assert!(html_open.contains(expected), "missing `{expected}` in {html_open}");
+    let plan_start = html_open.find(r#"data-live-plan-task="task-plan-1""#).unwrap();
+    let plan_end = html_open[plan_start..].find("</section>").unwrap() + plan_start;
+    let plan_card_html = &html_open[plan_start..plan_end];
+    assert!(
+        !plan_card_html.contains(r#"class="dot "#),
+        "plan card must not render circular dots: {plan_card_html}"
+    );
+    assert!(
+        !plan_card_html.contains("v2-fold-pill"),
+        "plan card must use rectangular v2-live-plan-toggle instead of v2-fold-pill: {plan_card_html}"
+    );
+    for expected in [
+        r#"class="v2-live-plan-kicker">PLAN</span>"#,
+        r#"class="v2-live-plan-toggle is-open""#,
+        r#"class="v2-live-plan-bar-fill""#,
+        r#"v2-live-plan-check is-done"#,
+        r#"v2-live-plan-check is-active"#,
+        r#"v2-live-plan-check is-pending"#,
+        r#"class="v2-live-plan-idx tabular">01</span>"#,
+        r#"class="v2-live-plan-idx tabular">02</span>"#,
+        r#"class="v2-live-plan-idx tabular">03</span>"#,
+        "Inspect logs",
+        "Implement plan card",
+        "Verify tests",
+        "已完成",
+        "进行中",
+        "待办",
+    ] {
+        assert!(plan_card_html.contains(expected), "missing `{expected}` in {plan_card_html}");
     }
 
     // Collapse via ToggleFold.
