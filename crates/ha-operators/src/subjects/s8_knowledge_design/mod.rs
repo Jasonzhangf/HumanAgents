@@ -30,7 +30,7 @@ use ha_types::{
     ProjectScopeId,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic, mux};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 
 // ---------------------------------------------------------------------------
 // 1. S8MemorySettlementChip:
@@ -55,22 +55,10 @@ pub struct ValidatedMemorySettlement {
     pub entry: Option<MemoryEntry>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemorySettlementTargetRule {
-    pub has_entry: bool,
-    pub target: MemorySettlementTarget,
-}
-
 // @table:decisions module=s8_knowledge_design object=MemorySettlementTarget
-pub const MEMORY_SETTLEMENT_TARGET_TABLE: &[MemorySettlementTargetRule] = &[
-    MemorySettlementTargetRule {
-        has_entry: false,
-        target: MemorySettlementTarget::SkipMissing,
-    },
-    MemorySettlementTargetRule {
-        has_entry: true,
-        target: MemorySettlementTarget::StandardMemoryDoc,
-    },
+pub const MEMORY_SETTLEMENT_TARGET_TABLE: &[(bool, MemorySettlementTarget)] = &[
+    (false, MemorySettlementTarget::SkipMissing),
+    (true, MemorySettlementTarget::StandardMemoryDoc),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +95,7 @@ pub const MEMORY_SETTLEMENT_LEDGER_TABLE: &[MemorySettlementLedgerRule] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct S8MemorySettlementPolicyTable {
     pub require_human_for_missing_entry_approval: bool,
-    pub target_rules: &'static [MemorySettlementTargetRule],
+    pub target_rules: &'static [(bool, MemorySettlementTarget)],
     pub ledger_rules: &'static [MemorySettlementLedgerRule],
 }
 
@@ -185,11 +173,9 @@ fn resolve_memory_settlement_plan(
     let has_entry = validated.entry.is_some();
     let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
 
-    let target_rule = appsdk_table_engine::find_rule(policy.target_rules, |r| {
-        r.has_entry == has_entry
-    })
-    .map_err(str::to_string)?
-    .ok_or_else(|| "MEMORY_SETTLEMENT_TARGET_TABLE missing rule".to_string())?;
+    let target = lut::lookup_value(policy.target_rules, &has_entry)
+        .map_err(str::to_string)?
+        .ok_or_else(|| "MEMORY_SETTLEMENT_TARGET_TABLE missing rule".to_string())?;
 
     let is_meta_reflection = validated
         .entry
@@ -209,7 +195,7 @@ fn resolve_memory_settlement_plan(
         ledger_event_kind: ledger_rule.ledger_event_kind,
         track_reflection: ledger_rule.track_reflection,
         is_meta_reflection,
-        target: target_rule.target,
+        target,
         entry: validated.entry,
     })
 }

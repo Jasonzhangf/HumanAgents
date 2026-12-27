@@ -1,6 +1,8 @@
+// @chip:circuit-pure
 //! Table-driven error hints for common tool friction failures (`read_file` / `fs.read_batch`
 //! on binary images, and `exec_command` missing-binary mismatches such as `apply_patch`).
 
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use std::path::Path;
 
 const IMAGE_FILE_EXTENSIONS: &[(&str, ())] = &[
@@ -27,10 +29,7 @@ pub fn is_image_file_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase)
-        .is_some_and(|ext| {
-            pipeline_runtime::operators::lut::contains_key(IMAGE_FILE_EXTENSIONS, &ext.as_str())
-                .unwrap_or(false)
-        })
+        .is_some_and(|ext| lut::contains_key(IMAGE_FILE_EXTENSIONS, &ext.as_str()).unwrap_or(false))
 }
 
 pub fn format_read_text_io_error(
@@ -39,21 +38,25 @@ pub fn format_read_text_io_error(
     err: &std::io::Error,
 ) -> String {
     let base = format!("read {}: {err}", resolved_path.display());
-    let is_image_utf8_err = err.kind() == std::io::ErrorKind::InvalidData
-        && (is_image_file_path(resolved_path) || is_image_file_path(Path::new(raw_path)));
-    if !is_image_utf8_err {
-        return base;
-    }
-    let display_path = {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            resolved_path.display().to_string()
-        } else {
-            trimmed.to_string()
-        }
-    };
-    format!(
-        "{base} | Hint: `{display_path}` is a binary image file (not UTF-8 text); call `read_image(path=\"{display_path}\")` instead of `read_file`."
+    let is_image_utf8_err = logic::and(
+        cmp::eq(err.kind(), std::io::ErrorKind::InvalidData),
+        logic::or(
+            is_image_file_path(resolved_path),
+            is_image_file_path(Path::new(raw_path)),
+        ),
+    );
+    mux::mux2_lazy(
+        is_image_utf8_err,
+        base,
+        |b| {
+            let resolved_str = resolved_path.display().to_string();
+            let display_path =
+                parse_gate::first_non_empty_or(&[Some(raw_path)], resolved_str.as_str());
+            format!(
+                "{b} | Hint: `{display_path}` is a binary image file (not UTF-8 text); call `read_image(path=\"{display_path}\")` instead of `read_file`."
+            )
+        },
+        |b| b,
     )
 }
 
@@ -71,26 +74,27 @@ fn output_reports_missing_command(lower_output: &str, cmd: &str) -> bool {
 
 pub fn shell_missing_tool_hint(exit_code: i32, output: &str) -> Option<&'static str> {
     let lower = output.to_ascii_lowercase();
-    let looks_missing = exit_code == 127
-        || lower.contains("command not found")
-        || lower.contains("not found");
-    if !looks_missing {
-        return None;
-    }
-    appsdk_table_engine::find_rule(SHELL_MISSING_TOOL_HINTS, |(cmd, _)| {
-        output_reports_missing_command(&lower, cmd)
-    })
-    .ok()
-    .flatten()
-    .map(|(_, hint)| *hint)
+    let looks_missing = logic::or3(
+        cmp::eq(exit_code, 127),
+        lower.contains("command not found"),
+        lower.contains("not found"),
+    );
+    looks_missing
+        .then(|| {
+            appsdk_table_engine::find_rule(SHELL_MISSING_TOOL_HINTS, |(cmd, _)| {
+                output_reports_missing_command(&lower, cmd)
+            })
+            .ok()
+            .flatten()
+            .map(|(_, hint)| *hint)
+        })
+        .flatten()
 }
 
 pub fn format_shell_command_failure(exit_code: i32, combined: &str) -> String {
     let base = format!("Command failed (exit code {exit_code}):\n{combined}");
-    match shell_missing_tool_hint(exit_code, combined) {
-        Some(hint) => format!("{base}\nHint: {hint}"),
-        None => base,
-    }
+    shell_missing_tool_hint(exit_code, combined)
+        .map_or_else(|| base.clone(), |hint| format!("{base}\nHint: {hint}"))
 }
 
 #[cfg(test)]

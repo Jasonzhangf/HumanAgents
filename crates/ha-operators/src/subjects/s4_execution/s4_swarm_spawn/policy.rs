@@ -10,20 +10,8 @@ pub(super) fn is_active_ticket_status(status: TicketStatus) -> bool {
     )
 }
 
-// @table:decisions object=SwarmRoleLabel module=s4_swarm_spawn
-pub const SWARM_ROLE_LABEL_TABLE: &[(Option<SubagentRole>, &'static str)] = &[
-    (Some(SubagentRole::Worker), "worker"),
-    (Some(SubagentRole::Reviewer), "reviewer"),
-    (Some(SubagentRole::Auditor), "auditor"),
-    (Some(SubagentRole::TechMaster), "tech_master"),
-    (None, "lead"),
-];
-
 pub fn swarm_role_label_for(subagent_role: Option<SubagentRole>) -> &'static str {
-    appsdk_table_engine::find_rule(SWARM_ROLE_LABEL_TABLE, |(role, _)| *role == subagent_role)
-        .expect("SWARM_ROLE_LABEL_TABLE rules must be disjoint")
-        .expect("SWARM_ROLE_LABEL_TABLE must be exhaustive")
-        .1
+    crate::runtime_policy_tables::swarm_member_role_tag(subagent_role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

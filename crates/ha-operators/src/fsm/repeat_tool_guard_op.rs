@@ -524,7 +524,6 @@ pub fn evaluate_proactive_compaction_nudge(
 /// optional Swarm slot occupancy tag, optional context watermark segment, inline-step countdown
 /// or >10-step role reminder, and proactive compaction nudge).
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).
-#[allow(clippy::too_many_arguments)]
 pub fn format_tool_round_execution_footer_with_context(
     slot_name: &str,
     local_rfc3339: &str,
@@ -591,7 +590,6 @@ pub fn format_tool_round_execution_footer_with_context(
 /// Builds the single non-blocking end-of-round execution info footer (slot name, local/UTC time,
 /// optional Swarm slot occupancy tag, and inline-step countdown or >10-step role reminder).
 /// Pure circuit (zero I/O, zero hand-written discrete control flow).
-#[allow(clippy::too_many_arguments)]
 pub fn format_tool_round_execution_footer_with_slots(
     slot_name: &str,
     local_rfc3339: &str,

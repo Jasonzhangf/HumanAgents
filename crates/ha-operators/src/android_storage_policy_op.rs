@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure zero-IO Android storage read/write PDP policy operator.
 //!
 //! Implements Section 4 of `docs/architecture/android-dual-mode-mobile-architecture.md`:
@@ -6,6 +7,8 @@
 //! - `/storage/emulated/0/**`: Read-Only by default; Read/Write only when canonical path matches user-authorized `writable_allowlist` (or when `external_read_only_by_default == false`).
 //! - Path traversal (`..`) or symlink escaping allowlist / managed boundary: Denied (Fail-Closed).
 
+use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
@@ -225,98 +228,137 @@ pub const ANDROID_STORAGE_POLICY_TABLE: &[AndroidStoragePolicyRow] = &[
     },
 ];
 
+// Flags: [in_private_workspace, in_restricted_android_data, in_external_storage]
+// @table:decisions object=StoragePathClassify module=android_storage_policy_op
+const STORAGE_PATH_CLASSIFY_TABLE: &[FlagRow<StoragePathClass, 3>] = &[
+    FlagRow { when: [IS, ANY, ANY], out: StoragePathClass::PrivateWorkspace },
+    FlagRow { when: [NOT, IS, ANY], out: StoragePathClass::RestrictedAndroidData },
+    FlagRow { when: [NOT, NOT, IS], out: StoragePathClass::ExternalStorage },
+    FlagRow { when: [NOT, NOT, NOT], out: StoragePathClass::OutsideManagedRoots },
+];
+
 fn has_parent_traversal(path: &Path) -> bool {
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return true;
-    }
     let raw = path.to_string_lossy();
-    raw == ".."
-        || raw.starts_with("../")
-        || raw.contains("/../")
-        || raw.ends_with("/..")
-        || raw.contains("\\..\\")
+    logic::or(
+        path.components().any(|c| cmp::eq(c, Component::ParentDir)),
+        logic::or(
+            logic::or3(
+                cmp::eq(raw.as_ref(), ".."),
+                raw.starts_with("../"),
+                raw.contains("/../"),
+            ),
+            logic::or(raw.ends_with("/.."), raw.contains("\\..\\")),
+        ),
+    )
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
+    path.components().fold(PathBuf::new(), |mut out, comp| {
+        let is_cur = cmp::eq(comp, Component::CurDir);
+        let is_parent = cmp::eq(comp, Component::ParentDir);
+        is_parent.then(|| {
+            out.pop();
+        });
+        logic::and(logic::not(is_cur), logic::not(is_parent)).then(|| {
+            out.push(comp.as_os_str());
+        });
+        out
+    })
 }
 
 fn normalize_android_alias(path: &Path) -> PathBuf {
     let norm = normalize_lexical(path);
-    for alias in ANDROID_EXTERNAL_ALIASES {
-        let alias_path = Path::new(alias);
-        if let Ok(rest) = norm.strip_prefix(alias_path) {
-            return Path::new(ANDROID_EXTERNAL_STORAGE_ROOT).join(rest);
-        }
-    }
-    norm
+    ANDROID_EXTERNAL_ALIASES
+        .iter()
+        .find_map(|alias| {
+            norm.strip_prefix(Path::new(alias))
+                .ok()
+                .map(|rest| Path::new(ANDROID_EXTERNAL_STORAGE_ROOT).join(rest))
+        })
+        .unwrap_or(norm)
+}
+
+fn is_restricted_android_path(canon: &Path) -> bool {
+    logic::or(
+        canon.starts_with(ANDROID_APP_DATA_ROOT),
+        canon.starts_with(ANDROID_APP_OBB_ROOT),
+    )
 }
 
 fn classify_path(data_root_norm: &Path, target: &Path) -> StoragePathClass {
-    if target.starts_with(data_root_norm) {
-        return StoragePathClass::PrivateWorkspace;
+    FlagRowPolicy {
+        rules: STORAGE_PATH_CLASSIFY_TABLE,
     }
-    if target.starts_with(ANDROID_APP_DATA_ROOT) || target.starts_with(ANDROID_APP_OBB_ROOT) {
-        return StoragePathClass::RestrictedAndroidData;
-    }
-    if target.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT) {
-        return StoragePathClass::ExternalStorage;
-    }
-    StoragePathClass::OutsideManagedRoots
+    .decide([
+        target.starts_with(data_root_norm),
+        is_restricted_android_path(target),
+        target.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT),
+    ])
+    .expect("STORAGE_PATH_CLASSIFY_TABLE must be exhaustive and disjoint")
 }
 
 fn is_valid_mount_alias(alias: &str) -> bool {
     let trimmed = alias.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.len() > 64 {
-        return false;
-    }
-    trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    logic::and3(
+        logic::and(logic::not(trimmed.is_empty()), cmp::le(trimmed.len(), 64)),
+        logic::and(cmp::ne(trimmed, "."), cmp::ne(trimmed, "..")),
+        trimmed
+            .bytes()
+            .all(|b| logic::or(b.is_ascii_alphanumeric(), logic::or3(cmp::eq(b, b'.'), cmp::eq(b, b'_'), cmp::eq(b, b'-')))),
+    )
 }
 
 fn matches_allowlist(target: &Path, allowlist: &[String]) -> bool {
     allowlist.iter().any(|raw| {
         let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
         let p = Path::new(trimmed);
-        if !p.is_absolute() || has_parent_traversal(p) {
-            return false;
-        }
-        let entry = normalize_android_alias(p);
-        target.starts_with(&entry)
+        logic::and3(
+            logic::not(trimmed.is_empty()),
+            logic::and(p.is_absolute(), logic::not(has_parent_traversal(p))),
+            target.starts_with(normalize_android_alias(p)),
+        )
     })
 }
 
 fn matches_writable_policy(target: &Path, policy: &AndroidStoragePolicyConfig) -> bool {
-    if matches_allowlist(target, &policy.writable_allowlist) {
-        return true;
-    }
-    policy.mounted_folders.iter().any(|m| {
-        if m.read_only {
-            return false;
-        }
-        let trimmed = m.host_path.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let p = Path::new(trimmed);
-        if !p.is_absolute() || has_parent_traversal(p) {
-            return false;
-        }
-        target.starts_with(normalize_android_alias(p))
+    logic::or(
+        matches_allowlist(target, &policy.writable_allowlist),
+        policy.mounted_folders.iter().any(|m| {
+            let trimmed = m.host_path.trim();
+            let p = Path::new(trimmed);
+            logic::and3(
+                logic::and(logic::not(m.read_only), logic::not(trimmed.is_empty())),
+                logic::and(p.is_absolute(), logic::not(has_parent_traversal(p))),
+                target.starts_with(normalize_android_alias(p)),
+            )
+        }),
+    )
+}
+
+fn require_abs_no_traversal(raw: &str, field_label: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    logic::not(trimmed.is_empty())
+        .then_some(())
+        .ok_or_else(|| format!("{field_label} must not be empty"))?;
+    let p = Path::new(trimmed);
+    p.is_absolute()
+        .then_some(())
+        .ok_or_else(|| format!("{field_label} must be an absolute path: {trimmed}"))?;
+    logic::not(has_parent_traversal(p))
+        .then_some(())
+        .ok_or_else(|| format!("{field_label} must not contain '..' traversal: {trimmed}"))?;
+    Ok(normalize_android_alias(p))
+}
+
+fn require_restricted_allowed(
+    canon: &Path,
+    root_enabled: bool,
+    raw: &str,
+    field_label: &str,
+) -> Result<(), String> {
+    let blocked = logic::and(logic::not(root_enabled), is_restricted_android_path(canon));
+    logic::not(blocked).then_some(()).ok_or_else(|| {
+        format!("{field_label} under Android/data or Android/obb requires rootEnabled: {raw}")
     })
 }
 
@@ -325,91 +367,58 @@ fn matches_writable_policy(target: &Path, policy: &AndroidStoragePolicyConfig) -
 pub fn validate_android_storage_policy_config(
     cfg: &AndroidStoragePolicyConfig,
 ) -> Result<AndroidStoragePolicyConfig, String> {
-    let mut normalized = Vec::with_capacity(cfg.writable_allowlist.len());
-    for raw in &cfg.writable_allowlist {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err("writableAllowlist entries must not be empty".to_string());
-        }
-        let p = Path::new(trimmed);
-        if !p.is_absolute() {
-            return Err(format!(
-                "writableAllowlist entry must be an absolute path: {trimmed}"
-            ));
-        }
-        if has_parent_traversal(p) {
-            return Err(format!(
-                "writableAllowlist entry must not contain '..' traversal: {trimmed}"
-            ));
-        }
-        let canon = normalize_android_alias(p);
-        if !cfg.root_enabled
-            && (canon.starts_with(ANDROID_APP_DATA_ROOT) || canon.starts_with(ANDROID_APP_OBB_ROOT))
-        {
-            return Err(format!(
-                "writableAllowlist entry under Android/data or Android/obb requires rootEnabled: {trimmed}"
-            ));
-        }
-        let s = canon.to_string_lossy().into_owned();
-        if !normalized.contains(&s) {
-            normalized.push(s);
-        }
-    }
+    let normalized = cfg.writable_allowlist.iter().try_fold(
+        Vec::with_capacity(cfg.writable_allowlist.len()),
+        |mut acc: Vec<String>, raw| {
+            let trimmed = raw.trim();
+            let canon = require_abs_no_traversal(trimmed, "writableAllowlist entry")?;
+            require_restricted_allowed(&canon, cfg.root_enabled, trimmed, "writableAllowlist entry")?;
+            let s = canon.to_string_lossy().into_owned();
+            logic::not(acc.contains(&s)).then(|| acc.push(s));
+            Ok::<Vec<String>, String>(acc)
+        },
+    )?;
 
-    let mut normalized_mounts = Vec::with_capacity(cfg.mounted_folders.len());
-    let mut seen_aliases = Vec::<String>::new();
-    for entry in &cfg.mounted_folders {
-        let alias = entry.alias.trim();
-        if !is_valid_mount_alias(alias) {
-            return Err(format!(
-                "mountedFolders alias must match [A-Za-z0-9._-] (1..=64, no '..'): {alias}"
-            ));
-        }
-        if seen_aliases.iter().any(|a| a.eq_ignore_ascii_case(alias)) {
-            return Err(format!("duplicate mountedFolders alias: {alias}"));
-        }
-        let host_raw = entry.host_path.trim();
-        if host_raw.is_empty() {
-            return Err(format!("mountedFolders hostPath must not be empty for alias: {alias}"));
-        }
-        let p = Path::new(host_raw);
-        if !p.is_absolute() {
-            return Err(format!(
-                "mountedFolders hostPath must be absolute for alias {alias}: {host_raw}"
-            ));
-        }
-        if has_parent_traversal(p) {
-            return Err(format!(
-                "mountedFolders hostPath must not contain '..' for alias {alias}: {host_raw}"
-            ));
-        }
-        let canon = normalize_android_alias(p);
-        if canon == Path::new(ANDROID_EXTERNAL_STORAGE_ROOT)
-            || !canon.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT)
-        {
-            return Err(format!(
-                "mountedFolders hostPath must be a subdirectory under {ANDROID_EXTERNAL_STORAGE_ROOT}: {host_raw}"
-            ));
-        }
-        if !cfg.root_enabled
-            && (canon.starts_with(ANDROID_APP_DATA_ROOT) || canon.starts_with(ANDROID_APP_OBB_ROOT))
-        {
-            return Err(format!(
-                "mountedFolders entry under Android/data or Android/obb requires rootEnabled: {host_raw}"
-            ));
-        }
-        let canon_str = canon.to_string_lossy().into_owned();
-        if !entry.read_only && !normalized.contains(&canon_str) {
-            normalized.push(canon_str.clone());
-        }
-        seen_aliases.push(alias.to_string());
-        normalized_mounts.push(AndroidMountedFolder {
-            alias: alias.to_string(),
-            host_path: canon_str,
-            read_only: entry.read_only,
-            tree_uri: entry.tree_uri.trim().to_string(),
-        });
-    }
+    let (normalized, normalized_mounts, _) = cfg.mounted_folders.iter().try_fold(
+        (
+            normalized,
+            Vec::with_capacity(cfg.mounted_folders.len()),
+            Vec::<String>::new(),
+        ),
+        |(mut allow, mut mounts, mut seen_aliases), entry| {
+            let alias = entry.alias.trim();
+            is_valid_mount_alias(alias).then_some(()).ok_or_else(|| {
+                format!("mountedFolders alias must match [A-Za-z0-9._-] (1..=64, no '..'): {alias}")
+            })?;
+            logic::not(seen_aliases.iter().any(|a| a.eq_ignore_ascii_case(alias)))
+                .then_some(())
+                .ok_or_else(|| format!("duplicate mountedFolders alias: {alias}"))?;
+            let host_raw = entry.host_path.trim();
+            let label = format!("mountedFolders hostPath for alias {alias}");
+            let canon = require_abs_no_traversal(host_raw, &label)?;
+            let under_ext = logic::and(
+                cmp::ne(canon.as_path(), Path::new(ANDROID_EXTERNAL_STORAGE_ROOT)),
+                canon.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT),
+            );
+            under_ext.then_some(()).ok_or_else(|| {
+                format!(
+                    "mountedFolders hostPath must be a subdirectory under {ANDROID_EXTERNAL_STORAGE_ROOT}: {host_raw}"
+                )
+            })?;
+            require_restricted_allowed(&canon, cfg.root_enabled, host_raw, "mountedFolders entry")?;
+            let canon_str = canon.to_string_lossy().into_owned();
+            logic::and(logic::not(entry.read_only), logic::not(allow.contains(&canon_str)))
+                .then(|| allow.push(canon_str.clone()));
+            seen_aliases.push(alias.to_string());
+            mounts.push(AndroidMountedFolder {
+                alias: alias.to_string(),
+                host_path: canon_str,
+                read_only: entry.read_only,
+                tree_uri: entry.tree_uri.trim().to_string(),
+            });
+            Ok::<_, String>((allow, mounts, seen_aliases))
+        },
+    )?;
 
     Ok(AndroidStoragePolicyConfig {
         external_read_only_by_default: cfg.external_read_only_by_default,
@@ -430,8 +439,10 @@ pub fn evaluate_android_storage_access(
     canonical_path: Option<&Path>,
     access: StorageAccessKind,
 ) -> StorageDecision {
-    let has_traversal = has_parent_traversal(requested_path)
-        || canonical_path.is_some_and(has_parent_traversal);
+    let has_traversal = logic::or(
+        has_parent_traversal(requested_path),
+        canonical_path.is_some_and(has_parent_traversal),
+    );
 
     let data_root_norm = normalize_android_alias(data_root);
     let requested_norm = normalize_android_alias(requested_path);
@@ -445,37 +456,55 @@ pub fn evaluate_android_storage_access(
     let req_allowlisted = matches_writable_policy(&requested_norm, policy);
     let eff_allowlisted = matches_writable_policy(&effective_target, policy);
 
-    let symlink_escapes = canonical_path.is_some()
-        && ((req_class == StoragePathClass::PrivateWorkspace
-            && eff_class != StoragePathClass::PrivateWorkspace)
-            || (req_allowlisted && !eff_allowlisted)
-            || (req_class == StoragePathClass::ExternalStorage
-                && eff_class == StoragePathClass::OutsideManagedRoots));
+    let symlink_escapes = logic::and(
+        canonical_path.is_some(),
+        logic::or3(
+            logic::and(
+                cmp::eq(req_class, StoragePathClass::PrivateWorkspace),
+                cmp::ne(eff_class, StoragePathClass::PrivateWorkspace),
+            ),
+            logic::and(req_allowlisted, logic::not(eff_allowlisted)),
+            logic::and(
+                cmp::eq(req_class, StoragePathClass::ExternalStorage),
+                cmp::eq(eff_class, StoragePathClass::OutsideManagedRoots),
+            ),
+        ),
+    );
 
     let row = appsdk_table_engine::find_rule(ANDROID_STORAGE_POLICY_TABLE, |r| {
-        r.has_traversal.is_none_or(|v| v == has_traversal)
-            && r.symlink_escapes.is_none_or(|v| v == symlink_escapes)
-            && r.path_class.is_none_or(|v| v == eff_class)
-            && r.access.is_none_or(|v| v == access)
-            && r.root_enabled.is_none_or(|v| v == policy.root_enabled)
+        r.has_traversal.is_none_or(|v| cmp::eq(v, has_traversal))
+            && r.symlink_escapes.is_none_or(|v| cmp::eq(v, symlink_escapes))
+            && r.path_class.is_none_or(|v| cmp::eq(v, eff_class))
+            && r.access.is_none_or(|v| cmp::eq(v, access))
+            && r.root_enabled.is_none_or(|v| cmp::eq(v, policy.root_enabled))
             && r.external_read_only_by_default
-                .is_none_or(|v| v == policy.external_read_only_by_default)
+                .is_none_or(|v| cmp::eq(v, policy.external_read_only_by_default))
             && r.in_writable_allowlist
-                .is_none_or(|v| v == eff_allowlisted)
+                .is_none_or(|v| cmp::eq(v, eff_allowlisted))
     });
 
-    match row {
-        Ok(Some(rule)) if rule.allowed => StorageDecision::Allow,
-        Ok(Some(rule)) => StorageDecision::Deny {
-            reason: rule.reason.to_string(),
-        },
-        Ok(None) => StorageDecision::Deny {
-            reason: "storage_policy_no_match".to_string(),
-        },
-        Err(code) => StorageDecision::Deny {
+    row.map_or_else(
+        |code| StorageDecision::Deny {
             reason: format!("storage_policy_table_error:{code}"),
         },
-    }
+        |opt| {
+            opt.map_or_else(
+                || StorageDecision::Deny {
+                    reason: "storage_policy_no_match".to_string(),
+                },
+                |rule| {
+                    mux::mux2_lazy(
+                        rule.allowed,
+                        rule.reason,
+                        |_| StorageDecision::Allow,
+                        |reason| StorageDecision::Deny {
+                            reason: reason.to_string(),
+                        },
+                    )
+                },
+            )
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -486,12 +515,16 @@ pub enum SandboxShellMode {
     SystemSh,
 }
 
+const SANDBOX_SHELL_MODE_LABELS: &[(SandboxShellMode, &str)] = &[
+    (SandboxShellMode::Proot, "proot"),
+    (SandboxShellMode::SystemSh, "system_sh"),
+];
+
 impl SandboxShellMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Proot => "proot",
-            Self::SystemSh => "system_sh",
-        }
+    pub fn as_str(self) -> &'static str {
+        lut::lookup_value(SANDBOX_SHELL_MODE_LABELS, &self)
+            .expect("SANDBOX_SHELL_MODE_LABELS must stay unique")
+            .expect("SANDBOX_SHELL_MODE_LABELS must cover all SandboxShellMode variants")
     }
 }
 
@@ -540,22 +573,30 @@ pub const DEFAULT_ALPINE_BRANCH: &str = "v3.21";
 /// Resolves an Alpine mirror preset id (`official`, `tsinghua`, `ustc`, `aliyun`) or custom `https://` URL.
 pub fn resolve_alpine_mirror(id_or_url: &str) -> Result<(String, String), String> {
     let trimmed = id_or_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err("mirror id or URL must not be empty".to_string());
-    }
-    if let Ok(Some(row)) = appsdk_table_engine::find_rule(ALPINE_MIRROR_PRESETS_TABLE, |r| {
+    logic::not(trimmed.is_empty())
+        .then_some(())
+        .ok_or_else(|| "mirror id or URL must not be empty".to_string())?;
+    let preset = appsdk_table_engine::find_rule(ALPINE_MIRROR_PRESETS_TABLE, |r| {
         r.id.eq_ignore_ascii_case(trimmed)
-    }) {
-        return Ok((row.id.to_string(), row.base_url.to_string()));
-    }
-    if trimmed.starts_with("https://")
-        && !trimmed.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == ';')
-    {
-        return Ok(("custom".to_string(), trimmed.to_string()));
-    }
-    Err(format!(
-        "unsupported Alpine mirror '{trimmed}'; use official|tsinghua|ustc|aliyun or an https:// URL"
-    ))
+    })
+    .ok()
+    .flatten()
+    .map(|row| (row.id.to_string(), row.base_url.to_string()));
+    let custom_valid = logic::and(
+        trimmed.starts_with("https://"),
+        logic::not(
+            trimmed
+                .chars()
+                .any(|c| logic::or(c.is_whitespace(), logic::or3(cmp::eq(c, '\''), cmp::eq(c, '"'), cmp::eq(c, ';')))),
+        ),
+    );
+    preset
+        .or_else(|| custom_valid.then(|| ("custom".to_string(), trimmed.to_string())))
+        .ok_or_else(|| {
+            format!(
+                "unsupported Alpine mirror '{trimmed}'; use official|tsinghua|ustc|aliyun or an https:// URL"
+            )
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -637,16 +678,18 @@ pub fn should_retry_proot_without_seccomp(
     elapsed_ms: u64,
     already_disabled: bool,
 ) -> bool {
-    let early_exit = elapsed_ms <= PROOT_SECCOMP_EARLY_EXIT_MS;
+    let early_exit = cmp::le(elapsed_ms, PROOT_SECCOMP_EARLY_EXIT_MS);
     let signal_like_exit = exit_code.is_some_and(|c| PROOT_SECCOMP_SIGNAL_EXIT_CODES.contains(&c));
-    matches!(
-        appsdk_table_engine::find_rule(PROOT_SECCOMP_FALLBACK_TABLE, |r| {
-            r.already_disabled == already_disabled
-                && r.early_exit == early_exit
-                && r.signal_like_exit == signal_like_exit
-        }),
-        Ok(Some(rule)) if rule.should_retry_no_seccomp
-    )
+    appsdk_table_engine::find_rule(PROOT_SECCOMP_FALLBACK_TABLE, |r| {
+        logic::and3(
+            cmp::eq(r.already_disabled, already_disabled),
+            cmp::eq(r.early_exit, early_exit),
+            cmp::eq(r.signal_like_exit, signal_like_exit),
+        )
+    })
+    .ok()
+    .flatten()
+    .is_some_and(|rule| rule.should_retry_no_seccomp)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -812,6 +855,32 @@ pub enum SandboxExecDecision {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SandboxMirrorSource {
+    OfficialDefault,
+    CustomUrl,
+    Persisted,
+}
+
+// Flags: [has_mirror_url, has_mirror_id]
+// @table:decisions object=SandboxMirrorFallback module=android_storage_policy_op
+const SANDBOX_MIRROR_FALLBACK_TABLE: &[FlagRow<SandboxMirrorSource, 2>] = &[
+    FlagRow { when: [NOT, ANY], out: SandboxMirrorSource::OfficialDefault },
+    FlagRow { when: [IS, NOT], out: SandboxMirrorSource::CustomUrl },
+    FlagRow { when: [IS, IS], out: SandboxMirrorSource::Persisted },
+];
+
+// Flags: [has_state_ro_enforcement, root_enabled]
+// @table:decisions object=SandboxRoEnforcement module=android_storage_policy_op
+const SANDBOX_RO_ENFORCEMENT_TABLE: &[FlagRow<Option<&'static str>, 2>] = &[
+    FlagRow { when: [IS, ANY], out: None },
+    FlagRow { when: [NOT, IS], out: Some("kernel_ro_bind_capable") },
+    FlagRow { when: [NOT, NOT], out: Some("pdp_policy_wrapper") },
+];
+
+const DEFAULT_ALPINE_MIRROR_ID: &str = "official";
+const DEFAULT_ALPINE_MIRROR_URL: &str = "https://dl-cdn.alpinelinux.org/alpine";
+
 /// Computes the PDP-enforced PRoot bind-mount list matching `PRootSandboxManager.kt`.
 /// Never binds `/storage/emulated/0/Android/data` or `/Android/obb` unless `root_enabled`.
 pub fn build_sandbox_bind_mounts(
@@ -831,11 +900,12 @@ pub fn build_sandbox_bind_mounts(
             host_path: ANDROID_EXTERNAL_STORAGE_ROOT.to_string(),
             guest_path: "/mnt/sdcard".to_string(),
             read_only: policy.external_read_only_by_default,
-            reason: if policy.external_read_only_by_default {
-                "external_storage_default_ro".to_string()
-            } else {
-                "external_storage_open_rw".to_string()
-            },
+            reason: mux::mux2(
+                policy.external_read_only_by_default,
+                "external_storage_default_ro",
+                "external_storage_open_rw",
+            )
+            .to_string(),
         },
         SandboxBindMount {
             host_path: normalize_android_alias(&data_root.join("tmp"))
@@ -865,95 +935,106 @@ pub fn build_sandbox_bind_mounts(
         },
     ];
 
-    if policy.external_read_only_by_default {
-        let mut seen = Vec::<String>::new();
-        for raw in &policy.writable_allowlist {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let p = Path::new(trimmed);
-            if !p.is_absolute() || has_parent_traversal(p) {
-                continue;
-            }
-            let canon = normalize_android_alias(p);
-            if !policy.root_enabled
-                && (canon.starts_with(ANDROID_APP_DATA_ROOT)
-                    || canon.starts_with(ANDROID_APP_OBB_ROOT))
-            {
-                continue;
-            }
-            let Ok(rel) = canon.strip_prefix(ANDROID_EXTERNAL_STORAGE_ROOT) else {
-                continue;
-            };
-            let rel_str = rel.to_string_lossy();
-            let guest = if rel_str.is_empty() {
-                "/mnt/sdcard".to_string()
-            } else {
-                format!("/mnt/sdcard/{rel_str}")
-            };
-            let host = canon.to_string_lossy().into_owned();
-            if !seen.contains(&host) {
-                seen.push(host.clone());
-                mounts.push(SandboxBindMount {
-                    host_path: host,
-                    guest_path: guest,
-                    read_only: false,
-                    reason: "writable_allowlist".to_string(),
-                });
-            }
-        }
-    }
+    let allowlist_mounts = policy
+        .external_read_only_by_default
+        .then(|| {
+            policy
+                .writable_allowlist
+                .iter()
+                .fold((Vec::<String>::new(), Vec::<SandboxBindMount>::new()), |(mut seen, mut out), raw| {
+                    let trimmed = raw.trim();
+                    let p = Path::new(trimmed);
+                    let valid = logic::and(
+                        logic::not(trimmed.is_empty()),
+                        logic::and(p.is_absolute(), logic::not(has_parent_traversal(p))),
+                    );
+                    valid.then(|| {
+                        let canon = normalize_android_alias(p);
+                        let permitted = logic::or(
+                            policy.root_enabled,
+                            logic::not(is_restricted_android_path(&canon)),
+                        );
+                        permitted.then(|| {
+                            canon
+                                .strip_prefix(ANDROID_EXTERNAL_STORAGE_ROOT)
+                                .ok()
+                                .into_iter()
+                                .for_each(|rel| {
+                                    let rel_str = rel.to_string_lossy();
+                                    let guest = mux::mux2_lazy(
+                                        rel_str.is_empty(),
+                                        rel_str.as_ref(),
+                                        |_| "/mnt/sdcard".to_string(),
+                                        |r| format!("/mnt/sdcard/{r}"),
+                                    );
+                                    let host = canon.to_string_lossy().into_owned();
+                                    logic::not(seen.contains(&host)).then(|| {
+                                        seen.push(host.clone());
+                                        out.push(SandboxBindMount {
+                                            host_path: host,
+                                            guest_path: guest,
+                                            read_only: false,
+                                            reason: "writable_allowlist".to_string(),
+                                        });
+                                    });
+                                });
+                        });
+                    });
+                    (seen, out)
+                })
+                .1
+        })
+        .into_iter()
+        .flatten();
+    mounts.extend(allowlist_mounts);
 
-    if policy.root_enabled {
-        for restricted in [ANDROID_APP_DATA_ROOT, ANDROID_APP_OBB_ROOT] {
-            if let Ok(rel) = Path::new(restricted).strip_prefix(ANDROID_EXTERNAL_STORAGE_ROOT) {
-                mounts.push(SandboxBindMount {
-                    host_path: restricted.to_string(),
-                    guest_path: format!("/mnt/sdcard/{}", rel.to_string_lossy()),
-                    read_only: false,
-                    reason: "restricted_android_data_root_allowed".to_string(),
-                });
-            }
-        }
-    }
+    let restricted_mounts = policy
+        .root_enabled
+        .then(|| {
+            [ANDROID_APP_DATA_ROOT, ANDROID_APP_OBB_ROOT]
+                .into_iter()
+                .filter_map(|restricted| {
+                    Path::new(restricted)
+                        .strip_prefix(ANDROID_EXTERNAL_STORAGE_ROOT)
+                        .ok()
+                        .map(|rel| SandboxBindMount {
+                            host_path: restricted.to_string(),
+                            guest_path: format!("/mnt/sdcard/{}", rel.to_string_lossy()),
+                            read_only: false,
+                            reason: "restricted_android_data_root_allowed".to_string(),
+                        })
+                })
+        })
+        .into_iter()
+        .flatten();
+    mounts.extend(restricted_mounts);
 
-    for entry in &policy.mounted_folders {
+    let saf_mounts = policy.mounted_folders.iter().filter_map(|entry| {
         let alias = entry.alias.trim();
-        if !is_valid_mount_alias(alias) {
-            continue;
-        }
         let host_raw = entry.host_path.trim();
-        if host_raw.is_empty() {
-            continue;
-        }
         let p = Path::new(host_raw);
-        if !p.is_absolute() || has_parent_traversal(p) {
-            continue;
-        }
-        let canon = normalize_android_alias(p);
-        if canon == Path::new(ANDROID_EXTERNAL_STORAGE_ROOT)
-            || !canon.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT)
-        {
-            continue;
-        }
-        if !policy.root_enabled
-            && (canon.starts_with(ANDROID_APP_DATA_ROOT)
-                || canon.starts_with(ANDROID_APP_OBB_ROOT))
-        {
-            continue;
-        }
-        mounts.push(SandboxBindMount {
-            host_path: canon.to_string_lossy().into_owned(),
-            guest_path: format!("/mnt/mounts/{alias}"),
-            read_only: entry.read_only,
-            reason: if entry.read_only {
-                "saf_mount_ro".to_string()
-            } else {
-                "saf_mount_rw".to_string()
-            },
-        });
-    }
+        let base_valid = logic::and3(
+            is_valid_mount_alias(alias),
+            logic::not(host_raw.is_empty()),
+            logic::and(p.is_absolute(), logic::not(has_parent_traversal(p))),
+        );
+        base_valid
+            .then(|| normalize_android_alias(p))
+            .filter(|canon| {
+                logic::and3(
+                    cmp::ne(canon.as_path(), Path::new(ANDROID_EXTERNAL_STORAGE_ROOT)),
+                    canon.starts_with(ANDROID_EXTERNAL_STORAGE_ROOT),
+                    logic::or(policy.root_enabled, logic::not(is_restricted_android_path(canon))),
+                )
+            })
+            .map(|canon| SandboxBindMount {
+                host_path: canon.to_string_lossy().into_owned(),
+                guest_path: format!("/mnt/mounts/{alias}"),
+                read_only: entry.read_only,
+                reason: mux::mux2(entry.read_only, "saf_mount_ro", "saf_mount_rw").to_string(),
+            })
+    });
+    mounts.extend(saf_mounts);
 
     mounts
 }
@@ -965,36 +1046,68 @@ pub fn project_sandbox_status(
     state: &PRootSandboxStateFile,
     wrapper_exists: bool,
 ) -> PRootSandboxStatus {
-    let proot_active = state.installed && state.enabled && wrapper_exists;
-    let shell_mode = if proot_active {
-        SandboxShellMode::Proot
-    } else {
-        SandboxShellMode::SystemSh
-    };
-    let rootfs_path = if state.rootfs_path.trim().is_empty() {
-        data_root.join(PROOT_ROOTFS_REL_PATH).to_string_lossy().into_owned()
-    } else {
-        state.rootfs_path.clone()
-    };
-    let wrapper_path = if state.wrapper_path.trim().is_empty() {
-        data_root.join(PROOT_WRAPPER_REL_PATH).to_string_lossy().into_owned()
-    } else {
-        state.wrapper_path.clone()
-    };
-    let ro_enforcement = if !state.ro_enforcement.trim().is_empty() {
-        state.ro_enforcement.clone()
-    } else if policy.root_enabled {
-        "kernel_ro_bind_capable".to_string()
-    } else {
-        "pdp_policy_wrapper".to_string()
-    };
-    let (mirror_id, mirror_url) = if state.mirror_url.trim().is_empty() {
-        ("official".to_string(), "https://dl-cdn.alpinelinux.org/alpine".to_string())
-    } else if state.mirror_id.trim().is_empty() {
-        ("custom".to_string(), state.mirror_url.clone())
-    } else {
-        (state.mirror_id.clone(), state.mirror_url.clone())
-    };
+    let proot_active = logic::and3(state.installed, state.enabled, wrapper_exists);
+    let shell_mode = mux::mux2(
+        proot_active,
+        SandboxShellMode::Proot,
+        SandboxShellMode::SystemSh,
+    );
+    let default_rootfs = data_root
+        .join(PROOT_ROOTFS_REL_PATH)
+        .to_string_lossy()
+        .into_owned();
+    let rootfs_path =
+        parse_gate::first_non_empty_or(&[Some(&state.rootfs_path)], &default_rootfs).to_string();
+    let default_wrapper = data_root
+        .join(PROOT_WRAPPER_REL_PATH)
+        .to_string_lossy()
+        .into_owned();
+    let wrapper_path =
+        parse_gate::first_non_empty_or(&[Some(&state.wrapper_path)], &default_wrapper).to_string();
+    let state_ro = parse_gate::first_non_empty(&[Some(&state.ro_enforcement)]);
+    let ro_enforcement = FlagRowPolicy {
+        rules: SANDBOX_RO_ENFORCEMENT_TABLE,
+    }
+    .decide([state_ro.is_some(), policy.root_enabled])
+    .expect("SANDBOX_RO_ENFORCEMENT_TABLE must be exhaustive and disjoint")
+    .unwrap_or_else(|| state_ro.unwrap_or("pdp_policy_wrapper"))
+    .to_string();
+
+    let mirror_url_opt = parse_gate::first_non_empty(&[Some(&state.mirror_url)]);
+    let mirror_id_opt = parse_gate::first_non_empty(&[Some(&state.mirror_id)]);
+    let mirror_src = FlagRowPolicy {
+        rules: SANDBOX_MIRROR_FALLBACK_TABLE,
+    }
+    .decide([mirror_url_opt.is_some(), mirror_id_opt.is_some()])
+    .expect("SANDBOX_MIRROR_FALLBACK_TABLE must be exhaustive and disjoint");
+    let (mirror_id, mirror_url) = lut::lookup_value(
+        &[
+            (
+                SandboxMirrorSource::OfficialDefault,
+                (
+                    DEFAULT_ALPINE_MIRROR_ID.to_string(),
+                    DEFAULT_ALPINE_MIRROR_URL.to_string(),
+                ),
+            ),
+            (
+                SandboxMirrorSource::CustomUrl,
+                ("custom".to_string(), state.mirror_url.clone()),
+            ),
+            (
+                SandboxMirrorSource::Persisted,
+                (state.mirror_id.clone(), state.mirror_url.clone()),
+            ),
+        ]
+        .as_slice()
+        .iter()
+        .map(|(k, v)| (*k, v))
+        .collect::<Vec<_>>(),
+        &mirror_src,
+    )
+    .expect("SandboxMirrorSource lookup must stay unique")
+    .expect("SandboxMirrorSource lookup must be exhaustive")
+    .clone();
+
     PRootSandboxStatus {
         installed: state.installed,
         enabled: state.enabled,
@@ -1003,11 +1116,11 @@ pub fn project_sandbox_status(
         wrapper_path,
         rootfs_path,
         proot_available: state.proot_available,
-        execution_mode: if state.execution_mode.trim().is_empty() {
-            "unavailable".to_string()
-        } else {
-            state.execution_mode.clone()
-        },
+        execution_mode: parse_gate::first_non_empty_or(
+            &[Some(&state.execution_mode)],
+            "unavailable",
+        )
+        .to_string(),
         ro_enforcement,
         mirror_id,
         mirror_url,
@@ -1045,49 +1158,51 @@ pub fn evaluate_sandbox_exec_policy(input: SandboxExecPolicyInput<'_>) -> Sandbo
         require_proot,
     } = input;
     let command_empty = command.trim().is_empty();
-    let mut denied_path = None;
-    for (req, canon) in write_paths {
-        if let StorageDecision::Deny { .. } = evaluate_android_storage_access(
+    let denied_path = write_paths.iter().find_map(|(req, canon)| {
+        let decision = evaluate_android_storage_access(
             data_root,
             policy,
             req,
             *canon,
             StorageAccessKind::Write,
-        ) {
-            denied_path = Some(req.to_string_lossy().into_owned());
-            break;
-        }
-    }
+        );
+        logic::not(cmp::eq(decision, StorageDecision::Allow))
+            .then(|| req.to_string_lossy().into_owned())
+    });
     let has_denied_write_path = denied_path.is_some();
-    let proot_active = sandbox_installed && sandbox_enabled && wrapper_exists;
+    let proot_active = logic::and3(sandbox_installed, sandbox_enabled, wrapper_exists);
 
     let row = appsdk_table_engine::find_rule(SANDBOX_EXEC_POLICY_TABLE, |r| {
-        r.command_empty.is_none_or(|v| v == command_empty)
-            && r.dangerous_command.is_none_or(|v| v == dangerous_command)
+        r.command_empty.is_none_or(|v| cmp::eq(v, command_empty))
+            && r.dangerous_command
+                .is_none_or(|v| cmp::eq(v, dangerous_command))
             && r.has_denied_write_path
-                .is_none_or(|v| v == has_denied_write_path)
-            && r.proot_active.is_none_or(|v| v == proot_active)
-            && r.require_proot.is_none_or(|v| v == require_proot)
+                .is_none_or(|v| cmp::eq(v, has_denied_write_path))
+            && r.proot_active.is_none_or(|v| cmp::eq(v, proot_active))
+            && r.require_proot.is_none_or(|v| cmp::eq(v, require_proot))
     });
 
-    match row {
-        Ok(Some(rule)) if rule.allowed => SandboxExecDecision::Allow {
-            shell_mode: rule.shell_mode,
-            reason: rule.reason,
+    let (allowed, shell_mode, reason) = row.map_or_else(
+        |_| (false, SandboxShellMode::SystemSh, "sandbox_exec_policy_table_error"),
+        |opt| {
+            opt.map_or(
+                (false, SandboxShellMode::SystemSh, "sandbox_exec_policy_no_match"),
+                |rule| (rule.allowed, rule.shell_mode, rule.reason),
+            )
         },
-        Ok(Some(rule)) => SandboxExecDecision::Deny {
-            reason: rule.reason,
-            denied_path,
+    );
+    mux::mux2_lazy(
+        allowed,
+        (shell_mode, reason, denied_path),
+        |(sm, rsn, _)| SandboxExecDecision::Allow {
+            shell_mode: sm,
+            reason: rsn,
         },
-        Ok(None) => SandboxExecDecision::Deny {
-            reason: "sandbox_exec_policy_no_match",
-            denied_path,
+        |(_, rsn, dp)| SandboxExecDecision::Deny {
+            reason: rsn,
+            denied_path: dp,
         },
-        Err(_) => SandboxExecDecision::Deny {
-            reason: "sandbox_exec_policy_table_error",
-            denied_path,
-        },
-    }
+    )
 }
 
 #[cfg(test)]
