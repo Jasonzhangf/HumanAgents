@@ -2179,6 +2179,11 @@ flowchart LR
     ACT_human -->|"http_query"| PERM_human_http_query__zterm__
     PERM_human_http_query__zterm__ -->|"allow"| TGT_zterm__
     ACT_any(["any"])
+    PERM_any_kernel_tool__android__{"any:kernel_tool->android.*"}
+    TGT_android__[("android.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__android__
+    PERM_any_kernel_tool__android__ -->|"allow"| TGT_android__
+    ACT_any(["any"])
     PERM_any_kernel_tool__approval__{"any:kernel_tool->approval.*"}
     TGT_approval__[("approval.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__approval__
@@ -3215,6 +3220,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
     PCIRC_S5ToolBatchBudgetAndFileChangeChip["S5ToolBatchBudgetAndFileChangeChip (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3287,6 +3293,7 @@ flowchart LR
     PERM_human_http_api__bug__ -->|allows| PCIRC_S11BugViewProjection
     PCIRC_S11LiveToolStepPlan["S11LiveToolStepPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3532,6 +3539,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskWakeup
     PCIRC_S5ToolSandboxPlan["S5ToolSandboxPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3674,6 +3682,7 @@ flowchart LR
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5CascadeCloseChildrenPlan
     PCIRC_S5StreamStepRoute["S5StreamStepRoute (Pure)"]
     PERM____deny -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3900,6 +3909,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_S5TaskPathReviewTierPlan
     PCIRC_S5ToolExecGate["S5ToolExecGate (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolExecGate
@@ -3949,6 +3959,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S6ApprovalResolutionPlan
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S6ApprovalResolutionPlan
     PCIRC_S6ChatIntakeRoute["S6ChatIntakeRoute (Pure)"]
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4176,6 +4187,7 @@ flowchart LR
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PERM_law_memory_no_fs_write_memory__agent -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PCIRC_S9ClusterRoute["S9ClusterRoute (Pure)"]
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S9ClusterRoute
@@ -4400,6 +4412,7 @@ flowchart LR
     PERM_human_http_query__task__ -->|allows| PCIRC_UiV2TaskActionStripChip
     PCIRC_UiV2ToolTraceFoldChip["UiV2ToolTraceFoldChip (Pure)"]
     PERM____deny -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__android__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_UiV2ToolTraceFoldChip

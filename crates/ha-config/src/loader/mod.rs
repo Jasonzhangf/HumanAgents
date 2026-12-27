@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use pipeline_runtime::operators::{flag_lut, identity, lut, mux, parse_gate};
+use pipeline_runtime::operators::{flag_lut, lut, mux, parse_gate};
 
 mod parse_toml;
 mod persist;
@@ -48,15 +48,15 @@ const SANDBOX_MODE_TABLE: &[(&str, SandboxMode)] = &[
     ("unrestricted", SandboxMode::Unrestricted),
 ];
 
-// @table:protocols id=loader.power_tier_aliases direction=parse
-const POWER_TIER_ALIASES: &[identity::AliasRow] = &[
-    identity::AliasRow { alias: "ultra_low_power", canonical: "ultra_low_power" },
-    identity::AliasRow { alias: "ultra-low-power", canonical: "ultra_low_power" },
-    identity::AliasRow { alias: "ultra", canonical: "ultra_low_power" },
-    identity::AliasRow { alias: "edge", canonical: "ultra_low_power" },
-    identity::AliasRow { alias: "low_power", canonical: "low_power" },
-    identity::AliasRow { alias: "low-power", canonical: "low_power" },
-    identity::AliasRow { alias: "low", canonical: "low_power" },
+// @table:protocols id=loader.power_tier_aliases direction=parse protocol=power_tier
+const POWER_TIER_ALIASES: &[(&str, &str)] = &[
+    ("ultra_low_power", "ultra_low_power"),
+    ("ultra-low-power", "ultra_low_power"),
+    ("ultra", "ultra_low_power"),
+    ("edge", "ultra_low_power"),
+    ("low_power", "low_power"),
+    ("low-power", "low_power"),
+    ("low", "low_power"),
 ];
 
 const POWER_TIER_FLAGS: &[(&str, (bool, bool))] = &[
@@ -253,8 +253,9 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
     cfg_row(&[], &["power", "low_power"], &["tier", "mode"],
         |s, v, _| {
             if let Some((low, ultra)) = val_as_str(v)
-                .and_then(|raw| identity::canonical_key(raw, POWER_TIER_ALIASES).ok())
-                .and_then(|canon| lut::lookup_value(POWER_TIER_FLAGS, &canon.as_str()).ok().flatten())
+                .map(|raw| raw.trim().to_ascii_lowercase())
+                .and_then(|norm| lut::lookup_value(POWER_TIER_ALIASES, &norm.as_str()).ok().flatten())
+                .and_then(|canon| lut::lookup_value(POWER_TIER_FLAGS, &canon).ok().flatten())
             {
                 s.low_power = s.low_power || low;
                 s.ultra_low_power = s.ultra_low_power || ultra;

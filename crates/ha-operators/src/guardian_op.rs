@@ -86,7 +86,7 @@ pub enum HeaderRouteKind {
     Bedrock,
 }
 
-// @table:protocols id=guardian_op.route_headers direction=req_in
+// @table:protocols id=guardian_op.route_headers direction=req_in protocol=guardian_route_header
 pub const GUARDIAN_ROUTE_HEADER_TABLE: &[(&str, HeaderRouteKind)] = &[
     ("active", HeaderRouteKind::Active),
     ("candidate", HeaderRouteKind::Candidate),
@@ -127,7 +127,7 @@ pub fn resolve_guardian_request_route(
     )
 }
 
-// @table:protocols id=guardian_op.rollback_targets direction=req_in
+// @table:protocols id=guardian_op.rollback_targets direction=req_in protocol=guardian_rollback_target
 const GUARDIAN_ROLLBACK_TARGET_TABLE: &[(&str, GuardianFailureAction)] = &[
     ("bedrock", GuardianFailureAction::FallbackToBedrock),
     ("lkg", GuardianFailureAction::RollbackToLkg),

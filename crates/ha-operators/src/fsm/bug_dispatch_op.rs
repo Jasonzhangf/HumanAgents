@@ -49,7 +49,7 @@ pub const BUG_TASK_REUSE_BUCKET_TABLE: &[(TaskStatus, BugTaskReuseBucket)] = &[
     (TaskStatus::Failed, BugTaskReuseBucket::ConflictNonActive),
 ];
 
-// @table:protocols id=bug_dispatch_op.delivery_state object=BugTaskDeliveryState hit=unique
+// @table:protocols id=bug_dispatch_op.delivery_state object=BugTaskDeliveryState protocol=bug_task_delivery_state dir=lookup hit=unique
 pub const BUG_TASK_DELIVERY_STATE_TABLE: &[(TaskStatus, &'static str)] = &[
     (TaskStatus::Running, "running"),
     (TaskStatus::Queued, "queued"),

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// Static per-operation compact projection protocol specification.
 #[derive(Debug, Clone, Copy)]
 pub struct CompactProjectionPolicy {
-    pub op: &'static str,
+    pub key: &'static str,
     pub compact_default: bool,
     pub compact_limit_default: u64,
     pub compact_limit_min: u64,
@@ -44,10 +44,10 @@ const JOURNAL_TRUNCATED_FIELDS: &[&str] = &[
     "stderr",
 ];
 
-// @table:protocols id=compact_projection_op.policies object=CompactProjection hit=unique
+// @table:protocols id=compact_projection_op.policies object=CompactProjection protocol=compact_projection dir=lookup hit=unique
 pub const COMPACT_PROJECTION_POLICY_TABLE: &[CompactProjectionPolicy] = &[
     CompactProjectionPolicy {
-        op: "checkpoint.read",
+        key: "checkpoint.read",
         compact_default: true,
         compact_limit_default: 12,
         compact_limit_min: 1,
@@ -72,7 +72,7 @@ pub const COMPACT_PROJECTION_POLICY_TABLE: &[CompactProjectionPolicy] = &[
         take_arrays_from_tail: false,
     },
     CompactProjectionPolicy {
-        op: "swarm.read",
+        key: "swarm.read",
         compact_default: true,
         compact_limit_default: 12,
         compact_limit_min: 1,
@@ -102,7 +102,7 @@ pub const COMPACT_PROJECTION_POLICY_TABLE: &[CompactProjectionPolicy] = &[
         take_arrays_from_tail: false,
     },
     CompactProjectionPolicy {
-        op: "swarm.list",
+        key: "swarm.list",
         compact_default: true,
         compact_limit_default: 15,
         compact_limit_min: 1,
@@ -127,7 +127,7 @@ pub const COMPACT_PROJECTION_POLICY_TABLE: &[CompactProjectionPolicy] = &[
         take_arrays_from_tail: false,
     },
     CompactProjectionPolicy {
-        op: "swarm.board",
+        key: "swarm.board",
         compact_default: true,
         compact_limit_default: 20,
         compact_limit_min: 1,
@@ -152,7 +152,7 @@ pub const COMPACT_PROJECTION_POLICY_TABLE: &[CompactProjectionPolicy] = &[
         take_arrays_from_tail: true,
     },
     CompactProjectionPolicy {
-        op: "bug.search",
+        key: "bug.search",
         compact_default: true,
         compact_limit_default: 25,
         compact_limit_min: 1,
@@ -282,7 +282,7 @@ pub const SWARM_READ_TRANSCRIPT_EVENT_KINDS: &[&str] = &[
 pub fn lookup_compact_projection_policy(
     op: &str,
 ) -> Result<&'static CompactProjectionPolicy, &'static str> {
-    appsdk_table_engine::find_rule(COMPACT_PROJECTION_POLICY_TABLE, |row| row.op == op)?
+    appsdk_table_engine::find_rule(COMPACT_PROJECTION_POLICY_TABLE, |row| row.key == op)?
         .ok_or("COMPACT_PROJECTION_POLICY_NOT_FOUND")
 }
 

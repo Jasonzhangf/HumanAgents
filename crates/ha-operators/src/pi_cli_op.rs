@@ -102,7 +102,7 @@ pub struct PiPromptTemplateRule {
     pub template: PiPromptTemplateKind,
 }
 
-// @table:protocols object=PiPromptTemplate module=pi_cli_op
+// @table:protocols object=PiPromptTemplate module=pi_cli_op protocol=pi_prompt_template dir=lookup
 pub const PI_PROMPT_TEMPLATE_TABLE: &[PiPromptTemplateRule] = &[
     PiPromptTemplateRule {
         is_native_mode: Some(false),

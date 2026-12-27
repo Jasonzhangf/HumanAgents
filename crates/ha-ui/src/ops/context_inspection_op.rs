@@ -17,7 +17,7 @@ use pipeline_runtime::operators::{
 };
 use serde_json::Value;
 
-// @table:protocols id=context_inspection.layer_scope direction=ui
+// @table:protocols id=context_inspection.layer_scope direction=ui protocol=context_layer_scope
 const LAYER_SCOPE_TABLE: &[(&str, (&str, &str))] = &[
     ("system", ("lifetime", "PREFIX")),
     ("tools", ("lifetime", "PREFIX")),
@@ -29,7 +29,7 @@ const LAYER_SCOPE_TABLE: &[(&str, (&str, &str))] = &[
     ("live", ("turn", "TURN")),
 ];
 
-// @table:protocols id=context_inspection.group_meta direction=ui
+// @table:protocols id=context_inspection.group_meta direction=ui protocol=context_group_meta
 const GROUP_META_TABLE: &[(&str, (&str, &str, &str))] = &[
     (
         "lifetime",
@@ -53,7 +53,7 @@ const GROUP_META_TABLE: &[(&str, (&str, &str, &str))] = &[
     ),
 ];
 
-// @table:protocols id=context_inspection.role_display direction=ui
+// @table:protocols id=context_inspection.role_display direction=ui protocol=context_role_display
 const ROLE_DISPLAY_TABLE: &[(&str, (&str, &str))] = &[
     ("system", ("系统", "ctx-role-system")),
     ("user", ("用户", "ctx-role-user")),
