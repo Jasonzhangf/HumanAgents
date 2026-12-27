@@ -2,6 +2,7 @@
 //! `code.*` runs through the nn-code CLI subprocess (`nncode`); the legacy in-process
 //! engine is retained for reference but is no longer the default backend.
 //! Reads repository files without depending on runtime orchestration or server transport.
+#[allow(dead_code)]
 mod engine;
 pub mod nncode;
 

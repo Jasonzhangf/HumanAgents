@@ -14,7 +14,7 @@ pub const NN_CODE_CALLER: &str = "humanagent";
 
 /// Edge discriminant labels for `k` in `verifiedMatches` (delta 2026-12-27 §1/§2).
 /// Unknown `(subcmd, k)` pairs keep the raw `k` and carry no `edge` label.
-const EDGE_LABEL_TABLE: &[(&str, u64, &str)] = &[
+const EDGE_LABEL_ROWS: &[(&str, u64, &str)] = &[
     ("calls", 0, "call_edge"),
     ("calls", 1, "callee_edge"),
     ("value-flow", 0, "flow_origin_write"),
@@ -351,11 +351,9 @@ fn normalize_hit(
         }
     }
     if let Some(k) = rest.get("k").and_then(Value::as_u64) {
-        if let Some(label) = EDGE_LABEL_TABLE
-            .iter()
-            .find(|(s, d, _)| *s == subcmd && *d == k)
-            .map(|(_, _, label)| *label)
-        {
+        let row = appsdk_table_engine::find_rule(EDGE_LABEL_ROWS, |(s, d, _)| *s == subcmd && *d == k)
+            .map_err(|code| format!("EDGE_LABEL_ROWS conflict: {code}"))?;
+        if let Some((_, _, label)) = row {
             out.insert("edge".to_string(), json!(label));
         }
     }
