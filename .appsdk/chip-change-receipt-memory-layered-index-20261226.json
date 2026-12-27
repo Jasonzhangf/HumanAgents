@@ -1,0 +1,28 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/memory-layered-index-and-core-files-20261226",
+  "phase": "bug_bound",
+  "bug_id": "BUG-proj-787818a8-0188",
+  "root_cause_layer": "cold_table",
+  "covered_files": [],
+  "whitebox_repro": {
+    "cmd": "cargo test --offline -p ha-operators --test memory_global_load_and_ceo_review_whitebox -- --quiet",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": " 91 |             Some(proactive),\n 92 |             Some(&approved_prefs),\n    |             --------------------- unexpected argument #7 of type `Option<&std::string::String>`\n 93 |             \"/data/memory/user-preferences.md\",\n    |             ---------------------------------- unexpected argument #8 of type `&'static str`\n    |\nnote: function defined here\n   --> crates/ha-operators/src/subjects/s8_knowledge_design/s8_memory_approval_plan.rs:345:8\n    |\n345 | pub fn compose_explicit_persona_and_user_prompt_pure(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nhelp: did you mean\n    |\n 85 ~         let rendered = compose_explicit_persona_and_user_prompt_pure(\n 86 +             &DEFAULT_MEMORY_APPROVAL_POLICY_TABLE,\n 87 +             role,\n 88 +             Some(soul),\n 89 +             Some(user),\n 90 +             /* Option<&str> */,\n 91 +             Some(proactive),\n 92 +             \"/data/memory/USER.md\",\n 93 +         )\n    |\n\nSome errors have detailed explanations: E0061, E0432.\nFor more information about an error, try `rustc --explain E0061`.\nerror: could not compile `ha-operators` (test \"memory_global_load_and_ceo_review_whitebox\") due to 3 previous errors\n",
+    "ran_at": "2026-12-27T03:37:12Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test --offline -p ha-runtime --test memory_global_load_and_ceo_review_blackbox -- --quiet",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "ant, associated function, or constant not found in `CreateTrustLevel`\n\nerror[E0061]: this method takes 3 arguments but 2 arguments were supplied\n   --> crates/ha-runtime/tests/memory_global_load_and_ceo_review_blackbox.rs:152:10\n    |\n152 |           .create_task(\n    |  __________^^^^^^^^^^^-\n153 | |             ha_operators::task_ops::TaskCreateInput {\n154 | |                 title: \"update core memory\".into(),\n155 | |                 directive: \"test\".into(),\n...   |\n160 | |             ha_runtime::CreateTrustLevel::Trusted,\n161 | |         )\n    | |_________- argument #3 of type `CreateTrustLevel` is missing\n    |\nnote: method defined here\n   --> crates/ha-runtime/src/task_lifecycle/create.rs:581:12\n    |\n581 |     pub fn create_task(\n    |            ^^^^^^^^^^^\nhelp: provide the argument\n    |\n152 |         .create_task(\n...\n160 |             ha_runtime::CreateTrustLevel::Trusted,\n161 ~             /* CreateTrustLevel */,\n162 ~         )\n    |\n\nSome errors have detailed explanations: E0061, E0599.\nFor more information about an error, try `rustc --explain E0061`.\nerror: could not compile `ha-runtime` (test \"memory_global_load_and_ceo_review_blackbox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-27T03:38:36Z"
+  },
+  "whitebox_green": null,
+  "blackbox_green": null,
+  "netlist_summary": null,
+  "updated_at": "2026-12-27T03:38:36Z",
+  "bug_bound_at": "2026-12-27T03:38:36Z"
+}

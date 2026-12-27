@@ -33,15 +33,16 @@ fn all_roles_receive_global_memory_project_memory_user_md_and_approved_preferenc
 
     fs::write(
         mem_dir.join("global-memory.md"),
-        "<!-- mem:mem-g1 -->\n- [已审批] 全局自动登录铁律: 固定脚本齐备时直接自动执行。\n",
+        "<!-- mem:mem-g1 -->\n- [已审批] 全局自动登录铁律: BODY_MUST_NOT_BE_DUMPED_GLOBAL。\n",
     )
     .unwrap();
     fs::write(
         mem_dir.join("user-preferences.md"),
-        "<!-- mem:mem-u1 -->\n- [已审批] 用户核心纠偏偏好: 禁止拿人工登录当默认方案。\n",
+        "<!-- mem:mem-u1 -->\n- [已审批] 用户核心纠偏偏好: BODY_MUST_NOT_BE_DUMPED_PREF。\n",
     )
     .unwrap();
     fs::write(mem_dir.join("USER.md"), "# USER\nlocal-user-md-rule\n").unwrap();
+    fs::write(mem_dir.join("memory.md"), "# MEMORY\nlocal-core-memory-rule\n").unwrap();
     fs::write(
         mem_dir.join("proactive-preferences.md"),
         "# Proactive\nfrontstage-proactive-only\n",
@@ -49,7 +50,7 @@ fn all_roles_receive_global_memory_project_memory_user_md_and_approved_preferenc
     .unwrap();
     fs::write(
         proj_dir.join("proj-demo.md"),
-        "<!-- mem:mem-p1 -->\n- [已审批] 项目专属规则: proj-demo-specific-rule。\n",
+        "<!-- mem:mem-p1 -->\n- [已审批] 项目专属规则: BODY_MUST_NOT_BE_DUMPED_PROJ。\n",
     )
     .unwrap();
 
@@ -63,24 +64,40 @@ fn all_roles_receive_global_memory_project_memory_user_md_and_approved_preferenc
     ] {
         let core = rt.build_scoped_core_memory_prompt(role, Some("proj-demo"));
         assert!(
-            core.contains("全局自动登录铁律"),
-            "role {role:?} must load global-memory.md even with project_id: {core}"
+            core.contains("local-core-memory-rule") && core.contains("memory.md"),
+            "role {role:?} must always load slim core memory.md with path: {core}"
         );
         assert!(
-            core.contains("proj-demo-specific-rule"),
-            "role {role:?} must load project memory: {core}"
+            core.contains("全局自动登录铁律") && core.contains("global-memory.md") && core.contains("- L"),
+            "role {role:?} must load global-memory.md index even with project_id: {core}"
+        );
+        assert!(
+            core.contains("项目专属规则") && core.contains("proj-demo.md") && core.contains("read_file"),
+            "role {role:?} must load project memory index: {core}"
+        );
+        assert!(
+            !core.contains("BODY_MUST_NOT_BE_DUMPED_GLOBAL"),
+            "global-memory.md body prose must not be dumped: {core}"
+        );
+        assert!(
+            !core.contains("BODY_MUST_NOT_BE_DUMPED_PROJ"),
+            "project memory body prose must not be dumped: {core}"
         );
 
         let persona = rt
             .build_explicit_persona_and_user_prompt(role)
-            .expect("all roles must load USER.md + user-preferences.md");
+            .expect("all roles must load USER.md + user-preferences.md index");
         assert!(
-            persona.contains("local-user-md-rule"),
-            "role {role:?} must load USER.md: {persona}"
+            persona.contains("local-user-md-rule") && persona.contains("USER.md"),
+            "role {role:?} must load USER.md with path: {persona}"
         );
         assert!(
-            persona.contains("禁止拿人工登录当默认方案"),
-            "role {role:?} must load user-preferences.md: {persona}"
+            persona.contains("用户核心纠偏偏好") && persona.contains("user-preferences.md") && persona.contains("read_file"),
+            "role {role:?} must load user-preferences.md index: {persona}"
+        );
+        assert!(
+            !persona.contains("BODY_MUST_NOT_BE_DUMPED_PREF"),
+            "user-preferences.md body prose must not be dumped: {persona}"
         );
         if role == ConsoleAgentRole::Explicit {
             assert!(persona.contains("frontstage-proactive-only"));
@@ -91,6 +108,135 @@ fn all_roles_receive_global_memory_project_memory_user_md_and_approved_preferenc
             );
         }
     }
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn auto_creates_fixed_core_memory_and_user_md_and_supports_habits_target_memory() {
+    let dir = make_temp_dir("mem-autocreate-core");
+    let mem_dir = dir.join("memory");
+    let rt = make_fake_runtime(&dir);
+
+    let memory_md = mem_dir.join("memory.md");
+    let user_md = mem_dir.join("USER.md");
+    // Startup layout path (called when skip_recovery=false during daemon boot).
+    rt.ensure_storage_layout_dirs();
+    assert!(
+        memory_md.exists(),
+        "memory.md must be auto-created at fixed path {}",
+        memory_md.display()
+    );
+    assert!(
+        user_md.exists(),
+        "USER.md must be auto-created at fixed path {}",
+        user_md.display()
+    );
+
+    // Lazy creation path on load when either file is deleted.
+    fs::remove_file(&memory_md).unwrap();
+    fs::remove_file(&user_md).unwrap();
+    let core_prompt = rt.build_scoped_core_memory_prompt(ConsoleAgentRole::Explicit, None);
+    assert!(memory_md.exists(), "memory.md must be lazily recreated on load");
+    assert!(
+        core_prompt.contains(&memory_md.display().to_string()),
+        "core memory prompt must expose fixed memory.md path: {core_prompt}"
+    );
+    let persona_prompt = rt
+        .build_explicit_persona_and_user_prompt(ConsoleAgentRole::Explicit)
+        .expect("persona prompt exists");
+    assert!(user_md.exists(), "USER.md must be lazily recreated on load");
+    assert!(
+        persona_prompt.contains(&user_md.display().to_string()),
+        "persona prompt must expose fixed USER.md path: {persona_prompt}"
+    );
+
+    // Exercise user.habits_save / user.habits_read with target="memory" and default target="user"
+    let ws = rt.create_workspace_with_machine("CoreMemDemo", &dir.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+    let task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "update core memory".into(),
+                directive: "test".into(),
+                project_id: Some(proj_id),
+                initial_owner: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let snap = task.snapshot;
+
+    let mut save_mem_args = BTreeMap::new();
+    save_mem_args.insert("target".into(), Value::String("memory".into()));
+    save_mem_args.insert("section".into(), Value::String("跨项目核心原则".into()));
+    save_mem_args.insert("content".into(), Value::String("- CORE_MEMORY_UPDATED_MARKER".into()));
+    let save_mem_res = rt
+        .handle_kernel_tool(
+            &snap.task_id,
+            &snap,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-save-mem".into(),
+                name: "user.habits_save".into(),
+                arguments: save_mem_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(save_mem_res.ok, "user.habits_save(target=memory) must succeed: {:?}", save_mem_res);
+
+    let mut read_mem_args = BTreeMap::new();
+    read_mem_args.insert("target".into(), Value::String("memory".into()));
+    let read_mem_res = rt
+        .handle_kernel_tool(
+            &snap.task_id,
+            &snap,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-read-mem".into(),
+                name: "user.habits_read".into(),
+                arguments: read_mem_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        read_mem_res.ok && read_mem_res.output.contains("CORE_MEMORY_UPDATED_MARKER"),
+        "user.habits_read(target=memory) must return updated content: {:?}",
+        read_mem_res
+    );
+
+    let updated_core = rt.build_scoped_core_memory_prompt(ConsoleAgentRole::Explicit, None);
+    assert!(
+        updated_core.contains("CORE_MEMORY_UPDATED_MARKER"),
+        "updated memory.md must appear immediately in always-loaded core memory: {updated_core}"
+    );
+
+    // Default target stays USER.md
+    let mut save_user_args = BTreeMap::new();
+    save_user_args.insert("content".into(), Value::String("- USER_MD_DEFAULT_TARGET_MARKER".into()));
+    let save_user_res = rt
+        .handle_kernel_tool(
+            &snap.task_id,
+            &snap,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-save-user".into(),
+                name: "user.habits_save".into(),
+                arguments: save_user_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(save_user_res.ok);
+    assert!(fs::read_to_string(&user_md).unwrap().contains("USER_MD_DEFAULT_TARGET_MARKER"));
 
     drop(fs::remove_dir_all(&dir));
 }
@@ -243,6 +389,251 @@ async fn ceo_delegated_review_auto_commits_and_user_can_remove_or_revise_stored_
         !fs::read_to_string(&global_md).unwrap_or_default().contains(&entry2.id),
         "old approved memory block must be stripped on revision"
     );
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn needs_user_correction_schema_contract_and_bool_or_int_validation() {
+    use ha_config::{compile_param_schema_for_mask, lookup_op_contract, validate_kernel_tool_args, RoleSurfaceMask};
+    use serde_json::json;
+
+    let user_facing_tools = ["user.reply", "user.present", "ask.user", "task.close", "turn.end"];
+    for role_mask in [
+        RoleSurfaceMask::CEO,
+        RoleSurfaceMask::EXPLICIT,
+        RoleSurfaceMask::TECH_MASTER,
+    ] {
+        for tool in user_facing_tools {
+            let row = lookup_op_contract(tool).expect("tool contract exists");
+            let schema = compile_param_schema_for_mask(row.params, role_mask);
+            let required = schema["required"].as_array().expect("required array");
+            assert!(
+                required.iter().any(|v| v.as_str() == Some("needsUserCorrection")),
+                "role {role_mask:?} tool {tool} must require needsUserCorrection: {schema}"
+            );
+        }
+    }
+
+    for non_user_mask in [
+        RoleSurfaceMask::IMPLICIT,
+        RoleSurfaceMask::SUB_WORKER,
+        RoleSurfaceMask::MEMORY,
+    ] {
+        for tool in user_facing_tools {
+            let row = lookup_op_contract(tool).expect("tool contract exists");
+            let schema = compile_param_schema_for_mask(row.params, non_user_mask);
+            let has_prop = schema["properties"]
+                .as_object()
+                .is_some_and(|p| p.contains_key("needsUserCorrection"));
+            assert!(
+                !has_prop,
+                "non-user-facing role {non_user_mask:?} tool {tool} must not expose needsUserCorrection: {schema}"
+            );
+        }
+    }
+
+    for good in [json!(true), json!(false), json!(1), json!(0)] {
+        let mut args = BTreeMap::new();
+        args.insert("needsUserCorrection".into(), good.clone());
+        assert!(
+            validate_kernel_tool_args("user.reply", &args).is_ok(),
+            "needsUserCorrection={good} must be accepted"
+        );
+    }
+    let mut bad_args = BTreeMap::new();
+    bad_args.insert("needsUserCorrection".into(), json!("bad"));
+    assert!(
+        validate_kernel_tool_args("user.reply", &bad_args).is_err(),
+        "non-boolean non-0/1 needsUserCorrection must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn needs_user_correction_flag_wakes_memory_agent_on_demand_and_dedupes() {
+    let dir = make_temp_dir("mem-user-correction-flag");
+    let proj_dir = dir.join("proj-uc");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let rt = make_fake_runtime(&dir);
+    let ws = rt.create_workspace_with_machine("UcDemo", &proj_dir.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+
+    rt.pause_agent("global:memory").await;
+    rt.pause_project(&proj_id).await;
+    rt.set_memory_audit_trigger_mode(MemoryAuditTriggerMode::Daily);
+
+    let task1 = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "处理用户登录投诉".into(),
+                directive: "核实自动登录脚本并回复用户".into(),
+                project_id: Some(proj_id.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let snap1 = task1.snapshot;
+
+    // 1. needsUserCorrection=false => does NOT wake global:memory
+    let mut args_false = BTreeMap::new();
+    args_false.insert("message".into(), Value::String("收到，我先核实。".into()));
+    args_false.insert("needsUserCorrection".into(), Value::Bool(false));
+    let res_false = rt
+        .handle_kernel_tool(
+            &snap1.task_id,
+            &snap1,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-uc-false".into(),
+                name: "user.reply".into(),
+                arguments: args_false,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res_false.ok);
+    let count_after_false = rt
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| t.snapshot.task_category == TaskCategory::MemoryAudit)
+        .count();
+    assert_eq!(count_after_false, 0, "needsUserCorrection=false must not wake Memory Agent");
+
+    // 2. Angry user message + needsUserCorrection=true => wakes global:memory immediately
+    rt.append_chat_with_presentations(
+        "user",
+        "怎么又让我手动登录，明明有自动脚本！",
+        Some(&explicit_key),
+        Some(&snap1.task_id),
+        &[],
+        None,
+        false,
+    );
+    let mut args_true = BTreeMap::new();
+    args_true.insert("message".into(), Value::String("马上修正，直接跑自动登录脚本。".into()));
+    args_true.insert("needsUserCorrection".into(), Value::Bool(true));
+    let res_true = rt
+        .handle_kernel_tool(
+            &snap1.task_id,
+            &snap1,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-uc-true".into(),
+                name: "user.reply".into(),
+                arguments: args_true,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res_true.ok, "user.reply(needsUserCorrection=true) must succeed: {:?}", res_true);
+    let ack_true: Value = serde_json::from_str(&res_true.output).unwrap();
+    let mem_tid_1 = ack_true["userCorrectionMemoryTaskId"]
+        .as_str()
+        .expect("ack must return userCorrectionMemoryTaskId")
+        .to_string();
+    let mem_task = rt.get_task(&mem_tid_1).expect("memory audit task exists").snapshot;
+    assert_eq!(mem_task.agent_key.as_deref(), Some("global:memory"));
+    assert_eq!(mem_task.task_category, TaskCategory::MemoryAudit);
+    assert!(
+        mem_task
+            .dispatch_purpose
+            .as_ref()
+            .and_then(|d| d.target_id.as_deref())
+            .is_some_and(|id| id.starts_with("user_correction:")),
+        "dispatch target_id must start with user_correction:"
+    );
+    assert!(mem_task.directive.contains("怎么又让我手动登录"));
+    assert!(mem_task.directive.contains("为什么用户现在这次表达了这个情绪"));
+    assert!(mem_task.directive.contains("应该记在哪里"));
+
+    // 3. task.close with needsUserCorrection=1 on the same task deduplicates against active queued task
+    let mut close_args = BTreeMap::new();
+    close_args.insert("taskId".into(), Value::String(String::new()));
+    close_args.insert("outcome".into(), Value::String("succeeded".into()));
+    close_args.insert("summary".into(), Value::String("已修正并回复".into()));
+    close_args.insert("userReply".into(), Value::String("已直接执行自动登录脚本并确认正常。".into()));
+    close_args.insert("needsUserCorrection".into(), Value::from(1));
+    let latest_snap1 = rt.get_task(&snap1.task_id).unwrap().snapshot;
+    let res_close = rt
+        .handle_kernel_tool(
+            &snap1.task_id,
+            &latest_snap1,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-uc-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res_close.ok, "task.close(needsUserCorrection=1) must succeed: {:?}", res_close);
+    let count_after_dedupe = rt
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| t.snapshot.task_category == TaskCategory::MemoryAudit)
+        .count();
+    assert_eq!(count_after_dedupe, 1, "active user_correction audit must dedupe per source task");
+
+    // 4. Second project calling ask.user(needsUserCorrection=true) creates a new MemoryAudit task
+    let proj_dir_2 = dir.join("proj-uc-2");
+    fs::create_dir_all(&proj_dir_2).unwrap();
+    let ws2 = rt.create_workspace_with_machine("UcDemo2", &proj_dir_2.display().to_string(), None, None);
+    let proj_id_2 = ws2.projects[0].id.clone();
+    let explicit_key_2 = ha_types::agent_key_for_project(&proj_id_2, ConsoleAgentRole::Explicit);
+    rt.pause_project(&proj_id_2).await;
+    let task2 = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "确认执行范围".into(),
+                directive: "需要用户确认策略".into(),
+                project_id: Some(proj_id_2),
+                initial_owner: Some(explicit_key_2.clone()),
+                agent_key: Some(explicit_key_2.clone()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let snap2 = task2.snapshot;
+    let mut ask_args = BTreeMap::new();
+    ask_args.insert("mode".into(), Value::String("spec_confirm".into()));
+    ask_args.insert("specSummary".into(), Value::String("确认目标范围".into()));
+    ask_args.insert("executionPlan".into(), Value::String("按默认执行".into()));
+    ask_args.insert("acceptanceCriteria".into(), Value::String("测试通过".into()));
+    ask_args.insert("options".into(), serde_json::json!(["批准", "取消"]));
+    ask_args.insert("needsUserCorrection".into(), Value::Bool(true));
+    let res_ask = rt
+        .handle_kernel_tool(
+            &snap2.task_id,
+            &snap2,
+            &explicit_key_2,
+            &ToolCall {
+                call_id: "c-uc-ask".into(),
+                name: "ask.user".into(),
+                arguments: ask_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res_ask.ok, "ask.user(needsUserCorrection=true) must succeed: {:?}", res_ask);
+    let count_after_task2 = rt
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| t.snapshot.task_category == TaskCategory::MemoryAudit)
+        .count();
+    assert_eq!(count_after_task2, 2, "second task with needsUserCorrection=true must enqueue a new MemoryAudit task");
 
     drop(fs::remove_dir_all(&dir));
 }

@@ -7,9 +7,10 @@ use ha_operators::memory_lifecycle_op::{
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
     build_completed_memory_review_advice_pure, build_daily_project_memory_audit_plan_pure,
-    build_memory_proposal_entry_pure, canonical_memory_audit_agent_key,
-    compose_explicit_persona_and_user_prompt_pure, evaluate_memory_audit_project_change_gate,
-    evaluate_memory_audit_trigger_mode, plan_complete_memory_independent_review_pure,
+    build_memory_proposal_entry_pure, build_user_correction_memory_analysis_plan_pure,
+    canonical_memory_audit_agent_key, clip_markdown_chars_pure, compose_explicit_persona_and_user_prompt_pure,
+    evaluate_memory_audit_project_change_gate, evaluate_memory_audit_trigger_mode,
+    format_memory_index_catalog_pure, plan_complete_memory_independent_review_pure,
     plan_memory_independent_review_pure, plan_revise_pending_memory_pure,
     s8_memory_curation_activation_plan, s8_pending_memory_projection_plan,
     MemoryAuditDispatchDecision, MemoryAuditProjectChangeDecision,
@@ -655,6 +656,128 @@ impl KernelRuntime {
         }
     }
 
+    /// Event-driven on-demand wakeup for `global:memory` when a user-facing response sets
+    /// `needsUserCorrection=true` (1) upon user anger, dissatisfaction, correction, or praise.
+    /// Runs regardless of `MemoryAuditTriggerMode` (`Daily` or `PerTask`) and deduplicates
+    /// against an already-active `user_correction:` analysis task for the same `source_task`.
+    pub fn trigger_user_correction_memory_analysis(
+        self: &std::sync::Arc<Self>,
+        source_task: &ha_types::TaskSnapshot,
+        holder: &str,
+        trigger_tool: &str,
+        agent_reply_excerpt: Option<&str>,
+    ) -> Option<String> {
+        if source_task.is_memory_background() {
+            return None;
+        }
+        let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+        if !matches!(
+            caller_role,
+            ha_types::ConsoleAgentRole::Explicit
+                | ha_types::ConsoleAgentRole::Ceo
+                | ha_types::ConsoleAgentRole::TechMaster
+        ) {
+            return None;
+        }
+        let memory_agent_key = canonical_memory_audit_agent_key();
+        {
+            let st = self.read_scheduler();
+            let mut memory_queue_count = 0usize;
+            for t in st.tasks.values() {
+                let is_active = !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && matches!(
+                        Self::effective_task_status_in_state(&st, t),
+                        ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Created
+                    );
+                if !is_active {
+                    continue;
+                }
+                if t.agent_key.as_deref() == Some(memory_agent_key.as_str()) {
+                    memory_queue_count += 1;
+                }
+                let is_same_correction = t.task_category == ha_types::TaskCategory::MemoryAudit
+                    && t.dispatch_purpose.as_ref().is_some_and(|dp| {
+                        dp.source_task_id.as_deref() == Some(source_task.task_id.as_str())
+                            && dp
+                                .target_id
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with("user_correction:"))
+                    });
+                if is_same_correction {
+                    return Some(t.task_id.clone());
+                }
+            }
+            if memory_queue_count >= 32 {
+                return None;
+            }
+        }
+        let proj_id = source_task
+            .project_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        let raw_project_name = self
+            .list_workspaces()
+            .workspaces
+            .into_iter()
+            .flat_map(|ws| ws.projects)
+            .find(|p| p.id == proj_id)
+            .map(|p| p.name)
+            .unwrap_or_else(|| proj_id.to_string());
+        let project_name = sanitize_audit_project_display_name(&raw_project_name, proj_id);
+        let workspace_cwd = source_task
+            .workspace_cwd
+            .clone()
+            .or_else(|| self.find_project_cwd(proj_id));
+        let mut user_signals = self.recent_user_conversation_signals_since(
+            Some(proj_id),
+            8,
+            Some(source_task.created_at.as_str()),
+        );
+        if user_signals.is_empty() {
+            user_signals = self.recent_user_conversation_signals_since(Some(proj_id), 6, None);
+        }
+        let directive_excerpt: String = source_task.directive.chars().take(600).collect();
+        let reply_excerpt = agent_reply_excerpt.map(|s| s.chars().take(400).collect::<String>());
+        let trigger_nonce = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let plan = build_user_correction_memory_analysis_plan_pure(
+            &source_task.task_id,
+            proj_id,
+            &project_name,
+            holder,
+            trigger_tool,
+            &directive_excerpt,
+            &user_signals,
+            reply_excerpt.as_deref(),
+            workspace_cwd.as_deref(),
+            trigger_nonce,
+        );
+        let created = self
+            .create_task(
+                crate::TaskCreateInput {
+                    title: plan.task_title,
+                    directive: plan.directive,
+                    project_id: Some(plan.project_id),
+                    parent_task_id: None,
+                    dispatch_purpose: Some(plan.dispatch_purpose),
+                    initial_owner: Some(plan.memory_agent_key.clone()),
+                    agent_key: Some(plan.memory_agent_key),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                    memory_audit_source_task_ids: vec![source_task.task_id.clone()],
+                    workspace_cwd: plan.workspace_cwd,
+                    ..Default::default()
+                },
+                true,
+                CreateTrustLevel::Internal,
+            )
+            .ok()?;
+        self.drain_queue();
+        Some(created.snapshot.task_id)
+    }
+
     fn enqueue_memory_audit_inbox(
         &self,
         inbox: ha_operators::subjects::s8_memory_approval_plan::MemoryAuditInboxPlan,
@@ -683,6 +806,24 @@ impl KernelRuntime {
         self.config.data_root.join("memory").join("memory.md")
     }
 
+    pub fn core_memory_md_path(&self) -> PathBuf {
+        self.global_memory_index_path()
+    }
+
+    /// Resolves `memory.md` (canonical), falling back to `MEMORY.md` on case-sensitive filesystems
+    /// when `MEMORY.md` already exists and `memory.md` does not.
+    fn resolve_core_memory_md_path(&self) -> PathBuf {
+        let lower = self.core_memory_md_path();
+        if lower.exists() {
+            return lower;
+        }
+        let upper = self.config.data_root.join("memory").join("MEMORY.md");
+        if upper.exists() {
+            return upper;
+        }
+        lower
+    }
+
     pub fn soul_md_path(&self) -> PathBuf {
         self.config.data_root.join("memory").join("SOUL.md")
     }
@@ -691,27 +832,139 @@ impl KernelRuntime {
         self.config.data_root.join("memory").join("USER.md")
     }
 
+    pub const DEFAULT_CORE_MEMORY_MD_TEMPLATE: &'static str = "\
+# 全局核心常驻记忆 (memory.md)
+
+固定路径：`~/.humanagent/memory/memory.md`（常驻加载，仅保留最高优先级跨会话不变量；通过 `user.habits_save(target=\"memory\", ...)` 更新）。
+
+## 记忆分层目录
+- 常驻直接加载：`memory.md`（全局核心不变量）、`USER.md`（用户习惯与审批红线），缺失时自动创建。
+- 按需目录索引（用 `read_file` 按行号展开）：`global-memory.md`、`user-preferences.md`、`projects/<projectId>.md`。
+
+## 跨项目核心原则
+（待补充：仅写跨会话最高优先级规则，长尾经验走 `memory.propose_approval` 入库）
+";
+
     pub const DEFAULT_USER_HABITS_MD_TEMPLATE: &'static str = "\
-# 用户习惯与审批授权原则 (USER.md)
+# 用户常驻习惯与审批红线 (USER.md)
 
-本文件由 HumanAgent 本地维护，供全局 CEO 与项目显式 Agent 在交互超时审批、日常决策与沟通中读取和遵循。
+固定路径：`~/.humanagent/memory/USER.md`（常驻加载，仅保留最高优先级用户习惯与红线；长尾偏好见 `user-preferences.md`；通过 `user.habits_save(target=\"user\"|\"memory\", ...)` 更新）。
 
-## 交互审批与通知原则
-
-1. 直连用户：项目交互 Agent 向用户发起 `ask.user` / 人工审批时，由运行时直接通过 QQ Bot 通知用户，不经过 CEO。
-2. 超时提醒：等待用户 5 分钟（300 秒）未回复时，再次通过 QQ Bot 提醒用户；第二次 5 分钟仍未回复时继续等待，不转交 CEO、不代批。
-3. 不找 CEO：项目审批请示不得上报或转发给 CEO；CEO 只处理用户主动通过 CEO 会话发起的请求。
-4. 用户在 QQ 回复：消息里会带任务编号，用户可直接回复「批准 <任务ID>」或「拒绝 <任务ID>」完成审批。
-5. 规则本地保存：用户后续新增或修订的任何审批规则、项目交代与长期习惯，必须通过 `user.habits_save` 持久化保存到本文件。
-
-## 项目专属审批授权规则
-
-（待补充：格式为 `- <项目名或 projectId>：<什么场景可直接批准/拒绝，什么场景必须找用户>`）
+## 审批与记忆治理原则
+- 项目 `ask.user` 与人工审批直连用户（QQ Bot），5 分钟未回复提醒一次，不转交 CEO 代批。
+- 记忆治理默认由 CEO 代审，审过即自动入库；用户事后在已入库记忆中检查、剔除或修改。
 
 ## 通用工程与沟通习惯
-
 （待补充）
+
+## 项目常驻红线
+（待补充：格式为 `- <项目名或 projectId>：<长期红线或授权边界>`）
 ";
+
+    fn write_markdown_atomic(
+        &self,
+        path: &std::path::Path,
+        label: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("{label} path has no parent: {}", path.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create memory dir {} failed: {e}", parent.display()))?;
+        let tmp_name = format!(
+            ".{label}.tmp.{}.{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = parent.join(tmp_name);
+        std::fs::write(&tmp_path, content)
+            .map_err(|e| format!("write temp {label} {} failed: {e}", tmp_path.display()))?;
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            format!(
+                "rename temp {label} {} -> {} failed: {e}",
+                tmp_path.display(),
+                path.display()
+            )
+        })?;
+        Ok(())
+    }
+
+    fn update_markdown_file(
+        &self,
+        path: &std::path::Path,
+        label: &str,
+        mode: &str,
+        section: Option<&str>,
+        content: &str,
+    ) -> Result<PathBuf, String> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err("user.habits_save content 不能为空".to_string());
+        }
+        let next = match mode.trim() {
+            "replace" => format!("{trimmed}\n"),
+            "append" | "" => {
+                let existing = std::fs::read_to_string(path).unwrap_or_default();
+                let clean_section = section
+                    .map(str::trim)
+                    .map(|s| s.trim_start_matches('#').trim())
+                    .filter(|s| !s.is_empty());
+                match clean_section {
+                    Some(sec) => insert_markdown_into_section(&existing, sec, trimmed),
+                    None => {
+                        let base = existing.trim_end();
+                        if base.is_empty() {
+                            format!("{trimmed}\n")
+                        } else {
+                            format!("{base}\n{trimmed}\n")
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "user.habits_save 不支持的 mode={other:?}（仅支持 append 或 replace）"
+                ));
+            }
+        };
+        self.write_markdown_atomic(path, label, &next)?;
+        Ok(path.to_path_buf())
+    }
+
+    /// Ensures `<data_root>/memory/memory.md` (or existing `MEMORY.md`) exists without overwriting edits.
+    pub fn ensure_core_memory_md_exists(&self) -> Result<PathBuf, String> {
+        let path = self.resolve_core_memory_md_path();
+        if path.exists() {
+            return Ok(path);
+        }
+        self.write_markdown_atomic(&path, "memory.md", Self::DEFAULT_CORE_MEMORY_MD_TEMPLATE)?;
+        Ok(path)
+    }
+
+    /// Reads local `<data_root>/memory/memory.md` (auto-creating it from the default template if absent).
+    pub fn read_core_memory_md(&self) -> (PathBuf, String) {
+        let path = match self.ensure_core_memory_md_exists() {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[ha-runtime][memory] failed to initialize memory.md: {err}");
+                self.core_memory_md_path()
+            }
+        };
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        (path, content)
+    }
+
+    /// Updates local `<data_root>/memory/memory.md` atomically.
+    pub fn update_core_memory_md(
+        &self,
+        mode: &str,
+        section: Option<&str>,
+        content: &str,
+    ) -> Result<PathBuf, String> {
+        let path = self.ensure_core_memory_md_exists()?;
+        self.update_markdown_file(&path, "memory.md", mode, section, content)
+    }
 
     /// Ensures `<data_root>/memory/USER.md` exists locally without overwriting user edits.
     pub fn ensure_user_habits_md_exists(&self) -> Result<PathBuf, String> {
@@ -719,31 +972,8 @@ impl KernelRuntime {
         if path.exists() {
             return Ok(path);
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create memory dir {} failed: {e}", parent.display()))?;
-        }
-        self.write_user_habits_md_atomic(&path, Self::DEFAULT_USER_HABITS_MD_TEMPLATE)?;
+        self.write_markdown_atomic(&path, "USER.md", Self::DEFAULT_USER_HABITS_MD_TEMPLATE)?;
         Ok(path)
-    }
-
-    fn write_user_habits_md_atomic(&self, path: &std::path::Path, content: &str) -> Result<(), String> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("USER.md path has no parent: {}", path.display()))?;
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create memory dir {} failed: {e}", parent.display()))?;
-        let tmp_name = format!(
-            ".USER.md.tmp.{}.{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        );
-        let tmp_path = parent.join(tmp_name);
-        std::fs::write(&tmp_path, content)
-            .map_err(|e| format!("write temp USER.md {} failed: {e}", tmp_path.display()))?;
-        std::fs::rename(&tmp_path, path)
-            .map_err(|e| format!("rename temp USER.md {} -> {} failed: {e}", tmp_path.display(), path.display()))?;
-        Ok(())
     }
 
     /// Reads local `<data_root>/memory/USER.md` (creating it from the default template if absent).
@@ -768,60 +998,56 @@ impl KernelRuntime {
         section: Option<&str>,
         content: &str,
     ) -> Result<PathBuf, String> {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return Err("user.habits_save content 不能为空".to_string());
-        }
         let path = self.ensure_user_habits_md_exists()?;
-        let next = match mode.trim() {
-            "replace" => format!("{trimmed}\n"),
-            "append" | "" => {
-                let existing = std::fs::read_to_string(&path).unwrap_or_default();
-                let clean_section = section
-                    .map(str::trim)
-                    .map(|s| s.trim_start_matches('#').trim())
-                    .filter(|s| !s.is_empty());
-                match clean_section {
-                    Some(sec) => insert_markdown_into_section(&existing, sec, trimmed),
-                    None => {
-                        let base = existing.trim_end();
-                        if base.is_empty() {
-                            format!("{trimmed}\n")
-                        } else {
-                            format!("{base}\n{trimmed}\n")
-                        }
-                    }
-                }
-            }
-            other => {
-                return Err(format!(
-                    "user.habits_save 不支持的 mode={other:?}（仅支持 append 或 replace）"
-                ));
-            }
-        };
-        self.write_user_habits_md_atomic(&path, &next)?;
-        Ok(path)
+        self.update_markdown_file(&path, "USER.md", mode, section, content)
     }
 
-    /// Cache-friendly scoped core memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
-    /// Loads canonical `memory/global-memory.md` (with legacy fallbacks) for EVERY role, and
-    /// appends `memory/projects/<pid>.md` for project-scoped roles so project agents always see
-    /// both global memory and project memory. Global/CEO scope also includes `user-preferences.md`
-    /// index for backward compatibility.
+    /// Two-layer Skills-style scoped memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`:
+    /// - Layer 1 (Always-Loaded Core): auto-creates and loads slim `<data_root>/memory/memory.md`
+    ///   with its fixed path header and character cap.
+    /// - Layer 2 (On-Demand Progressive Index): appends index-only catalogs (titles + 1-based line
+    ///   numbers + path + `read_file` hint, ZERO body prose) for `global-memory.md`,
+    ///   `user-preferences.md` (global/CEO scope), and `projects/<pid>.md` (concrete project scope).
     pub fn build_scoped_core_memory_prompt(
         &self,
         role: ha_types::ConsoleAgentRole,
         project_id: Option<&str>,
     ) -> String {
         let policy = lookup_memory_persona_role_policy(role);
-        let head_limit = DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.core_memory_head_bytes;
+        let toc_max = DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.core_memory_toc_max_items;
+        let core_max_chars = DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.core_memory_max_chars;
         let pid = project_id
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID);
         let mut sections = Vec::new();
+
+        // Layer 1: Always-loaded core memory.md (auto-created at fixed path if absent).
+        let core_path = match self.ensure_core_memory_md_exists() {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[ha-runtime][memory] failed to ensure memory.md exists: {err}");
+                self.resolve_core_memory_md_path()
+            }
+        };
+        if let Ok(raw_core) = std::fs::read_to_string(&core_path) {
+            if let Some(clipped) = clip_markdown_chars_pure(&raw_core, core_max_chars) {
+                let truncated = raw_core.trim().chars().count() > core_max_chars;
+                let core_path_str = core_path.display().to_string();
+                let mut block = format!(
+                    "# 全局核心常驻记忆 (memory.md)\n路径：`{core_path_str}`（固定常驻文件，仅存最高优先级跨会话规则；可用 `user.habits_save(target=\"memory\", ...)` 更新）\n\n{clipped}"
+                );
+                if truncated {
+                    block.push_str(&format!(
+                        "\n\n[memory.md 已按预算截断；完整内容位于 `{core_path_str}`，请保持精简或按需 read_file]"
+                    ));
+                }
+                sections.push(block);
+            }
+        }
+
+        // Layer 2a: Global extended memory (index-only, zero body prose).
         let global_candidates = [
             self.memory_target_file(&MemoryTargetScope::GlobalMemory, None),
-            self.global_memory_index_path(),
             self.config
                 .data_root
                 .join("memory")
@@ -830,31 +1056,37 @@ impl KernelRuntime {
         ];
         for path in global_candidates {
             if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Some(rendered) = format_two_tier_memory_doc(
+                let path_str = path.display().to_string();
+                if let Some(rendered) = format_memory_index_catalog_pure(
                     &raw,
-                    &path,
-                    "全局核心记忆 (global-memory.md)",
-                    head_limit,
+                    &path_str,
+                    "全局扩展记忆 (global-memory.md)",
+                    toc_max,
                 ) {
                     sections.push(rendered);
                     break;
                 }
             }
         }
+
+        // Layer 2b: Global/CEO scope also exposes user-preferences.md index.
         if policy.force_global_core_memory || pid.is_none() {
             let pref_path = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
             if let Ok(raw) = std::fs::read_to_string(&pref_path) {
-                if let Some(rendered) = format_two_tier_memory_doc(
+                let pref_path_str = pref_path.display().to_string();
+                if let Some(rendered) = format_memory_index_catalog_pure(
                     &raw,
-                    &pref_path,
-                    "用户偏好记忆索引 (user-preferences.md)",
-                    head_limit,
+                    &pref_path_str,
+                    "用户偏好记忆 (user-preferences.md)",
+                    toc_max,
                 ) {
                     sections.push(rendered);
                 }
             }
             return sections.join("\n\n");
         }
+
+        // Layer 2c: Project extended memory (index-only, zero body prose).
         let pid = pid.unwrap();
         let proj_dir_doc = self
             .config
@@ -866,11 +1098,12 @@ impl KernelRuntime {
         let legacy_proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
         for path in [proj_dir_doc, legacy_proj_doc] {
             if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Some(rendered) = format_two_tier_memory_doc(
+                let path_str = path.display().to_string();
+                if let Some(rendered) = format_memory_index_catalog_pure(
                     &raw,
-                    &path,
-                    &format!("项目核心记忆 ({pid})"),
-                    head_limit,
+                    &path_str,
+                    &format!("项目记忆 ({pid})"),
+                    toc_max,
                 ) {
                     sections.push(rendered);
                     break;
@@ -880,37 +1113,8 @@ impl KernelRuntime {
         sections.join("\n\n")
     }
 
-    /// Compact index-only project memory pointer for subagents (<= 1,200 chars, zero full bodies).
-    /// Placed in `effective_snap.directive` so `Layer::System` stays 100% byte-identical across
-    /// subagents sharing a KV-cache prefix.
-    pub fn build_compact_project_memory_index_for_subagent(
-        &self,
-        project_id: &str,
-    ) -> Option<String> {
-        let pid = project_id.trim();
-        if pid.is_empty() || ha_types::is_global_project(pid) {
-            return None;
-        }
-        let proj_dir_doc = self
-            .config
-            .data_root
-            .join("memory")
-            .join("projects")
-            .join(pid)
-            .join("memory.md");
-        let legacy_proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
-        for path in [proj_dir_doc, legacy_proj_doc] {
-            if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Some(index) = build_compact_memory_index(&raw, &path, 15, 1200) {
-                    return Some(index);
-                }
-            }
-        }
-        None
-    }
-
-    /// Loads `USER.md` + `user-preferences.md` globally for all roles; `SOUL.md` +
-    /// `proactive-preferences.md` remain frontstage-only (`Ceo` / `Explicit`).
+    /// Loads `USER.md` (auto-created at fixed path if absent) + `user-preferences.md` index
+    /// globally for all roles; `SOUL.md` + `proactive-preferences.md` remain frontstage-only.
     pub fn build_explicit_persona_and_user_prompt(
         &self,
         role: ha_types::ConsoleAgentRole,
@@ -924,6 +1128,7 @@ impl KernelRuntime {
             .then(|| std::fs::read_to_string(self.soul_md_path()).ok())
             .flatten();
         let user_path = self.user_md_path();
+        let user_path_str = user_path.display().to_string();
         let raw_user = std::fs::read_to_string(&user_path).ok();
         let user_truncated = raw_user.as_deref().is_some_and(|s| {
             s.trim().chars().count() > DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.user_max_chars
@@ -944,14 +1149,14 @@ impl KernelRuntime {
             role,
             raw_soul.as_deref(),
             raw_user.as_deref(),
+            &user_path_str,
             raw_proactive.as_deref(),
             raw_approved_prefs.as_deref(),
             &approved_prefs_path_str,
         )?;
         if user_truncated {
             rendered.push_str(&format!(
-                "\n\n[USER.md 已按预算截断；完整内容位于 `{}`，需要时可用 read_file 按需展开]",
-                user_path.display()
+                "\n\n[USER.md 已按预算截断；完整内容位于 `{user_path_str}`，需要时可用 read_file 按需展开]"
             ));
         }
         Some(rendered)
