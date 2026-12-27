@@ -1429,20 +1429,18 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Validates manifest against kind/transport/risk-tier floor before writing atomically. Does not change active version."),
     kr_mut("plugin.rehearse", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_rehearse", SRC),
-        "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with deterministic receipt gating.",
+        "Begin or complete an isolated rehearsal sub-agent project (rehearsal:<pluginId>:<version>) with kernel-verified WAL receipt gating.",
         &[
             req("action", StrEnum(&["begin", "complete"]), "Rehearsal phase"),
             req("pluginId", Str, "Registered plugin ID"),
             req("version", Str, "Staged candidate version"),
             opt("smokeDirective", Str, "Optional smoke directive override for action='begin'"),
-            opt("e2eTaskId", Str, "Executed E2E rehearsal task ID for action='complete'"),
-            opt("e2eTaskPassed", Bool, "Deterministic E2E task result for action='complete'"),
-            opt("errorCount", Int, "Observed error count during rehearsal for action='complete'"),
-            opt("latencyP95Ms", Int, "Observed p95 latency in milliseconds for action='complete'"),
+            opt("spawnSubagent", Bool, "Spawn an isolated kernel rehearsal task for action='begin' (defaults true when smokeDirective is set)"),
+            opt("e2eTaskId", Str, "Optional task ID matching the kernel-bound rehearsal task for action='complete'"),
             opt("summary", Str, "Concise rehearsal summary for action='complete'"),
         ])
         .with_group(G::Evolution).with_hot(R::NONE)
-        .with_l2("action='begin' spawns candidate Sidecar with HA_PLUGIN_REHEARSAL_MODE and binds rehearsal:<id>:<ver>; action='complete' evaluates deterministic checks and persists a RehearsalReceipt."),
+        .with_l2("action='begin' spawns candidate Sidecar (or validates WasmOperator), binds rehearsal:<id>:<ver>, and optionally spawns an isolated rehearsal task. action='complete' verifies task status/project from WAL and runtime call metrics directly (never trusts caller self-grading)."),
     kr_mut("plugin.promote", R::TECH_MASTER.or(R::SUB_TECH_MASTER).or(R::CEO), perm("tech_master_or_ceo", "plugin_rsi_promote", SRC),
         "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
         &[req("pluginId", Str, "Registered plugin ID"), req("version", Str, "Candidate version with valid RehearsalReceipt")])
@@ -2244,6 +2242,11 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             req("pluginId", Str, ""),
             opt("reason", Str, ""),
         ],
+    ),
+    http_op(
+        "plugin.set_auto_evolve",
+        "human_ui_only",
+        &[req("enabled", Bool, "")],
     ),
     http_op("qqbot.qr_start", "human_ui_only", &[]),
     http_op("qqbot.qr_cancel", "human_ui_only", &[]),

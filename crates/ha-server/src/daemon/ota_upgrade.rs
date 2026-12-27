@@ -623,6 +623,24 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
     })
 }
 
+/// Acquires an OS-level exclusive RAII file lock protecting `<data_root>/releases/` during
+/// concurrent `stage_pending_release`, `apply_pending_release`, and `stage_and_activate_release*`.
+fn acquire_releases_lock(data_root: &Path) -> Result<std::fs::File, String> {
+    let dir = releases_dir(data_root);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create releases dir: {e}"))?;
+    let lock_path = dir.join(".stage.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open releases lock {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("failed to lock releases lock {}: {e}", lock_path.display()))?;
+    Ok(file)
+}
+
 /// Stages a new daemon binary into `<data_root>/releases/<release_id>/humanagent-rs` and
 /// atomically rotates `previous` <- old `current` and `current` <- new binary.
 pub fn stage_and_activate_release(
@@ -630,6 +648,7 @@ pub fn stage_and_activate_release(
     source_binary: &Path,
     version_label: Option<&str>,
 ) -> Result<Value, String> {
+    let _release_lock = acquire_releases_lock(data_root)?;
     stage_and_activate_release_inner(data_root, source_binary, None, version_label, false)
 }
 
@@ -641,6 +660,7 @@ pub fn stage_and_activate_release_with_ui(
     source_ui_dir: Option<&Path>,
     version_label: Option<&str>,
 ) -> Result<Value, String> {
+    let _release_lock = acquire_releases_lock(data_root)?;
     stage_and_activate_release_inner(data_root, source_binary, source_ui_dir, version_label, false)
 }
 
@@ -863,6 +883,7 @@ pub fn stage_pending_release(
         return Err(format!("source binary too small ({size_bytes} bytes)"));
     }
 
+    let _release_lock = acquire_releases_lock(data_root)?;
     let pending_root = releases_dir(data_root).join("pending");
     std::fs::create_dir_all(&pending_root)
         .map_err(|e| format!("failed to create pending releases dir: {e}"))?;
@@ -1164,6 +1185,7 @@ pub fn apply_pending_release(
     ui_root: &Path,
     expected_release_id: &str,
 ) -> Result<Value, String> {
+    let _release_lock = acquire_releases_lock(data_root)?;
     let manifest = read_release_manifest(data_root);
     let Some(pending) = manifest.pending_release else {
         return Err("当前没有就绪的待更新版本，请重新确认更新。".to_string());
@@ -1794,6 +1816,53 @@ mod gc_tests {
         assert_eq!(snaps.len(), STATE_SNAPSHOT_MAX_KEEP);
         assert_eq!(snaps[0]["releaseId"], "rel-1.0.7");
         assert_eq!(snaps[4]["releaseId"], "rel-1.0.3");
+        if let Err(err) = std::fs::remove_dir_all(&base) {
+            eprintln!("[test] cleanup {} failed: {err}", base.display());
+        }
+    }
+
+    #[test]
+    fn concurrent_stage_pending_release_serializes_without_losing_pending_dir() {
+        let base = temp_base("concurrent-stage");
+        let bin_src = base.join("bin-src");
+        std::fs::write(&bin_src, vec![0x7fu8; 4096]).unwrap();
+
+        let mut handles = Vec::new();
+        for idx in 0..4u32 {
+            let root = base.clone();
+            let src = bin_src.clone();
+            handles.push(std::thread::spawn(move || {
+                stage_pending_release(
+                    &root,
+                    &src,
+                    None,
+                    Some(&format!("0.1.0-race-{idx}")),
+                    Some("concurrency test"),
+                    "local_stage",
+                    Some(1_700_000_000 + u64::from(idx)),
+                )
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("thread join").expect("stage succeeds");
+        }
+
+        let manifest = read_release_manifest(&base);
+        let pending = manifest
+            .pending_release
+            .expect("manifest must retain winning pending release");
+        assert!(
+            Path::new(&pending.binary_path).is_file(),
+            "winning pending binary must exist on disk: {}",
+            pending.binary_path
+        );
+        let pending_dirs: Vec<_> = std::fs::read_dir(releases_dir(&base).join("pending"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert_eq!(pending_dirs.len(), 1, "only 1 pending release dir may remain");
+
         if let Err(err) = std::fs::remove_dir_all(&base) {
             eprintln!("[test] cleanup {} failed: {err}", base.display());
         }

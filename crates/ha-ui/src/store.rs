@@ -424,6 +424,33 @@ pub struct UsageStatsSummary {
     pub cache_anomaly_rows: Vec<Vec<String>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DynamicPluginItem {
+    pub plugin_id: String,
+    pub kind: String,
+    pub risk_tier: String,
+    pub status: String,
+    pub active_version: String,
+    pub lkg_version: String,
+    pub staged_versions: Vec<String>,
+    pub consecutive_failures: u32,
+    pub sidecar_healthy: Option<bool>,
+    pub in_flight: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PluginReceiptItem {
+    pub receipt_id: String,
+    pub plugin_id: String,
+    pub version: String,
+    pub rehearsal_task_id: String,
+    pub passed: bool,
+    pub crash_count: u32,
+    pub error_count: u32,
+    pub latency_p95_ms: u64,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultEntryRow {
     pub device_key: String,
@@ -1577,6 +1604,9 @@ pub struct UiV2AppStore {
     pub daemon_permissions: Vec<DaemonPermissionRow>,
     pub daemon_permissions_any_needs_restart: bool,
     pub safety_guard_raw_config: Option<serde_json::Value>,
+    pub rsi_auto_evolve_enabled: bool,
+    pub dynamic_plugins: Vec<DynamicPluginItem>,
+    pub plugin_receipts: Vec<PluginReceiptItem>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -1743,6 +1773,9 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            rsi_auto_evolve_enabled: false,
+            dynamic_plugins: Vec::new(),
+            plugin_receipts: Vec::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2207,6 +2240,9 @@ impl UiV2AppStore {
             daemon_permissions: Vec::new(),
             daemon_permissions_any_needs_restart: false,
             safety_guard_raw_config: None,
+            rsi_auto_evolve_enabled: false,
+            dynamic_plugins: Vec::new(),
+            plugin_receipts: Vec::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),

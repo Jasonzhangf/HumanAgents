@@ -652,9 +652,65 @@ impl KernelRuntime {
         }
     }
 
+    /// Probes a Sidecar plugin slot via `PluginHost` when registered for `project_id`.
+    /// Returns `None` if no dynamic slot is active or rehearsal-bound for `plugin_id`.
+    pub async fn try_call_plugin_for_project(
+        &self,
+        project_id: &str,
+        plugin_id: &str,
+        method: &str,
+        params: Value,
+        timeout: std::time::Duration,
+    ) -> Option<Result<(String, Value), String>> {
+        let state = self.plugin_host.registry.load_state().ok()?;
+        let route_key = crate::plugin_host::PluginRegistry::route_key(project_id, plugin_id);
+        let has_rehearsal = state.rehearsal_routes.contains_key(&route_key);
+        let has_active = state
+            .plugins
+            .get(plugin_id)
+            .and_then(|e| e.active_version.as_deref())
+            .is_some();
+        if !has_rehearsal && !has_active {
+            return None;
+        }
+        Some(
+            self.plugin_host
+                .call_plugin_for_project(project_id, plugin_id, method, params, timeout)
+                .await,
+        )
+    }
+
     // --- Thin delegating EdgeGateway ("qqbot") facades ---
 
     pub async fn qqbot_status(&self) -> Value {
+        if let Some(res) = self
+            .try_call_plugin_for_project(
+                ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+                "ha-plugin-qqbot",
+                "gateway.status",
+                json!({}),
+                std::time::Duration::from_secs(5),
+            )
+            .await
+        {
+            return match res {
+                Ok((ver, mut val)) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("pluginLoaded".into(), Value::Bool(true));
+                        obj.insert("pluginSource".into(), Value::String(format!("sidecar:{ver}")));
+                    }
+                    val
+                }
+                Err(err) => json!({
+                    "ok": false,
+                    "pluginLoaded": true,
+                    "sdkInstalled": false,
+                    "hasCredentials": false,
+                    "gatewayConnected": false,
+                    "error": err,
+                }),
+            };
+        }
         let Some(plugin) = self.edge_gateway_plugin("qqbot") else {
             return json!({
                 "ok": false,
@@ -744,6 +800,23 @@ impl KernelRuntime {
         file_path: Option<&str>,
         file_name: Option<&str>,
     ) -> Result<Value, String> {
+        if let Some(res) = self
+            .try_call_plugin_for_project(
+                ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+                "ha-plugin-qqbot",
+                "gateway.send",
+                json!({
+                    "text": text,
+                    "imagePath": image_path,
+                    "filePath": file_path,
+                    "fileName": file_name,
+                }),
+                std::time::Duration::from_secs(15),
+            )
+            .await
+        {
+            return res.map(|(_, val)| val);
+        }
         let plugin = self
             .edge_gateway_plugin("qqbot")
             .ok_or_else(|| "edge gateway plugin 'qqbot' is not loaded".to_string())?;

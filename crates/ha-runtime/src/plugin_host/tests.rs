@@ -6,13 +6,15 @@
 use super::registry::PromotePluginOutcome;
 use super::routing::{bind_rehearsal_project, unbind_rehearsal_project, ResolvedPluginSlot};
 use super::PluginHost;
+use super::DEFAULT_OBSERVING_FAILURE_THRESHOLD;
 use ha_operators::fsm::{
     default_risk_tier_for_kind, HotOverrideEntryState, HotOverrideKind, HotOverrideRegistryState,
     HotOverrideStatus, PluginObservationVerdict,
 };
 use ha_types::{
-    PluginKind, PluginLifecycleStatus, PluginManifest, PluginTransport, RehearsalReceipt,
-    DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS, PLUGIN_PROTOCOL_VERSION,
+    PluginKind, PluginLifecycleStatus, PluginManifest, PluginRiskTier, PluginTransport,
+    RehearsalReceipt, DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS, DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS,
+    PLUGIN_PROTOCOL_VERSION,
 };
 use serde_json::json;
 use std::fs;
@@ -771,4 +773,197 @@ fn reconcile_legacy_overrides_on_boot_imports_and_materializes_manifests_idempot
     // Legacy file untouched.
     let after_json = fs::read_to_string(&legacy_path).expect("re-read legacy state");
     assert_eq!(after_json, original_json);
+}
+
+#[tokio::test]
+async fn declarative_prompt_and_wasm_operator_route_rehearsal_vs_prod_and_observing_auto_rollbacks() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = PluginHost::new(tmp.path());
+
+    // 1. Declarative prompt override v1 active, v2 bound to rehearsal project.
+    let prompt_v1 = PluginManifest {
+        plugin_id: "override.prompt.explicit".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::Prompt,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::DeclarativeBundle,
+        entrypoint: "prompt.md".to_string(),
+        args: Vec::new(),
+        capabilities: Vec::new(),
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 15_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry.bootstrap_lkg_version(&prompt_v1).expect("bootstrap prompt v1");
+    fs::write(
+        host.registry.version_dir("override.prompt.explicit", "1.0.0").join("prompt.md"),
+        "PROD_V1",
+    )
+    .unwrap();
+
+    let mut prompt_v2 = prompt_v1.clone();
+    prompt_v2.version = "2.0.0".to_string();
+    host.registry
+        .stage_plugin_bundle(&prompt_v2, Some(&[("prompt.md", b"REHEARSAL_V2")]))
+        .expect("stage prompt v2");
+    host.begin_rehearsal("override.prompt.explicit", "2.0.0", None)
+        .await
+        .expect("begin prompt rehearsal");
+
+    let (prod_text, prod_src) = host
+        .resolve_declarative_prompt_override("prod-proj", "explicit")
+        .unwrap()
+        .unwrap();
+    assert_eq!(prod_text, "PROD_V1");
+    assert_eq!(prod_src, "plugin:override.prompt.explicit@1.0.0");
+
+    let (reh_text, reh_src) = host
+        .resolve_declarative_prompt_override("rehearsal:override.prompt.explicit:2.0.0", "explicit")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reh_text, "REHEARSAL_V2");
+    assert_eq!(reh_src, "plugin:override.prompt.explicit@2.0.0");
+
+    // 2. WasmOperator tool execution routed via PluginHost + Observing auto-rollback after 3 failures.
+    const ECHO_WAT: &str = r#"
+        (module
+            (memory (export "memory") 1)
+            (global $bump (mut i32) (i32.const 1024))
+            (func (export "ha_alloc") (param $len i32) (result i32)
+                (local $ptr i32)
+                (local.set $ptr (global.get $bump))
+                (global.set $bump (i32.add (global.get $bump) (local.get $len)))
+                (local.get $ptr)
+            )
+            (func (export "ha_eval") (param $ptr i32) (param $len i32) (result i64)
+                (i64.or
+                    (i64.shl (i64.extend_i32_u (local.get $ptr)) (i64.const 32))
+                    (i64.extend_i32_u (local.get $len))
+                )
+            )
+        )
+    "#;
+    let wasm_v1 = PluginManifest {
+        plugin_id: "echo-op".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::WasmOperator,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::WasmSandbox,
+        entrypoint: "op.wasm".to_string(),
+        args: Vec::new(),
+        capabilities: vec!["tool:echo_op".to_string()],
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    host.registry.bootstrap_lkg_version(&wasm_v1).expect("bootstrap wasm v1");
+    fs::write(host.registry.version_dir("echo-op", "1.0.0").join("op.wasm"), ECHO_WAT).unwrap();
+
+    let out = host
+        .try_execute_tool_for_project("prod-proj", "echo_op", &json!({"x": 7}), "t1", "worker", None)
+        .await
+        .expect("matched wasm tool")
+        .expect("wasm execution succeeded");
+    assert!(out.contains("\"x\":7"), "unexpected wasm tool output: {out}");
+
+    // Stage & rehearse & promote v2 into Observing, then trip 3 failures -> auto-rollback to v1.
+    let mut wasm_v2 = wasm_v1.clone();
+    wasm_v2.version = "2.0.0".to_string();
+    host.registry
+        .stage_plugin_bundle(&wasm_v2, Some(&[("op.wasm", ECHO_WAT.as_bytes())]))
+        .expect("stage wasm v2");
+    host.begin_rehearsal("echo-op", "2.0.0", None).await.expect("begin wasm v2");
+    let rcpt = host
+        .complete_rehearsal("echo-op", "2.0.0", "t-wasm-ok", true, 0, 5, "wasm ok")
+        .await
+        .expect("complete wasm v2");
+    assert!(rcpt.passed);
+    host.promote_plugin("echo-op", "2.0.0", false).await.expect("promote wasm v2");
+
+    for _ in 0..DEFAULT_OBSERVING_FAILURE_THRESHOLD {
+        host.record_runtime_call_outcome("echo-op", "2.0.0", false, 10).await;
+    }
+    let after = host.registry.get_entry("echo-op").unwrap().unwrap();
+    assert_eq!(after.active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(after.status, PluginLifecycleStatus::RolledBack);
+}
+
+#[tokio::test]
+async fn rsi_auto_evolve_defaults_off_and_rehearsal_complete_ignores_self_grading() {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        let p = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        let _ = std::fs::create_dir_all(&p);
+        p
+    } else {
+        std::env::temp_dir()
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("ha-rsi-verify-")
+        .tempdir_in(temp_root)
+        .expect("tempdir");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(tmp.path().to_path_buf()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = crate::KernelRuntime::new(cfg, true);
+
+    // 1. Autonomous daily self-evolution defaults strictly OFF and blocks retrospective spawn.
+    assert!(!rt.is_rsi_auto_evolve_enabled());
+    let two_am_cst = chrono::DateTime::parse_from_rfc3339("2026-12-26T18:10:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        rt.maybe_trigger_daily_tech_master_retrospective(two_am_cst).unwrap(),
+        None
+    );
+
+    // Toggle ON -> persists to runtime-settings.json.
+    assert!(rt.set_rsi_auto_evolve_enabled(true).unwrap());
+    assert!(rt.is_rsi_auto_evolve_enabled());
+
+    // 2. Kernel-verified rehearsal fails closed when WAL task is missing/not Succeeded.
+    let manifest = PluginManifest {
+        plugin_id: "verify-bundle".to_string(),
+        version: "1.0.0".to_string(),
+        kind: PluginKind::Skill,
+        risk_tier: PluginRiskTier::Low,
+        transport: PluginTransport::DeclarativeBundle,
+        entrypoint: "SKILL.md".to_string(),
+        args: Vec::new(),
+        capabilities: Vec::new(),
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 5_000,
+        health_timeout_ms: 5_000,
+        protocol_version: PLUGIN_PROTOCOL_VERSION,
+    };
+    rt.plugin_host
+        .registry
+        .stage_plugin_bundle(&manifest, Some(&[("SKILL.md", b"# test")]))
+        .unwrap();
+    let session = rt
+        .begin_plugin_rehearsal_with_task("verify-bundle", "1.0.0", Some("smoke check"), true)
+        .await
+        .expect("begin rehearsal with spawned task");
+    let tid = session.rehearsal_task_id.expect("kernel task spawned");
+
+    // Calling complete with a mismatched forged task ID must fail.
+    let mismatch = rt
+        .complete_plugin_rehearsal_verified("verify-bundle", "1.0.0", Some("forged-id"), "fake")
+        .await;
+    assert!(mismatch.is_err());
+
+    // Calling complete before the kernel-spawned task reaches Succeeded must record a FAILED receipt.
+    let outcome = rt
+        .complete_plugin_rehearsal_verified("verify-bundle", "1.0.0", Some(&tid), "premature")
+        .await
+        .expect("complete returns failed outcome");
+    assert!(!outcome.passed);
+    assert!(!outcome.receipt.e2e_task_passed);
+    assert!(outcome.receipt.error_count >= 1);
 }
