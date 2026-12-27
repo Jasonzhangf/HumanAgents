@@ -498,7 +498,13 @@ try {
   await page.click('#btn-composer-plus');
   await page.locator('#ha-composer-plus-pop').waitFor({ state: 'visible', timeout: 10000 });
   await page.locator('#ha-composer-plus-pop [data-open-drawer="mobile_exec"]').click();
-  await page.locator('#ha-active-drawer .mobile-exec-tabs').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('#ha-active-drawer .mobile-exec-drawer').waitFor({ state: 'visible', timeout: 10000 });
+  const mobileExecDrawerText = (await page.locator('#ha-active-drawer').innerText()) || '';
+  assert.ok(
+    mobileExecDrawerText.includes('仅在本机 Android 客户端可用'),
+    `desktop hosts must gate Android-only vscreen / PRoot controls: ${mobileExecDrawerText}`,
+  );
+  assert.equal(await page.locator('#ha-active-drawer .mobile-exec-tabs').count(), 0, 'desktop hosts must not render Android-only mobile exec tabs');
   await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
   await page.waitForFunction(() => {
     const el = document.querySelector('#ha-active-drawer');

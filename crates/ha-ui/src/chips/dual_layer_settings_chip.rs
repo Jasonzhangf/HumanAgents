@@ -3021,32 +3021,43 @@ fn render_mobile_exec_browser_tab(store: &UiV2AppStore) -> String {
 
 /// First-class `手机执行` (Mobile Exec) L3 drawer combining Screen/VScreen/A11y, PRoot Shell, and Browser.
 pub(crate) fn render_mobile_exec_drawer(store: &UiV2AppStore) -> String {
-    let active = store.mobile_exec.active_tab.as_str();
-    let mut tabs_html = String::from(
-        r#"<div class="mobile-exec-tabs" role="tablist" aria-label="手机执行标签页">"#,
-    );
-    for (key, label) in [
-        ("screen", "屏幕与操控"),
-        ("shell", "本机 Shell"),
-        ("browser", "内置浏览器"),
-    ] {
-        let is_act = active == key || (key == "screen" && active != "shell" && active != "browser");
-        let cls = mux::mux2(is_act, "tool-tab active is-active", "tool-tab");
-        tabs_html.push_str(&format!(
-            r#"<button type="button" class="{cls}" role="tab" aria-selected="{is_act}" data-mobile-exec-tab="{key}">{label}</button>"#
-        ));
-    }
-    tabs_html.push_str("</div>");
+    let android_surface =
+        is_storage_bridge_client(&store.bootstrap) || is_android_local_host_mode(&store.bootstrap);
+    mux::mux2_lazy(
+        android_surface,
+        (),
+        |_| {
+            let active = store.mobile_exec.active_tab.as_str();
+            let mut tabs_html = String::from(
+                r#"<div class="mobile-exec-tabs" role="tablist" aria-label="手机执行标签页">"#,
+            );
+            for (key, label) in [
+                ("screen", "屏幕与操控"),
+                ("shell", "本机 Shell"),
+                ("browser", "内置浏览器"),
+            ] {
+                let is_act = active == key || (key == "screen" && active != "shell" && active != "browser");
+                let cls = mux::mux2(is_act, "tool-tab active is-active", "tool-tab");
+                tabs_html.push_str(&format!(
+                    r#"<button type="button" class="{cls}" role="tab" aria-selected="{is_act}" data-mobile-exec-tab="{key}">{label}</button>"#
+                ));
+            }
+            tabs_html.push_str("</div>");
 
-    let body = mux::priority_mux_lazy(
-        store,
-        [
-            (active == "shell", render_proot_sandbox_card),
-            (active == "browser", render_mobile_exec_browser_tab),
-        ],
-        render_mobile_exec_screen_tab,
-    );
-    format!(r#"<div class="mobile-exec-drawer">{tabs_html}{body}</div>"#)
+            let body = mux::priority_mux_lazy(
+                store,
+                [
+                    (active == "shell", render_proot_sandbox_card),
+                    (active == "browser", render_mobile_exec_browser_tab),
+                ],
+                render_mobile_exec_screen_tab,
+            );
+            format!(r#"<div class="mobile-exec-drawer">{tabs_html}{body}</div>"#)
+        },
+        |_| {
+            r#"<div class="mobile-exec-drawer"><div class="group-box"><div class="mono-field-row" style="font-size:12px;color:var(--text-2);">手机执行（虚拟屏、本机 Shell 与内置浏览器）仅在本机 Android 客户端可用；桌面端请直接使用工作区终端。</div></div></div>"#.to_string()
+        },
+    )
 }
 
 fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {
@@ -3646,10 +3657,18 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
             requested,
             "sandbox" | "storage" | "vscreen" | "mobile" | "background"
         ) || (is_harmony && requested == "ota"));
-    let sub = mux::mux2(is_blocked_for_remote, "nodes", requested);
+    let android_surface =
+        is_storage_bridge_client(&store.bootstrap) || is_android_local_host_mode(&store.bootstrap);
+    let is_blocked_for_desktop = !android_surface
+        && matches!(
+            requested,
+            "sandbox" | "storage" | "vscreen" | "mobile" | "background"
+        );
+    let is_blocked = is_blocked_for_remote || is_blocked_for_desktop;
+    let sub = mux::mux2(is_blocked, "nodes", requested);
     let page_title = mux::mux2(
-        is_remote_only && sub == "nodes",
-        "远端节点连接",
+        is_blocked && requested != "nodes" && sub == "nodes",
+        mux::mux2(is_blocked_for_remote, "远端节点连接", "仅 Android 客户端可用"),
         lookup_settings_page_title(sub),
     );
     let renderers: [(&str, fn(&UiV2AppStore) -> String); 15] = [
@@ -4439,6 +4458,13 @@ mod tests {
     #[test]
     fn mobile_exec_drawer_renders_screen_shell_and_browser_tabs() {
         let mut store = UiV2AppStore::new(390);
+        let desktop_html = render_mobile_exec_drawer(&store);
+        assert!(
+            desktop_html.contains("仅在本机 Android 客户端可用"),
+            "desktop hosts must not render Android-only vscreen / PRoot controls: {desktop_html}"
+        );
+        assert!(!desktop_html.contains(r#"data-mobile-exec-tab="screen""#));
+        store.bootstrap.platform = crate::ops::ClientPlatform::Android;
         store.mobile_exec.a11y_connected = true;
         store.mobile_exec.a11y_shizuku_ready = true;
         store.mobile_exec.a11y_foreground_pkg = "com.android.settings".into();

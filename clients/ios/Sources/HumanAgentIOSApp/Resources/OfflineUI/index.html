@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="b4ef38fdb6bbe9eb" />
+  <meta name="ha-ui-build-id" content="94bea32d99eac291" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -3982,7 +3982,7 @@
           return;
         }
         const current = String(status?.currentVersion || status?.version || '').trim();
-        const pendingReady = Boolean(status?.pendingUpdateReady);
+        const pendingReady = otaPendingReadyForStatus(status);
         const versionChanged = Boolean(current && beforeVersion && current !== beforeVersion);
         let liveBuild = '';
         try { liveBuild = await fetchUiBuildId(); } catch {}
@@ -4120,6 +4120,19 @@
       window.addEventListener('online', checkWhenVisible);
       window.setInterval(checkWhenVisible, 60000);
     };
+    const otaPendingReadyForStatus = (status) => {
+      const pending = status && status.pendingRelease;
+      if (!pending || !status?.pendingUpdateReady) return false;
+      const curVer = String(status?.currentVersion || status?.version || '').trim();
+      const curRid = String(status?.currentReleaseId || '').trim();
+      const pVer = String(pending?.version || '').trim();
+      const pRid = String(pending?.releaseId || '').trim();
+      if (!pVer && !pRid) return false;
+      if (pVer && curVer && pVer === curVer) return false;
+      if (pRid && curRid && pRid === curRid) return false;
+      return true;
+    };
+
     let lastOtaStatusPollKey = '';
     let otaStatusWatcherStarted = false;
     const otaStatusPollKey = (status) => {
@@ -4127,7 +4140,7 @@
       return JSON.stringify({
         currentVersion: status?.currentVersion || '',
         currentReleaseId: status?.currentReleaseId || '',
-        pendingUpdateReady: Boolean(status?.pendingUpdateReady),
+        pendingUpdateReady: otaPendingReadyForStatus(status),
         pendingReleaseId: pending?.releaseId || '',
         pendingVersion: pending?.version || '',
       });

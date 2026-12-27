@@ -11,7 +11,8 @@ use crate::micro_chips::{
 use crate::ops::{
     build_query_get_request, build_raw_delete_request, build_raw_post_request,
     build_raw_put_request, build_sse_events_url, classify_http_response_issue,
-    is_bridge_command_supported, is_storage_bridge_client, normalize_daemon_endpoint,
+    is_android_local_host_mode, is_bridge_command_supported, is_storage_bridge_client,
+    normalize_daemon_endpoint,
     BootstrapEndpointEntry, BridgeCommand, ClientBootstrap, ClientCapabilities, ClientPlatform,
     ConnProfileKind, HostHttpEffect, CLIENT_BRIDGE_PROTOCOL_VERSION,
 };

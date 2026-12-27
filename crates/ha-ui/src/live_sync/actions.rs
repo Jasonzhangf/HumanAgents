@@ -797,11 +797,18 @@ pub fn ingest_http_response(
         when(tag == "android_browser_status", || {
             store.mobile_exec.browser_last_msg = "Android 内置浏览器桥接未就绪".to_string();
         });
+        let background_poll = !(tag.starts_with("op:")
+            || tag.starts_with("put:")
+            || tag.starts_with("chat")
+            || tag.starts_with("sidebar")
+            || tag.starts_with("project:"));
+        let silent_background_404 = background_poll && matches!(status_code, 403 | 404);
         when(
-            !matches!(tag, "a11y_status" | "android_browser_status"),
+            !silent_background_404 && !matches!(tag, "a11y_status" | "android_browser_status"),
             || {
-                store.remote_flags.status_notice = Some(mux_opt_lazy(
-                    detail,
+                store.remote_flags.status_notice = None;
+                store.remote_flags.status_error_notice = Some(mux_opt_lazy(
+                    detail.clone(),
                     |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
                     || format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"),
                 ));
