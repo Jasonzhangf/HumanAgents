@@ -16,6 +16,7 @@ pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod compaction_hygiene_op;
 pub mod connection_route_fsm_op;
+pub mod cordis_fiber_fsm_op;
 pub mod design_fsm_op;
 pub mod deadline_guard_op;
 pub mod dispatch_policy_op;
@@ -283,10 +284,17 @@ pub use plan_step_fsm_op::{
     evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
+pub use cordis_fiber_fsm_op::{
+    enabled_cordis_fiber_operations, evaluate_cordis_fiber_transition,
+    evaluate_cordis_upgrade_strategy, is_cordis_fiber_op_enabled, plan_lkg_retention_pruning,
+    CordisFiberOp, CordisFiberStatus, CordisUpgradeStrategy, ALL_CORDIS_FIBER_OPS,
+    CORDIS_UPGRADE_CASCADE_TABLE, DEFAULT_PLUGIN_HEALTHY_RETENTION,
+};
 pub use plugin_lifecycle_fsm_op::{
     default_risk_tier_for_kind, enabled_plugin_lifecycle_operations,
     evaluate_plugin_lifecycle_transition, evaluate_plugin_observation_verdict,
-    evaluate_plugin_promotion_authority, evaluate_plugin_routing_decision,
+    evaluate_plugin_promotion_authority, evaluate_plugin_promotion_authority_with_gate1,
+    evaluate_plugin_routing_decision,
     is_kind_transport_compatible, is_plugin_lifecycle_op_enabled, is_rehearsal_receipt_valid,
     is_risk_tier_high_or_kernel, is_sidecar_transport, validate_plugin_manifest,
     PluginLifecycleOp, PluginObservationVerdict, PluginPromotionDecision, PluginRouteTarget,
