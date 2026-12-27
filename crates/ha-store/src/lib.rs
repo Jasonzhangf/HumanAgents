@@ -195,6 +195,20 @@ pub struct JsonlStore {
 
 impl JsonlStore {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
+        Self::with_capacities(
+            root_dir,
+            DEFAULT_SEQ_CACHE_CAPACITY,
+            DEFAULT_FILE_META_CACHE_CAPACITY,
+            DEFAULT_SNAPSHOT_CACHE_CAPACITY,
+        )
+    }
+
+    pub fn with_capacities(
+        root_dir: impl Into<PathBuf>,
+        seq_cap: usize,
+        meta_cap: usize,
+        snapshot_cap: usize,
+    ) -> Self {
         let root_dir = root_dir.into();
         if let Err(e) = fs::create_dir_all(&root_dir) {
             eprintln!("Warning: failed to create store root dir {}: {e}", root_dir.display());
@@ -202,10 +216,10 @@ impl JsonlStore {
         Self {
             root_dir,
             path_locks: ha_types::WeakPathLockMap::new(),
-            seq_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SEQ_CACHE_CAPACITY)),
-            snapshot_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SNAPSHOT_CACHE_CAPACITY)),
-            input_scan_cache: Mutex::new(BoundedLruMap::new(DEFAULT_SNAPSHOT_CACHE_CAPACITY)),
-            file_meta_cache: Mutex::new(BoundedLruMap::new(DEFAULT_FILE_META_CACHE_CAPACITY)),
+            seq_cache: Mutex::new(BoundedLruMap::new(seq_cap.max(1))),
+            snapshot_cache: Mutex::new(BoundedLruMap::new(snapshot_cap.max(1))),
+            input_scan_cache: Mutex::new(BoundedLruMap::new(snapshot_cap.max(1))),
+            file_meta_cache: Mutex::new(BoundedLruMap::new(meta_cap.max(1))),
             archive_index_cache: Mutex::new(None),
         }
     }
