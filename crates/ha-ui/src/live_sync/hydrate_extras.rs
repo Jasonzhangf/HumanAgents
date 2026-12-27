@@ -2154,3 +2154,85 @@ pub(crate) fn hydrate_cordis_graph(store: &mut UiV2AppStore, val: &Value) {
         lkg_retention,
     });
 }
+
+pub(crate) fn hydrate_bedrock_health(store: &mut UiV2AppStore, val: &Value) {
+    let root = val.get("health").filter(|v| v.is_object()).unwrap_or(val);
+    let has_health_fields = root.get("healthy").is_some()
+        || root.get("kvCachePrefixHitRatePct").is_some()
+        || root.get("kv_cache_prefix_hit_rate_pct").is_some()
+        || root.get("capturedAtMs").is_some()
+        || root.get("captured_at_ms").is_some();
+    let Some(()) = has_health_fields.then_some(()) else {
+        return;
+    };
+    let sealed_bedrock_version = root
+        .get("sealedBedrockVersion")
+        .or_else(|| root.get("sealed_bedrock_version"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let anomalies = parse_string_list(root.get("anomalies"));
+    store.bedrock_health = Some(crate::store::BedrockHealthVm {
+        kv_cache_prefix_hit_rate_pct: root
+            .get("kvCachePrefixHitRatePct")
+            .or_else(|| root.get("kv_cache_prefix_hit_rate_pct"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        compaction_trigger_count: root
+            .get("compactionTriggerCount")
+            .or_else(|| root.get("compaction_trigger_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        turn_stall_or_timeout_count: root
+            .get("turnStallOrTimeoutCount")
+            .or_else(|| root.get("turn_stall_or_timeout_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        boot_recovery_quarantine_count: root
+            .get("bootRecoveryQuarantineCount")
+            .or_else(|| root.get("boot_recovery_quarantine_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        lease_epoch_conflict_count: root
+            .get("leaseEpochConflictCount")
+            .or_else(|| root.get("lease_epoch_conflict_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        observing_plugins_count: root
+            .get("observingPluginsCount")
+            .or_else(|| root.get("observing_plugins_count"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(0),
+        sealed_bedrock_version,
+        healthy: root.get("healthy").and_then(Value::as_bool).unwrap_or(false),
+        anomalies,
+        captured_at_ms: root
+            .get("capturedAtMs")
+            .or_else(|| root.get("captured_at_ms"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    });
+}
+
+pub(crate) fn hydrate_bedrock_tunables(store: &mut UiV2AppStore, val: &Value) {
+    let root = val
+        .get("tunables")
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            (val.get("context").is_some()
+                || val.get("turnLoop").is_some()
+                || val.get("turn_loop").is_some()
+                || val.get("pluginHost").is_some()
+                || val.get("plugin_host").is_some()
+                || val.get("storageAndBoot").is_some()
+                || val.get("storage_and_boot").is_some())
+            .then_some(val)
+        });
+    on_some(root, |obj| {
+        on_some(serde_json::to_string_pretty(obj).ok(), |pretty| {
+            store.bedrock_tunables_json = pretty;
+        });
+    });
+}

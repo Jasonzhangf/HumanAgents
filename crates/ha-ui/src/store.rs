@@ -513,6 +513,20 @@ pub struct CordisGraphVm {
     pub lkg_retention: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BedrockHealthVm {
+    pub kv_cache_prefix_hit_rate_pct: f64,
+    pub compaction_trigger_count: u64,
+    pub turn_stall_or_timeout_count: u64,
+    pub boot_recovery_quarantine_count: u64,
+    pub lease_epoch_conflict_count: u64,
+    pub observing_plugins_count: usize,
+    pub sealed_bedrock_version: Option<String>,
+    pub healthy: bool,
+    pub anomalies: Vec<String>,
+    pub captured_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultEntryRow {
     pub device_key: String,
@@ -1691,6 +1705,8 @@ pub struct UiV2AppStore {
     pub upgrade_inbox: Vec<UpgradeInboxItemVm>,
     pub upgrade_auto_promote_draft: BTreeMap<String, bool>,
     pub cordis_graph: Option<CordisGraphVm>,
+    pub bedrock_health: Option<BedrockHealthVm>,
+    pub bedrock_tunables_json: String,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -1865,6 +1881,8 @@ impl UiV2AppStore {
             upgrade_inbox: Vec::new(),
             upgrade_auto_promote_draft: BTreeMap::new(),
             cordis_graph: None,
+            bedrock_health: None,
+            bedrock_tunables_json: String::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2340,6 +2358,8 @@ impl UiV2AppStore {
             upgrade_inbox: Vec::new(),
             upgrade_auto_promote_draft: BTreeMap::new(),
             cordis_graph: None,
+            bedrock_health: None,
+            bedrock_tunables_json: String::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),

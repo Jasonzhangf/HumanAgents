@@ -145,3 +145,19 @@ Desktop CUA (`ha-plugin-cua`) macOS TCC & Signing Boundary:
 6. `CordisBus` enforces lifecycle FSM transitions, `ShadowDrainInPlace` vs. `CascadeSuspendDependents`, scope isolation, and strict LIFO `Effect` disposal.
 7. Plugin registry refuses overwriting immutable version directories and prunes old versions while keeping 3 healthy versions and pinning `active`/`lkg`.
 8. `scripts/stage-ota-release.sh --ui-only` validates and atomically swaps UI assets without restarting `humanagent-rs`.
+
+## 8. Three-Tier Evolution Boundary, Slow-Evolution Bedrock & Crystallization
+
+To keep day-to-day capability iteration fast without destabilizing the durable runtime kernel, HumanAgent splits evolution into three explicit tiers with different change cadences, approval gates, and artifact lifecycles:
+
+| Tier | Name | Scope | Change Cadence & Gate | Cutover / Rollback |
+| --- | --- | --- | --- | --- |
+| Tier 1 | Sealed Bedrock Binary (`// @evolution:slow-bedrock`) | Reasoning turn-loop, context organization, Append-Only WAL & single-owner lease, deterministic PDP/FSMs, storage/boot recovery, and `PluginHost` core | Slow evolution. Only modified for an explicit defect (`BUG-...`) or approved override (`BEDROCK_DEFECT_APPROVED=1`), enforced by `scripts/slow-evolution-gate.mjs` and `config/slow-evolution-bedrock.json` | Sealed via `scripts/stage-ota-release.sh --seal-bedrock` (`releases/bedrock/humanagent-rs`, `0555`); 1-click rollback to LKG binary |
+| Tier 2 | Slow-Churn External Adapter Plugins | Execution backends (`agy`, `pi`, HTTP LLM), edge gateways (`qqbot`), desktop CUA (`ha-plugin-cua`), patrol jobs, and Web/WASM UI (`--ui-only`) | Moderate cadence through Gate 1 approval (`upgrade.approve`) + isolated rehearsal + Gate 2 risk-tiered cutover | Isolated sidecar/bundle hot-swap under immutable version dirs (`N=3` retention) without restarting the Bedrock kernel |
+| Tier 3 | Living RSI Layer | Declarative Skills, micro `WasmOperator` modules, lightweight neuron weights/calibration, and thin prompt slices | Continuous iteration grounded in real execution evidence and `Automated Blessing Gate` verification | Zero kernel rebuild; hot-reloaded in place; mature universal capabilities eventually crystallize into Tier 1 during scheduled Bedrock seals |
+
+### Operational Pillars
+
+1. **Unified Hot-Reloadable `BedrockTunables` (`runtime-settings.json`)**: Numeric thresholds for context folding, turn-loop guardrails/retries, plugin host drain/fuel limits, and storage/boot safety limits are externalized via `BedrockTunables` (`crates/ha-types/src/bedrock_tunables.rs`, clamped/validated by `ha_operators::bedrock_tunables_op`). Operators tune them at runtime without recompiling or restarting the sealed Bedrock binary via `human_ui_only` ops `runtime.set_bedrock_tunables` and `runtime.reload_settings`.
+2. **Machine-Enforced Change Gate (`scripts/slow-evolution-gate.mjs`)**: Declaratively reads `config/slow-evolution-bedrock.json` (four sealed domains: `ha-store` WAL/snapshot/checkpoint/archive, `turn_loop` & `task_lifecycle` & `boot_recovery`/`pause_control`, `compactor`/`checkpoint_mgmt`/`context_op*`/`bedrock_tunables_op`, and core `fsm/*` & `upgrade_inbox` & `plugin_host/*`) plus inline `// @evolution:slow-bedrock` markers. Any modification without a matching `BUG-...` identifier or `BEDROCK_DEFECT_APPROVED=1` fails closed (exit `1`) with remediation pointing to `--seal-bedrock`.
+3. **Passive Read-Only Health Monitoring (`bedrock.health`)**: Exposes `kvCachePrefixHitRatePct`, `compactionTriggerCount`, `turnStallOrTimeoutCount`, `bootRecoveryQuarantineCount`, `leaseEpochConflictCount`, `observingPluginsCount`, `sealedBedrockVersion`, `healthy`, `anomalies`, and `capturedAtMs` in the Settings UI (`基座长期被动监测（Bedrock Health）`). Monitoring is strictly passive and observational — it never triggers autonomous Bedrock code edits or restarts.

@@ -2801,6 +2801,12 @@
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'runtime', target_id: 'global', op: 'set_self_source_repo', arg1: path, arg2: '', arg3: '' });
         }
+        if (f === 'runtime-set-bedrock-tunables') {
+          const jsonText = valOf('input-bedrock-tunables');
+          if (!jsonText) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'runtime', target_id: 'global', op: 'set_bedrock_tunables', arg1: jsonText, arg2: '', arg3: '' });
+        }
         if (f === 'browser-open') {
           const u = valOf('input-browser-url');
           blurDrawerInputOnUserCommit();
