@@ -9925,6 +9925,7 @@
                 "type": "string"
               },
               "shards": {
+                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.",
                 "items": {
                   "properties": {
                     "bugIds": {
@@ -10362,6 +10363,7 @@
                 "type": "string"
               },
               "shards": {
+                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.",
                 "items": {
                   "properties": {
                     "bugIds": {

@@ -142,7 +142,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_implicit",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_implicit.md",
-        summary: "Back-Stage DAG Orchestrator：3–5 步拆解熔断、单轮并发扇出、在途重布线与版本绑定核验",
+        summary: "Back-Stage DAG Orchestrator：最小必要并发（默认单 Worker、高净收益低浪费才扇出）、在途重布线与版本绑定核验",
     },
     PromptItemDef {
         id: "role_memory",
