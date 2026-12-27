@@ -290,3 +290,206 @@ async fn task_op_close_forwards_learned_note_and_checklist() {
 
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn open_ego_browser_nudges_once_on_failed_turn_and_persists_handoff_note_when_retained() {
+    let (rt, dir) = make_temp_runtime("ego-failed-nudge");
+    let holder = "proj-ego:explicit";
+    let (tid, snap) = create_running_task(&rt, holder, "proj-ego", "Ego failed turn");
+    let jp = rt.store.journal_path(&tid);
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-ego-1")),
+                ("name".into(), json!("exec_command")),
+                (
+                    "arguments".into(),
+                    json!({ "command": "ego-browser nodejs -e 'await createTaskSpace(\"rc9-ui\")'" }),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    let first_call = mk_call(
+        "c-ego-end-1",
+        "turn.end",
+        json!({
+            "outcome": "failed",
+            "summary": "Timeout during verification",
+            "userSummary": "Failed while verifying UI"
+        }),
+    );
+    let first = rt
+        .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
+        .await
+        .expect("first turn.end handled");
+    assert!(!first.ok, "open ego-browser must nudge once even on failed turn");
+    assert!(first.output.contains("rc9-ui"), "output={}", first.output);
+    assert!(first.output.contains("task.finish"), "output={}", first.output);
+
+    let second_call = mk_call(
+        "c-ego-end-2",
+        "turn.end",
+        json!({
+            "outcome": "failed",
+            "summary": "Timeout during verification",
+            "userSummary": "Failed while verifying UI",
+            "note": "保留 ego-browser 给下游排查"
+        }),
+    );
+    let second = rt
+        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
+        .await
+        .expect("second turn.end handled");
+    assert!(second.ok, "second turn.end must pass: {}", second.output);
+
+    let rebuilt = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let ckpt = rebuilt.checkpoints.last().expect("checkpoint persisted");
+    let note = ckpt.note.as_deref().unwrap_or("");
+    assert!(
+        note.contains("[tracked-open-resources: ego-browser:rc9-ui]"),
+        "expected retained resource marker in note, got: {note}"
+    );
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn reviewer_with_open_browser_and_blind_checklist_nudges_once_then_allows_after_finish() {
+    let (rt, dir) = make_temp_runtime("reviewer-ego");
+    let holder = "proj-rev:reviewer";
+    let (tid, snap) = create_running_task(&rt, holder, "proj-rev", "Reviewer ego check");
+    let jp = rt.store.journal_path(&tid);
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-rev-ego-1")),
+                ("name".into(), json!("exec_command")),
+                (
+                    "arguments".into(),
+                    json!({ "command": "ego-browser nodejs -e 'await createTaskSpace(\"rc9-ui\")'" }),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    let first_call = mk_call(
+        "c-rev-close-1",
+        "task.close",
+        json!({
+            "outcome": "succeeded",
+            "summary": "Review done",
+            "userReply": "Review done",
+            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": true }
+        }),
+    );
+    let first = rt
+        .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
+        .await
+        .expect("reviewer first close handled");
+    assert!(!first.ok, "reviewer with open browser must nudge once even with blind checklist");
+    assert!(first.output.contains("rc9-ui"), "output={}", first.output);
+
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-rev-ego-2")),
+                ("name".into(), json!("exec_command")),
+                (
+                    "arguments".into(),
+                    json!({ "command": "ego-browser nodejs -e 'const t = await useTaskSpace(\"rc9-ui\"); await t.finish({ keep: [] });'" }),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    let second_call = mk_call(
+        "c-rev-close-2",
+        "task.close",
+        json!({
+            "outcome": "succeeded",
+            "summary": "Review done",
+            "userReply": "Review done",
+            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": true }
+        }),
+    );
+    let second = rt
+        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
+        .await
+        .expect("reviewer second close handled");
+    assert!(second.ok, "reviewer second close must pass: {}", second.output);
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn worktree_and_temp_file_emit_soft_unverifiable_closeout_reminder() {
+    let (rt, dir) = make_temp_runtime("wt-temp-soft");
+    let holder = "proj-wt:explicit";
+    let (tid, snap) = create_running_task(&rt, holder, "proj-wt", "Worktree and temp");
+    let jp = rt.store.journal_path(&tid);
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-wt-1")),
+                ("name".into(), json!("exec_command")),
+                ("arguments".into(), json!({ "command": "wt-new sample-wt --base origin/main" })),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c-tmp-1")),
+                ("name".into(), json!("write_file")),
+                ("arguments".into(), json!({ "path": ".live-qa/scratch.py", "content": "print(1)" })),
+            ]),
+        )
+        .unwrap();
+
+    let first_call = mk_call(
+        "c-wt-close-1",
+        "task.close",
+        json!({
+            "outcome": "succeeded",
+            "summary": "Done",
+            "userReply": "Done"
+        }),
+    );
+    let first = rt
+        .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
+        .await
+        .expect("first close handled");
+    assert!(!first.ok, "missing checklist with worktree/temp must nudge once");
+    assert!(first.output.contains("worktree:sample-wt"), "output={}", first.output);
+    assert!(first.output.contains("unverifiable"), "output={}", first.output);
+    assert!(first.output.contains("closeoutChecklist"), "output={}", first.output);
+
+    let second_call = mk_call(
+        "c-wt-close-2",
+        "task.close",
+        json!({
+            "outcome": "succeeded",
+            "summary": "Done",
+            "userReply": "Done",
+            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": true }
+        }),
+    );
+    let second = rt
+        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
+        .await
+        .expect("second close handled");
+    assert!(second.ok, "second close must pass: {}", second.output);
+
+    drop(std::fs::remove_dir_all(&dir));
+}

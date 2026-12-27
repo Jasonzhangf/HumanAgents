@@ -1,12 +1,17 @@
-//! Zero-I/O table-driven pre-closeout checklist policy and fault-tolerant
-//! closeout metadata (`learned`, `note`, `closeoutChecklist`) extractor.
+//! Zero-I/O table-driven pre-closeout checklist policy, WAL-derived task resource
+//! ledger (browsers, worktrees, detached exec jobs, soft temp artifacts), in-use
+//! reminders, and fault-tolerant closeout metadata (`learned`, `note`,
+//! `closeoutChecklist`) extractor.
 //!
-//! Design invariant: checklist validation is strictly fault-tolerant.
-//! Any non-empty checklist value (bool, `0`/`1`, `"yes"`/`"no"`/`"n/a"`,
-//! partial object, snake_case keys, or `false` booleans) counts as provided
-//! and always allows stopping. Missing checklists trigger at most ONE gentle
-//! nudge per `owner_epoch`, and only on non-exempt `succeeded` terminal
-//! closeouts that executed write or external side-effect tools.
+//! Design invariants:
+//! - Strictly NON-FORCED: never auto-kills processes or permanently blocks exit.
+//! - Checklist validation is strictly fault-tolerant: any non-empty checklist
+//!   value counts as provided.
+//! - Unclosed tracked browsers trigger at most ONE evidence-backed soft reminder
+//!   per `owner_epoch` (unless `note` already explains retention/handoff/cleanup),
+//!   including on `failed`/`stopped` closeouts and `Reviewer`/`Auditor` roles.
+//! - Retained tracked open resources are appended to `note` on exit so parent
+//!   tasks and downstream handoffs see what remained open.
 
 use ha_types::{CloseoutChecklist, CloseoutMetadata, JournalEntry};
 use pipeline_runtime::operators::lut::contains_key;
@@ -47,7 +52,7 @@ pub const READONLY_EXEC_OP_ACTIONS: &[(&str, ())] = &[
     ("list", ()),
 ];
 
-/// Role suffixes / subagent role names exempt from pre-closeout nudges.
+/// Role suffixes / subagent role names exempt from generic checklist nudges.
 pub const NON_NUDGED_ROLE_KEYS: &[(&str, ())] = &[
     ("memory", ()),
     ("patrol", ()),
@@ -55,10 +60,93 @@ pub const NON_NUDGED_ROLE_KEYS: &[(&str, ())] = &[
     ("auditor", ()),
 ];
 
-/// Delivery outcomes exempt from pre-closeout nudges.
+/// Background daemon roles exempt even from open-browser nudges.
+pub const DAEMON_EXEMPT_ROLE_KEYS: &[(&str, ())] = &[("memory", ()), ("patrol", ())];
+
+/// Delivery outcomes exempt from generic checklist nudges.
 pub const NON_NUDGED_DELIVERY_OUTCOMES: &[(&str, ())] = &[
     ("handed_off", ()),
     ("investigated_only", ()),
+];
+
+/// Command binaries treated as pure read-only inspection (never counted as launching browsers).
+const READONLY_INSPECT_BINS: &[(&str, ())] = &[
+    ("rg", ()),
+    ("grep", ()),
+    ("egrep", ()),
+    ("fgrep", ()),
+    ("head", ()),
+    ("tail", ()),
+    ("sed", ()),
+    ("awk", ()),
+    ("nl", ()),
+    ("cat", ()),
+    ("less", ()),
+    ("more", ()),
+    ("ls", ()),
+    ("find", ()),
+    ("wc", ()),
+    ("which", ()),
+    ("type", ()),
+    ("stat", ()),
+    ("file", ()),
+    ("echo", ()),
+    ("printf", ()),
+    ("diff", ()),
+    ("shasum", ()),
+    ("sha256sum", ()),
+];
+
+/// Keywords indicating an external standalone Chrome / Playwright / Puppeteer launch.
+const STANDALONE_BROWSER_KEYWORDS: &[&str] = &[
+    "sync_playwright",
+    "async_playwright",
+    "chromium.launch",
+    "playwright",
+    "google-chrome",
+    "google chrome",
+    "puppeteer",
+    "chromium",
+    "headless=false",
+    "drive.py",
+];
+
+/// Path fragments treated as soft scratch/temp artifacts (unverifiable cleanup).
+const SOFT_TEMP_MARKERS: &[&str] = &[
+    ".live-qa/",
+    ".ha-tmp/",
+    "/tmp/",
+    "scratch/",
+    ".bak",
+];
+
+/// Keywords in `note` that indicate the agent explicitly accounted for resource state.
+const RETENTION_NOTE_KEYWORDS: &[&str] = &[
+    "keep",
+    "kept",
+    "retain",
+    "retained",
+    "hand",
+    "交接",
+    "保留",
+    "托管",
+    "已关",
+    "已清",
+    "closed",
+    "cleaned",
+    "finish",
+    "async",
+    "后台",
+    "running",
+    "downstream",
+    "下游",
+];
+
+const EGO_SPACE_CALLS: &[&str] = &[
+    "createTaskSpace(",
+    "useTaskSpace(",
+    "claimTaskSpace(",
+    "takeOverTaskSpace(",
 ];
 
 const LEARNED_KEYS: &[&str] = &["learned", "lesson", "lessons"];
@@ -76,13 +164,837 @@ const FALSE_BOOL_TOKENS: &[(&str, ())] = &[
 pub const PRE_CLOSE_NUDGE_MESSAGE: &str = "Quick closeout check before finishing this succeeded turn (you ran write/exec/external tools): 1) goalsDone — are all requested goals complete? 2) verified — were changes/outputs verified (or true if N/A)? 3) resourcesCleaned — were temp files, background processes, worktrees, or ad-hoc resources created in this turn cleaned up (or true if none)? If anything remains, finish or clean it now; otherwise re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": true, \"verified\": true, \"resourcesCleaned\": true}` (optional `learned` and `note` are also persisted to the checkpoint).";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackedResourceKind {
+    BrowserOpSession,
+    EgoBrowserTaskSpace,
+    ExternalBrowserCmd,
+    Worktree,
+    ManagedExecJob,
+    SoftTempArtifact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedResource {
+    pub kind: TrackedResourceKind,
+    pub key: String,
+    pub label: String,
+    pub unverifiable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskResourceLedger {
+    pub open_browsers: Vec<TrackedResource>,
+    pub open_worktrees: Vec<TrackedResource>,
+    pub open_exec_jobs: Vec<TrackedResource>,
+    pub soft_unverifiable: Vec<TrackedResource>,
+    pub used_standalone_chrome_or_playwright: bool,
+}
+
+impl TaskResourceLedger {
+    pub fn has_open_browser(&self) -> bool {
+        !self.open_browsers.is_empty()
+    }
+
+    pub fn has_any_open_tracked(&self) -> bool {
+        !self.open_browsers.is_empty()
+            || !self.open_worktrees.is_empty()
+            || !self.open_exec_jobs.is_empty()
+    }
+
+    pub fn has_soft_unverifiable(&self) -> bool {
+        !self.open_worktrees.is_empty()
+            || !self.open_exec_jobs.is_empty()
+            || !self.soft_unverifiable.is_empty()
+    }
+
+    /// Compact comma-separated summary of concrete open tracked resources
+    /// (browsers, worktrees, detached exec jobs).
+    pub fn compact_open_summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        for r in self
+            .open_browsers
+            .iter()
+            .chain(self.open_worktrees.iter())
+            .chain(self.open_exec_jobs.iter())
+        {
+            parts.push(r.label.clone());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+}
+
+fn upsert_resource(list: &mut Vec<TrackedResource>, item: TrackedResource) {
+    if let Some(existing) = list.iter_mut().find(|r| r.key == item.key) {
+        *existing = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn remove_resource_by_key(list: &mut Vec<TrackedResource>, key: &str) {
+    list.retain(|r| r.key != key);
+}
+
+fn extract_quoted_arg(s: &str) -> Option<String> {
+    let trimmed = s.trim_start();
+    let quote = trimmed.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let rest = &trimmed[quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    let value = rest[..end].trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn parse_ego_space_names(cmd: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for marker in EGO_SPACE_CALLS {
+        let mut start = 0usize;
+        while let Some(pos) = cmd[start..].find(marker) {
+            let after = start + pos + marker.len();
+            if let Some(name) = extract_quoted_arg(&cmd[after..]) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            start = after;
+        }
+    }
+    names
+}
+
+fn is_ego_browser_help_or_skill(cmd: &str) -> bool {
+    let mut found_ego = false;
+    for seg in split_shell_segments(cmd) {
+        let tokens = strip_shell_prefixes(&seg);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        if basename(first) == "ego-browser" {
+            found_ego = true;
+            let next_non_flag = tokens
+                .iter()
+                .skip(1)
+                .find(|t| !t.starts_with("--ego-server-name="));
+            if let Some(arg) = next_non_flag {
+                if matches!(
+                    *arg,
+                    "skill" | "help" | "--help" | "-h" | "--version" | "-v"
+                ) {
+                    continue;
+                }
+            }
+            return false;
+        }
+    }
+    found_ego
+}
+
+fn basename(token: &str) -> &str {
+    token.rsplit('/').next().unwrap_or(token)
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' && !in_double {
+            in_single = !in_single;
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '"' && !in_single {
+            in_double = !in_double;
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if c == ';' || c == '\n' {
+                if !cur.trim().is_empty() {
+                    segments.push(cur.trim().to_string());
+                }
+                cur.clear();
+                i += 1;
+                continue;
+            }
+            if (c == '&' && chars.get(i + 1) == Some(&'&'))
+                || (c == '|' && chars.get(i + 1) == Some(&'|'))
+            {
+                if !cur.trim().is_empty() {
+                    segments.push(cur.trim().to_string());
+                }
+                cur.clear();
+                i += 2;
+                continue;
+            }
+            if c == '|' {
+                if !cur.trim().is_empty() {
+                    segments.push(cur.trim().to_string());
+                }
+                cur.clear();
+                i += 1;
+                continue;
+            }
+        }
+        cur.push(c);
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        segments.push(cur.trim().to_string());
+    }
+    segments
+}
+
+fn strip_shell_prefixes(seg: &str) -> Vec<&str> {
+    let mut tokens: Vec<&str> = seg.split_whitespace().collect();
+    while let Some(first) = tokens.first() {
+        let b = basename(first);
+        if b == "env" || b == "nohup" || b == "exec" || b == "command" {
+            tokens.remove(0);
+            continue;
+        }
+        if b == "timeout" {
+            tokens.remove(0);
+            if !tokens.is_empty() {
+                tokens.remove(0);
+            }
+            continue;
+        }
+        if first.contains('=') && !first.starts_with('-') && !first.contains('/') {
+            tokens.remove(0);
+            continue;
+        }
+        break;
+    }
+    tokens
+}
+
+fn detects_standalone_browser_exec(cmd: &str) -> Option<&'static str> {
+    for seg in split_shell_segments(cmd) {
+        let tokens = strip_shell_prefixes(&seg);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let b = basename(first);
+        if b == "ego-browser" || contains_key(READONLY_INSPECT_BINS, &b).unwrap_or(false) {
+            continue;
+        }
+        if b == "git" || b == "nn-code" || b == "nn-browser" {
+            continue;
+        }
+        let seg_lower = seg.to_ascii_lowercase();
+        let is_exec_driver = b.starts_with("python")
+            || b == "node"
+            || b == "npx"
+            || b == "playwright"
+            || b == "sh"
+            || b == "bash"
+            || b == "google-chrome"
+            || b == "chromium"
+            || b.ends_with("drive.py")
+            || seg_lower.contains("google chrome.app");
+        if is_exec_driver
+            && STANDALONE_BROWSER_KEYWORDS
+                .iter()
+                .any(|kw| seg_lower.contains(kw))
+        {
+            if seg_lower.contains("playwright") || seg_lower.contains("drive.py") {
+                return Some("playwright");
+            }
+            if seg_lower.contains("puppeteer") {
+                return Some("puppeteer");
+            }
+            return Some("chrome");
+        }
+    }
+    None
+}
+
+/// Parses `ego-browser` output status lines such as:
+/// `[7 "trip" ready: p1 "Flights"; 9 "notes" finished: p2 "Sign in" (user)]`
+fn parse_ego_status_lines(output: &str) -> Vec<(String, bool)> {
+    let mut updates = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+            continue;
+        }
+        let inner = &trimmed[1..trimmed.len() - 1];
+        for part in inner.split(';') {
+            let part = part.trim();
+            let Some(q1) = part.find('"') else {
+                continue;
+            };
+            let rest = &part[q1 + 1..];
+            let Some(q2) = rest.find('"') else {
+                continue;
+            };
+            let name = rest[..q2].trim();
+            if name.is_empty() {
+                continue;
+            }
+            let state_tail = rest[q2 + 1..].trim_start().to_ascii_lowercase();
+            let is_open = if state_tail.starts_with("ready") || state_tail.starts_with("user_control")
+            {
+                Some(true)
+            } else if state_tail.starts_with("finished") || state_tail.starts_with("closed") {
+                Some(false)
+            } else {
+                None
+            };
+            if let Some(open) = is_open {
+                updates.push((name.to_string(), open));
+            }
+        }
+    }
+    updates
+}
+
+fn extract_shell_command(args: &Value) -> Option<&str> {
+    args.get("command")
+        .or_else(|| args.get("cmd"))
+        .or_else(|| args.get("script"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_worktree_added(cmd: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for seg in split_shell_segments(cmd) {
+        let tokens = strip_shell_prefixes(&seg);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let b = basename(first);
+        if b == "wt-new" {
+            if let Some(slug) = tokens.iter().skip(1).find(|t| !t.starts_with('-')) {
+                out.push((
+                    format!("worktree:{slug}"),
+                    format!("worktree:{slug}"),
+                ));
+            }
+        } else if b == "git"
+            && tokens.get(1) == Some(&"worktree")
+            && tokens.get(2) == Some(&"add")
+        {
+            if let Some(path) = tokens.iter().skip(3).find(|t| !t.starts_with('-')) {
+                let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
+                out.push((format!("worktree:{label}"), format!("worktree:{label}")));
+            }
+        }
+    }
+    out
+}
+
+fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) {
+    for seg in split_shell_segments(cmd) {
+        let tokens = strip_shell_prefixes(&seg);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let b = basename(first);
+        if b == "wt-ship" || b == "wt-clean" {
+            let arg = tokens.iter().skip(1).find(|t| !t.starts_with('-')).copied();
+            if let Some(slug) = arg {
+                let key = format!("worktree:{slug}");
+                remove_resource_by_key(open_worktrees, &key);
+            } else {
+                open_worktrees.pop();
+            }
+        } else if b == "git"
+            && tokens.get(1) == Some(&"worktree")
+            && tokens.get(2) == Some(&"remove")
+        {
+            if let Some(path) = tokens.iter().skip(3).find(|t| !t.starts_with('-')) {
+                let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
+                remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
+            }
+        }
+    }
+}
+
+fn path_matches_soft_temp(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    SOFT_TEMP_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn record_soft_temp_if_matched(
+    ledger: &mut TaskResourceLedger,
+    key: &str,
+    label: &str,
+) {
+    upsert_resource(
+        &mut ledger.soft_unverifiable,
+        TrackedResource {
+            kind: TrackedResourceKind::SoftTempArtifact,
+            key: key.to_string(),
+            label: label.to_string(),
+            unverifiable: true,
+        },
+    );
+}
+
+fn cmd_creates_temp_artifact(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    if lower.contains("mktemp") {
+        return true;
+    }
+    for seg in split_shell_segments(cmd) {
+        let tokens = strip_shell_prefixes(&seg);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let b = basename(first);
+        if contains_key(READONLY_INSPECT_BINS, &b).unwrap_or(false) {
+            continue;
+        }
+        let seg_lower = seg.to_ascii_lowercase();
+        let writes_file = seg_lower.contains('>')
+            || seg_lower.contains("write_text")
+            || seg_lower.contains("writefilesync")
+            || b == "touch"
+            || b == "mkdir"
+            || b == "cp";
+        if writes_file && path_matches_soft_temp(&seg_lower) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Pure WAL-derived task resource ledger scanning the ENTIRE task journal chronologically.
+/// Zero I/O, crash-durable, and strictly advisory (never kills processes).
+pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedger {
+    let mut ledger = TaskResourceLedger::default();
+    let mut saw_ego_calls: BTreeMap<String, bool> = BTreeMap::new();
+
+    for entry in entries {
+        match entry.kind.as_str() {
+            "tool.call" => {
+                let Some(name) = entry.data.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let args = entry.data.get("arguments").unwrap_or(&Value::Null);
+                match name {
+                    "browser.op" => {
+                        let session_id = args
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("default");
+                        let op = args
+                            .get("op")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let key = format!("browser.op:{session_id}");
+                        if op == "close" {
+                            remove_resource_by_key(&mut ledger.open_browsers, &key);
+                        } else {
+                            let space = args
+                                .get("spaceName")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let label = match space {
+                                Some(sn) => format!("browser.op:{session_id}({sn})"),
+                                None => format!("browser.op:{session_id}"),
+                            };
+                            upsert_resource(
+                                &mut ledger.open_browsers,
+                                TrackedResource {
+                                    kind: TrackedResourceKind::BrowserOpSession,
+                                    key,
+                                    label,
+                                    unverifiable: false,
+                                },
+                            );
+                        }
+                    }
+                    "exec_command" | "exec.run" | "exec.op" => {
+                        if name == "exec.op" {
+                            let action = args
+                                .get("action")
+                                .and_then(Value::as_str)
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .unwrap_or_default();
+                            if matches!(action.as_str(), "kill" | "stop" | "cancel") {
+                                if let Some(job_id) = args
+                                    .get("jobId")
+                                    .or_else(|| args.get("id"))
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    remove_resource_by_key(
+                                        &mut ledger.open_exec_jobs,
+                                        &format!("exec-job:{job_id}"),
+                                    );
+                                }
+                                continue;
+                            }
+                            if contains_key(READONLY_EXEC_OP_ACTIONS, &action.as_str())
+                                .unwrap_or(false)
+                            {
+                                continue;
+                            }
+                        }
+                        let Some(cmd) = extract_shell_command(args) else {
+                            continue;
+                        };
+                        if cmd.contains("ego-browser") && !is_ego_browser_help_or_skill(cmd) {
+                            let call_id = entry
+                                .data
+                                .get("callId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if !call_id.is_empty() {
+                                saw_ego_calls.insert(call_id.to_string(), true);
+                            }
+                            let spaces = parse_ego_space_names(cmd);
+                            let is_finish = cmd.contains(".finish(");
+                            if is_finish {
+                                if spaces.is_empty() {
+                                    if let Some(pos) = ledger.open_browsers.iter().rposition(|r| {
+                                        r.kind == TrackedResourceKind::EgoBrowserTaskSpace
+                                    }) {
+                                        ledger.open_browsers.remove(pos);
+                                    }
+                                } else {
+                                    for sp in spaces {
+                                        remove_resource_by_key(
+                                            &mut ledger.open_browsers,
+                                            &format!("ego-browser:{sp}"),
+                                        );
+                                    }
+                                }
+                            } else if spaces.is_empty() {
+                                upsert_resource(
+                                    &mut ledger.open_browsers,
+                                    TrackedResource {
+                                        kind: TrackedResourceKind::EgoBrowserTaskSpace,
+                                        key: "ego-browser:default".to_string(),
+                                        label: "ego-browser:default".to_string(),
+                                        unverifiable: false,
+                                    },
+                                );
+                            } else {
+                                for sp in spaces {
+                                    let key = format!("ego-browser:{sp}");
+                                    upsert_resource(
+                                        &mut ledger.open_browsers,
+                                        TrackedResource {
+                                            kind: TrackedResourceKind::EgoBrowserTaskSpace,
+                                            key: key.clone(),
+                                            label: key,
+                                            unverifiable: false,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(kind_name) = detects_standalone_browser_exec(cmd) {
+                            ledger.used_standalone_chrome_or_playwright = true;
+                            let key = format!("external-browser:{kind_name}");
+                            upsert_resource(
+                                &mut ledger.open_browsers,
+                                TrackedResource {
+                                    kind: TrackedResourceKind::ExternalBrowserCmd,
+                                    key: key.clone(),
+                                    label: format!("{key}(未核实是否已退出)"),
+                                    unverifiable: true,
+                                },
+                            );
+                        }
+                        for (wt_key, wt_label) in extract_worktree_added(cmd) {
+                            upsert_resource(
+                                &mut ledger.open_worktrees,
+                                TrackedResource {
+                                    kind: TrackedResourceKind::Worktree,
+                                    key: wt_key,
+                                    label: wt_label,
+                                    unverifiable: false,
+                                },
+                            );
+                        }
+                        handle_worktree_closed(cmd, &mut ledger.open_worktrees);
+                        if cmd_creates_temp_artifact(cmd) {
+                            record_soft_temp_if_matched(
+                                &mut ledger,
+                                "temp:scratch-cmd",
+                                "temp/scratch files (mktemp/.live-qa/.ha-tmp//tmp)",
+                            );
+                        }
+                    }
+                    "write_file" | "edit_file" => {
+                        if let Some(path) = args
+                            .get("path")
+                            .or_else(|| args.get("filePath"))
+                            .and_then(Value::as_str)
+                        {
+                            if path_matches_soft_temp(path) {
+                                record_soft_temp_if_matched(
+                                    &mut ledger,
+                                    "temp:scratch-file",
+                                    "temp/scratch files written",
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "tool.result" => {
+                let ok = entry.data.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if !ok {
+                    continue;
+                }
+                let output = entry
+                    .data
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let call_id = entry
+                    .data
+                    .get("callId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let tool_name = entry
+                    .data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if saw_ego_calls.contains_key(call_id)
+                    || (output.contains('[')
+                        && (output.contains(" ready:")
+                            || output.contains(" finished:")
+                            || output.contains(" closed]")))
+                {
+                    for (space_name, is_open) in parse_ego_status_lines(output) {
+                        let key = format!("ego-browser:{space_name}");
+                        if is_open {
+                            upsert_resource(
+                                &mut ledger.open_browsers,
+                                TrackedResource {
+                                    kind: TrackedResourceKind::EgoBrowserTaskSpace,
+                                    key: key.clone(),
+                                    label: key,
+                                    unverifiable: false,
+                                },
+                            );
+                        } else {
+                            remove_resource_by_key(&mut ledger.open_browsers, &key);
+                        }
+                    }
+                }
+                if matches!(tool_name, "exec_command" | "exec.run" | "exec.op")
+                    && output.contains("jobId")
+                {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(output) {
+                        let detached = parsed
+                            .get("autoDetached")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            || parsed
+                                .get("managed")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                        if detached {
+                            if let Some(job_id) = parsed
+                                .get("jobId")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let key = format!("exec-job:{job_id}");
+                                upsert_resource(
+                                    &mut ledger.open_exec_jobs,
+                                    TrackedResource {
+                                        kind: TrackedResourceKind::ManagedExecJob,
+                                        key: key.clone(),
+                                        label: key,
+                                        unverifiable: false,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    ledger
+}
+
+/// Returns a concise in-use browser reminder for the dynamic tool-round footer,
+/// or `None` when no browser resource is currently tracked as open.
+pub fn format_in_use_resource_reminder(ledger: &TaskResourceLedger) -> Option<String> {
+    if ledger.open_browsers.is_empty() {
+        return None;
+    }
+    let browsers: Vec<&str> = ledger
+        .open_browsers
+        .iter()
+        .map(|r| r.label.as_str())
+        .collect();
+    let mut extras = Vec::new();
+    for r in ledger
+        .open_worktrees
+        .iter()
+        .chain(ledger.open_exec_jobs.iter())
+    {
+        extras.push(r.label.as_str());
+    }
+    let mut msg = format!(
+        "[resource-reminder] Open browser(s): {}. Close when done (`ego-browser`: `task.finish({{ keep: [] }})`; `browser.op`: `op=\"close\"`).",
+        browsers.join(", ")
+    );
+    if !extras.is_empty() {
+        msg.push_str(&format!(" Other tracked open: {}.", extras.join(", ")));
+    }
+    if ledger.used_standalone_chrome_or_playwright {
+        msg.push_str(
+            " Prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright.",
+        );
+    }
+    msg.push_str(" If still in use or intentionally kept, continue normally.");
+    Some(msg)
+}
+
+/// Returns true if `note` explicitly explains retained/handed-off/cleaned resources.
+pub fn note_acknowledges_resource_state(note: Option<&str>) -> bool {
+    let Some(raw) = note else {
+        return false;
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    RETENTION_NOTE_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// Appends `[tracked-open-resources: ...]` to closeout `note` when tracked open
+/// resources remain on exit, so checkpoints and parent/handoff readers see them.
+pub fn append_open_resources_handoff_note(
+    existing_note: Option<String>,
+    ledger: &TaskResourceLedger,
+) -> Option<String> {
+    let Some(summary) = ledger.compact_open_summary() else {
+        return existing_note;
+    };
+    let marker = format!("[tracked-open-resources: {summary}]");
+    match existing_note {
+        Some(note) if note.contains(&marker) => Some(note),
+        Some(note) if !note.trim().is_empty() => Some(format!("{note}\n{marker}")),
+        _ => Some(marker),
+    }
+}
+
+/// Builds an evidence-backed, strictly non-forced soft closeout reminder listing
+/// any tracked open browsers, worktrees, detached exec jobs, or unverifiable temp artifacts.
+pub fn format_closeout_resource_reminder(
+    ledger: &TaskResourceLedger,
+    outcome_is_succeeded: bool,
+) -> String {
+    if !ledger.has_any_open_tracked() && ledger.soft_unverifiable.is_empty() {
+        return PRE_CLOSE_NUDGE_MESSAGE.to_string();
+    }
+    let mut lines = Vec::new();
+    let header = if outcome_is_succeeded {
+        "Soft closeout reminder (runtime does NOT force-kill processes or verify external cleanup):"
+    } else {
+        "Soft closeout reminder before exiting (runtime does NOT force-kill processes):"
+    };
+    lines.push(header.to_string());
+    if !ledger.open_browsers.is_empty() {
+        let items: Vec<&str> = ledger
+            .open_browsers
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        lines.push(format!(
+            "- Tracked open browser(s): {} — close via `task.finish({{ keep: [] }})` (`ego-browser`) or `browser.op(op=\"close\")`.",
+            items.join(", ")
+        ));
+        if ledger.used_standalone_chrome_or_playwright {
+            lines.push(
+                "- Hint: prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright in future runs."
+                    .to_string(),
+            );
+        }
+    }
+    if !ledger.open_worktrees.is_empty() {
+        let items: Vec<&str> = ledger
+            .open_worktrees
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        lines.push(format!(
+            "- Tracked worktree(s): {} (confirm shipped/cleaned or handed off).",
+            items.join(", ")
+        ));
+    }
+    if !ledger.open_exec_jobs.is_empty() {
+        let items: Vec<&str> = ledger
+            .open_exec_jobs
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        lines.push(format!(
+            "- Detached/managed exec job(s): {} (leave running if async/handed off; otherwise stop explicitly).",
+            items.join(", ")
+        ));
+    }
+    if !ledger.soft_unverifiable.is_empty() {
+        let items: Vec<&str> = ledger
+            .soft_unverifiable
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        lines.push(format!(
+            "- Possible scratch/temp artifacts (unverifiable by runtime): {}.",
+            items.join(", ")
+        ));
+    }
+    lines.push(
+        "If cleaned, or intentionally kept/handed off, briefly state why in `note` and re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": ..., \"verified\": ..., \"resourcesCleaned\": ...}` (the next call will pass immediately)."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreCloseChecklistGateInput {
     pub is_synthetic_delegated_close: bool,
     pub is_terminal_closeout: bool,
     pub outcome_is_succeeded: bool,
     pub role_exempt: bool,
+    pub role_is_daemon_exempt: bool,
     pub delivery_outcome_exempt: bool,
     pub had_side_effect_tools: bool,
+    pub has_open_browser: bool,
+    pub has_soft_unverifiable_resources: bool,
+    pub retention_noted: bool,
     pub checklist_provided: bool,
     pub already_prompted_this_epoch: bool,
 }
@@ -114,28 +1026,38 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "allow_non_terminal_or_non_succeeded",
-        matches: |i| !i.is_terminal_closeout || !i.outcome_is_succeeded,
-        action: GateAction::Allow,
-    },
-    PreCloseGateRow {
-        id: "allow_exempt_role_or_delivery",
-        matches: |i| i.role_exempt || i.delivery_outcome_exempt,
-        action: GateAction::Allow,
-    },
-    PreCloseGateRow {
-        id: "allow_no_side_effect_tools",
-        matches: |i| !i.had_side_effect_tools,
-        action: GateAction::Allow,
-    },
-    PreCloseGateRow {
-        id: "allow_checklist_provided",
-        matches: |i| i.checklist_provided,
+        id: "allow_non_terminal",
+        matches: |i| !i.is_terminal_closeout,
         action: GateAction::Allow,
     },
     PreCloseGateRow {
         id: "allow_already_prompted_this_epoch",
         matches: |i| i.already_prompted_this_epoch,
+        action: GateAction::Allow,
+    },
+    PreCloseGateRow {
+        id: "nudge_open_browser_once",
+        matches: |i| i.has_open_browser && !i.role_is_daemon_exempt && !i.retention_noted,
+        action: GateAction::NudgeOnce,
+    },
+    PreCloseGateRow {
+        id: "allow_non_succeeded",
+        matches: |i| !i.outcome_is_succeeded,
+        action: GateAction::Allow,
+    },
+    PreCloseGateRow {
+        id: "allow_exempt_role_or_delivery",
+        matches: |i| i.role_exempt || i.role_is_daemon_exempt || i.delivery_outcome_exempt,
+        action: GateAction::Allow,
+    },
+    PreCloseGateRow {
+        id: "allow_no_side_effect_tools",
+        matches: |i| !i.had_side_effect_tools && !i.has_soft_unverifiable_resources,
+        action: GateAction::Allow,
+    },
+    PreCloseGateRow {
+        id: "allow_checklist_provided",
+        matches: |i| i.checklist_provided,
         action: GateAction::Allow,
     },
     PreCloseGateRow {
@@ -146,7 +1068,7 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
 ];
 
 /// Evaluates whether the current closeout call should proceed immediately or emit
-/// a single gentle reminder to confirm `closeoutChecklist`.
+/// a single gentle reminder to confirm `closeoutChecklist` / open resources.
 pub fn evaluate_pre_close_checklist_gate(
     input: &PreCloseChecklistGateInput,
 ) -> PreCloseChecklistDecision {
@@ -169,10 +1091,17 @@ pub fn evaluate_pre_close_checklist_gate(
     }
 }
 
-/// Returns true if a role key (e.g. `agent_key` suffix or `SubagentRole` name) is exempt.
+/// Returns true if a role key (e.g. `agent_key` suffix or `SubagentRole` name) is exempt
+/// from generic closeout checklist nudges.
 pub fn is_role_exempt(role_key: &str) -> bool {
     let normalized = role_key.trim().to_ascii_lowercase();
     contains_key(NON_NUDGED_ROLE_KEYS, &normalized.as_str()).unwrap_or(false)
+}
+
+/// Returns true if a role key is a background daemon exempt even from open-browser nudges.
+pub fn is_role_daemon_exempt(role_key: &str) -> bool {
+    let normalized = role_key.trim().to_ascii_lowercase();
+    contains_key(DAEMON_EXEMPT_ROLE_KEYS, &normalized.as_str()).unwrap_or(false)
 }
 
 /// Returns true if a delivery outcome string is exempt from pre-closeout nudges.
@@ -403,10 +1332,41 @@ mod tests {
             is_terminal_closeout: true,
             outcome_is_succeeded: true,
             role_exempt: false,
+            role_is_daemon_exempt: false,
             delivery_outcome_exempt: false,
             had_side_effect_tools: true,
+            has_open_browser: false,
+            has_soft_unverifiable_resources: false,
+            retention_noted: false,
             checklist_provided: false,
             already_prompted_this_epoch: false,
+        }
+    }
+
+    fn tool_call_with_id(seq: u64, call_id: &str, name: &str, arguments: Value) -> JournalEntry {
+        JournalEntry {
+            seq,
+            ts: "2026-12-26T00:00:00Z".into(),
+            kind: "tool.call".into(),
+            data: BTreeMap::from([
+                ("callId".into(), Value::String(call_id.into())),
+                ("name".into(), Value::String(name.into())),
+                ("arguments".into(), arguments),
+            ]),
+        }
+    }
+
+    fn tool_result_entry(seq: u64, call_id: &str, name: &str, ok: bool, output: &str) -> JournalEntry {
+        JournalEntry {
+            seq,
+            ts: "2026-12-26T00:00:01Z".into(),
+            kind: "tool.result".into(),
+            data: BTreeMap::from([
+                ("callId".into(), Value::String(call_id.into())),
+                ("name".into(), Value::String(name.into())),
+                ("ok".into(), Value::Bool(ok)),
+                ("output".into(), Value::String(output.into())),
+            ]),
         }
     }
 
@@ -570,5 +1530,188 @@ mod tests {
         }];
         assert!(already_prompted_for_epoch(&entries, 7));
         assert!(!already_prompted_for_epoch(&entries, 8));
+    }
+
+    #[test]
+    fn ledger_tracks_ego_browser_open_and_finish_across_checkpoints() {
+        let open_entries = vec![
+            tool_call_with_id(
+                1,
+                "c1",
+                "exec_command",
+                json!({ "command": "ego-browser nodejs -e 'const t = await createTaskSpace(\"qa-1\");'" }),
+            ),
+            JournalEntry {
+                seq: 2,
+                ts: "2026-12-26T00:00:02Z".into(),
+                kind: "checkpoint".into(),
+                data: BTreeMap::new(),
+            },
+            tool_call_with_id(3, "c2", "exec_command", json!({ "command": "ego-browser skill" })),
+        ];
+        let ledger = derive_task_resource_ledger(&open_entries);
+        assert!(ledger.has_open_browser());
+        assert_eq!(ledger.open_browsers.len(), 1);
+        assert_eq!(ledger.open_browsers[0].key, "ego-browser:qa-1");
+        let reminder = format_in_use_resource_reminder(&ledger).expect("in-use reminder");
+        assert!(reminder.contains("ego-browser:qa-1"));
+        assert!(reminder.contains("task.finish"));
+
+        let mut closed_entries = open_entries;
+        closed_entries.push(tool_call_with_id(
+            4,
+            "c3",
+            "exec_command",
+            json!({ "command": "ego-browser nodejs -e 'const t = await useTaskSpace(\"qa-1\"); await t.finish({ keep: [] });'" }),
+        ));
+        let closed = derive_task_resource_ledger(&closed_entries);
+        assert!(!closed.has_open_browser());
+        assert_eq!(format_in_use_resource_reminder(&closed), None);
+    }
+
+    #[test]
+    fn ledger_tracks_ego_status_line_and_browser_op_lifecycle() {
+        let entries = vec![
+            tool_call_with_id(
+                1,
+                "c1",
+                "browser.op",
+                json!({ "sessionId": "s-1", "spaceName": "docs", "op": "open" }),
+            ),
+            tool_call_with_id(
+                2,
+                "c2",
+                "exec_command",
+                json!({ "command": "ego-browser nodejs -e 'console.log(1)'" }),
+            ),
+            tool_result_entry(
+                3,
+                "c2",
+                "exec_command",
+                true,
+                "ok\n[7 \"live-qa\" ready: p1 \"Home\"]",
+            ),
+        ];
+        let ledger = derive_task_resource_ledger(&entries);
+        assert_eq!(ledger.open_browsers.len(), 3); // s-1 + default + live-qa
+
+        let mut after_close = entries;
+        after_close.push(tool_call_with_id(
+            4,
+            "c3",
+            "browser.op",
+            json!({ "sessionId": "s-1", "op": "close" }),
+        ));
+        after_close.push(tool_result_entry(
+            5,
+            "c4",
+            "exec_command",
+            true,
+            "[7 \"live-qa\" finished: p1 \"Home\"]",
+        ));
+        let ledger2 = derive_task_resource_ledger(&after_close);
+        assert!(ledger2.open_browsers.iter().all(|r| r.key != "browser.op:s-1"));
+        assert!(ledger2.open_browsers.iter().all(|r| r.key != "ego-browser:live-qa"));
+    }
+
+    #[test]
+    fn ledger_detects_standalone_playwright_and_ignores_readonly_inspect() {
+        let inspect_only = vec![
+            tool_call_entry(1, "exec_command", json!({ "command": "rg playwright drive.py" })),
+            tool_call_entry(2, "exec_command", json!({ "command": "sed -n '1,40p' .live-qa/drive.py" })),
+            tool_call_entry(3, "exec_command", json!({ "command": "ego-browser --help" })),
+        ];
+        let clean = derive_task_resource_ledger(&inspect_only);
+        assert!(!clean.has_open_browser());
+        assert!(!clean.used_standalone_chrome_or_playwright);
+
+        let launch = vec![tool_call_entry(
+            1,
+            "exec_command",
+            json!({ "command": "python3 .live-qa/qa19526/drive.py" }),
+        )];
+        let dirty = derive_task_resource_ledger(&launch);
+        assert!(dirty.has_open_browser());
+        assert!(dirty.used_standalone_chrome_or_playwright);
+        let reminder = format_in_use_resource_reminder(&dirty).expect("reminder");
+        assert!(reminder.contains("Prefer `ego-browser`"));
+        let closeout = format_closeout_resource_reminder(&dirty, false);
+        assert!(closeout.contains("ego-browser"));
+        assert!(closeout.contains("does NOT force-kill"));
+    }
+
+    #[test]
+    fn ledger_tracks_worktree_detached_exec_job_and_soft_temp_artifacts() {
+        let entries = vec![
+            tool_call_entry(1, "exec_command", json!({ "command": "wt-new fix-demo --base origin/main" })),
+            tool_call_with_id(2, "c2", "exec_command", json!({ "command": "python3 long.py" })),
+            tool_result_entry(
+                3,
+                "c2",
+                "exec_command",
+                true,
+                r#"{"autoDetached":true,"jobId":"exec-123"}"#,
+            ),
+            tool_call_entry(4, "write_file", json!({ "path": ".live-qa/tmp.py" })),
+        ];
+        let ledger = derive_task_resource_ledger(&entries);
+        assert_eq!(ledger.open_worktrees.len(), 1);
+        assert_eq!(ledger.open_worktrees[0].key, "worktree:fix-demo");
+        assert_eq!(ledger.open_exec_jobs.len(), 1);
+        assert_eq!(ledger.open_exec_jobs[0].key, "exec-job:exec-123");
+        assert_eq!(ledger.soft_unverifiable.len(), 1);
+        assert!(ledger.has_soft_unverifiable());
+        let note = append_open_resources_handoff_note(Some("custom".into()), &ledger).unwrap();
+        assert!(note.contains("[tracked-open-resources: worktree:fix-demo, exec-job:exec-123]"));
+
+        let mut cleaned = entries;
+        cleaned.push(tool_call_entry(5, "exec_command", json!({ "command": "wt-ship fix-demo" })));
+        cleaned.push(tool_call_entry(6, "exec.op", json!({ "action": "kill", "jobId": "exec-123" })));
+        let after = derive_task_resource_ledger(&cleaned);
+        assert!(after.open_worktrees.is_empty());
+        assert!(after.open_exec_jobs.is_empty());
+    }
+
+    #[test]
+    fn gate_nudges_once_for_open_browser_even_on_failed_reviewer_or_blind_checklist() {
+        // Failed outcome with open browser nudges once
+        let mut i = base_gate_input();
+        i.outcome_is_succeeded = false;
+        i.has_open_browser = true;
+        assert!(matches!(
+            evaluate_pre_close_checklist_gate(&i),
+            PreCloseChecklistDecision::NudgeOnce { .. }
+        ));
+
+        // Reviewer role with open browser nudges once even if checklist provided
+        let mut i = base_gate_input();
+        i.role_exempt = true;
+        i.role_is_daemon_exempt = false;
+        i.checklist_provided = true;
+        i.has_open_browser = true;
+        assert!(matches!(
+            evaluate_pre_close_checklist_gate(&i),
+            PreCloseChecklistDecision::NudgeOnce { .. }
+        ));
+
+        // Retention note allows immediately
+        let mut i = base_gate_input();
+        i.has_open_browser = true;
+        i.retention_noted = true;
+        i.checklist_provided = true;
+        assert_eq!(evaluate_pre_close_checklist_gate(&i), PreCloseChecklistDecision::Allow);
+
+        // Daemon role (memory/patrol) exempt
+        let mut i = base_gate_input();
+        i.has_open_browser = true;
+        i.role_exempt = true;
+        i.role_is_daemon_exempt = true;
+        assert_eq!(evaluate_pre_close_checklist_gate(&i), PreCloseChecklistDecision::Allow);
+
+        // Second call (already prompted this epoch) always allows
+        let mut i = base_gate_input();
+        i.has_open_browser = true;
+        i.already_prompted_this_epoch = true;
+        assert_eq!(evaluate_pre_close_checklist_gate(&i), PreCloseChecklistDecision::Allow);
     }
 }
