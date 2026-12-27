@@ -41,9 +41,20 @@ pub struct ChatSessionSummary {
     pub is_main: bool,
     pub is_sub_session: bool,
     pub has_live_task: bool,
+    pub accepts_external_ingress: bool,
     pub last_message_preview: String,
     pub updated_at: String,
     pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingIngressTransfer {
+    pub agent_key: String,
+    pub target_session_id: String,
+    pub target_title: String,
+    pub current_ingress_session_id: String,
+    pub current_ingress_title: String,
+    pub pending_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -928,6 +939,13 @@ pub enum UiV2Action {
         agent_key: String,
         session_id: String,
     },
+    ReviveChatSession {
+        agent_key: String,
+        session_id: String,
+        confirm_transfer: bool,
+    },
+    ConfirmIngressTransfer,
+    CancelIngressTransfer,
     SetSessionFilter {
         query: String,
     },
@@ -1197,6 +1215,16 @@ impl UiV2Action {
                 agent_key: str_field("agent_key"),
                 session_id: str_field("session_id"),
             }),
+            "revive_chat_session" => Ok(Self::ReviveChatSession {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+                confirm_transfer: v
+                    .get("confirm_transfer")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            }),
+            "confirm_ingress_transfer" => Ok(Self::ConfirmIngressTransfer),
+            "cancel_ingress_transfer" => Ok(Self::CancelIngressTransfer),
             "set_session_filter" => Ok(Self::SetSessionFilter {
                 query: str_field("query"),
             }),
@@ -1488,6 +1516,7 @@ pub struct UiV2AppStore {
     pub sessions_by_agent: BTreeMap<String, Vec<ChatSessionSummary>>,
     pub active_session_by_agent: BTreeMap<String, String>,
     pub session_filter_query: String,
+    pub pending_ingress_transfer: Option<PendingIngressTransfer>,
     pub global_search_open: bool,
     pub global_search_query: String,
     pub global_search_scope: String,
@@ -1657,6 +1686,7 @@ impl UiV2AppStore {
             sessions_by_agent: BTreeMap::new(),
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
+            pending_ingress_transfer: None,
             global_search_open: false,
             global_search_query: String::new(),
             global_search_scope: "all".to_string(),
@@ -2121,6 +2151,7 @@ impl UiV2AppStore {
             sessions_by_agent: BTreeMap::new(),
             active_session_by_agent: BTreeMap::new(),
             session_filter_query: String::new(),
+            pending_ingress_transfer: None,
             global_search_open: false,
             global_search_query: String::new(),
             global_search_scope: "all".to_string(),
@@ -3235,6 +3266,7 @@ impl UiV2AppStore {
             is_main: true,
             is_sub_session: false,
             has_live_task: false,
+            accepts_external_ingress: true,
             last_message_preview: String::new(),
             updated_at: String::new(),
             archived: false,
@@ -3830,6 +3862,27 @@ impl UiV2AppStore {
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 live_sync::on_chat_session_archived(self, &clean_ak, &sid);
+            }
+            UiV2Action::ReviveChatSession {
+                agent_key,
+                session_id,
+                confirm_transfer,
+            } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                let sid = ha_types::normalize_session_id(Some(&session_id));
+                live_sync::on_chat_session_revived(self, &clean_ak, &sid, confirm_transfer);
+            }
+            UiV2Action::ConfirmIngressTransfer => {
+                if let Some(pending) = self.pending_ingress_transfer.take() {
+                    live_sync::on_confirm_ingress_transfer(self, &pending);
+                }
+            }
+            UiV2Action::CancelIngressTransfer => {
+                self.pending_ingress_transfer = None;
             }
             UiV2Action::SetSessionFilter { query } => {
                 self.session_filter_query = query;

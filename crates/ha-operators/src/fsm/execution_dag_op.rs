@@ -453,14 +453,95 @@ pub fn format_self_send_error_hint(inflight_tasks: &[InflightProjectTaskSummary]
         .collect();
     mux2_lazy(
         preview.is_empty(),
-        || "swarm.send 禁止向当前任务自身（taskId == self）发送指令。当前项目无其他在途任务。".to_string(),
+        || "swarm.send 禁止向当前任务自身（targetTaskId == self）发送指令。当前项目无其他在途任务；若要给其他角色发消息，请改用 comm.send(toAgentKey, message)。".to_string(),
         || {
             format!(
-                "swarm.send 禁止向当前任务自身（taskId == self）发送指令。请改传目标真实 taskId 或 toAgentKey。当前项目在途任务：{}",
+                "swarm.send 禁止向当前任务自身（targetTaskId == self）发送指令。请改传目标真实 targetTaskId 或改用 comm.send(toAgentKey, message)。当前项目在途任务：{}",
                 preview.join("；")
             )
         },
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionIngressReviveDecision {
+    AlreadyCurrentIngress,
+    ClaimDirectly,
+    PromptTransferConfirmation,
+    TransferIngressAndRevive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionIngressReviveFacts {
+    pub role_uses_transferable_ingress: bool,
+    pub target_is_current_ingress: bool,
+    pub has_other_active_ingress: bool,
+    pub confirm_transfer_ingress: bool,
+}
+
+// @table:decisions object=SessionIngressRevivePolicy module=execution_dag_op hit=unique
+// Inputs: [role_uses_transferable_ingress, target_is_current_ingress, has_other_active_ingress, confirm_transfer_ingress]
+pub const SESSION_INGRESS_REVIVE_POLICY_TABLE: &[FlagRow<SessionIngressReviveDecision, 4>] = &[
+    FlagRow { when: [NOT, ANY, ANY, ANY], out: SessionIngressReviveDecision::ClaimDirectly },
+    FlagRow { when: [IS, IS, ANY, ANY], out: SessionIngressReviveDecision::AlreadyCurrentIngress },
+    FlagRow { when: [IS, NOT, NOT, ANY], out: SessionIngressReviveDecision::ClaimDirectly },
+    FlagRow { when: [IS, NOT, IS, NOT], out: SessionIngressReviveDecision::PromptTransferConfirmation },
+    FlagRow { when: [IS, NOT, IS, IS], out: SessionIngressReviveDecision::TransferIngressAndRevive },
+];
+
+pub fn evaluate_session_ingress_revive(
+    facts: SessionIngressReviveFacts,
+) -> SessionIngressReviveDecision {
+    FlagRowPolicy { rules: SESSION_INGRESS_REVIVE_POLICY_TABLE }
+        .decide([
+            facts.role_uses_transferable_ingress,
+            facts.target_is_current_ingress,
+            facts.has_other_active_ingress,
+            facts.confirm_transfer_ingress,
+        ])
+        .expect("exhaustive unique SessionIngressRevivePolicy table")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionChatIntakeIngressDecision {
+    Allow,
+    RequireTransferConfirmation,
+    TransferIngressAndAllow,
+    AllowSlashNewTransfer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionChatIntakeIngressFacts {
+    pub role_uses_transferable_ingress: bool,
+    pub target_is_current_ingress: bool,
+    pub has_other_active_ingress: bool,
+    pub confirm_transfer_ingress: bool,
+    pub is_slash_new: bool,
+}
+
+// @table:decisions object=SessionChatIntakeIngress module=execution_dag_op hit=unique
+// Inputs: [role_uses_transferable_ingress, target_is_current_ingress, has_other_active_ingress, confirm_transfer_ingress, is_slash_new]
+pub const SESSION_CHAT_INTAKE_INGRESS_TABLE: &[FlagRow<SessionChatIntakeIngressDecision, 5>] = &[
+    FlagRow { when: [ANY, ANY, ANY, ANY, IS], out: SessionChatIntakeIngressDecision::AllowSlashNewTransfer },
+    FlagRow { when: [NOT, ANY, ANY, ANY, NOT], out: SessionChatIntakeIngressDecision::Allow },
+    FlagRow { when: [IS, IS, ANY, ANY, NOT], out: SessionChatIntakeIngressDecision::Allow },
+    FlagRow { when: [IS, NOT, NOT, ANY, NOT], out: SessionChatIntakeIngressDecision::Allow },
+    FlagRow { when: [IS, NOT, IS, NOT, NOT], out: SessionChatIntakeIngressDecision::RequireTransferConfirmation },
+    FlagRow { when: [IS, NOT, IS, IS, NOT], out: SessionChatIntakeIngressDecision::TransferIngressAndAllow },
+];
+
+pub fn evaluate_session_chat_intake_ingress(
+    facts: SessionChatIntakeIngressFacts,
+) -> SessionChatIntakeIngressDecision {
+    FlagRowPolicy { rules: SESSION_CHAT_INTAKE_INGRESS_TABLE }
+        .decide([
+            facts.role_uses_transferable_ingress,
+            facts.target_is_current_ingress,
+            facts.has_other_active_ingress,
+            facts.confirm_transfer_ingress,
+            facts.is_slash_new,
+        ])
+        .expect("exhaustive unique SessionChatIntakeIngress table")
 }
 
 #[cfg(test)]
@@ -509,6 +590,22 @@ mod tests {
                     let res = FlagRowPolicy { rules: GOAL_UPDATE_ADVISORY_POLICY_TABLE }
                         .decide([a, b, c]);
                     assert!(res.is_ok(), "GOAL_UPDATE_ADVISORY_POLICY_TABLE failed for [{a},{b},{c}]");
+                }
+            }
+        }
+        for a in [false, true] {
+            for b in [false, true] {
+                for c in [false, true] {
+                    for d in [false, true] {
+                        let rev = FlagRowPolicy { rules: SESSION_INGRESS_REVIVE_POLICY_TABLE }
+                            .decide([a, b, c, d]);
+                        assert!(rev.is_ok(), "SESSION_INGRESS_REVIVE_POLICY_TABLE failed for [{a},{b},{c},{d}]");
+                        for e in [false, true] {
+                            let intake = FlagRowPolicy { rules: SESSION_CHAT_INTAKE_INGRESS_TABLE }
+                                .decide([a, b, c, d, e]);
+                            assert!(intake.is_ok(), "SESSION_CHAT_INTAKE_INGRESS_TABLE failed for [{a},{b},{c},{d},{e}]");
+                        }
+                    }
                 }
             }
         }
@@ -616,6 +713,67 @@ mod tests {
                 &tasks
             ),
             None
+        );
+    }
+
+    #[test]
+    fn session_ingress_revive_and_chat_intake_tables_enforce_single_ingress() {
+        assert_eq!(
+            evaluate_session_ingress_revive(SessionIngressReviveFacts {
+                role_uses_transferable_ingress: true,
+                target_is_current_ingress: false,
+                has_other_active_ingress: true,
+                confirm_transfer_ingress: false,
+            }),
+            SessionIngressReviveDecision::PromptTransferConfirmation
+        );
+        assert_eq!(
+            evaluate_session_ingress_revive(SessionIngressReviveFacts {
+                role_uses_transferable_ingress: true,
+                target_is_current_ingress: false,
+                has_other_active_ingress: true,
+                confirm_transfer_ingress: true,
+            }),
+            SessionIngressReviveDecision::TransferIngressAndRevive
+        );
+        assert_eq!(
+            evaluate_session_ingress_revive(SessionIngressReviveFacts {
+                role_uses_transferable_ingress: true,
+                target_is_current_ingress: true,
+                has_other_active_ingress: true,
+                confirm_transfer_ingress: false,
+            }),
+            SessionIngressReviveDecision::AlreadyCurrentIngress
+        );
+        assert_eq!(
+            evaluate_session_chat_intake_ingress(SessionChatIntakeIngressFacts {
+                role_uses_transferable_ingress: true,
+                target_is_current_ingress: false,
+                has_other_active_ingress: true,
+                confirm_transfer_ingress: false,
+                is_slash_new: false,
+            }),
+            SessionChatIntakeIngressDecision::RequireTransferConfirmation
+        );
+        assert_eq!(
+            evaluate_session_chat_intake_ingress(SessionChatIntakeIngressFacts {
+                role_uses_transferable_ingress: true,
+                target_is_current_ingress: false,
+                has_other_active_ingress: true,
+                confirm_transfer_ingress: false,
+                is_slash_new: true,
+            }),
+            SessionChatIntakeIngressDecision::AllowSlashNewTransfer
+        );
+        assert_eq!(
+            evaluate_session_chat_intake_ingress(SessionChatIntakeIngressFacts {
+                role_uses_transferable_ingress: true,
+                target_is_current_ingress: false,
+                has_other_active_ingress: true,
+                confirm_transfer_ingress: true,
+                is_slash_new: false,
+            }),
+            SessionChatIntakeIngressDecision::TransferIngressAndAllow
         );
     }
 }

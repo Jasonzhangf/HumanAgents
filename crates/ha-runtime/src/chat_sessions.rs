@@ -32,6 +32,11 @@ pub(crate) struct ChatSessionLedger {
     pub sessions: BTreeMap<String, ChatSessionRecord>,
     #[serde(default)]
     pub last_active_by_agent: BTreeMap<String, String>,
+    /// Single External Ingress ownership per transferable multi-session agent key
+    /// (`<project>:explicit`, `<project>:tech_master`). External role-addressed deliveries
+    /// (`comm.send`, wakeups) route EXCLUSIVELY to this session.
+    #[serde(default)]
+    pub external_ingress_by_agent: BTreeMap<String, String>,
 }
 
 fn ledger_path(data_root: &Path) -> PathBuf {
@@ -173,22 +178,22 @@ impl KernelRuntime {
         serde_json::to_value(p).unwrap_or_else(|_| json!({}))
     }
 
-    pub fn resolve_effective_session_id(
-        &self,
+    fn resolve_external_ingress_in_ledger(
+        ledger: &ChatSessionLedger,
         agent_key: &str,
-        requested_session_id: Option<&str>,
     ) -> String {
-        if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
-            return normalize_session_id(Some(raw));
-        }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
-        if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain {
+        if !policy.transferable_single_ingress {
             return DEFAULT_MAIN_SESSION_ID.to_string();
         }
-        let ledger = self
-            .chat_sessions
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ingress) = ledger.external_ingress_by_agent.get(agent_key) {
+            let key = session_ledger_key(agent_key, ingress);
+            match ledger.sessions.get(&key) {
+                Some(rec) if !rec.archived => return ingress.clone(),
+                None if is_main_session_id(ingress) => return DEFAULT_MAIN_SESSION_ID.to_string(),
+                _ => {}
+            }
+        }
         if let Some(last) = ledger.last_active_by_agent.get(agent_key) {
             let key = session_ledger_key(agent_key, last);
             if let Some(rec) = ledger.sessions.get(&key) {
@@ -204,6 +209,62 @@ impl KernelRuntime {
             .max_by(|a, b| a.updated_at.cmp(&b.updated_at).then_with(|| a.session_id.cmp(&b.session_id)))
             .map(|rec| rec.session_id.clone())
             .unwrap_or_else(|| DEFAULT_MAIN_SESSION_ID.to_string())
+    }
+
+    pub fn resolve_external_ingress_session_id(&self, agent_key: &str) -> String {
+        let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+        Self::resolve_external_ingress_in_ledger(&ledger, agent_key)
+    }
+
+    pub(crate) fn ingress_transfer_prompt_payload(
+        &self,
+        agent_key: &str,
+        target_session_id: &str,
+    ) -> (bool, Value) {
+        let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+        let cur_sid = Self::resolve_external_ingress_in_ledger(&ledger, agent_key);
+        let cur_key = session_ledger_key(agent_key, &cur_sid);
+        let cur_rec = ledger.sessions.get(&cur_key);
+        let cur_exists_active = cur_rec.is_some_and(|r| !r.archived)
+            || (is_main_session_id(&cur_sid)
+                && self
+                    .chat_path_for_session(Some(agent_key), Some(DEFAULT_MAIN_SESSION_ID))
+                    .is_file());
+        let has_other_active_ingress = cur_sid != target_session_id && cur_exists_active;
+        let cur_title = cur_rec
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| default_session_title(is_main_session_id(&cur_sid), false));
+        let target_key = session_ledger_key(agent_key, target_session_id);
+        let target_title = ledger
+            .sessions
+            .get(&target_key)
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| default_session_title(is_main_session_id(target_session_id), false));
+        let payload = json!({
+            "ok": true,
+            "requiresIngressTransferConfirmation": true,
+            "agentKey": agent_key,
+            "targetSessionId": target_session_id,
+            "targetTitle": target_title,
+            "currentIngressSessionId": cur_sid,
+            "currentIngressTitle": cur_title,
+        });
+        (has_other_active_ingress, payload)
+    }
+
+    pub fn resolve_effective_session_id(
+        &self,
+        agent_key: &str,
+        requested_session_id: Option<&str>,
+    ) -> String {
+        if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
+            return normalize_session_id(Some(raw));
+        }
+        let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain {
+            return DEFAULT_MAIN_SESSION_ID.to_string();
+        }
+        self.resolve_external_ingress_session_id(agent_key)
     }
 
     fn build_main_record_from_disk(&self, agent_key: &str) -> ChatSessionRecord {
@@ -281,9 +342,12 @@ impl KernelRuntime {
     }
 
     pub fn session_record_to_json(&self, rec: &ChatSessionRecord, live_slots: &HashSet<String>) -> Value {
+        let ingress_sid = self.resolve_external_ingress_session_id(&rec.agent_key);
+        let accepts_external_ingress = !rec.archived && rec.session_id == ingress_sid;
         let mut v = serde_json::to_value(rec).unwrap_or_else(|_| json!({}));
         if let Some(obj) = v.as_object_mut() {
             obj.insert("hasLiveTask".into(), Value::Bool(live_slots.contains(&rec.session_id)));
+            obj.insert("acceptsExternalIngress".into(), Value::Bool(accepts_external_ingress));
             obj.insert(
                 "slotKey".into(),
                 Value::String(effective_session_slot_key(&rec.agent_key, Some(&rec.session_id))),
@@ -367,11 +431,13 @@ impl KernelRuntime {
     ) -> Value {
         if let Some(ak) = parse_gate::first_non_empty(&[agent_key.as_deref()]) {
             let active_sid = self.resolve_effective_session_id(ak, None);
+            let ingress_sid = self.resolve_external_ingress_session_id(ak);
             let sessions = self.list_sessions_json_for_agent(ak, include_archived, limit);
             return json!({
                 "ok": true,
                 "agentKey": ak,
                 "activeSessionId": active_sid,
+                "externalIngressSessionId": ingress_sid,
                 "sessionPolicy": Self::session_policy_json(ak),
                 "sessions": sessions,
             });
@@ -514,20 +580,34 @@ impl KernelRuntime {
             entry,
         )?;
 
-        {
+        let prev_ingress_sid = {
             let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let prev = Self::resolve_external_ingress_in_ledger(&ledger, agent_key);
             ledger
                 .sessions
                 .insert(session_ledger_key(agent_key, &sid), rec.clone());
-            // CEO default entry MUST stay `"main"`; only MultiSession roles update last active default.
+            // CEO default entry MUST stay `"main"`; transferable multi-session roles
+            // automatically transfer their sole External Ingress right to the new session
+            // while letting any in-flight turn on the previous session finish naturally.
+            if policy.transferable_single_ingress {
+                ledger
+                    .external_ingress_by_agent
+                    .insert(agent_key.to_string(), sid.clone());
+            }
             if policy.default_entry == ChatSessionDefaultEntryMode::LastActiveOrMain {
                 ledger
                     .last_active_by_agent
                     .insert(agent_key.to_string(), sid.clone());
             }
             save_chat_session_ledger(&self.config.data_root, &ledger)?;
-        }
+            prev
+        };
 
+        let ingress_after = if policy.transferable_single_ingress {
+            sid.clone()
+        } else {
+            prev_ingress_sid.clone()
+        };
         self.broadcast_update(
             "session.updated",
             json!({
@@ -535,6 +615,8 @@ impl KernelRuntime {
                 "sessionId": sid,
                 "action": "created",
                 "isSubSession": is_sub_session,
+                "externalIngressSessionId": ingress_after,
+                "previousIngressSessionId": (policy.transferable_single_ingress && prev_ingress_sid != sid).then_some(prev_ingress_sid),
             }),
         );
         Ok(rec)
@@ -554,6 +636,8 @@ impl KernelRuntime {
         self.create_chat_session_with_id(agent_key, None, title, is_sub_override)
     }
 
+    /// Read-only session selection for browsing current or historical/archived sessions.
+    /// Does NOT silently steal External Ingress ownership; use `revive_chat_session` to transfer.
     pub fn select_chat_session(
         &self,
         agent_key: &str,
@@ -568,19 +652,120 @@ impl KernelRuntime {
             ledger
                 .sessions
                 .get(&key)
-                .filter(|r| !r.archived)
                 .cloned()
-                .ok_or_else(|| KernelError::Invalid(format!("未找到活跃会话 `{sid}`")))?
+                .ok_or_else(|| KernelError::Invalid(format!("未找到会话 `{sid}`")))?
         };
-        let policy = lookup_chat_session_role_policy_by_key(agent_key);
-        if policy.default_entry == ChatSessionDefaultEntryMode::LastActiveOrMain {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-            ledger
-                .last_active_by_agent
-                .insert(agent_key.to_string(), rec.session_id.clone());
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
-        }
         Ok(rec)
+    }
+
+    /// Revive an old or archived session and transfer the role's sole External Ingress right.
+    /// When another active session currently holds External Ingress and `confirm_transfer_ingress`
+    /// is false, returns a structured confirmation prompt without mutating state.
+    pub fn revive_chat_session(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        confirm_transfer_ingress: bool,
+    ) -> Result<Value, KernelError> {
+        let sid = validate_session_id(session_id)?;
+        let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        if is_main_session_id(&sid) {
+            drop(self.ensure_session_record(agent_key, DEFAULT_MAIN_SESSION_ID)?);
+        }
+        let key = session_ledger_key(agent_key, &sid);
+        let (target_exists, current_ingress_sid, has_other_active_ingress, prompt_payload) = {
+            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let exists = ledger.sessions.contains_key(&key);
+            let cur_sid = Self::resolve_external_ingress_in_ledger(&ledger, agent_key);
+            let cur_rec = ledger.sessions.get(&session_ledger_key(agent_key, &cur_sid));
+            let cur_exists_active = cur_rec.is_some_and(|r| !r.archived)
+                || (is_main_session_id(&cur_sid)
+                    && self
+                        .chat_path_for_session(Some(agent_key), Some(DEFAULT_MAIN_SESSION_ID))
+                        .is_file());
+            let has_other = cur_sid != sid && cur_exists_active;
+            let cur_title = cur_rec
+                .map(|r| r.title.clone())
+                .unwrap_or_else(|| default_session_title(is_main_session_id(&cur_sid), false));
+            let target_title = ledger
+                .sessions
+                .get(&key)
+                .map(|r| r.title.clone())
+                .unwrap_or_else(|| default_session_title(is_main_session_id(&sid), false));
+            let payload = json!({
+                "ok": true,
+                "requiresIngressTransferConfirmation": true,
+                "agentKey": agent_key,
+                "targetSessionId": sid,
+                "targetTitle": target_title,
+                "currentIngressSessionId": cur_sid,
+                "currentIngressTitle": cur_title,
+            });
+            (exists, cur_sid, has_other, payload)
+        };
+        if !target_exists {
+            return Err(KernelError::Invalid(format!("未找到会话 `{sid}`")));
+        }
+
+        let decision = ha_operators::fsm::evaluate_session_ingress_revive(
+            ha_operators::fsm::SessionIngressReviveFacts {
+                role_uses_transferable_ingress: policy.transferable_single_ingress,
+                target_is_current_ingress: current_ingress_sid == sid,
+                has_other_active_ingress,
+                confirm_transfer_ingress,
+            },
+        );
+        if decision == ha_operators::fsm::SessionIngressReviveDecision::PromptTransferConfirmation {
+            return Ok(prompt_payload);
+        }
+
+        let transferred =
+            decision == ha_operators::fsm::SessionIngressReviveDecision::TransferIngressAndRevive;
+        let prev_ingress_opt = (transferred || (policy.transferable_single_ingress && current_ingress_sid != sid))
+            .then_some(current_ingress_sid.clone());
+        let updated_rec = {
+            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let rec = ledger
+                .sessions
+                .get_mut(&key)
+                .ok_or_else(|| KernelError::Invalid(format!("未找到会话 `{sid}`")))?;
+            rec.archived = false;
+            rec.updated_at = chrono::Utc::now().to_rfc3339();
+            let cloned = rec.clone();
+            if policy.transferable_single_ingress {
+                ledger
+                    .external_ingress_by_agent
+                    .insert(agent_key.to_string(), sid.clone());
+                ledger
+                    .last_active_by_agent
+                    .insert(agent_key.to_string(), sid.clone());
+            }
+            save_chat_session_ledger(&self.config.data_root, &ledger)?;
+            cloned
+        };
+        let ingress_after = self.resolve_external_ingress_session_id(agent_key);
+        let sessions = self.list_sessions_json_for_agent(agent_key, true, Some(30));
+        self.broadcast_update(
+            "session.updated",
+            json!({
+                "agentKey": agent_key,
+                "sessionId": sid,
+                "action": "revived",
+                "transferredExternalIngress": transferred,
+                "externalIngressSessionId": ingress_after,
+                "previousIngressSessionId": prev_ingress_opt,
+            }),
+        );
+        Ok(json!({
+            "ok": true,
+            "revived": true,
+            "transferredExternalIngress": transferred,
+            "sessionId": sid,
+            "externalIngressSessionId": ingress_after,
+            "previousIngressSessionId": prev_ingress_opt,
+            "session": updated_rec,
+            "sessions": sessions,
+        }))
     }
 
     pub fn rename_chat_session(
@@ -662,10 +847,26 @@ impl KernelRuntime {
                     .map(|r| r.session_id.clone());
                 match replacement {
                     Some(next) => {
-                        ledger.last_active_by_agent.insert(agent_key.to_string(), next.clone());
+                        ledger.last_active_by_agent.insert(agent_key.to_string(), next);
                     }
                     None => {
                         ledger.last_active_by_agent.remove(agent_key);
+                    }
+                }
+            }
+            if ledger.external_ingress_by_agent.get(agent_key).map(String::as_str) == Some(sid.as_str()) {
+                let replacement = ledger
+                    .sessions
+                    .values()
+                    .filter(|r| r.agent_key == agent_key && !r.archived)
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|r| r.session_id.clone());
+                match replacement {
+                    Some(next) => {
+                        ledger.external_ingress_by_agent.insert(agent_key.to_string(), next);
+                    }
+                    None => {
+                        ledger.external_ingress_by_agent.remove(agent_key);
                     }
                 }
             }
@@ -716,6 +917,11 @@ impl KernelRuntime {
             None
         };
         let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        let is_other_non_ingress = policy.transferable_single_ingress
+            && ledger
+                .external_ingress_by_agent
+                .get(agent_key)
+                .is_some_and(|cur| cur != &sid);
         let is_main = is_main_session_id(&sid);
         let is_sub = !is_main && policy.allow_create_sub;
         let rec = ledger.sessions.entry(key).or_insert_with(|| ChatSessionRecord {
@@ -732,7 +938,9 @@ impl KernelRuntime {
             message_count: 0,
             archived: false,
         });
-        rec.archived = false;
+        if !is_other_non_ingress {
+            rec.archived = false;
+        }
         rec.updated_at = now;
         rec.message_count = rec.message_count.saturating_add(1);
         if !preview.is_empty() {
@@ -745,7 +953,10 @@ impl KernelRuntime {
                 rec.title = t;
             }
         }
-        if role == "user" && policy.default_entry == ChatSessionDefaultEntryMode::LastActiveOrMain {
+        if role == "user"
+            && policy.default_entry == ChatSessionDefaultEntryMode::LastActiveOrMain
+            && !is_other_non_ingress
+        {
             ledger
                 .last_active_by_agent
                 .insert(agent_key.to_string(), sid);

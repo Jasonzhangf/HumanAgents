@@ -240,6 +240,7 @@ pub struct ChatSessionRolePolicyRow {
     pub allow_create_sub: bool,
     pub allow_create_new: bool,
     pub allow_archive_main: bool,
+    pub transferable_single_ingress: bool,
 }
 
 // @table:protocols object=ChatSessionRolePolicy module=ha-types
@@ -253,6 +254,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: true,
         allow_create_new: false,
         allow_archive_main: false,
+        transferable_single_ingress: false,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Explicit,
@@ -263,6 +265,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: false,
         allow_create_new: true,
         allow_archive_main: true,
+        transferable_single_ingress: true,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::TechMaster,
@@ -273,6 +276,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: false,
         allow_create_new: true,
         allow_archive_main: true,
+        transferable_single_ingress: true,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Implicit,
@@ -283,6 +287,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: false,
         allow_create_new: false,
         allow_archive_main: false,
+        transferable_single_ingress: false,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Memory,
@@ -293,6 +298,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: false,
         allow_create_new: false,
         allow_archive_main: false,
+        transferable_single_ingress: false,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Patrol,
@@ -303,6 +309,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: false,
         allow_create_new: false,
         allow_archive_main: false,
+        transferable_single_ingress: false,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Auditor,
@@ -313,6 +320,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         allow_create_sub: false,
         allow_create_new: false,
         allow_archive_main: false,
+        transferable_single_ingress: false,
     },
 ];
 

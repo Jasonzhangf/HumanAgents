@@ -50,6 +50,9 @@ pub fn on_prompt_submitted(
     body.push_str(&q(mode_val));
     body.push_str(",\"input\":");
     body.push_str(&q(prompt_body));
+    when(store.pending_ingress_transfer.as_ref().is_some_and(|p| p.agent_key == ak && p.target_session_id == store.active_session_id.trim()), || {
+        body.push_str(",\"confirmTransferIngress\":true");
+    });
     when(!store.selected_mcp_servers.is_empty() && !prompt_body.trim_start().starts_with('/'), || { let mut sorted_mcp = store.selected_mcp_servers.clone();
         sorted_mcp.sort();
         sorted_mcp.dedup();
@@ -116,6 +119,52 @@ pub fn on_chat_session_archived(store: &mut UiV2AppStore, agent_key: &str, sessi
         "session_archive",
         &format!("\"sessionId\":{}", q(session_id)),
     );
+}
+
+pub fn on_chat_session_revived(
+    store: &mut UiV2AppStore,
+    agent_key: &str,
+    session_id: &str,
+    confirm_transfer: bool,
+) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    push_op_json(
+        store,
+        &format!("op:agent.session_revive:{agent_key}"),
+        "agent",
+        agent_key,
+        "session_revive",
+        &format!(
+            "\"sessionId\":{},\"confirmTransferIngress\":{}",
+            q(session_id),
+            mux2_lazy(confirm_transfer, || "true", || "false")
+        ),
+    );
+}
+
+pub fn on_confirm_ingress_transfer(
+    store: &mut UiV2AppStore,
+    pending: &crate::store::PendingIngressTransfer,
+) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let has_prompt = pending
+        .pending_prompt
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    on_some(pending.pending_prompt.as_deref().filter(|s| !s.trim().is_empty()), |prompt_text| {
+        let mut body = String::with_capacity(prompt_text.len() + 200);
+        body.push_str("{\"agentKey\":");
+        body.push_str(&q(&pending.agent_key));
+        body.push_str(",\"sessionId\":");
+        body.push_str(&q(&pending.target_session_id));
+        body.push_str(",\"mode\":\"steer\",\"confirmTransferIngress\":true,\"input\":");
+        body.push_str(&q(prompt_text));
+        body.push('}');
+        push_post_raw(store, "chat_send", "api/chat", "chat.send", body);
+    });
+    when(!has_prompt, || {
+        on_chat_session_revived(store, &pending.agent_key, &pending.target_session_id, true);
+    });
 }
 
 pub fn on_turbo_toggled(store: &mut UiV2AppStore) {
@@ -1067,6 +1116,7 @@ pub fn ingest_http_response(
     });
     let has_create_prefix = tag.starts_with("op:agent.session_create:");
     let has_archive_prefix = tag.starts_with("op:agent.session_archive:");
+    let has_revive_prefix = tag.starts_with("op:agent.session_revive:");
     when(has_create_prefix, || {
         let ak = tag
             .strip_prefix("op:agent.session_create:")
@@ -1116,12 +1166,70 @@ pub fn ingest_http_response(
         );
         queue_session_hydration(store, &ak);
     });
+    when(has_revive_prefix, || {
+        let ak = tag
+            .strip_prefix("op:agent.session_revive:")
+            .unwrap_or(&store.active_agent_key)
+            .to_string();
+        let needs_confirm = val
+            .get("requiresIngressTransferConfirmation")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        when(needs_confirm, || {
+            store.pending_ingress_transfer = Some(crate::store::PendingIngressTransfer {
+                agent_key: str_or(&val, "agentKey", "agent_key")
+                    .unwrap_or(&ak)
+                    .to_string(),
+                target_session_id: str_or(&val, "targetSessionId", "sessionId")
+                    .unwrap_or("")
+                    .to_string(),
+                target_title: str_or(&val, "targetTitle", "target_title")
+                    .unwrap_or("历史会话")
+                    .to_string(),
+                current_ingress_session_id: str_or(&val, "currentIngressSessionId", "current_ingress_session_id")
+                    .unwrap_or("main")
+                    .to_string(),
+                current_ingress_title: str_or(&val, "currentIngressTitle", "current_ingress_title")
+                    .unwrap_or("当前活跃会话")
+                    .to_string(),
+                pending_prompt: None,
+            });
+        });
+        when(!needs_confirm, || {
+            store.pending_ingress_transfer = None;
+            on_some(val.get("sessions").and_then(Value::as_array), |arr| {
+                store
+                    .sessions_by_agent
+                    .insert(ak.clone(), parse_session_summary_list(arr));
+            });
+            on_some(str_or(&val, "sessionId", "session_id"), |sid| {
+                let norm_sid = ha_types::normalize_session_id(Some(sid));
+                store.active_agent_key = ak.clone();
+                store.active_session_id = norm_sid.clone();
+                when(!store.is_ceo_agent_key(&ak), || {
+                    store.active_session_by_agent.insert(ak.clone(), norm_sid);
+                });
+            });
+            let transferred = val
+                .get("transferredExternalIngress")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            when(transferred, || {
+                store.remote_flags.status_notice =
+                    Some("已复活此会话并接管本项目外部接收权；旧会话将停止接收后续外部投递。".to_string());
+            });
+            queue_session_hydration(store, &ak);
+        });
+    });
     when(
         tag == "agent_sessions" || tag.starts_with("agent_sessions:"),
         || hydrate_agent_sessions_map(store, &val),
     );
     when(
-        (tag.starts_with("op:agent.") && !has_create_prefix && !has_archive_prefix)
+        (tag.starts_with("op:agent.")
+            && !has_create_prefix
+            && !has_archive_prefix
+            && !has_revive_prefix)
             || tag.starts_with("op:ticket.")
             || tag.starts_with("op:task.")
             || tag.starts_with("op:approval_inbox.")

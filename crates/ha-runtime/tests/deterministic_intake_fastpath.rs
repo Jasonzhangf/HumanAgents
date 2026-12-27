@@ -160,6 +160,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
             interactive_mode: None,
             delivery_event_id: Some("ev-idle-1"),
             cutoff: None,
+            confirm_transfer_ingress: false,
         })
         .await
         .expect("idle session intake must succeed");
@@ -196,6 +197,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
             interactive_mode: None,
             delivery_event_id: Some("ev-bound-1"),
             cutoff: None,
+            confirm_transfer_ingress: false,
         })
         .await
         .expect("bound active root task intake must succeed");
@@ -233,6 +235,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
             interactive_mode: None,
             delivery_event_id: Some("ev-bound-sess-1"),
             cutoff: Some(future_cutoff),
+            confirm_transfer_ingress: false,
         })
         .await
         .expect("bound single-task session intake must succeed");
@@ -269,6 +272,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
             interactive_mode: None,
             delivery_event_id: Some("ev-ambig-1"),
             cutoff: Some(future_cutoff),
+            confirm_transfer_ingress: false,
         })
         .await
         .expect("ambiguous multi-task intake should fall back cleanly to LLM");

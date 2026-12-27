@@ -1081,6 +1081,7 @@ pub async fn get_chat_history(
             None
         };
         let sessions_list = rt.list_sessions_json_for_agent(&eff_agent_key, false, Some(20));
+        let external_ingress_session_id = rt.resolve_external_ingress_session_id(&eff_agent_key);
         let current_session = sessions_list
             .iter()
             .find(|s| s.get("sessionId").and_then(Value::as_str) == Some(resolved_session_id.as_str()))
@@ -1088,7 +1089,7 @@ pub async fn get_chat_history(
         let session_policy = ha_types::lookup_chat_session_role_policy_by_key(&eff_agent_key);
         let session_policy_json = serde_json::to_value(session_policy).unwrap_or_else(|_| json!({}));
         let etag = format!(
-            "\"chat-{eff_agent_key}-{resolved_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
+            "\"chat-{eff_agent_key}-{resolved_session_id}-{external_ingress_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
             sessions_list.len(),
             q.before_seq.unwrap_or(0),
             limit,
@@ -1179,6 +1180,7 @@ pub async fn get_chat_history(
                 tasks,
                 context_budget.map(|cb| cb.context_budget),
                 resolved_session_id,
+                external_ingress_session_id,
                 is_main_session,
                 current_session,
                 sessions_list,
@@ -1202,6 +1204,7 @@ pub async fn get_chat_history(
         tasks,
         context_budget,
         resolved_session_id,
+        external_ingress_session_id,
         is_main_session,
         current_session,
         sessions_list,
@@ -1212,6 +1215,7 @@ pub async fn get_chat_history(
     json_with_etag(
         json!({
             "sessionId": resolved_session_id,
+            "externalIngressSessionId": external_ingress_session_id,
             "isMainSession": is_main_session,
             "session": current_session,
             "sessions": sessions_list,
@@ -1317,6 +1321,8 @@ pub struct ChatBody {
     images: Vec<ImageAttachment>,
     #[serde(default)]
     selected_mcp_servers: Vec<String>,
+    #[serde(default)]
+    confirm_transfer_ingress: bool,
 }
 
 pub(crate) async fn run_detached_kernel_call<F>(fut: F) -> Result<Value, String>
@@ -1350,6 +1356,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
         Err(err) => return api_error(StatusCode::BAD_REQUEST, &err),
     };
     let selected_mcp_servers = body.selected_mcp_servers;
+    let confirm_transfer_ingress = body.confirm_transfer_ingress;
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
             let res = rt
@@ -1365,6 +1372,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
                     interactive_mode,
                     delivery_event_id: delivery_id.as_deref(),
                     selected_mcp_servers,
+                    confirm_transfer_ingress,
                 })
                 .await;
             if res.is_ok() {

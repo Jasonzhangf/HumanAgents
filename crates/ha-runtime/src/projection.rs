@@ -2046,6 +2046,7 @@ impl KernelRuntime {
                 interactive_mode,
                 delivery_event_id: None,
                 cutoff: Some((seq, pre_plan.target_entry.ts.as_str())),
+                confirm_transfer_ingress: false,
             })
             .await?;
 

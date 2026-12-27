@@ -883,11 +883,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
         .with_l2("Alias: task.create. Explicit may spawn 1 cohesive Worker (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Implicit and direct TechMaster default to 1 worker; use shards=[...] ONLY when >=2 disjoint, heavy slices bring large net speedup with low duplicate-context/merge waste. Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
-    kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Steer/message.",
-        &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
+    kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Steer task.",
+        &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
         .with_group(G::Swarm).expose(R::CONSOLE_ALL)
-        .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
+        .with_l2("Preferred Tier-1 mid-flight change: steer or queue an active task by targetTaskId instead of stopping. For messaging another role/agent without a taskId, use comm.send(toAgentKey, message). Example: swarm.send(targetTaskId=\"task-123\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
+    kr_mut("comm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Message role.",
+        &[req("toAgentKey", Str, ""), req("message", Str, ""), opt("subject", Str, ""), opt("wake", Bool, "")])
+        .with_group(G::Swarm).expose(R::CONSOLE_ALL)
+        .with_l2("Role-addressed messaging (never pass taskId or sessionId; kernel routes to the target role's sole external ingress session). Example: comm.send(toAgentKey=\"proj-abc:explicit\", message=\"Status update\", subject=\"Progress\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, ""), opt("compact", Bool, "")])
@@ -2043,6 +2048,11 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "agent.session_select",
         "human_ui_only",
         &[req("sessionId", Str, "")],
+    ),
+    http_op(
+        "agent.session_revive",
+        "human_ui_only",
+        &[req("sessionId", Str, ""), opt("confirmTransferIngress", Bool, "")],
     ),
     http_op(
         "agent.session_rename",

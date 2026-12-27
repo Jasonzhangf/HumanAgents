@@ -219,6 +219,7 @@ impl Drop for ActiveIntakeGuard {
 #[doc(hidden)]
 pub enum PreparedIntakeAction {
     Deduped(Value),
+    RequireIngressTransfer(Value),
     SlashCommand {
         kind: ChatSlashCommandKind,
         args: String,
@@ -259,6 +260,7 @@ pub struct ChatReceiveRequest<'a> {
     pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub delivery_event_id: Option<&'a str>,
     pub selected_mcp_servers: Vec<String>,
+    pub confirm_transfer_ingress: bool,
 }
 
 #[doc(hidden)]
@@ -274,6 +276,7 @@ pub struct PrepareChatIntakeRequest<'a> {
     pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub delivery_event_id: Option<&'a str>,
     pub cutoff: Option<(u64, &'a str)>,
+    pub confirm_transfer_ingress: bool,
 }
 
 struct RealIntakeRun<'a> {
@@ -959,6 +962,7 @@ impl KernelRuntime {
             interactive_mode,
             delivery_event_id,
             selected_mcp_servers,
+            confirm_transfer_ingress: false,
         })
         .await
     }
@@ -980,6 +984,7 @@ impl KernelRuntime {
                 interactive_mode: req.interactive_mode,
                 delivery_event_id: req.delivery_event_id,
                 cutoff: None,
+                confirm_transfer_ingress: req.confirm_transfer_ingress,
             })
             .await?;
         prepared.selected_mcp_servers =
@@ -1243,6 +1248,7 @@ impl KernelRuntime {
             interactive_mode,
             delivery_event_id,
             cutoff,
+            confirm_transfer_ingress,
         } = req;
         let chosen_model = model_override
             .map(str::trim)
@@ -1260,6 +1266,57 @@ impl KernelRuntime {
             let ak_preview = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
             self.resolve_effective_session_id(ak_preview, session_id)
         };
+        if cutoff.is_none() {
+            let ak_preview = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+            let policy = ha_types::lookup_chat_session_role_policy_by_key(ak_preview);
+            let is_slash_new = matches!(
+                text.trim().split_whitespace().next(),
+                Some("/new")
+            );
+            let current_ingress_sid = self.resolve_external_ingress_session_id(ak_preview);
+            let (has_other_active_ingress, prompt_payload) =
+                self.ingress_transfer_prompt_payload(ak_preview, &resolved_session_id);
+            let ingress_decision = ha_operators::fsm::evaluate_session_chat_intake_ingress(
+                ha_operators::fsm::SessionChatIntakeIngressFacts {
+                    role_uses_transferable_ingress: policy.transferable_single_ingress,
+                    target_is_current_ingress: current_ingress_sid == resolved_session_id,
+                    has_other_active_ingress,
+                    confirm_transfer_ingress,
+                    is_slash_new,
+                },
+            );
+            match ingress_decision {
+                ha_operators::fsm::SessionChatIntakeIngressDecision::RequireTransferConfirmation => {
+                    let agent = intake_op::chat_agent(ak_preview)?;
+                    let chosen_provider = provider_id
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let mut payload = prompt_payload;
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("ok".into(), Value::Bool(false));
+                    }
+                    return Ok(PreparedChatIntake {
+                        agent,
+                        session_id: resolved_session_id,
+                        text: text.to_string(),
+                        images,
+                        chosen_provider,
+                        chosen_model,
+                        delivery_event_id: normalized_delivery_id,
+                        selected_mcp_servers: Vec::new(),
+                        interactive_mode,
+                        action: PreparedIntakeAction::RequireIngressTransfer(payload),
+                        guard: None,
+                    });
+                }
+                ha_operators::fsm::SessionChatIntakeIngressDecision::TransferIngressAndAllow => {
+                    let _revived = self.revive_chat_session(ak_preview, &resolved_session_id, true)?;
+                }
+                ha_operators::fsm::SessionChatIntakeIngressDecision::Allow
+                | ha_operators::fsm::SessionChatIntakeIngressDecision::AllowSlashNewTransfer => {}
+            }
+        }
         if cutoff.is_none() {
             let st = self.read_scheduler();
             if let Some(cached) = st.completed_intake_results.get(&request_id) {
@@ -1524,7 +1581,8 @@ impl KernelRuntime {
         } = prepared;
         let eff_agent = agent.canonical.as_str();
         match action {
-            PreparedIntakeAction::Deduped(val) => Ok(val),
+            PreparedIntakeAction::Deduped(val)
+            | PreparedIntakeAction::RequireIngressTransfer(val) => Ok(val),
             PreparedIntakeAction::SlashCommand { kind, args } => {
                 let slash_rule =
                     ha_operators::intake_op::session_slash_command_rule_for_chat(kind);

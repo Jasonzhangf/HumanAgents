@@ -795,17 +795,22 @@ pub(crate) fn parse_session_summary_list(arr: &[Value]) -> Vec<crate::store::Cha
             let is_main = s.get("isMain").and_then(Value::as_bool).unwrap_or(sid == "main");
             let is_sub_session = s.get("isSubSession").and_then(Value::as_bool).unwrap_or(false);
             let has_live_task = s.get("hasLiveTask").and_then(Value::as_bool).unwrap_or(false);
+            let archived = s.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            let accepts_external_ingress = s
+                .get("acceptsExternalIngress")
+                .and_then(Value::as_bool)
+                .unwrap_or(is_main && !archived);
             let last_message_preview = str_or(s, "lastMessagePreview", "last_message_preview")
                 .unwrap_or("")
                 .to_string();
             let updated_at = str_or(s, "updatedAt", "updated_at").unwrap_or("").to_string();
-            let archived = s.get("archived").and_then(Value::as_bool).unwrap_or(false);
             Some(crate::store::ChatSessionSummary {
                 session_id: sid,
                 title,
                 is_main,
                 is_sub_session,
                 has_live_task,
+                accepts_external_ingress,
                 last_message_preview,
                 updated_at,
                 archived,
@@ -843,6 +848,33 @@ pub(crate) fn hydrate_agent_sessions_map(store: &mut UiV2AppStore, val: &Value) 
 }
 
 pub(crate) fn hydrate_chat_send_ack(store: &mut UiV2AppStore, val: &Value) {
+    let needs_ingress_confirm = val
+        .get("requiresIngressTransferConfirmation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    when(needs_ingress_confirm, || {
+        let saved_prompt = store.pending_submission.take().map(|p| p.text);
+        let ak = str_or(val, "agentKey", "agent_key")
+            .unwrap_or(&store.active_agent_key)
+            .to_string();
+        store.pending_ingress_transfer = Some(crate::store::PendingIngressTransfer {
+            agent_key: ak,
+            target_session_id: str_or(val, "targetSessionId", "sessionId")
+                .unwrap_or(&store.active_session_id)
+                .to_string(),
+            target_title: str_or(val, "targetTitle", "target_title")
+                .unwrap_or("历史会话")
+                .to_string(),
+            current_ingress_session_id: str_or(val, "currentIngressSessionId", "current_ingress_session_id")
+                .unwrap_or("main")
+                .to_string(),
+            current_ingress_title: str_or(val, "currentIngressTitle", "current_ingress_title")
+                .unwrap_or("当前活跃会话")
+                .to_string(),
+            pending_prompt: saved_prompt,
+        });
+    });
+    let Some(()) = (!needs_ingress_confirm).then_some(()) else { return; };
     let returned_sid = val
         .get("decision")
         .and_then(|d| str_or(d, "sessionId", "session_id"))

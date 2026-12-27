@@ -3186,6 +3186,13 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     mux::mux2(s.title.trim().is_empty(), s.session_id.as_str(), s.title.as_str()),
                 );
                 let dot = mux::mux2(s.has_live_task, r#"<span class="dot live"></span>"#, "");
+                let ingress_tag = mux::mux2(
+                    !vm.session_strip_is_ceo
+                        && vm.session_strip_items.len() > 1
+                        && s.accepts_external_ingress,
+                    r#"<span class="v2-sess-ingress-tag" title="当前唯一外部接收会话" style="margin-left:5px;padding:0 5px;border-radius:999px;font-size:10px;border:1px solid var(--line-2);opacity:0.85;">外部接收</span>"#,
+                    "",
+                );
                 let arch = mux::mux2_lazy(
                     !(vm.session_strip_is_ceo && s.is_main),
                     s,
@@ -3199,7 +3206,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     |_| String::new(),
                 );
                 strip.push_str(&format!(
-                    r#"<div class="v2-sess-chip{act_cls}"><button type="button" class="v2-sess-chip-btn" data-select-chat-session="{}" data-chat-agent-key="{}">{dot}<span>{}</span></button>{arch}</div>"#,
+                    r#"<div class="v2-sess-chip{act_cls}"><button type="button" class="v2-sess-chip-btn" data-select-chat-session="{}" data-chat-agent-key="{}">{dot}<span>{}</span>{ingress_tag}</button>{arch}</div>"#,
                     escape_html(&s.session_id),
                     escape_html(vm.active_agent_key),
                     escape_html(label),
@@ -3221,6 +3228,36 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 |_| String::new(),
             ));
             strip.push_str("</div>");
+            let cur_non_ingress = (!vm.session_strip_is_ceo)
+                .then(|| {
+                    let active = vm
+                        .session_strip_items
+                        .iter()
+                        .find(|s| s.session_id == vm.active_session_id)?;
+                    let other_ingress = vm
+                        .session_strip_items
+                        .iter()
+                        .find(|s| s.accepts_external_ingress && s.session_id != vm.active_session_id)?;
+                    (!active.accepts_external_ingress).then_some(other_ingress)
+                })
+                .flatten();
+            strip.push_str(&mux::mux_opt_lazy(
+                cur_non_ingress,
+                |ing| {
+                    let ing_title = mux::mux2(
+                        ing.title.trim().is_empty(),
+                        ing.session_id.as_str(),
+                        ing.title.as_str(),
+                    );
+                    format!(
+                        r#"<div class="context-notice-pill v2-ingress-readonly-banner" role="status" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line-1);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span>历史会话（只读）· 当前外部接收由「{}」负责</span><button type="button" class="mini-pill-action" data-revive-chat-session="{}" data-chat-agent-key="{}">复活并接管外部接收</button></div>"#,
+                        escape_html(ing_title),
+                        escape_html(vm.active_session_id),
+                        escape_html(vm.active_agent_key),
+                    )
+                },
+                String::new,
+            ));
             strip
         },
         |_| String::new(),
@@ -3920,5 +3957,89 @@ mod tests {
         let reclosed_html = render_borderless_stream_chip(&store).unwrap();
         assert!(reclosed_html.contains(r#"data-toggle-fold="live_stream:task-live-chev" aria-expanded="false""#), "{reclosed_html}");
         assert!(reclosed_html.contains(r#"<span class="v2-fold-badge-lbl">展开</span><span class="v2-fold-badge-arrow">▸</span>"#), "{reclosed_html}");
+    }
+
+    #[test]
+    fn non_ingress_session_shows_revive_banner_and_confirm_modal_flow() {
+        let mut store = UiV2AppStore::new(1280);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.live_sync_enabled = true;
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "proj-ing".into();
+        store.active_agent_key = "proj-ing:explicit".into();
+        store.active_session_id = "main".into();
+        store.sessions_by_agent.insert(
+            "proj-ing:explicit".into(),
+            vec![
+                crate::store::ChatSessionSummary {
+                    session_id: "main".into(),
+                    title: "旧主会话".into(),
+                    is_main: true,
+                    is_sub_session: false,
+                    has_live_task: false,
+                    accepts_external_ingress: false,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-26T00:00:00Z".into(),
+                    archived: false,
+                },
+                crate::store::ChatSessionSummary {
+                    session_id: "sess-new".into(),
+                    title: "新活跃会话".into(),
+                    is_main: false,
+                    is_sub_session: false,
+                    has_live_task: true,
+                    accepts_external_ingress: true,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-26T01:00:00Z".into(),
+                    archived: false,
+                },
+            ],
+        );
+
+        let stream_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(stream_html.contains("外部接收"), "{stream_html}");
+        assert!(stream_html.contains("历史会话（只读）"), "{stream_html}");
+        assert!(stream_html.contains("新活跃会话"), "{stream_html}");
+        assert!(stream_html.contains(r#"data-revive-chat-session="main""#), "{stream_html}");
+
+        store.pending_ingress_transfer = Some(crate::store::PendingIngressTransfer {
+            agent_key: "proj-ing:explicit".into(),
+            target_session_id: "main".into(),
+            target_title: "旧主会话".into(),
+            current_ingress_session_id: "sess-new".into(),
+            current_ingress_title: "新活跃会话".into(),
+            pending_prompt: Some("继续旧任务".into()),
+        });
+        let shell_html = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(shell_html.contains(r#"id="ha-ingress-transfer-modal""#), "{shell_html}");
+        assert!(shell_html.contains(r#"data-ui-act="confirm-ingress-transfer""#), "{shell_html}");
+        assert!(shell_html.contains(r#"data-ui-act="cancel-ingress-transfer""#), "{shell_html}");
+
+        store.pending_http_effects.clear();
+        let _patches = store
+            .apply_action(UiV2Action::ConfirmIngressTransfer)
+            .unwrap();
+        assert!(store.pending_ingress_transfer.is_none());
+        assert_eq!(store.pending_http_effects.len(), 1);
+        assert_eq!(store.pending_http_effects[0].tag, "chat_send");
+        assert!(store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("\"confirmTransferIngress\":true"));
+
+        store.pending_ingress_transfer = Some(crate::store::PendingIngressTransfer {
+            agent_key: "proj-ing:explicit".into(),
+            target_session_id: "main".into(),
+            target_title: "旧主会话".into(),
+            current_ingress_session_id: "sess-new".into(),
+            current_ingress_title: "新活跃会话".into(),
+            pending_prompt: None,
+        });
+        let _patches = store
+            .apply_action(UiV2Action::CancelIngressTransfer)
+            .unwrap();
+        assert!(store.pending_ingress_transfer.is_none());
     }
 }

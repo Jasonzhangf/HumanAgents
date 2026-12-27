@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="8552f98d0a919bef" />
+  <meta name="ha-ui-build-id" content="36ccb67e14a0e32d" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -846,7 +846,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
     let globalSearchDebounceTimer = 0;
     const localSearchDebounceTimers = new Map();
     function inferShellTier(widthPx) {
@@ -2641,6 +2641,14 @@
         dispatchAction({ act: 'dismiss_danger' }, true);
         return;
       }
+      if (ds.uiAct === 'confirm-ingress-transfer') {
+        dispatchAction({ act: 'confirm_ingress_transfer' }, true);
+        return;
+      }
+      if (ds.uiAct === 'cancel-ingress-transfer') {
+        dispatchAction({ act: 'cancel_ingress_transfer' }, true);
+        return;
+      }
 
       if (btn.classList.contains('live-del-row') && ds.taskCard && !ds.drillTask && !ds.taskAct) {
         blurDrawerInputOnUserCommit();
@@ -2925,6 +2933,16 @@
           act: 'archive_chat_session',
           agent_key: ds.chatAgentKey || '',
           session_id: ds.archiveChatSession,
+        });
+      }
+      if (ds.reviveChatSession) {
+        ev.stopPropagation();
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'revive_chat_session',
+          agent_key: ds.chatAgentKey || '',
+          session_id: ds.reviveChatSession,
+          confirm_transfer: false,
         });
       }
       if (ds.sessionSubview) {
