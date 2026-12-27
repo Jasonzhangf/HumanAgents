@@ -30,11 +30,11 @@ axum.workspace = true
 tower-http = { version = "0.6", features = ["compression-gzip"] }
 reqwest.workspace = true
 uuid.workspace = true
+chrono.workspace = true
 mimalloc.workspace = true
 
 [build-dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }
 
 [dev-dependencies]
-chrono.workspace = true
 ring = "0.17"

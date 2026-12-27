@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227",
+  "phase": "verified_green",
+  "bug_id": "BUG-HA-SWARM-FANOUT-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test s5_turn_context_concurrency_notice parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout ... FAILED\n\nfailures:\n\n---- parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout stdout ----\n\nthread 'parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout' (190218584) panicked at crates/ha-operators/tests/s5_turn_context_concurrency_notice.rs:83:9:\nconcurrency notice missing `swarm.spawn(role=\"worker\", shards=[...])`: <project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"8\" maxParallelFanout=\"7\" berserkMode=\"false\">\n当前项目 Swarm 并发策略：总并发 8，同时并行活跃 Worker 上限为 7 路，狂暴模式已关闭（默认）。显式 Agent 请将单条用户需求整体交给 1 个隐式 Lead 统一拆解、调度 Worker 并收口交付，不要把同一个用户需求散出多个并行 Lead（同项目内互相独立的多个用户需求仍可各自拥有 1 个 Lead）。\n</project-swarm-concurrency>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-operators)\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 35s\n     Running tests/s5_turn_context_concurrency_notice.rs (/Volumes/Intel/cargo-target/debug/deps/s5_turn_context_concurrency_notice-bb4cf3685b1d716b)\nerror: test failed, to rerun pass `-p ha-operators --test s5_turn_context_concurrency_notice`\n",
+    "ran_at": "2026-12-27T21:18:16Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test kv_cache_multi_agent_blackbox blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints ... FAILED\n\nfailures:\n\n---- blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints stdout ----\n\nthread 'blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints' (190252216) panicked at crates/ha-runtime/tests/kv_cache_multi_agent_blackbox.rs:776:9:\nlive <project-swarm-concurrency> notice must include `shards=[...]`: {\"content\":\"<project-swarm-concurrency mode=\\\"parallel\\\" maxConcurrency=\\\"8\\\" maxParallelFanout=\\\"7\\\" berserkMode=\\\"false\\\">\\n当前项目 Swarm 并发策略：总并发 8，同时并行活跃 Worker 上限为 7 路，狂暴模式已关闭（默认）。显式 Agent 请将单条用户需求整体交给 1 个隐式 Lead 统一拆解、调度 Worker 并收口交付，不要把同一个用户需求散出多个并行 Lead（同项目内互相独立的多个用户需求仍可各自拥有 1 个 Lead）。\\n</project-swarm-concurrency>\",\"role\":\"user\"}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.20s\n\n",
+    "stderr_tail": "config v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-config)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-types)\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-store)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-operators)\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 44s\n     Running tests/kv_cache_multi_agent_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/kv_cache_multi_agent_blackbox-5fd69728eefa5ab7)\nerror: test failed, to rerun pass `-p ha-runtime --test kv_cache_multi_agent_blackbox`\n",
+    "ran_at": "2026-12-27T21:20:23Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test s5_turn_context_concurrency_notice parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.69s\n     Running tests/s5_turn_context_concurrency_notice.rs (/Volumes/Intel/cargo-target/debug/deps/s5_turn_context_concurrency_notice-bb4cf3685b1d716b)\n",
+    "ran_at": "2026-12-27T21:21:24Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test kv_cache_multi_agent_blackbox blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.19s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/swarm-concurrency-notice-and-boot-banner-20261227/crates/ha-runtime)\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.38s\n     Running tests/kv_cache_multi_agent_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/kv_cache_multi_agent_blackbox-5fd69728eefa5ab7)\n",
+    "ran_at": "2026-12-27T21:22:21Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 606,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 125,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 279,
+    "sealed_refs": 8,
+    "indexed_files": 280,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-27T21:22:25Z",
+  "bug_bound_at": "2026-12-27T21:20:23Z",
+  "verified_at": "2026-12-27T21:22:25Z"
+}
