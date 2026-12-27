@@ -4,6 +4,7 @@
 //! edge adapters reach orchestration through `KernelRuntime`.
 pub mod plugins;
 pub mod plugin_host;
+pub mod upgrade_inbox;
 use std::path::PathBuf;
 mod boot_graph;
 mod boot_recovery;
@@ -205,6 +206,7 @@ pub(crate) struct RuntimeConfigState {
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
     pub(crate) memory_audit_trigger_mode: ha_types::MemoryAuditTriggerMode,
     pub(crate) stats_timezone: String,
+    pub(crate) self_source_repo_path: Option<String>,
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) policy_overrides: ha_operators::fsm::RuntimePolicyTableOverride,
     pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
@@ -354,6 +356,7 @@ pub struct KernelRuntime {
     pub cua_bridge: Arc<cua_bridge::CuaBridgeManager>,
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub plugin_host: Arc<plugin_host::PluginHost>,
+    pub upgrade_inbox: Arc<upgrade_inbox::UpgradeInboxStore>,
     pub(crate) plugins: plugins::RuntimePluginRegistry,
     pub(crate) config_state: RwLock<RuntimeConfigState>,
     pub(crate) workspaces_state: RwLock<WorkspaceRegistryState>,
@@ -440,7 +443,6 @@ impl KernelRuntime {
             );
         }
         let store = JsonlStore::new(&config.data_root);
-        let workspaces = load_or_init_workspaces(&config);
         let (
             saved_sandbox,
             saved_overrides,
@@ -448,7 +450,9 @@ impl KernelRuntime {
             saved_busy_input_mode,
             saved_stats_timezone,
             saved_memory_audit_trigger_mode,
+            saved_self_source_repo_path,
         ) = load_runtime_settings(&config.data_root);
+        let workspaces = load_or_init_workspaces(&config, saved_self_source_repo_path.as_deref());
         let initial_memory_audit_trigger_mode =
             saved_memory_audit_trigger_mode.unwrap_or(config.memory_audit_trigger_mode);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
@@ -525,6 +529,7 @@ impl KernelRuntime {
             ),
         );
         let plugin_host = Arc::new(plugin_host::PluginHost::new(&config.data_root));
+        let upgrade_inbox = Arc::new(upgrade_inbox::UpgradeInboxStore::new(&config.data_root));
         let runtime = Arc::new(Self {
             config,
             store,
@@ -533,6 +538,7 @@ impl KernelRuntime {
             cua_bridge,
             connection_routes,
             plugin_host,
+            upgrade_inbox,
             plugins: plugins::RuntimePluginRegistry::new(),
             config_state: RwLock::new(RuntimeConfigState {
                 project_overrides: saved_overrides,
@@ -542,6 +548,7 @@ impl KernelRuntime {
                 busy_input_mode: saved_busy_input_mode,
                 memory_audit_trigger_mode: initial_memory_audit_trigger_mode,
                 stats_timezone: saved_stats_timezone,
+                self_source_repo_path: saved_self_source_repo_path,
                 safety_guard: initial_safety_guard,
                 policy_overrides: initial_policy_overrides,
                 power_mode: initial_power_mode,

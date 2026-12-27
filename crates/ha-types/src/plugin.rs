@@ -240,3 +240,80 @@ pub struct SidecarHealthReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
+
+/// Lifecycle status for durable human-gated upgrade requests (`upgrade_inbox.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpgradeInboxStatus {
+    #[default]
+    PendingApproval,
+    Approved,
+    InProgress,
+    RehearsalPassed,
+    Completed,
+    Rejected,
+}
+
+impl UpgradeInboxStatus {
+    pub fn parse_wire(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "pendingApproval" | "pending_approval" => Some(Self::PendingApproval),
+            "approved" => Some(Self::Approved),
+            "inProgress" | "in_progress" => Some(Self::InProgress),
+            "rehearsalPassed" | "rehearsal_passed" => Some(Self::RehearsalPassed),
+            "completed" => Some(Self::Completed),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Rejected)
+    }
+}
+
+/// Durable cross-agent upgrade request persisted inside `~/.humanagent/upgrade_inbox.json`.
+/// Zero custom SHA-256 hashes (uses normalized deterministic `dedupKey`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeRequestRecord {
+    pub request_id: String,
+    pub dedup_key: String,
+    pub target_plugin: String,
+    /// `"low_risk_plugin" | "high_risk_plugin" | "kernel_ota"`
+    pub category: String,
+    pub summary: String,
+    pub desired_capability: String,
+    #[serde(default)]
+    pub evidence_refs: Vec<String>,
+    #[serde(default)]
+    pub reporters: Vec<String>,
+    pub report_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triage_summary: Option<String>,
+    pub status: UpgradeInboxStatus,
+    #[serde(default)]
+    pub auto_promote_low_risk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rehearsal_receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_reason: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+}
+
+/// Single authoritative persisted state for `~/.humanagent/upgrade_inbox.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeInboxState {
+    #[serde(default)]
+    pub requests: Vec<UpgradeRequestRecord>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}

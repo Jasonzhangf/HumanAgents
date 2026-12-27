@@ -604,10 +604,56 @@ fn q_plugin_list((st, _q): ResourceQueryCall) -> QueryFuture {
                     "rsiAutoEvolveEnabled".to_string(),
                     json!(st.runtime.is_rsi_auto_evolve_enabled()),
                 );
+                obj.insert(
+                    "selfSourceRepoPath".to_string(),
+                    json!(st.runtime.self_source_repo_path()),
+                );
+                obj.insert(
+                    "selfSourceProjectId".to_string(),
+                    json!(st.runtime.self_source_project_id()),
+                );
             }
             v
         }
         Err(err) => json!({ "ok": false, "error": err }),
+    })
+}
+
+fn q_plugin_cordis_graph((_st, _q): ResourceQueryCall) -> QueryFuture {
+    // TODO(merge): wire rt.plugin_host.cordis_snapshot()
+    sync_json(|| {
+        json!({
+            "ok": true,
+            "fibers": [],
+            "services": [],
+            "scopes": [],
+            "lkgRetention": 3,
+        })
+    })
+}
+
+fn q_upgrade_inbox_list((st, q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || {
+        let status_filter = match opt_q(&q, "status") {
+            Some(raw) => match ha_types::UpgradeInboxStatus::parse_wire(raw) {
+                Some(s) => Some(s),
+                None => {
+                    return json!({
+                        "ok": false,
+                        "error": format!("invalid `status` filter: '{raw}'"),
+                    });
+                }
+            },
+            None => None,
+        };
+        let limit = opt_q(&q, "limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50)
+            .clamp(1, 500);
+        match st.runtime.upgrade_inbox.list_requests(status_filter, limit) {
+            Ok(requests) => json!({ "ok": true, "requests": requests }),
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
     })
 }
 
@@ -719,6 +765,8 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("hot_override.telemetry", "HotOverrideAsset", None, "readonly_query", &["action", "kind", "id", "taskId", "sinceHours", "onlyFailures", "limit"], q_hot_override_telemetry),
     q_row("plugin.list", "DynamicPlugin", None, "readonly_query", &[], q_plugin_list),
     q_row("plugin.rehearsal_receipts", "DynamicPlugin", None, "readonly_query", &["pluginId", "limit"], q_plugin_rehearsal_receipts),
+    q_row("plugin.cordis_graph", "DynamicPlugin", None, "readonly_query", &[], q_plugin_cordis_graph),
+    q_row("upgrade.inbox_list", "UpgradeInbox", None, "readonly_query", &["status", "limit"], q_upgrade_inbox_list),
 ];
 
 const fn compile_resource_query_catalog_rows(

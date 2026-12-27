@@ -1229,6 +1229,22 @@ fn op_runtime_set_memory_audit_trigger_mode((st, _, body): ResourceOpCall) -> Re
     sync_ok(parse_mode_field(&body).map(|m| json!({ "ok": true, "memoryAuditTriggerMode": st.runtime.set_memory_audit_trigger_mode(m) })))
 }
 
+fn op_runtime_set_self_source_repo((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+    let raw = body
+        .get("selfSourceRepoPath")
+        .and_then(Value::as_str);
+    ResourceOpOutcome::Ready(match st.runtime.set_self_source_repo_path(raw) {
+        Ok(effective) => Json(json!({
+            "ok": true,
+            "selfSourceRepoPath": effective,
+            "selfSourceProjectId": st.runtime.self_source_project_id(),
+            "selfSourceTechMasterAgentKey": st.runtime.self_source_tech_master_agent_key(),
+        }))
+        .into_response(),
+        Err(err) => super::json_ok_or_bad_request::<String>(Err(err.to_string())),
+    })
+}
+
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let allow_inference = opt_bool(&body, "allowInference", false);
     let gate = st.runtime.resolve_startup_inference_gate(allow_inference);
@@ -1628,6 +1644,94 @@ fn op_plugin_set_auto_evolve((st, _id, body): ResourceOpCall) -> ResourceOpOutco
         Ok(val) => Json(json!({ "ok": true, "rsiAutoEvolveEnabled": val })).into_response(),
         Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
     })
+}
+
+fn op_upgrade_approve((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let request_id = opt_str(&body, "requestId")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty() && trimmed != "global").then(|| trimmed.to_string())
+        })
+        .unwrap_or_default();
+    if request_id.is_empty() {
+        return ResourceOpOutcome::Ready(super::json_ok_or_bad_request::<String>(Err(
+            "upgrade.approve requires non-empty `requestId`".into(),
+        )));
+    }
+    let auto_promote_low_risk = body
+        .get("autoPromoteLowRisk")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    ResourceOpOutcome::Ready(
+        match st
+            .runtime
+            .upgrade_inbox
+            .approve_request(&request_id, auto_promote_low_risk, "human")
+        {
+            Ok(record) => {
+                if let Some(tm_key) = st.runtime.self_source_tech_master_agent_key() {
+                    let project_id = st.runtime.self_source_project_id();
+                    if let Err(err) = st.runtime.enqueue_inbox_item(
+                        ha_runtime::inbox::InboxEnqueueInput {
+                            target_agent_key: tm_key,
+                            project_id,
+                            category: ha_types::InboxCategory::Approval,
+                            priority: ha_types::InboxPriority::P1,
+                            title: format!("升级请求已获批：{request_id}"),
+                            summary: format!(
+                                "目标：{}；摘要：{}；建议工作树：{}；autoPromoteLowRisk={}",
+                                record.target_plugin,
+                                record.summary,
+                                record.worktree_hint.as_deref().unwrap_or(""),
+                                record.auto_promote_low_risk,
+                            ),
+                            source: "upgrade.approve".to_string(),
+                            dedupe_key: Some(format!("upgrade-approved:{request_id}")),
+                            ref_task_id: None,
+                            ref_ticket_id: None,
+                        },
+                    ) {
+                        eprintln!(
+                            "[ha-server][upgrade.approve] failed to enqueue TechMaster wake notice for {request_id}: {err}"
+                        );
+                    }
+                }
+                Json(json!({ "ok": true, "request": record })).into_response()
+            }
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        },
+    )
+}
+
+fn op_upgrade_reject((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    let request_id = opt_str(&body, "requestId")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty() && trimmed != "global").then(|| trimmed.to_string())
+        })
+        .unwrap_or_default();
+    if request_id.is_empty() {
+        return ResourceOpOutcome::Ready(super::json_ok_or_bad_request::<String>(Err(
+            "upgrade.reject requires non-empty `requestId`".into(),
+        )));
+    }
+    let reason = opt_str(&body, "reason");
+    ResourceOpOutcome::Ready(
+        match st
+            .runtime
+            .upgrade_inbox
+            .reject_request(&request_id, reason, "human")
+        {
+            Ok(record) => Json(json!({ "ok": true, "request": record })).into_response(),
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        },
+    )
 }
 
 fn op_connection_route_probe((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -2221,6 +2325,8 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("plugin.promote", "DynamicPlugin", None, "human_ui_only", op_plugin_promote),
     op_row("plugin.rollback", "DynamicPlugin", None, "human_ui_only", op_plugin_rollback),
     op_row("plugin.set_auto_evolve", "DynamicPlugin", None, "human_ui_only", op_plugin_set_auto_evolve),
+    op_row("upgrade.approve", "UpgradeInbox", None, "human_ui_only", op_upgrade_approve),
+    op_row("upgrade.reject", "UpgradeInbox", None, "human_ui_only", op_upgrade_reject),
     op_row("qqbot.qr_start", "Gateway", None, "human_ui_only", op_qqbot_qr_start),
     op_row("qqbot.qr_cancel", "Gateway", None, "human_ui_only", op_qqbot_qr_cancel),
     op_row("qqbot.pair_code", "Gateway", None, "human_ui_only", op_qqbot_pair_code),
@@ -2240,6 +2346,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("runtime.set_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_mode),
     op_row("runtime.set_busy_input_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_busy_input_mode),
     op_row("runtime.set_memory_audit_trigger_mode", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_memory_audit_trigger_mode),
+    op_row("runtime.set_self_source_repo", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_self_source_repo),
     op_row("runtime.resolve_startup_gate", "PauseAndGateState", None, "human_ui_only", op_runtime_resolve_startup_gate),
     op_row("runtime.stop_all", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_all),
     op_row("runtime.resume_all", "PauseAndGateState", None, "human_ui_only", op_runtime_resume_all),
@@ -2406,6 +2513,9 @@ mod tests {
             "plugin.rehearse",
             "plugin.promote",
             "plugin.rollback",
+            "upgrade.approve",
+            "upgrade.reject",
+            "runtime.set_self_source_repo",
         ] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve in op catalog");
             assert!(ha_config::HTTP_UI_OP_CONTRACT_TABLE

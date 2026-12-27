@@ -716,8 +716,10 @@ pub struct ProjectNode {
     pub id: String,
     pub name: String,
     pub cwd: String,
-    #[serde(default, rename = "nameLocked")]
+    #[serde(default)]
     pub name_locked: bool,
+    #[serde(default)]
+    pub is_self_source: bool,
     #[serde(default)]
     pub live_task_count: usize,
     #[serde(default = "default_proj_true")]

@@ -4,7 +4,8 @@ use ha_operators::fsm::turn_tool_policy_op::{resolve_tool_surface, resolve_turn_
 use ha_operators::fsm::TurnToolPolicyInput;
 use ha_operators::provider_routing_op::role_routing_key_for_task;
 use ha_operators::runtime_policy_tables::{
-    default_agent_nodes_for_project, is_retired_standalone_agent_role,
+    default_agent_nodes_for_project, default_agent_nodes_for_project_scoped,
+    is_retired_standalone_agent_role, reconcile_default_agents_scoped,
 };
 use ha_operators::task_ops::{task_create_op, TaskCreateInput};
 use ha_store::JsonlStore;
@@ -98,18 +99,137 @@ fn tech_master_mode_task_stays_root_task_with_policy_lens_and_routing() {
 }
 
 #[test]
-fn retired_tech_master_standalone_agent_is_not_seeded() {
+fn exclusive_self_source_project_seeds_and_reconciles_tech_master() {
     assert!(is_retired_standalone_agent_role("tech_master"));
     for (project, is_global) in [("global", true), ("p1", false)] {
         let nodes = default_agent_nodes_for_project(project, is_global);
         assert!(
             nodes.iter().all(|a| a.role != "tech_master"),
-            "standalone tech_master must not be seeded for {project}"
+            "standalone tech_master must not be seeded for non-self-source {project}"
         );
     }
-    assert!(ConsoleAgentRole::is_retired_standalone_agent_key("p1:tech_master"));
-    assert!(ConsoleAgentRole::is_retired_standalone_agent_key("global:tech_master"));
-    assert!(!ConsoleAgentRole::is_retired_standalone_agent_key("p1:explicit"));
+
+    // Global never gets tech_master even if is_self_source=true.
+    let global_nodes = default_agent_nodes_for_project_scoped("global", true, true);
+    assert!(global_nodes.iter().all(|a| a.role != "tech_master"));
+
+    // Only the self-source non-global project gets both explicit and tech_master.
+    let self_nodes = default_agent_nodes_for_project_scoped("ha-self", false, true);
+    assert!(self_nodes.iter().any(|a| a.key == "ha-self:explicit"));
+    let tm = self_nodes
+        .iter()
+        .find(|a| a.key == "ha-self:tech_master")
+        .expect("self-source project must seed tech_master");
+    assert_eq!(tm.role, "tech_master");
+    assert_eq!(tm.name, "TechMaster · 升级官");
+
+    // Reconciling strips tech_master from non-source and global, ensures on self-source.
+    let mut non_source = self_nodes.clone();
+    assert!(reconcile_default_agents_scoped(&mut non_source, "other", false, false));
+    assert!(non_source.iter().all(|a| a.role != "tech_master"));
+
+    let mut global_existing = vec![tm.clone()];
+    assert!(reconcile_default_agents_scoped(&mut global_existing, "global", true, true));
+    assert!(global_existing.iter().all(|a| a.role != "tech_master"));
+
+    let mut self_existing = default_agent_nodes_for_project_scoped("ha-self", false, false);
+    assert!(reconcile_default_agents_scoped(&mut self_existing, "ha-self", false, true));
+    assert!(self_existing.iter().any(|a| a.key == "ha-self:tech_master"));
+}
+
+#[tokio::test]
+async fn runtime_self_source_binding_and_upgrade_authority_are_fail_closed() {
+    let guard = TempDirGuard::new("ha-tm-self-source");
+    let repo_a = guard.0.join("repo-a");
+    let repo_b = guard.0.join("repo-b");
+    std::fs::create_dir_all(&repo_a).unwrap();
+    std::fs::create_dir_all(&repo_b).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(guard.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = std::sync::Arc::new(ha_runtime::KernelRuntime::new(cfg, true));
+    let ws_a = rt.create_workspace_with_machine("RepoA", &repo_a.display().to_string(), None, None);
+    let ws_b = rt.create_workspace_with_machine("RepoB", &repo_b.display().to_string(), None, None);
+    let pid_a = ws_a.projects[0].id.clone();
+    let pid_b = ws_b.projects[0].id.clone();
+
+    // Initially neither temp repo matches compiled self-source root.
+    assert_eq!(rt.self_source_project_id(), None);
+    assert_eq!(rt.self_source_tech_master_agent_key(), None);
+
+    // Point self-source to repo_a: only pid_a gets isSelfSource=true and tech_master.
+    rt.set_self_source_repo_path(Some(&repo_a.display().to_string()))
+        .unwrap();
+    assert_eq!(rt.self_source_project_id().as_deref(), Some(pid_a.as_str()));
+    assert_eq!(
+        rt.self_source_tech_master_agent_key().as_deref(),
+        Some(format!("{pid_a}:tech_master").as_str())
+    );
+    let reg = rt.list_workspaces();
+    let pa = reg.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_a).unwrap();
+    let pb = reg.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_b).unwrap();
+    assert!(pa.is_self_source);
+    assert!(!pb.is_self_source);
+    assert!(pa.agents.iter().any(|a| a.key == format!("{pid_a}:tech_master")));
+    assert!(pb.agents.iter().all(|a| a.role != "tech_master"));
+
+    // Verify op_contract_table excludes CEO and SUB_TECH_MASTER from mutating plugin.* tools.
+    for tool in ["plugin.stage", "plugin.rehearse", "plugin.promote", "plugin.rollback"] {
+        let row = ha_config::lookup_op_contract(tool).expect("plugin tool contract");
+        assert!(row.roles.contains(ha_config::RoleSurfaceMask::TECH_MASTER));
+        assert!(!row.roles.contains(ha_config::RoleSurfaceMask::CEO));
+        assert!(!row.roles.contains(ha_config::RoleSurfaceMask::SUB_TECH_MASTER));
+    }
+    let inspect = ha_config::lookup_op_contract("plugin.inspect").unwrap();
+    assert!(inspect.roles.contains(ha_config::RoleSurfaceMask::CEO));
+    assert!(inspect.roles.contains(ha_config::RoleSurfaceMask::TECH_MASTER));
+
+    // Verify runtime dispatch rejects global:ceo and explicit callers with UPGRADE_AUTHORITY_DENIED.
+    let task_ceo = rt
+        .create_task(
+            TaskCreateInput {
+                title: "CEO write ban check".into(),
+                directive: "Check".into(),
+                project_id: Some("global".into()),
+                agent_key: Some("global:ceo".into()),
+                initial_owner: Some("global:ceo".into()),
+                creator_id: Some("user".into()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let call = ha_types::ToolCall {
+        call_id: "c1".into(),
+        name: "plugin.rollback".into(),
+        arguments: [("pluginId".into(), serde_json::json!("demo"))].into_iter().collect(),
+    };
+    let denied = rt
+        .handle_kernel_tool(&task_ceo.snapshot.task_id, &task_ceo.snapshot, "global:ceo", &call, &[])
+        .await
+        .expect("plugin.rollback must resolve");
+    assert!(!denied.ok);
+    assert!(
+        denied.output.contains("UPGRADE_AUTHORITY_DENIED"),
+        "expected UPGRADE_AUTHORITY_DENIED, got: {}",
+        denied.output
+    );
+
+    // Switch self-source to repo_b: pid_a loses tech_master, pid_b gains it.
+    rt.set_self_source_repo_path(Some(&repo_b.display().to_string()))
+        .unwrap();
+    assert_eq!(rt.self_source_project_id().as_deref(), Some(pid_b.as_str()));
+    let reg2 = rt.list_workspaces();
+    let pa2 = reg2.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_a).unwrap();
+    let pb2 = reg2.workspaces.iter().flat_map(|w| &w.projects).find(|p| p.id == pid_b).unwrap();
+    assert!(!pa2.is_self_source);
+    assert!(pb2.is_self_source);
+    assert!(pa2.agents.iter().all(|a| a.role != "tech_master"));
+    assert!(pb2.agents.iter().any(|a| a.key == format!("{pid_b}:tech_master")));
 }
 
 #[test]
