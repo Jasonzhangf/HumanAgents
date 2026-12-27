@@ -539,7 +539,21 @@ fn first_positional_after_flags<'a>(tokens: &'a [&'a str], start: usize) -> Opti
         let tok = tokens[i];
         if matches!(
             tok,
-            "--repo" | "--base" | "--mode" | "--merge-method" | "--title" | "--body" | "--body-file" | "--project" | "--branch" | "--prefix" | "--playground" | "--date"
+            "--repo"
+                | "--base"
+                | "--mode"
+                | "--merge-method"
+                | "--title"
+                | "--body"
+                | "--body-file"
+                | "--project"
+                | "--branch"
+                | "--prefix"
+                | "--playground"
+                | "--date"
+                | "--path"
+                | "--owner"
+                | "--min-age"
         ) {
             i += 2;
             continue;
@@ -551,6 +565,38 @@ fn first_positional_after_flags<'a>(tokens: &'a [&'a str], start: usize) -> Opti
         return Some(tok);
     }
     None
+}
+
+fn strip_date_suffix(label: &str) -> &str {
+    if label.len() > 9 {
+        let split_at = label.len() - 9;
+        let bytes = label.as_bytes();
+        if bytes[split_at] == b'-' && bytes[split_at + 1..].iter().all(u8::is_ascii_digit) {
+            return &label[..split_at];
+        }
+    }
+    label
+}
+
+fn extract_wt_clean_paths<'a>(tokens: &'a [&'a str]) -> Vec<&'a str> {
+    let mut paths = Vec::new();
+    let mut i = 1;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok == "--path" {
+            if let Some(val) = tokens.get(i + 1) {
+                paths.push(*val);
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = tok.strip_prefix("--path=") {
+            if !val.is_empty() {
+                paths.push(val);
+            }
+        }
+        i += 1;
+    }
+    paths
 }
 
 fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) {
@@ -578,7 +624,17 @@ fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) 
             if !has_apply {
                 continue;
             }
-            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
+            let targeted_paths = extract_wt_clean_paths(&tokens);
+            if !targeted_paths.is_empty() {
+                for raw in targeted_paths {
+                    let label = basename(raw.trim_matches(|c| c == '"' || c == '\'').trim_end_matches('/'));
+                    let stripped = strip_date_suffix(label);
+                    remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
+                    if stripped != label {
+                        remove_resource_by_key(open_worktrees, &format!("worktree:{stripped}"));
+                    }
+                }
+            } else if let Some(slug) = first_positional_after_flags(&tokens, 1) {
                 let key = format!("worktree:{slug}");
                 remove_resource_by_key(open_worktrees, &key);
             } else {
@@ -957,7 +1013,7 @@ pub fn format_in_use_resource_reminder(ledger: &TaskResourceLedger) -> Option<St
             .map(|r| r.label.as_str())
             .collect();
         parts.push(format!(
-            "PR merged via `gh pr merge` while worktree(s) remain open: {}. Clean up via `wt-clean --apply` / `git worktree remove` when done, and prefer `wt-ship --mode pr` next time.",
+            "PR merged via `gh pr merge` while worktree(s) remain open: {}. Clean up your own tree via `wt-clean --path <path> --apply` / `git worktree remove <path>` (never blanket `wt-clean --apply`), and prefer `wt-ship --mode pr` next time.",
             wts.join(", ")
         ));
     }
@@ -1058,12 +1114,12 @@ pub fn format_closeout_resource_reminder(
             .collect();
         if ledger.used_direct_gh_pr_merge_with_open_worktree {
             lines.push(format!(
-                "- Tracked worktree(s) left open after direct `gh pr merge` (bypassed `wt-ship`): {} — recycle via `wt-clean --apply` / `git worktree remove`, or state handoff owner in `note`.",
+                "- Tracked worktree(s) left open after direct `gh pr merge` (bypassed `wt-ship`): {} — recycle your own tree via `wt-clean --path <path> --apply` / `git worktree remove <path>` (never blanket `wt-clean --apply`), or state handoff owner in `note`.",
                 items.join(", ")
             ));
         } else {
             lines.push(format!(
-                "- Tracked worktree(s): {} — recycle via `wt-ship` / `wt-clean --apply`, or state handoff owner in `note` (runtime never auto-deletes).",
+                "- Tracked worktree(s): {} — recycle your own tree via `wt-ship` / `wt-clean --path <path> --apply`, or state handoff owner in `note` (runtime never auto-deletes).",
                 items.join(", ")
             ));
         }
@@ -1830,11 +1886,34 @@ mod tests {
         assert!(l2.used_direct_gh_pr_merge_with_open_worktree);
         let in_use = format_in_use_resource_reminder(&l2).expect("in-use reminder");
         assert!(in_use.contains("gh pr merge"));
-        assert!(in_use.contains("wt-clean --apply"));
+        assert!(in_use.contains("wt-clean --path <path> --apply"));
         let closeout = format_closeout_resource_reminder(&l2, true);
         assert!(closeout.contains("bypassed `wt-ship`"));
+        assert!(closeout.contains("wt-clean --path <path> --apply"));
 
-        // wt-clean --apply clears tracked open worktrees and gh_pr_merge flag.
+        // Targeted wt-clean --path --apply removes only matching worktree (with date suffix stripped).
+        let two_wts = vec![
+            tool_call_entry(
+                1,
+                "exec_command",
+                json!({ "command": "wt-new my-wt" }),
+            ),
+            tool_call_entry(
+                2,
+                "exec_command",
+                json!({ "command": "wt-new other-wt" }),
+            ),
+            tool_call_entry(
+                3,
+                "exec_command",
+                json!({ "command": "wt-clean --repo /repo --path /Volumes/extension/playground/demo/my-wt-20261227 --apply" }),
+            ),
+        ];
+        let l_targeted = derive_task_resource_ledger(&two_wts);
+        assert_eq!(l_targeted.open_worktrees.len(), 1);
+        assert_eq!(l_targeted.open_worktrees[0].key, "worktree:other-wt");
+
+        // wt-clean --apply (legacy no --path) clears tracked open worktrees and gh_pr_merge flag.
         let mut applied = merged;
         applied.push(tool_call_entry(
             5,
