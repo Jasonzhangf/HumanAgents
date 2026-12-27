@@ -512,14 +512,14 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         )
     };
     let proj_menu_btn = {
-        let more_ic = render_icon_svg(IconId::ActMore, 15, DotSemantic::None);
+        let more_ic = render_icon_svg(IconId::ActMore, 16, DotSemantic::None);
         format!(
             r#"<button type="button" class="proj-menu-btn icon-only-btn" data-toggle-fold="{}" data-sidebar-project-menu="{esc_id}" aria-expanded="{}" aria-label="项目操作" title="编辑 / 删除项目">{more_ic}</button>"#,
             escape_html(&format!("proj_menu:{}", proj.id)),
             proj.menu_open,
         )
     };
-    let proj_folder_icon = render_icon_svg(IconId::ActFolder, 14, DotSemantic::None);
+    let proj_folder_icon = render_icon_svg(IconId::ActFolder, 17, DotSemantic::None);
     let mut sessions_html = String::new();
     mux::mux2_lazy(
         proj.is_expanded,
@@ -583,7 +583,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
             let local_q = proj.local_query.trim();
             let local_q_lower = local_q.to_lowercase();
             let esc_q = escape_html(&proj.local_query);
-            let search_ic = render_icon_svg(IconId::ToolSearch, 12, DotSemantic::None);
+            let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);
             let clear_btn = mux::mux2_lazy(
                 local_q.is_empty(),
                 (),
