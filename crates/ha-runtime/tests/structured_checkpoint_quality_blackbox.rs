@@ -198,6 +198,7 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
     assert!(p1["queryCommands"]["detail"].as_str().unwrap().contains("action=\"read\""));
     assert!(p1["queryCommands"]["trace"].as_str().unwrap().contains("action=\"trace\""));
     assert!(p1["queryCommands"]["bySeq"].as_str().unwrap().contains("action=\"trace\""));
+    assert!(p1["queryCommands"]["crossTask"].as_str().unwrap().contains("taskId=\"task-...\""));
 
     let snap_after_1 = rt.store.rebuild_task_snapshot(&tid).expect("snap after 1");
     let ckpt1 = snap_after_1
@@ -305,7 +306,23 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         Some(5)
     );
 
-    // 2nd save carries forward parent facts, artifacts, and lookupHistory.
+    // Insert an intermediate empty `turn.end(waiting)` checkpoint between save1 and save2
+    // to prove active-spine lineage inheritance never drops facts, artifacts, or lookups.
+    ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+        &rt.store,
+        &tid,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "waiting on subagent".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+        Some(ha_types::TaskStatus::Waiting),
+    )
+    .expect("append intermediate waiting checkpoint");
+
+    // 2nd save carries forward parent facts, artifacts, and lookupHistory across the empty waiting checkpoint.
     let exec_entry = rt
         .store
         .append(
@@ -376,6 +393,54 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         "stop detail missing prior summary: {}",
         stop_ckpt.detail
     );
+
+    // (e) Cross-task `checkpoint.op(action="trace", taskId=<sibling>, keyword=...)` works at top level.
+    let sibling = rt
+        .create_task(
+            TaskCreateInput {
+                title: "sibling trace target".into(),
+                directive: "Hold sibling evidence".into(),
+                project_id: Some("proj-ckpt-q".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create sibling task");
+    let sib_tid = sibling.snapshot.task_id.clone();
+    let sib_jp = rt.store.journal_path(&sib_tid);
+    rt.store
+        .append(
+            &sib_jp,
+            "tool.result",
+            BTreeMap::from([
+                ("callId".into(), json!("sib-1")),
+                ("name".into(), json!("exec_command")),
+                ("ok".into(), json!(true)),
+                ("output".into(), json!("SIBLING_UNIQUE_TOKEN_8842")),
+            ]),
+        )
+        .expect("append sibling result");
+    let cross_res = call_ckpt_op(
+        &rt,
+        &tid,
+        &after_stop,
+        holder,
+        BTreeMap::from([
+            ("action".into(), json!("trace")),
+            ("taskId".into(), json!(sib_tid)),
+            ("keyword".into(), json!("SIBLING_UNIQUE_TOKEN_8842")),
+        ]),
+    )
+    .await;
+    assert!(cross_res.ok, "cross-task trace failed: {}", cross_res.output);
+    let cross_json: Value = serde_json::from_str(&cross_res.output).expect("cross trace json");
+    assert_eq!(cross_json["taskId"].as_str(), Some(sib_tid.as_str()));
+    assert_eq!(cross_json["traceTotal"].as_u64(), Some(1), "got: {cross_json}");
 
     std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
 }
