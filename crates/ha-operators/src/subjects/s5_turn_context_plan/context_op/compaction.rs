@@ -2,7 +2,7 @@ use super::*;
 
 pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
     format!(
-        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请沿交接与后续原始记录继续执行，不重复已完成的工作；若摘要缺精确行号、命令或报错原文，按需调用 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查原始轨迹，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
     )
 }
 
@@ -18,13 +18,17 @@ pub fn build_live_turn_compaction_instruction(
     }).take(5).collect::<Vec<_>>();
     let completed_brief = render_references(recent.into_iter().rev(), 0, true, &[]);
     format!(
-        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。按以下六节交接，空节写「无」，不得调用工具。\n\n\
+        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。按以下八节交接，空节写「无」，不得调用工具。\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
          - 原文参考：{latest_user_directive}\n\n\
          ## 历史已完成任务摘要（已收口背景，不重复执行）\n\
          {completed_brief}\n\n\
-         ## 当前 Live Turn 进展、文件与工具证据\n\
-         - [精确文件路径:行号、已读/已改内容、已执行命令与关键输出]\n\n\
+         ## 已核验事实与实测证据\n\
+         - [已核实的结论、精确文件路径:行号、关键符号、命令与实测输出]\n\n\
+         ## 重要成果与产物\n\
+         - [已完成的代码改动、提交/PR、构建或验证产物]\n\n\
+         ## 文件与代码查询历史（供回查）\n\
+         - [已查过的文件、检索关键词与关键命令摘要，提醒后续优先回查而非重复搜索]\n\n\
          ## 错误、修复与用户纠偏\n\
          - [遇到的报错、失败分支及已采取或需规避的方案]\n\n\
          ## 未完成事项与下一步（Pending & Next Step）\n\

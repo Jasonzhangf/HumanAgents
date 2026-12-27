@@ -619,6 +619,30 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             if let Some(obj) = resp.as_object_mut() {
                 obj.insert("seq".into(), Value::from(seq_target));
             }
+            let paired_result_seq = entries
+                .iter()
+                .find(|e| e.seq == seq_target && e.kind == "tool.call")
+                .and_then(|e| {
+                    e.data
+                        .get("callId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .and_then(|cid| {
+                    entries
+                        .iter()
+                        .find(|e| {
+                            e.seq > seq_target
+                                && e.kind == "tool.result"
+                                && e.data
+                                    .get("callId")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    == Some(cid)
+                        })
+                        .map(|e| e.seq)
+                });
             match entries.into_iter().find(|e| e.seq == seq_target) {
                 None => {
                     if let Some(obj) = resp.as_object_mut() {
@@ -638,6 +662,9 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                     let total_chars = serialized.chars().count();
                     if let Some(obj) = resp.as_object_mut() {
                         obj.insert("traceFound".into(), Value::Bool(true));
+                        if let Some(rseq) = paired_result_seq {
+                            obj.insert("pairedResultSeq".into(), Value::from(rseq));
+                        }
                         obj.insert("totalChars".into(), Value::from(total_chars));
                         if total_chars <= char_limit && char_offset == 0 {
                             obj.insert("hasMoreChars".into(), Value::Bool(false));
@@ -948,6 +975,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .ok_or("checkpoint.save 需要非空 conclusion")?;
     let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
     let verified_facts = ctx.args.str_vec("verifiedFacts");
+    let artifacts = ctx.args.str_vec("artifacts");
     let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
 
     let snap = load_full_task_snapshot(ctx.rt, ctx.task_id)
@@ -977,6 +1005,34 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
     let journal_from_seq = prev_boundary_seq.saturating_add(1).min(max_seq.max(1));
     let journal_to_seq = max_seq.max(journal_from_seq);
+
+    let span_tool_calls = entries
+        .iter()
+        .filter(|e| e.seq >= journal_from_seq && e.seq <= journal_to_seq && e.kind == "tool.call")
+        .count();
+    if span_tool_calls >= 5 && verified_facts.is_empty() && conclusion.chars().count() < 80 {
+        return Err(format!(
+            "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 conclusion，再执行交接保存。"
+        ));
+    }
+
+    let parent_ckpt = snap
+        .active_checkpoint_id
+        .as_deref()
+        .and_then(|aid| snap.checkpoints.iter().find(|c| c.checkpoint_id == aid));
+    let (merged_facts, merged_artifacts) =
+        ha_operators::checkpoint_op::merge_checkpoint_facts_and_artifacts(
+            parent_ckpt,
+            &verified_facts,
+            &artifacts,
+        );
+    let span_lookups = ha_operators::checkpoint_op::extract_lookup_history_from_journal(
+        &entries,
+        journal_from_seq,
+        journal_to_seq,
+    );
+    let merged_lookups =
+        ha_operators::checkpoint_op::merge_checkpoint_lookup_history(parent_ckpt, &span_lookups);
 
     let fp = resolve_task_cwd_path(ctx.rt, &snap)
         .map(|cwd| ctx.rt.capture_workspace_fingerprint(&cwd));
@@ -1032,8 +1088,8 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 purpose: Some(title.clone()),
                 process: next_goal,
                 result: Some(conclusion.to_string()),
-                key_facts: verified_facts,
-                artifacts: Vec::new(),
+                key_facts: merged_facts,
+                artifacts: merged_artifacts,
                 file_changes: ctx.turn_file_changes.to_vec(),
             }),
             recovery_state: recovery.clone(),
@@ -1047,6 +1103,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         Some(journal_to_seq),
         fp,
     );
+    prepared.set_lookup_history(merged_lookups);
     let saved_ckpt = match prepared.commit(&ctx.rt.store, ctx.task_id, None) {
         Ok(ckpt) => ckpt,
         Err(err) => {
@@ -1080,6 +1137,20 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         }),
     );
 
+    let saved_facts_count = saved_ckpt
+        .compressed
+        .as_ref()
+        .map(|c| c.key_facts.len())
+        .unwrap_or(0);
+    let saved_artifacts_count = saved_ckpt
+        .compressed
+        .as_ref()
+        .map(|c| c.artifacts.len())
+        .unwrap_or(0);
+    let saved_lookup_count = saved_ckpt.lookup_history.len();
+    let saved_detail_chars = saved_ckpt.detail.chars().count();
+    let cid = &saved_ckpt.checkpoint_id;
+
     ok_payload(json!({
         "saved": true,
         "checkpointId": saved_ckpt.checkpoint_id,
@@ -1087,6 +1158,15 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         "journalFromSeq": journal_from_seq,
         "journalToSeq": journal_to_seq,
         "workspaceDirtyFilesCount": dirty_count,
+        "verifiedFactsCount": saved_facts_count,
+        "artifactsCount": saved_artifacts_count,
+        "lookupHistoryCount": saved_lookup_count,
+        "detailChars": saved_detail_chars,
+        "queryCommands": {
+            "detail": format!("checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)"),
+            "trace": format!("checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")"),
+            "bySeq": "checkpoint.op(action=\"trace\", seq=<seq>, full=true)",
+        },
         "liveContextResetScheduled": true,
         "retainedSteps": retained.retained_steps,
         "retainedMessagesCount": retained.messages.len(),
