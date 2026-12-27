@@ -1448,7 +1448,11 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Exclusively allowed for self-source TechMaster. action='begin' spawns candidate Sidecar (or validates WasmOperator), binds rehearsal:<id>:<ver>, and optionally spawns an isolated rehearsal task. action='complete' verifies task status/project from WAL and runtime call metrics directly (never trusts caller self-grading)."),
     kr_mut("plugin.promote", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_promote", SRC),
         "Evaluate risk-tiered promotion authority and hot-swap a rehearsed plugin version via graceful drain (High/Kernel tiers always require human UI approval).",
-        &[req("pluginId", Str, "Registered plugin ID"), req("version", Str, "Candidate version with valid RehearsalReceipt")])
+        &[
+            req("pluginId", Str, "Registered plugin ID"),
+            req("version", Str, "Candidate version with valid RehearsalReceipt"),
+            opt("requestId", Str, "Optional human-approved UpgradeInbox requestId matching targetPlugin for Low-risk Gate 1 opt-in"),
+        ])
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Exclusively allowed for self-source TechMaster. Agent kernel calls never pass humanConfirmed=true; High/Kernel plugins return RequiresHumanApproval until confirmed from human UI."),
     kr_mut("plugin.rollback", R::TECH_MASTER, perm("self_source_tech_master", "plugin_rsi_rollback", SRC),

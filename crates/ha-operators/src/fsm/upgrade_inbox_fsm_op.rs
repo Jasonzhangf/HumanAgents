@@ -72,9 +72,19 @@ pub(crate) const UPGRADE_INBOX_TRANSITIONS: &[TransitionRule<UpgradeInboxStatus,
             UpgradeInboxStatus::InProgress,
         ),
         TransitionRule::new(
+            UpgradeInboxStatus::Approved,
+            UpgradeInboxOp::Complete,
+            UpgradeInboxStatus::Completed,
+        ),
+        TransitionRule::new(
             UpgradeInboxStatus::InProgress,
             UpgradeInboxOp::MarkRehearsalPassed,
             UpgradeInboxStatus::RehearsalPassed,
+        ),
+        TransitionRule::new(
+            UpgradeInboxStatus::InProgress,
+            UpgradeInboxOp::Complete,
+            UpgradeInboxStatus::Completed,
         ),
         TransitionRule::new(
             UpgradeInboxStatus::InProgress,
@@ -339,6 +349,22 @@ mod tests {
         assert_eq!(
             evaluate_upgrade_inbox_transition(
                 UpgradeInboxStatus::RehearsalPassed,
+                UpgradeInboxOp::Complete
+            )
+            .unwrap(),
+            UpgradeInboxStatus::Completed
+        );
+        assert_eq!(
+            evaluate_upgrade_inbox_transition(
+                UpgradeInboxStatus::Approved,
+                UpgradeInboxOp::Complete
+            )
+            .unwrap(),
+            UpgradeInboxStatus::Completed
+        );
+        assert_eq!(
+            evaluate_upgrade_inbox_transition(
+                UpgradeInboxStatus::InProgress,
                 UpgradeInboxOp::Complete
             )
             .unwrap(),

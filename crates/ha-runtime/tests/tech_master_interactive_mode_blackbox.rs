@@ -293,3 +293,160 @@ async fn tech_master_mode_uses_isolated_session_reuse_stream() {
     assert_eq!(tm2.snapshot.task_id, tm1.snapshot.task_id);
     assert_eq!(tm2.snapshot.interactive_mode, Some(InteractiveMode::TechMaster));
 }
+
+#[tokio::test]
+async fn plugin_promote_enforces_matching_gate1_request_and_consumes_it() {
+    let guard = TempDirGuard::new("ha-tm-gate1-match");
+    let repo_dir = guard.0.join("self-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(guard.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws_self = rt.create_workspace_with_machine(
+        "Self Repo",
+        &repo_dir.display().to_string(),
+        None,
+        None,
+    );
+    let pid = ws_self.projects[0].id.clone();
+    rt.set_self_source_repo_path(Some(&repo_dir.display().to_string()))
+        .unwrap();
+    let tm_key = format!("{pid}:tech_master");
+    let tm_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "self-source tm promote".into(),
+                directive: "promote".into(),
+                project_id: Some(pid.clone()),
+                agent_key: Some(tm_key.clone()),
+                initial_owner: Some(tm_key.clone()),
+                creator_id: Some("user".into()),
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+    // Submit and approve a Low-risk Gate 1 request scoped strictly to `prompt-bundle-a`.
+    let (req_a, _created) = rt
+        .upgrade_inbox
+        .submit_request(
+            "global:ceo",
+            "prompt-bundle-a",
+            "polish prompt wording",
+            "low-risk prompt bundle update",
+            &["task-ev-1".to_string()],
+            Some("low_risk_plugin"),
+        )
+        .unwrap();
+    rt.upgrade_inbox
+        .approve_request(&req_a.request_id, true, "human")
+        .unwrap();
+
+    // 1. Cross-plugin reuse (passing req_a for `other-low-plugin`) must FAIL CLOSED.
+    let mismatch_call = ha_types::ToolCall {
+        call_id: "c-mismatch".into(),
+        name: "plugin.promote".into(),
+        arguments: [
+            ("pluginId".into(), serde_json::json!("other-low-plugin")),
+            ("version".into(), serde_json::json!("1.0.0")),
+            ("requestId".into(), serde_json::json!(req_a.request_id)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mismatch_res = rt
+        .handle_kernel_tool(&tm_task.snapshot.task_id, &tm_task.snapshot, &tm_key, &mismatch_call, &[])
+        .await
+        .expect("plugin.promote must resolve");
+    assert!(!mismatch_res.ok);
+    assert!(
+        mismatch_res.output.contains("UPGRADE_TARGET_MISMATCH"),
+        "expected UPGRADE_TARGET_MISMATCH, got: {}",
+        mismatch_res.output
+    );
+
+    // 2. Unknown requestId must FAIL CLOSED.
+    let unknown_call = ha_types::ToolCall {
+        call_id: "c-unknown".into(),
+        name: "plugin.promote".into(),
+        arguments: [
+            ("pluginId".into(), serde_json::json!("prompt-bundle-a")),
+            ("version".into(), serde_json::json!("1.0.0")),
+            ("requestId".into(), serde_json::json!("upg-does-not-exist")),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let unknown_res = rt
+        .handle_kernel_tool(&tm_task.snapshot.task_id, &tm_task.snapshot, &tm_key, &unknown_call, &[])
+        .await
+        .expect("plugin.promote must resolve");
+    assert!(!unknown_res.ok);
+    assert!(
+        unknown_res.output.contains("UPGRADE_REQUEST_NOT_FOUND"),
+        "expected UPGRADE_REQUEST_NOT_FOUND, got: {}",
+        unknown_res.output
+    );
+
+    // 3. Stage & rehearse `prompt-bundle-a` 1.0.0 (Low risk declarative bundle), then promote with req_a.
+    let manifest = ha_types::PluginManifest {
+        plugin_id: "prompt-bundle-a".into(),
+        version: "1.0.0".into(),
+        kind: ha_types::PluginKind::Prompt,
+        risk_tier: ha_types::PluginRiskTier::Low,
+        transport: ha_types::PluginTransport::DeclarativeBundle,
+        entrypoint: "bundle.json".into(),
+        args: vec![],
+        capabilities: vec!["prompt.patch".into()],
+        rehearsal_smoke_directive: None,
+        external_channel_rehearsal_mode: None,
+        drain_timeout_ms: 1000,
+        health_timeout_ms: 1000,
+        protocol_version: 1,
+    };
+    rt.plugin_host
+        .registry
+        .stage_plugin_bundle(&manifest, Some(&[("bundle.json", br#"{"ok":true}"#.as_slice())]))
+        .unwrap();
+    rt.plugin_host
+        .begin_rehearsal("prompt-bundle-a", "1.0.0", None)
+        .await
+        .unwrap();
+    let reh = rt
+        .plugin_host
+        .complete_rehearsal("prompt-bundle-a", "1.0.0", "task-reh-a", true, 0, 5, "ok")
+        .await
+        .unwrap();
+    assert!(reh.passed);
+
+    let ok_call = ha_types::ToolCall {
+        call_id: "c-ok".into(),
+        name: "plugin.promote".into(),
+        arguments: [
+            ("pluginId".into(), serde_json::json!("prompt-bundle-a")),
+            ("version".into(), serde_json::json!("1.0.0")),
+            ("requestId".into(), serde_json::json!(req_a.request_id)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let ok_res = rt
+        .handle_kernel_tool(&tm_task.snapshot.task_id, &tm_task.snapshot, &tm_key, &ok_call, &[])
+        .await
+        .expect("plugin.promote must resolve");
+    assert!(ok_res.ok, "expected promotion ok, got: {}", ok_res.output);
+    assert!(ok_res.output.contains("\"decision\":\"promoted\""));
+
+    // Inbox record must now be Completed so the same requestId cannot be replayed.
+    let updated = rt
+        .upgrade_inbox
+        .get_request(&req_a.request_id)
+        .unwrap()
+        .expect("request record exists");
+    assert_eq!(updated.status, ha_types::UpgradeInboxStatus::Completed);
+}

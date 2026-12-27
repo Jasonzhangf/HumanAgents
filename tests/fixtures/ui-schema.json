@@ -8279,6 +8279,10 @@
                 "description": "Registered plugin ID",
                 "type": "string"
               },
+              "requestId": {
+                "description": "Optional human-approved UpgradeInbox requestId matching targetPlugin for Low-risk Gate 1 opt-in",
+                "type": "string"
+              },
               "version": {
                 "description": "Candidate version with valid RehearsalReceipt",
                 "type": "string"
