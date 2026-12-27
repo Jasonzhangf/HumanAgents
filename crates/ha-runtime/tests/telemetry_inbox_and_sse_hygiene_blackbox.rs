@@ -1021,7 +1021,14 @@ async fn checkpoint_read_include_trace_compact_stays_under_inline_limit() {
             &ha_types::ToolCall {
                 call_id: "cs-trace".into(),
                 name: "checkpoint.save".into(),
-                arguments: mk_args(json!({ "title": "ckpt-trace", "conclusion": "ok" })),
+                arguments: mk_args(json!({
+                    "title": "ckpt-trace",
+                    "conclusion": "Verified trace compaction bounds tool outputs and argument payloads under the inline limit while preserving newest journal entries.",
+                    "verifiedFacts": [
+                        "tool.result output clipped to at most 403 chars",
+                        "tool.call arguments content clipped to at most 243 chars"
+                    ]
+                })),
             },
             &[],
         )
