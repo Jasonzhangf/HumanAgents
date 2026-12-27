@@ -3,12 +3,55 @@ use ha_types::{MessageRole, ModelMessage};
 use std::path::Path;
 
 const FOLDED_TOOL_PREFIX: &str = "[folded tool output ";
+/// Small safety margin past an `N * align` boundary so folds never touch the sealed block edge.
+pub const TOOL_FOLD_ALIGN_SUFFIX_MARGIN_TOKENS: usize = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ToolOutputFoldReport {
+pub struct ToolOutputFoldReport {
     pub folded_count: usize,
     pub chars_before: usize,
     pub chars_after: usize,
+}
+
+/// Tracks real server-reported `inputTokens` checkpoints `(sent_msg_len, input_tokens)` and the
+/// monotonically advancing KV-cache block boundary sealed against further in-place folds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolFoldCacheAnchorState {
+    anchors: Vec<(usize, usize)>,
+    sealed_block_tokens: usize,
+}
+
+impl ToolFoldCacheAnchorState {
+    pub fn record_server_usage(&mut self, sent_msg_len: usize, input_tokens: usize) {
+        if input_tokens == 0 {
+            return;
+        }
+        self.anchors.retain(|&(m, _)| m < sent_msg_len);
+        self.anchors.push((sent_msg_len, input_tokens));
+        if self.sealed_block_tokens > input_tokens {
+            self.sealed_block_tokens = 0;
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.anchors.clear();
+        self.sealed_block_tokens = 0;
+    }
+
+    pub fn sealed_block_tokens(&self) -> usize {
+        self.sealed_block_tokens
+    }
+
+    pub fn anchor_count(&self) -> usize {
+        self.anchors.len()
+    }
+
+    fn first_msg_idx_at_or_after(&self, min_tokens: usize) -> Option<usize> {
+        self.anchors
+            .iter()
+            .find(|&&(_, tokens)| tokens >= min_tokens)
+            .map(|&(msg_len, _)| msg_len)
+    }
 }
 
 fn extract_existing_spill_path(content: &str) -> Option<String> {
@@ -103,6 +146,112 @@ pub(crate) fn fold_old_tool_outputs_amortized_with_tunables(
         return ToolOutputFoldReport::default();
     }
 
+    apply_tool_output_folds(task_id, spill_dir, messages, eligible, preview_max_chars)
+}
+
+/// Block-aligned amortized tool folding anchored on real server-reported `inputTokens`.
+/// Never mutates tool messages before the highest safe `N * align` KV-cache block boundary
+/// (plus `TOOL_FOLD_ALIGN_SUFFIX_MARGIN_TOKENS`) that yields enough foldable output, and
+/// advances `sealed_block_tokens` monotonically so sealed prefix blocks remain intact.
+pub fn fold_old_tool_outputs_aligned_with_tunables(
+    task_id: &str,
+    spill_dir: &Path,
+    frozen_len: usize,
+    messages: &mut [ModelMessage],
+    ctx: &ha_types::ContextTunables,
+    cache_state: &mut ToolFoldCacheAnchorState,
+) -> ToolOutputFoldReport {
+    let align = ctx.tool_fold_cache_block_align_tokens;
+    if align == 0 || cache_state.anchors.is_empty() {
+        return fold_old_tool_outputs_amortized_with_tunables(
+            task_id,
+            spill_dir,
+            frozen_len,
+            messages,
+            ctx,
+        );
+    }
+
+    let keep_recent = ctx.tool_fold_keep_recent;
+    let single_min_chars = ctx.tool_fold_single_min_chars;
+    let batch_trigger_chars = ctx.tool_fold_batch_trigger_chars;
+    let preview_max_chars = ctx.tool_fold_preview_max_chars;
+
+    let frozen_start = frozen_len.min(messages.len());
+    let all_tool_indices: Vec<usize> = (frozen_start..messages.len())
+        .filter(|&idx| messages[idx].role == MessageRole::Tool)
+        .collect();
+    if all_tool_indices.len() <= keep_recent {
+        return ToolOutputFoldReport::default();
+    }
+    let cutoff = all_tool_indices.len() - keep_recent;
+    let foldable_candidates = &all_tool_indices[..cutoff];
+
+    let latest_tokens = cache_state.anchors.last().map(|&(_, t)| t).unwrap_or(0);
+    let max_block = (latest_tokens / align) * align;
+    let min_block = cache_state
+        .sealed_block_tokens
+        .max(if latest_tokens >= align { align } else { 0 });
+    if max_block < min_block {
+        return ToolOutputFoldReport::default();
+    }
+
+    let mut b = max_block;
+    loop {
+        let start_idx_opt = if b == 0 {
+            Some(frozen_start)
+        } else {
+            cache_state
+                .first_msg_idx_at_or_after(b.saturating_add(TOOL_FOLD_ALIGN_SUFFIX_MARGIN_TOKENS))
+                .map(|idx| idx.max(frozen_start).min(messages.len()))
+        };
+        if let Some(start_idx) = start_idx_opt {
+            let eligible: Vec<(usize, usize)> = foldable_candidates
+                .iter()
+                .copied()
+                .filter(|&idx| idx >= start_idx)
+                .filter_map(|idx| {
+                    let msg = &messages[idx];
+                    if !msg.images.is_empty() || msg.content.starts_with(FOLDED_TOOL_PREFIX) {
+                        return None;
+                    }
+                    let char_len = msg.content.chars().count();
+                    (char_len > single_min_chars).then_some((idx, char_len))
+                })
+                .collect();
+            let foldable_total_chars: usize = eligible.iter().map(|&(_, len)| len).sum();
+            if foldable_total_chars >= batch_trigger_chars {
+                let first_folded_idx = eligible[0].0;
+                let report = apply_tool_output_folds(
+                    task_id,
+                    spill_dir,
+                    messages,
+                    eligible,
+                    preview_max_chars,
+                );
+                if report.folded_count > 0 {
+                    cache_state.sealed_block_tokens = cache_state.sealed_block_tokens.max(b);
+                    cache_state.anchors.retain(|&(m, _)| m <= first_folded_idx);
+                }
+                return report;
+            }
+        }
+        if b <= min_block {
+            break;
+        }
+        b = b.saturating_sub(align);
+    }
+
+    ToolOutputFoldReport::default()
+}
+
+fn apply_tool_output_folds(
+    task_id: &str,
+    spill_dir: &Path,
+    messages: &mut [ModelMessage],
+    eligible: Vec<(usize, usize)>,
+    preview_max_chars: usize,
+) -> ToolOutputFoldReport {
     let mut report = ToolOutputFoldReport::default();
     let safe_task = safe_file_segment(task_id, 0);
     let call_names: std::collections::HashMap<String, String> = messages

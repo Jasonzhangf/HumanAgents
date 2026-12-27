@@ -21,6 +21,8 @@ pub struct ContextTunables {
     pub tool_fold_single_min_chars: usize,
     pub tool_fold_batch_trigger_chars: usize,
     pub tool_fold_preview_max_chars: usize,
+    /// Server `inputTokens`-anchored KV-cache block alignment for amortized tool folding (`0` disables).
+    pub tool_fold_cache_block_align_tokens: usize,
     pub tool_output_inline_default_chars: usize,
     pub tool_output_inline_high_noise_chars: usize,
     /// Offset strictly below `compact_threshold_percent` for gentle context pressure suggestions.
@@ -61,6 +63,7 @@ impl Default for ContextTunables {
             tool_fold_single_min_chars: 1_500,
             tool_fold_batch_trigger_chars: 28_000,
             tool_fold_preview_max_chars: 240,
+            tool_fold_cache_block_align_tokens: 8_192,
             tool_output_inline_default_chars: 12_000,
             tool_output_inline_high_noise_chars: 8_000,
             context_watermark_suggest_offset_percent: 30,

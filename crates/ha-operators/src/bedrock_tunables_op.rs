@@ -53,6 +53,7 @@ pub fn clamp_bedrock_tunables(mut raw: BedrockTunables) -> BedrockTunables {
     c.tool_fold_single_min_chars = c.tool_fold_single_min_chars.clamp(256, 16_384);
     c.tool_fold_batch_trigger_chars = c.tool_fold_batch_trigger_chars.clamp(4_000, 200_000);
     c.tool_fold_preview_max_chars = c.tool_fold_preview_max_chars.clamp(64, 2_000);
+    c.tool_fold_cache_block_align_tokens = c.tool_fold_cache_block_align_tokens.clamp(0, 65_536);
     c.tool_output_inline_default_chars = c.tool_output_inline_default_chars.clamp(2_000, 64_000);
     c.tool_output_inline_high_noise_chars = c
         .tool_output_inline_high_noise_chars
@@ -172,6 +173,7 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "context.toolFoldSingleMinChars", c.tool_fold_single_min_chars, 256, 16_384);
     check_range!(errs, "context.toolFoldBatchTriggerChars", c.tool_fold_batch_trigger_chars, 4_000, 200_000);
     check_range!(errs, "context.toolFoldPreviewMaxChars", c.tool_fold_preview_max_chars, 64, 2_000);
+    check_max!(errs, "context.toolFoldCacheBlockAlignTokens", c.tool_fold_cache_block_align_tokens, 65_536);
     check_range!(errs, "context.toolOutputInlineDefaultChars", c.tool_output_inline_default_chars, 2_000, 64_000);
     check_range!(errs, "context.toolOutputInlineHighNoiseChars", c.tool_output_inline_high_noise_chars, 2_000, 64_000);
     when(

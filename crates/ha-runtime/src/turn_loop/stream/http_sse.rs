@@ -80,6 +80,7 @@ impl KernelRuntime {
         let mut repeat_tool_chain = ha_operators::fsm::RepeatToolChain::default();
         let mut readonly_exploration_state = ha_operators::fsm::ReadonlyExplorationState::default();
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
+        let mut tool_fold_cache_state = super::super::tool_fold::ToolFoldCacheAnchorState::default();
         let mut force_rotate_next_step = false;
         let mut truncation_retries_used: u8 = 0;
         let mut last_output_cap_fit = ha_operators::fsm::OutputCapFitDecision {
@@ -361,6 +362,9 @@ impl KernelRuntime {
                                                     req.endpoint.prompt_cache_retention.as_deref(),
                                                 );
                                             let sent_sticky_turn_state = codec.turn_state().is_some();
+                                            let sent_msg_len = messages.len();
+                                            let req_had_transient_tail =
+                                                req.messages.len() > sent_msg_len;
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(task_id, &mut codec, req, abort_rx).await;
                                             drop(permit);
@@ -419,6 +423,21 @@ impl KernelRuntime {
                                                         turn.transition(TurnOp::CompactContext)?;
                                                         ControlFlow::Continue(())
                                                     } else {
+                                                        if pending_rotation.is_none()
+                                                            && !req_had_transient_tail
+                                                        {
+                                                            if let Some(in_tok) = ok_out
+                                                                .3
+                                                                .as_ref()
+                                                                .and_then(|u| u.input_tokens)
+                                                            {
+                                                                tool_fold_cache_state
+                                                                    .record_server_usage(
+                                                                        sent_msg_len,
+                                                                        in_tok as usize,
+                                                                    );
+                                                            }
+                                                        }
                                                         saw_tool_calls = !ok_out.2.is_empty() && pending_rotation.is_none();
                                                         let prev_provider = resolved_provider_id.clone();
                                                         let flow = self.handle_stream_step_model_output(
@@ -432,7 +451,9 @@ impl KernelRuntime {
                                                             &mut tool_progress, &mut last_failed_tool,
                                                             &mut consecutive_tool_failures, &mut repeat_tool_chain,
                                                             &mut readonly_exploration_state,
-                                                            &mut compaction_pressure_state, &mut pending_rotation,
+                                                            &mut compaction_pressure_state,
+                                                            &mut tool_fold_cache_state,
+                                                            &mut pending_rotation,
                                                             &mut rotated_this_step, &stat_project_id, stat_agent_cat,
                                                             stat_work_role, call_latency_ms, sent_sticky_turn_state,
                                                             cached_tool_tokens, ok_out,
@@ -446,6 +467,7 @@ impl KernelRuntime {
                                                         if rotated_this_step && pending_rotation.is_none() {
                                                             repeat_tool_chain.clear();
                                                             readonly_exploration_state.clear();
+                                                            tool_fold_cache_state.reset();
                                                             truncation_retries_used = 0;
                                                         }
                                                         flow
@@ -648,6 +670,7 @@ impl KernelRuntime {
         repeat_tool_chain: &mut ha_operators::fsm::RepeatToolChain,
         readonly_exploration_state: &mut ha_operators::fsm::ReadonlyExplorationState,
         compaction_pressure_state: &mut ha_operators::fsm::CompactionPressureState,
+        tool_fold_cache_state: &mut super::super::tool_fold::ToolFoldCacheAnchorState,
         pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
         rotated_this_step: &mut bool,
         stat_project_id: &str,
@@ -974,6 +997,7 @@ impl KernelRuntime {
                                 *layout = new_layout;
                                 repeat_tool_chain.clear();
                                 readonly_exploration_state.clear();
+                                tool_fold_cache_state.reset();
                                 *prompt = None;
                             }
                             Err(reason) => {
@@ -984,12 +1008,13 @@ impl KernelRuntime {
                         }
                     } else {
                         let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
-                        let fold_report = super::super::tool_fold::fold_old_tool_outputs_amortized_with_tunables(
+                        let fold_report = super::super::tool_fold::fold_old_tool_outputs_aligned_with_tunables(
                             task_id,
                             &spill_dir,
                             layout.frozen_len,
                             messages,
                             &self.bedrock_tunables().context,
+                            tool_fold_cache_state,
                         );
                         if fold_report.folded_count > 0 {
                             layout.token_cursor =
