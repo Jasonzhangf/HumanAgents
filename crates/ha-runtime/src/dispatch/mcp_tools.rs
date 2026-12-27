@@ -12,9 +12,13 @@ use ha_operators::fsm::AgentErrorCode;
 use ha_operators::mcp_op::{
     evaluate_mcp_role_task_scope_admission, is_mcp_permission_error_message,
     lookup_builtin_mcp_namespace_hint, resolve_effective_mcp_servers_for_role,
-    resolve_mcp_role_access_policy, McpRoleAccessPolicy,
+    resolve_mcp_event_role_manage_policy, resolve_mcp_role_access_policy,
+    McpEventRoleManagePolicy, McpRoleAccessPolicy,
 };
-use ha_types::{ConsoleAgentRole, ManagedExecKind};
+use ha_types::{
+    canonical_project_id, project_id_from_agent_key, ConsoleAgentRole, ManagedExecKind,
+    McpEventDeliveryMode,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -295,6 +299,236 @@ pub(super) fn op_mcp_read_resource(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                 ok_payload(json!({ "server": server, "uri": uri, "content": text }))
             }
             Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
+
+fn caller_mcp_event_policy(ctx: &KernelToolCtx<'_>) -> McpEventRoleManagePolicy {
+    let role = ConsoleAgentRole::from_agent_key(ctx.holder);
+    resolve_mcp_event_role_manage_policy(
+        role,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    )
+}
+
+fn caller_project_id(ctx: &KernelToolCtx<'_>) -> String {
+    let raw = ctx
+        .snap
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| project_id_from_agent_key(ctx.holder));
+    canonical_project_id(if raw.is_empty() { "global" } else { raw }).to_string()
+}
+
+pub(super) fn op_mcp_list_events(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let policy = caller_mcp_event_policy(&ctx);
+        if policy == McpEventRoleManagePolicy::Denied {
+            return Err(err_text(
+                AgentErrorCode::RoleToolNotAllowed,
+                "当前角色不开放 MCP Events 查询。",
+            ));
+        }
+        let Some(server) = ctx.args.trimmed("server") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.list_events requires non-empty `server`",
+            ));
+        };
+        let refresh = ctx.args.bool_or("refresh", false);
+        let ws = ctx.snap.workspace_cwd.as_deref();
+        match ctx.rt.mcp_manager.list_events(ws, server, refresh).await {
+            Ok(events) => ok_payload(json!({ "server": server, "events": events })),
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
+
+pub(super) fn op_mcp_events_list_subscriptions(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let policy = caller_mcp_event_policy(&ctx);
+        if policy == McpEventRoleManagePolicy::Denied {
+            return Err(err_text(
+                AgentErrorCode::RoleToolNotAllowed,
+                "当前角色不开放 MCP Events 订阅查询。",
+            ));
+        }
+        let requested_project = ctx.args.trimmed("projectId");
+        let effective_project = match policy {
+            McpEventRoleManagePolicy::AllowAllProjects => requested_project.map(str::to_string),
+            McpEventRoleManagePolicy::AllowOwnProject | McpEventRoleManagePolicy::ReadOnly => {
+                Some(caller_project_id(&ctx))
+            }
+            McpEventRoleManagePolicy::Denied => unreachable!(),
+        };
+        let server = ctx.args.trimmed("server");
+        let subs = ctx
+            .rt
+            .mcp_events
+            .list_subscriptions(effective_project.as_deref(), server);
+        ok_payload(json!({ "subscriptions": subs }))
+    })
+}
+
+pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let policy = caller_mcp_event_policy(&ctx);
+        if !matches!(
+            policy,
+            McpEventRoleManagePolicy::AllowAllProjects | McpEventRoleManagePolicy::AllowOwnProject
+        ) {
+            return Err(err_text(
+                AgentErrorCode::RoleToolNotAllowed,
+                "当前角色无权变更 MCP Events 订阅。",
+            ));
+        }
+        let Some(action) = ctx.args.trimmed("action") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.events_manage requires `action` (subscribe|unsubscribe|pause|resume)",
+            ));
+        };
+        let caller_proj = caller_project_id(&ctx);
+        let ensure_sub_scope = |sub_id: &str| -> Result<(), String> {
+            if policy == McpEventRoleManagePolicy::AllowAllProjects {
+                return Ok(());
+            }
+            let Some(existing) = ctx.rt.mcp_events.get_subscription(sub_id) else {
+                return Err(format!("MCP event subscription `{sub_id}` not found"));
+            };
+            if existing.project_id != caller_proj {
+                return Err(format!(
+                    "无权操作其他项目 `{}` 的 MCP 事件订阅（当前项目：`{caller_proj}`）",
+                    existing.project_id
+                ));
+            }
+            Ok(())
+        };
+
+        match action {
+            "subscribe" => {
+                let Some(server) = ctx.args.trimmed("server") else {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "subscribe requires non-empty `server`",
+                    ));
+                };
+                let Some(event_name) = ctx.args.trimmed("eventName") else {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "subscribe requires non-empty `eventName`",
+                    ));
+                };
+                let requested_proj = ctx
+                    .args
+                    .trimmed("projectId")
+                    .map(|p| canonical_project_id(p).to_string());
+                let project_id = match policy {
+                    McpEventRoleManagePolicy::AllowAllProjects => {
+                        requested_proj.unwrap_or_else(|| caller_proj.clone())
+                    }
+                    McpEventRoleManagePolicy::AllowOwnProject => {
+                        if let Some(ref p) = requested_proj {
+                            if p != &caller_proj {
+                                return Err(err_text(
+                                    AgentErrorCode::RoleToolNotAllowed,
+                                    &format!("当前角色仅允许订阅本项目 `{caller_proj}` 的 MCP 事件"),
+                                ));
+                            }
+                        }
+                        caller_proj.clone()
+                    }
+                    _ => unreachable!(),
+                };
+                let delivery_mode = match ctx.args.trimmed("deliveryMode") {
+                    Some(raw) => match McpEventDeliveryMode::from_wire_str(raw) {
+                        Some(m) => Some(m),
+                        None => {
+                            return Err(err_text(
+                                AgentErrorCode::InvalidInput,
+                                "deliveryMode must be one of push|poll|webhook",
+                            ))
+                        }
+                    },
+                    None => None,
+                };
+                let arguments = ctx
+                    .args
+                    .0
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let req = crate::mcp::events::McpEventSubscribeRequest {
+                    server: server.to_string(),
+                    event_name: event_name.to_string(),
+                    arguments,
+                    project_id: Some(project_id),
+                    workspace_cwd: ctx.snap.workspace_cwd.clone(),
+                    delivery_mode,
+                    callback_url: ctx.args.trimmed("callbackUrl").map(ToString::to_string),
+                    webhook_secret: None,
+                    ttl_ms: ctx.args.0.get("ttlMs").and_then(Value::as_u64),
+                    poll_interval_ms: ctx.args.0.get("pollIntervalMs").and_then(Value::as_u64),
+                    cursor: None,
+                };
+                match ctx.rt.mcp_events.create_subscription(&ctx.rt, req).await {
+                    Ok(sub) => ok_payload(json!({ "subscription": sub })),
+                    Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+                }
+            }
+            "unsubscribe" => {
+                let Some(sub_id) = ctx.args.trimmed("subscriptionId") else {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "unsubscribe requires non-empty `subscriptionId`",
+                    ));
+                };
+                if let Err(err) = ensure_sub_scope(sub_id) {
+                    return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+                }
+                match ctx.rt.mcp_events.delete_subscription(&ctx.rt, sub_id).await {
+                    Ok(removed) => ok_payload(json!({ "subscriptionId": sub_id, "removed": removed })),
+                    Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+                }
+            }
+            "pause" => {
+                let Some(sub_id) = ctx.args.trimmed("subscriptionId") else {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "pause requires non-empty `subscriptionId`",
+                    ));
+                };
+                if let Err(err) = ensure_sub_scope(sub_id) {
+                    return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+                }
+                match ctx.rt.mcp_events.pause_subscription(sub_id).await {
+                    Ok(sub) => ok_payload(json!({ "subscription": sub })),
+                    Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+                }
+            }
+            "resume" => {
+                let Some(sub_id) = ctx.args.trimmed("subscriptionId") else {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "resume requires non-empty `subscriptionId`",
+                    ));
+                };
+                if let Err(err) = ensure_sub_scope(sub_id) {
+                    return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+                }
+                match ctx.rt.mcp_events.resume_subscription(&ctx.rt, sub_id).await {
+                    Ok(sub) => ok_payload(json!({ "subscription": sub })),
+                    Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+                }
+            }
+            other => Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("unknown mcp.events_manage action `{other}`"),
+            )),
         }
     })
 }

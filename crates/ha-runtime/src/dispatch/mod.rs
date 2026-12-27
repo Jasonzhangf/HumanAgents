@@ -251,6 +251,9 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("mcp.call", "Workspace", None, "mcp_call_admission_guard", async_tool!(mcp_tools::op_mcp_call)),
     kt_op("mcp.list_resources", "Workspace", None, "mcp_read_guard", async_tool!(mcp_tools::op_mcp_list_resources)),
     kt_op("mcp.read_resource", "Workspace", None, "mcp_read_guard", async_tool!(mcp_tools::op_mcp_read_resource)),
+    kt_op("mcp.list_events", "Workspace", None, "mcp_event_read_guard", async_tool!(mcp_tools::op_mcp_list_events)),
+    kt_op("mcp.events_list_subscriptions", "Workspace", None, "mcp_event_read_guard", async_tool!(mcp_tools::op_mcp_events_list_subscriptions)),
+    kt_op("mcp.events_manage", "Workspace", None, "mcp_event_manage_guard", async_tool!(mcp_tools::op_mcp_events_manage)),
     // TechMaster-exclusive self-evolution (Layer-2 cold; isolated to TechMaster roles) (4)
     kt_op("tech_master.evolution_inspect", "TechMasterEvolution", None, "tech_master_only_evolution_read", sync_tool!(tech_master_evolution::op_tech_master_evolution_inspect)),
     kt_op("tech_master.evolution_stage", "TechMasterEvolution", None, "tech_master_only_evolution_stage", sync_tool!(tech_master_evolution::op_tech_master_evolution_stage)),

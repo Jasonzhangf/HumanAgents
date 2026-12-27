@@ -358,6 +358,7 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub mcp_manager: Arc<mcp::McpClientManager>,
+    pub mcp_events: Arc<mcp::events::McpEventManager>,
     pub cua_bridge: Arc<cua_bridge::CuaBridgeManager>,
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub plugin_host: Arc<plugin_host::PluginHost>,
@@ -530,6 +531,7 @@ impl KernelRuntime {
             config.mcp_sources.clone(),
             client.clone(),
         ));
+        let mcp_events = Arc::new(mcp::events::McpEventManager::new(config.data_root.clone()));
         let cua_bridge = Arc::new(cua_bridge::CuaBridgeManager::new(config.data_root.clone()));
         let connection_routes = Arc::new(cluster::transport::ConnectionRouteRuntime::load(
             &config.data_root,
@@ -550,6 +552,7 @@ impl KernelRuntime {
             store,
             client,
             mcp_manager,
+            mcp_events,
             cua_bridge,
             connection_routes,
             plugin_host,
@@ -730,6 +733,7 @@ impl KernelRuntime {
                 runtime.spawn_patrol_comparator_loop();
             }
             runtime.restore_pending_timers();
+            runtime.mcp_events.restore_subscriptions(&runtime);
             if tier_profile.enable_midnight_memory_consolidator {
                 runtime.spawn_midnight_memory_consolidator();
             }

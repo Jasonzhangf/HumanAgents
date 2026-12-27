@@ -1405,6 +1405,18 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Read a resource URI from an MCP server.",
         &[req("server", Str, "Configured MCP server name"), req("uri", Str, "MCP resource URI")])
         .with_group(G::Mcp).with_hot(R::NONE),
+    kr_ro("mcp.list_events", R::MCP_EXECUTORS.or(R::MGR), perm("mcp_event_readers", "mcp_event_read_guard", SRC),
+        "List SEP-3415 event definitions advertised by an MCP server.",
+        &[req("server", Str, "Configured MCP server name"), opt("refresh", Bool, "Bypass cached events/list")])
+        .with_group(G::Mcp).with_hot(R::NONE),
+    kr_ro("mcp.events_list_subscriptions", R::MCP_EXECUTORS.or(R::MGR), perm("mcp_event_readers", "mcp_event_read_guard", SRC),
+        "List persisted MCP event subscriptions (secrets redacted).",
+        &[opt("projectId", Str, "Optional project ID filter (non-CEO locked to own project)"), opt("server", Str, "Optional MCP server filter")])
+        .with_group(G::Mcp).with_hot(R::NONE),
+    kr_mut("mcp.events_manage", R::MCP_EXECUTORS.or(R::MGR), perm("mcp_event_managers", "mcp_event_manage_guard", SRC),
+        "Subscribe, unsubscribe, pause, or resume SEP-3415 MCP event subscriptions routed to <project>:explicit.",
+        &[req("action", StrEnum(&["subscribe", "unsubscribe", "pause", "resume"]), "Subscription lifecycle action"), opt("subscriptionId", Str, "Target subscription ID (for unsubscribe/pause/resume)"), opt("server", Str, "Configured MCP server name (for subscribe)"), opt("eventName", Str, "Event type name from mcp.list_events (for subscribe)"), opt("arguments", AnyObj, "Event subscription filter arguments"), opt("projectId", Str, "Target project ID (non-CEO locked to own project)"), opt("deliveryMode", StrEnum(&["push", "poll", "webhook"]), "Optional delivery mode override"), opt("callbackUrl", Str, "HTTPS callback URL (required for webhook mode)"), opt("ttlMs", Int, "Requested webhook TTL in ms"), opt("pollIntervalMs", Int, "Requested poll interval in ms")])
+        .with_group(G::Mcp).with_hot(R::NONE),
 
     // 9c. TechMaster Exclusive Self-Evolution (Layer-2 Cold Only — Isolated to TECH_MASTER & SUB_TECH_MASTER) (4)
     kr_ro("tech_master.evolution_inspect", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_evolution_read", SRC),

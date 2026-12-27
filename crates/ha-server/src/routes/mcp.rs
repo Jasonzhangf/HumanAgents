@@ -4,8 +4,9 @@
 //! only — NEVER raw `env` or `headers` values).
 
 use crate::AppState;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ha_config::{
@@ -13,6 +14,7 @@ use ha_config::{
     scan_external_mcp_candidates_with_sources, upsert_humanagent_mcp_server,
 };
 use ha_operators::mcp_op::evaluate_mcp_transport_admission;
+use ha_runtime::mcp::events::McpEventSubscribeRequest;
 use ha_types::McpServerConfig;
 use serde::Deserialize;
 use serde_json::json;
@@ -99,6 +101,10 @@ pub async fn put_mcp_server(
         return json_err(StatusCode::BAD_REQUEST, err);
     }
     st.runtime.mcp_manager.invalidate_server(&name).await;
+    st.runtime
+        .mcp_events
+        .reconcile_server_change(&st.runtime, &name)
+        .await;
     st.runtime.invalidate_workspace_instructions_cache();
 
     let status = st
@@ -124,6 +130,10 @@ pub async fn delete_mcp_server(
         Err(err) => return json_err(StatusCode::BAD_REQUEST, err),
     };
     st.runtime.mcp_manager.invalidate_server(&name).await;
+    st.runtime
+        .mcp_events
+        .reconcile_server_change(&st.runtime, &name)
+        .await;
     st.runtime.invalidate_workspace_instructions_cache();
     (
         StatusCode::OK,
@@ -143,12 +153,154 @@ pub async fn post_probe_mcp_server(
         .probe_server(q.workspace_cwd.as_deref(), &name)
         .await
     {
-        Ok((status, tools)) => (
+        Ok((status, tools, events)) => (
             StatusCode::OK,
-            Json(json!({ "ok": true, "status": status, "tools": tools })),
+            Json(json!({ "ok": true, "status": status, "tools": tools, "events": events })),
         )
             .into_response(),
         Err(err) => json_err(StatusCode::BAD_GATEWAY, err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpEventsListQuery {
+    pub workspace_cwd: Option<String>,
+    pub refresh: Option<bool>,
+}
+
+pub async fn get_mcp_server_events(
+    State(st): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<McpEventsListQuery>,
+) -> Response {
+    let refresh = q.refresh.unwrap_or(false);
+    match st
+        .runtime
+        .mcp_manager
+        .list_events(q.workspace_cwd.as_deref(), &name, refresh)
+        .await
+    {
+        Ok(events) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "server": name.trim(), "events": events })),
+        )
+            .into_response(),
+        Err(err) => json_err(StatusCode::BAD_GATEWAY, err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSubscriptionsQuery {
+    pub project_id: Option<String>,
+    pub server: Option<String>,
+}
+
+pub async fn get_mcp_event_subscriptions(
+    State(st): State<AppState>,
+    Query(q): Query<McpSubscriptionsQuery>,
+) -> Json<serde_json::Value> {
+    let subscriptions = st
+        .runtime
+        .mcp_events
+        .list_subscriptions(q.project_id.as_deref(), q.server.as_deref());
+    Json(json!({ "ok": true, "subscriptions": subscriptions }))
+}
+
+pub async fn post_mcp_event_subscription(
+    State(st): State<AppState>,
+    Json(req): Json<McpEventSubscribeRequest>,
+) -> Response {
+    match st
+        .runtime
+        .mcp_events
+        .create_subscription(&st.runtime, req)
+        .await
+    {
+        Ok(sub) => (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "subscription": sub })),
+        )
+            .into_response(),
+        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn delete_mcp_event_subscription(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match st
+        .runtime
+        .mcp_events
+        .delete_subscription(&st.runtime, &id)
+        .await
+    {
+        Ok(removed) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "subscriptionId": id.trim(), "removed": removed })),
+        )
+            .into_response(),
+        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn post_pause_mcp_event_subscription(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match st.runtime.mcp_events.pause_subscription(&id).await {
+        Ok(sub) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "subscription": sub })),
+        )
+            .into_response(),
+        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn post_resume_mcp_event_subscription(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match st
+        .runtime
+        .mcp_events
+        .resume_subscription(&st.runtime, &id)
+        .await
+    {
+        Ok(sub) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "subscription": sub })),
+        )
+            .into_response(),
+        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+pub async fn post_mcp_webhook_ingress(
+    State(st): State<AppState>,
+    Path(subscription_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match st
+        .runtime
+        .mcp_events
+        .handle_incoming_webhook(&st.runtime, &subscription_id, &headers, &body)
+        .await
+    {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": result })),
+        )
+            .into_response(),
+        Err(err) => {
+            let status =
+                StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::BAD_REQUEST);
+            json_err(status, err.message())
+        }
     }
 }
 
