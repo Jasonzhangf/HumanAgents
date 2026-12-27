@@ -1,7 +1,10 @@
-//! Owns in-process source analysis and optional structured execution logging.
-//! The raw and logged execution APIs delegate command handling to the private engine.
+//! Owns source intelligence (`code.*` tools) and their structured execution log.
+//! `code.*` runs through the nn-code CLI subprocess (`nncode`); the legacy in-process
+//! engine is retained for reference but is no longer the default backend.
 //! Reads repository files without depending on runtime orchestration or server transport.
+#[allow(dead_code)]
 mod engine;
+pub mod nncode;
 
 use chrono::Utc;
 use std::fs::{self, OpenOptions};
@@ -9,8 +12,11 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-/// Executes a code-intel subcommand in-process and appends a structured audit log
-/// to `<logs_root>/code-intel.jsonl` by default.
+/// Executes a code-intel subcommand through the nn-code CLI and appends a structured
+/// audit record to `<logs_root>/code-intel.jsonl` by default.
+///
+/// The record keeps the legacy keys (`ts`, `taskId`, `agentKey`, `tool`, `subcmd`,
+/// `args`, `durationMs`, `ok`, `outputBytes`) and adds `status`, `verifiedCount`, `chars`.
 pub fn execute_with_logging(
     raw_args: &[String],
     logs_root: Option<&Path>,
@@ -24,44 +30,43 @@ pub fn execute_with_logging(
     } else {
         format!("code.{subcmd}")
     };
-    let result = engine::execute_raw(raw_args);
+    let outcome = nncode::execute(raw_args, task_id);
     let duration_ms = started.elapsed().as_millis() as u64;
+    let chars = outcome
+        .result
+        .as_ref()
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
 
     if let Some(dir) = logs_root {
         let _ = fs::create_dir_all(dir);
-        let record = match &result {
-            Ok(out) => serde_json::json!({
-                "ts": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "taskId": task_id,
-                "agentKey": agent_key,
-                "tool": tool_label,
-                "subcmd": subcmd,
-                "args": raw_args,
-                "durationMs": duration_ms,
-                "ok": true,
-                "outputBytes": out.len(),
-            }),
-            Err(err) => serde_json::json!({
-                "ts": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "taskId": task_id,
-                "agentKey": agent_key,
-                "tool": tool_label,
-                "subcmd": subcmd,
-                "args": raw_args,
-                "durationMs": duration_ms,
-                "ok": false,
-                "outputBytes": 0,
-                "error": err,
-            }),
-        };
+        let mut record = serde_json::json!({
+            "ts": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "taskId": task_id,
+            "agentKey": agent_key,
+            "tool": tool_label,
+            "subcmd": subcmd,
+            "args": raw_args,
+            "durationMs": duration_ms,
+            "ok": outcome.ok,
+            "status": outcome.status,
+            "verifiedCount": outcome.verified_count,
+            "chars": chars,
+            "outputBytes": outcome.result.as_ref().map(|s| s.len()).unwrap_or(0),
+        });
+        if let Err(err) = &outcome.result {
+            record["error"] = serde_json::json!(err);
+        }
         if let Ok(line) = serde_json::to_string(&record) {
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dir.join("code-intel.jsonl")) {
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("code-intel.jsonl"))
+            {
                 let _ = writeln!(f, "{line}");
             }
         }
     }
 
-    result
+    outcome.result
 }
-
-

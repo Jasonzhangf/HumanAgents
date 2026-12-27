@@ -1,0 +1,547 @@
+//! Red tests for the nn-code CLI backend of `code.*` tools.
+//! Covers: missing binary Fail-Closed, compact `files[f]` restore, `k` edge split,
+//! `incomplete` passthrough, `rejected` no-retry, telemetry append.
+
+use ha_operators::code_intel::{execute_with_logging, nncode};
+use serde_json::Value;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use uuid::Uuid;
+
+/// Env-touching tests mutate process-global `NN_CODE_BIN`; serialize them.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(prefix: &str) -> Self {
+        let tmp_root = if Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent-tests")
+        };
+        let root = tmp_root.join(format!("{prefix}-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        Self { root }
+    }
+
+    fn write_script(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.root.join(name);
+        fs::write(&path, body).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn with_nn_code_bin<T>(value: Option<&Path>, f: impl FnOnce() -> T) -> T {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let previous = std::env::var_os("NN_CODE_BIN");
+    match value {
+        Some(p) => std::env::set_var("NN_CODE_BIN", p),
+        None => std::env::remove_var("NN_CODE_BIN"),
+    }
+    let out = f();
+    match previous {
+        Some(v) => std::env::set_var("NN_CODE_BIN", v),
+        None => std::env::remove_var("NN_CODE_BIN"),
+    }
+    out
+}
+
+const FAKE_ACHIEVED_SEARCH: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s' '{"version":"2.0.0-single-table"}'
+  exit 0
+fi
+printf '%s\n' "$@" > "__ARGS__"
+printf '%s|%s\n' "$NN_CALLER" "$NN_TASK_ID" > "__ENV__"
+printf '%s' '{"status":"achieved","compact":true,"compactFormat":"short_keys_indexed","files":["crates/ha-runtime/src/dispatch/mod.rs"],"matchCount":1,"matches":[{"c":18,"f":0,"l":287,"s":"    pub async fn handle_kernel_tool("}],"runId":"nn-code-abc","telemetry":{}}'
+exit 0
+"#;
+
+const FAKE_REJECTED_CALLS: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s' '{"version":"2.0.0-single-table"}'
+  exit 0
+fi
+printf '%s\n' "$1" >> "__COUNT__"
+printf '%s' '{"schema":"nnanything.nn-code.single-table.v1","status":"rejected","reasonCode":"ARGUMENTS_INVALID","message":"invalid --direction '"'"'bogus'"'"' for calls (valid: callers, callees, both)"}'
+exit 4
+"#;
+
+const FAKE_INCOMPLETE: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s' '{"version":"2.0.0-single-table"}'
+  exit 0
+fi
+printf '%s' '{"status":"incomplete","terminalReason":"STEP_BUDGET_EXHAUSTED","gaps":[{"code":"RUST_SITE_INSIDE_UNEXPANDED_MACRO","count":2}],"files":["crates/ha-runtime/src/dispatch/mod.rs"],"callers":["handle_kernel_tool"],"verifiedCount":1,"verifiedMatches":[{"c":14,"f":0,"fn":0,"k":0,"l":1528}]}'
+exit 2
+"#;
+
+const FAKE_WRONG_VERSION: &str = r#"#!/bin/sh
+printf '%s' '{"version":"1.9.9-old"}'
+exit 0
+"#;
+
+#[test]
+fn missing_binary_is_fail_closed_without_builtin_fallback() {
+    let fixture = Fixture::new("nncode-missing");
+    let missing = fixture.root.join("no-such-nn-code");
+    let args: Vec<String> = ["search", "--repo", "/nonexistent", "--pattern", "x", "--compact"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let err = with_nn_code_bin(Some(&missing), || {
+        execute_with_logging(&args, None, Some("task-x"), Some("agent-x"))
+    })
+    .expect_err("missing nn-code must fail, not fall back to the built-in engine");
+    assert!(err.contains("Fail-Closed"), "err should name Fail-Closed: {err}");
+    assert!(err.contains("nn-code binary missing"), "err: {err}");
+}
+
+#[test]
+fn wrong_binary_version_is_fail_closed() {
+    let fixture = Fixture::new("nncode-version");
+    let bin = fixture.write_script("nn-code", FAKE_WRONG_VERSION);
+    let args: Vec<String> = ["search", "--repo", "/x", "--pattern", "x"].iter().map(|s| s.to_string()).collect();
+    let err = with_nn_code_bin(Some(&bin), || {
+        execute_with_logging(&args, None, None, None)
+    })
+    .expect_err("version mismatch must fail closed");
+    assert!(err.contains("version mismatch"), "err: {err}");
+    assert!(err.contains("2.0.0-single-table"), "err: {err}");
+}
+
+#[test]
+fn compact_files_index_is_restored_to_paths() {
+    let payload = r#"{
+        "compact": true,
+        "compactFormat": "short_keys_indexed",
+        "files": ["crates/ha-runtime/src/dispatch/mod.rs", "crates/ha-runtime/src/dispatch/escalation_comm.rs"],
+        "matchCount": 2,
+        "matches": [
+            {"c": 18, "f": 0, "l": 287, "s": "    pub async fn handle_kernel_tool("},
+            {"c": 14, "f": 1, "l": 1528, "s": "            .handle_kernel_tool("}
+        ],
+        "status": "achieved"
+    }"#;
+    let out = nncode::normalize("search", 0, payload);
+    assert!(out.delivered && out.ok, "achieved search must deliver ok");
+    assert_eq!(out.verified_count, 2);
+    let v: Value = serde_json::from_str(&out.text).unwrap();
+    let hits = v["matches"].as_array().unwrap();
+    assert_eq!(hits[0]["file"], "crates/ha-runtime/src/dispatch/mod.rs");
+    assert_eq!(hits[0]["line"], 287);
+    assert_eq!(hits[0]["col"], 18);
+    assert_eq!(hits[0]["snippet"], "    pub async fn handle_kernel_tool(");
+    assert_eq!(hits[1]["file"], "crates/ha-runtime/src/dispatch/escalation_comm.rs");
+    assert!(hits[0].get("f").is_none(), "compact f index must be replaced by file path");
+}
+
+#[test]
+fn calls_k_bit_splits_call_edge_and_callee_edge() {
+    let payload = r#"{
+        "status": "achieved",
+        "files": ["crates/ha-runtime/src/dispatch/mod.rs"],
+        "callers": ["handle_kernel_tool", "handle_kernel_tool_with_save_tail"],
+        "kinds": ["call_edge", "callee_edge"],
+        "verifiedCount": 3,
+        "verifiedMatches": [
+            {"c": 14, "f": 0, "fn": 0, "k": 0, "l": 1528},
+            {"c": 14, "callee": "handle_kernel_tool_with_save_tail", "f": 0, "fn": 1, "k": 1, "l": 295}
+        ]
+    }"#;
+    let out = nncode::normalize("calls", 0, payload);
+    let v: Value = serde_json::from_str(&out.text).unwrap();
+    let hits = v["verifiedMatches"].as_array().unwrap();
+    assert_eq!(hits[0]["edge"], "call_edge");
+    assert_eq!(hits[1]["edge"], "callee_edge");
+    assert_eq!(hits[1]["callee"], "handle_kernel_tool_with_save_tail");
+    assert_eq!(hits[1]["symbol"], "handle_kernel_tool_with_save_tail");
+    assert_eq!(hits[0]["file"], "crates/ha-runtime/src/dispatch/mod.rs");
+    assert_eq!(v["callers"][0], "handle_kernel_tool");
+}
+
+#[test]
+fn value_flow_k_bit_splits_origin_write_and_sink_read() {
+    let payload = r#"{
+        "status": "achieved",
+        "files": ["crates/ha-runtime/src/dispatch/mod.rs"],
+        "callers": ["effective_call"],
+        "kinds": ["flow_origin_write", "flow_sink_read"],
+        "verifiedCount": 2,
+        "verifiedMatches": [
+            {"c": 13, "f": 0, "fn": 0, "k": 0, "l": 308},
+            {"c": 20, "f": 0, "fn": 0, "k": 1, "l": 318}
+        ]
+    }"#;
+    let out = nncode::normalize("value-flow", 0, payload);
+    let v: Value = serde_json::from_str(&out.text).unwrap();
+    let hits = v["verifiedMatches"].as_array().unwrap();
+    assert_eq!(hits[0]["edge"], "flow_origin_write");
+    assert_eq!(hits[1]["edge"], "flow_sink_read");
+    assert_eq!(hits[0]["line"], 308);
+    assert_eq!(hits[1]["line"], 318);
+}
+
+#[test]
+fn incomplete_is_passthrough_not_success() {
+    let fixture = Fixture::new("nncode-incomplete");
+    let bin = fixture.write_script("nn-code", FAKE_INCOMPLETE);
+    let args: Vec<String> = ["calls", "--repo", "/x", "--symbol", "handle_kernel_tool", "--compact"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (text, outcome_ok, outcome_status, count) = with_nn_code_bin(Some(&bin), || {
+        let outcome = nncode::execute(&args, Some("task-inc"));
+        let text = outcome.result.expect("incomplete still delivers its verified matches");
+        (text, outcome.ok, outcome.status, outcome.verified_count)
+    });
+    assert_eq!(outcome_status, "incomplete");
+    assert!(!outcome_ok, "incomplete must not be reported as success");
+    assert_eq!(count, 1);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["status"], "incomplete");
+    assert_eq!(v["terminalReason"], "STEP_BUDGET_EXHAUSTED");
+    assert_eq!(v["gaps"][0]["code"], "RUST_SITE_INSIDE_UNEXPANDED_MACRO");
+    assert_eq!(v["verifiedMatches"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn rejected_is_argument_error_and_is_not_retried() {
+    let fixture = Fixture::new("nncode-rejected");
+    let count_file = fixture.root.join("count.txt");
+    let script = FAKE_REJECTED_CALLS.replace("__COUNT__", count_file.to_str().unwrap());
+    let bin = fixture.write_script("nn-code", &script);
+    let args: Vec<String> = ["calls", "--repo", "/x", "--direction", "bogus"].iter().map(|s| s.to_string()).collect();
+    let (err, status, ok) = with_nn_code_bin(Some(&bin), || {
+        let outcome = nncode::execute(&args, Some("task-rej"));
+        (outcome.result.expect_err("rejected must surface as an error"), outcome.status, outcome.ok)
+    });
+    assert_eq!(status, "rejected");
+    assert!(!ok);
+    assert!(err.contains("ARGUMENTS_INVALID"), "err: {err}");
+    assert!(err.contains("not retried"), "err: {err}");
+    let invocations = fs::read_to_string(&count_file).unwrap().lines().count();
+    assert_eq!(invocations, 1, "rejected must invoke nn-code exactly once");
+}
+
+#[test]
+fn status_wins_over_rc() {
+    let payload = r#"{"status":"rejected","reasonCode":"ARGUMENTS_INVALID","message":"unrecognized flag"}"#;
+    let out = nncode::normalize("search", 0, payload);
+    assert_eq!(out.status, "rejected");
+    assert!(!out.delivered, "rc=0 with status=rejected is still a rejected call");
+    let payload = r#"{"status":"achieved","files":["a.rs"],"matchCount":0,"matches":[]}"#;
+    let out = nncode::normalize("search", 4, payload);
+    assert_eq!(out.status, "achieved");
+    assert!(out.delivered && out.ok, "status achieved wins over a non-zero rc");
+}
+
+#[test]
+fn real_binary_end_to_end_search_restores_paths() {
+    let fixture = Fixture::new("nncode-real");
+    let logs_root = fixture.root.join("logs");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let args: Vec<String> = [
+        "search",
+        "--repo",
+        &repo,
+        "--scope",
+        "crates/ha-operators/src/code_intel",
+        "--pattern",
+        "normalize_hit",
+        "--compact",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let out = with_nn_code_bin(None, || {
+        execute_with_logging(&args, Some(&logs_root), Some("task-real"), Some("proj:worker"))
+    })
+    .expect("real nn-code binary must deliver a search result");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["status"], "achieved");
+    assert_eq!(v["backend"], "nn-code");
+    let hits = v["matches"].as_array().unwrap();
+    assert!(!hits.is_empty());
+    assert_eq!(hits[0]["file"], "crates/ha-operators/src/code_intel/nncode.rs");
+    assert!(hits[0]["line"].as_u64().unwrap() > 0);
+    let log = fs::read_to_string(logs_root.join("code-intel.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+}
+
+#[test]
+fn execute_with_logging_appends_one_telemetry_line_and_passes_attribution() {
+    let fixture = Fixture::new("nncode-telemetry");
+    let args_file = fixture.root.join("args.txt");
+    let env_file = fixture.root.join("env.txt");
+    let script = FAKE_ACHIEVED_SEARCH
+        .replace("__ARGS__", args_file.to_str().unwrap())
+        .replace("__ENV__", env_file.to_str().unwrap());
+    let bin = fixture.write_script("nn-code", &script);
+    let logs_root = fixture.root.join("logs");
+    let args: Vec<String> = [
+        "search", "--repo", "/repo", "--scope", "crates", "--pattern", "handle_kernel_tool", "--compact",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let expected_args = args.clone();
+    let out = with_nn_code_bin(Some(&bin), || {
+        execute_with_logging(&args, Some(&logs_root), Some("task-telemetry"), Some("proj:worker"))
+    })
+    .expect("achieved search must deliver");
+    assert!(out.contains("crates/ha-runtime/src/dispatch/mod.rs"));
+
+    let argv = fs::read_to_string(&args_file).unwrap();
+    assert!(argv.lines().any(|l| l == "--compact"), "argv: {argv}");
+    assert!(!argv.contains("--db-path"), "production calls must not pass --db-path: {argv}");
+    let env_line = fs::read_to_string(&env_file).unwrap();
+    assert_eq!(env_line.trim(), "humanagent|task-telemetry");
+
+    let log = fs::read_to_string(logs_root.join("code-intel.jsonl")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 1, "exactly one telemetry line");
+    let rec: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(rec["taskId"], "task-telemetry");
+    assert_eq!(rec["agentKey"], "proj:worker");
+    assert_eq!(rec["tool"], "code.search");
+    assert_eq!(rec["subcmd"], "search");
+    assert_eq!(rec["ok"], true);
+    assert_eq!(rec["status"], "achieved");
+    assert_eq!(rec["verifiedCount"], 1);
+    assert_eq!(rec["durationMs"].as_u64().is_some(), true);
+    assert_eq!(rec["chars"].as_u64(), Some(out.chars().count() as u64));
+    assert_eq!(rec["args"], serde_json::json!(expected_args), "logged args must echo the invoked argv");
+}
+
+fn repo_root_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn make_tool_call(id: &str, name: &str, args: &[(&str, Value)]) -> ha_types::ToolCall {
+    let mut map = std::collections::BTreeMap::new();
+    for (k, v) in args {
+        map.insert((*k).to_string(), v.clone());
+    }
+    ha_types::ToolCall {
+        call_id: id.to_string(),
+        name: name.to_string(),
+        arguments: map,
+    }
+}
+
+fn readonly_sandbox() -> ha_types::SandboxConfig {
+    ha_types::SandboxConfig {
+        mode: ha_types::SandboxMode::ReadOnly,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn humanagent_code_tool_entry_pipeline_runs_real_nncode_all_subcommands_under_readonly_sandbox() {
+    let fixture = Fixture::new("nncode-entry-e2e");
+    let logs_root = fixture.root.join("logs");
+    let repo = repo_root_path();
+    let sandbox = readonly_sandbox();
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "task-entry-e2e",
+        agent_key: Some("proj:worker"),
+        workspace_root: &repo,
+        logs_root: Some(&logs_root),
+        sandbox: &sandbox,
+        is_runtime_data_root: false,
+        android_storage_policy: None,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. code.op(action="search") -> unwrap_meta_tool_call -> s5_tool_sandbox -> real nn-code search
+    let op_search = make_tool_call(
+        "c-search",
+        "code.op",
+        &[
+            ("action", serde_json::json!("search")),
+            ("query", serde_json::json!("normalize_hit")),
+            ("scope", serde_json::json!("crates/ha-operators/src/code_intel")),
+        ],
+    );
+    let unwrapped_search =
+        ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&op_search).unwrap();
+    assert_eq!(unwrapped_search.name, "code.search");
+
+    // 2. code.symbols
+    let symbols_call = make_tool_call(
+        "c-symbols",
+        "code.symbols",
+        &[
+            ("symbol", serde_json::json!("execute_with_logging")),
+            ("scope", serde_json::json!("crates/ha-operators/src/code_intel")),
+        ],
+    );
+
+    // 3. code.calls
+    let calls_call = make_tool_call(
+        "c-calls",
+        "code.calls",
+        &[
+            ("entrySymbol", serde_json::json!("execute_with_logging")),
+            ("direction", serde_json::json!("callers")),
+            ("maxDepth", serde_json::json!(2)),
+            ("scope", serde_json::json!("crates/ha-operators/src")),
+        ],
+    );
+
+    // 4. code.value_flow
+    let vf_call = make_tool_call(
+        "c-vf",
+        "code.value_flow",
+        &[
+            ("anchorSymbol", serde_json::json!("outcome")),
+            ("direction", serde_json::json!("origin")),
+            ("scope", serde_json::json!("crates/ha-operators/src/code_intel/mod.rs")),
+        ],
+    );
+
+    // 5. code.query (unscoped multi-lang batch)
+    let query_call = make_tool_call(
+        "c-query",
+        "code.query",
+        &[("symbol", serde_json::json!("execute_with_logging"))],
+    );
+
+    // 6. Invalid direction for code.calls must be rejected by policy table before execution
+    let bad_dir_call = make_tool_call(
+        "c-bad-dir",
+        "code.calls",
+        &[
+            ("entrySymbol", serde_json::json!("execute_with_logging")),
+            ("direction", serde_json::json!("origin")),
+        ],
+    );
+
+    let (r_search, r_symbols, r_calls, r_vf, r_query, r_bad) = with_nn_code_bin(None, || {
+        rt.block_on(async {
+            let a = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &unwrapped_search, None, None).await;
+            let b = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &symbols_call, None, None).await;
+            let c = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &calls_call, None, None).await;
+            let d = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &vf_call, None, None).await;
+            let e = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &query_call, None, None).await;
+            let f = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &bad_dir_call, None, None).await;
+            (a, b, c, d, e, f)
+        })
+    });
+
+    assert!(r_search.ok, "code.search failed: {}", r_search.output);
+    let v_search: Value = serde_json::from_str(&r_search.output).unwrap();
+    assert_eq!(v_search["backend"], "nn-code");
+    assert_eq!(v_search["status"], "achieved");
+    assert_eq!(
+        v_search["matches"][0]["file"],
+        "crates/ha-operators/src/code_intel/nncode.rs"
+    );
+
+    assert!(r_symbols.ok, "code.symbols failed: {}", r_symbols.output);
+    let v_symbols: Value = serde_json::from_str(&r_symbols.output).unwrap();
+    assert_eq!(v_symbols["status"], "achieved");
+    assert_eq!(
+        v_symbols["verifiedMatches"][0]["file"],
+        "crates/ha-operators/src/code_intel/mod.rs"
+    );
+
+    assert!(r_calls.ok, "code.calls failed: {}", r_calls.output);
+    let v_calls: Value = serde_json::from_str(&r_calls.output).unwrap();
+    assert_eq!(v_calls["status"], "achieved");
+    assert_eq!(v_calls["verifiedMatches"][0]["edge"], "call_edge");
+
+    assert!(r_vf.ok, "code.value_flow failed: {}", r_vf.output);
+    let v_vf: Value = serde_json::from_str(&r_vf.output).unwrap();
+    assert_eq!(v_vf["status"], "incomplete");
+    assert_eq!(v_vf["verifiedMatches"][0]["edge"], "flow_origin_write");
+
+    assert!(r_query.ok, "code.query failed: {}", r_query.output);
+    let v_query: Value = serde_json::from_str(&r_query.output).unwrap();
+    assert_eq!(v_query["status"], "achieved");
+    assert!(v_query["verifiedCount"].as_u64().unwrap() >= 1);
+    let rust_entry = v_query["resultsByLanguage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["language"] == "rust")
+        .expect("rust entry in resultsByLanguage");
+    assert_eq!(
+        rust_entry["verifiedMatches"][0]["file"],
+        "crates/ha-operators/src/code_intel/mod.rs"
+    );
+
+    assert!(!r_bad.ok, "invalid direction must fail in policy table");
+    assert!(r_bad.output.contains("invalid --direction"));
+
+    let log = fs::read_to_string(logs_root.join("code-intel.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 5, "5 executed queries must append 5 log lines");
+}
+
+#[test]
+fn humanagent_code_tool_entry_missing_binary_is_fail_closed() {
+    let fixture = Fixture::new("nncode-entry-missing");
+    let logs_root = fixture.root.join("logs");
+    let missing_bin = fixture.root.join("does-not-exist-nn-code");
+    let repo = repo_root_path();
+    let sandbox = readonly_sandbox();
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "task-entry-missing",
+        agent_key: Some("proj:worker"),
+        workspace_root: &repo,
+        logs_root: Some(&logs_root),
+        sandbox: &sandbox,
+        is_runtime_data_root: false,
+        android_storage_policy: None,
+    };
+    let call = make_tool_call(
+        "c-missing",
+        "code.search",
+        &[("query", serde_json::json!("normalize_hit"))],
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let res = with_nn_code_bin(Some(&missing_bin), || {
+        rt.block_on(ha_operators::tool_ops::run_tool_operator_with_cancel(
+            &ctx, &call, None, None,
+        ))
+    });
+    assert!(!res.ok, "missing nn-code binary must fail closed");
+    assert!(
+        res.output.contains("Fail-Closed"),
+        "expected Fail-Closed error, got: {}",
+        res.output
+    );
+}

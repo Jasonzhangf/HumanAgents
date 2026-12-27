@@ -17,7 +17,17 @@ fn arg_usize(call: &ToolCall, key: &str) -> Option<usize> {
         .and_then(|n| usize::try_from(n).ok())
 }
 
-fn build_code_intel_cli_args(
+fn arg_bool(call: &ToolCall, key: &str) -> Option<bool> {
+    call.arguments.get(key).and_then(|v| v.as_bool())
+}
+
+fn arg_is_active(call: &ToolCall, key: &str) -> bool {
+    arg_bool(call, key) == Some(true)
+        || arg_trimmed(call, key).is_some()
+        || arg_usize(call, key).is_some()
+}
+
+pub(crate) fn build_code_intel_cli_args(
     kind: CodeIntelToolKind,
     repo: &str,
     call: &ToolCall,
@@ -26,31 +36,80 @@ fn build_code_intel_cli_args(
         .map_err(|code| format!("CODE_INTEL_CLI_SPEC_TABLE conflict: {code}"))?
         .ok_or_else(|| format!("CODE_INTEL_CLI_SPEC_TABLE missing spec for {kind:?}"))?;
     let mut cli_args: Vec<String> = vec![spec.subcmd.into(), "--repo".into(), repo.to_string()];
+
+    // Validate direction enum strictly per subcommand (no cross-subcommand reuse).
+    let invalid_direction = arg_trimmed(call, "direction").and_then(|dir| {
+        let valid = spec
+            .direction_enum
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(dir));
+        logic::not(valid).then(|| {
+            format!(
+                "invalid --direction '{dir}' for {} (valid: [{}])",
+                spec.subcmd,
+                spec.direction_enum.join(", ")
+            )
+        })
+    });
+    let None = invalid_direction else {
+        return Err(invalid_direction.expect("invalid direction message present"));
+    };
+
+    // Enforce `--compact` vs `--full` mutual exclusion.
+    let compact_arg = arg_bool(call, "compact");
+    let full_arg = arg_bool(call, "full");
+    let both_output_modes = logic::and(compact_arg == Some(true), full_arg == Some(true));
+    let Some(()) = logic::not(both_output_modes).then_some(()) else {
+        return Err("--compact and --full are mutually exclusive".to_string());
+    };
+
     spec.primary_flag.map(|(flag, keys)| {
         let val = keys.iter().find_map(|k| arg_trimmed(call, k)).unwrap_or("");
         cli_args.extend([flag.into(), val.into()]);
     });
-    for &(flag, key) in spec.str_flags {
+    spec.str_flags.iter().for_each(|&(flag, key)| {
         arg_trimmed(call, key).map(|v| cli_args.extend([flag.into(), v.into()]));
-    }
-    for &(flag, key) in spec.num_flags {
+    });
+    spec.bool_flags.iter().for_each(|&(flag, key)| {
+        (arg_bool(call, key) == Some(true)).then(|| cli_args.push(flag.into()));
+    });
+    spec.num_flags.iter().for_each(|&(flag, key)| {
         arg_usize(call, key).map(|n| cli_args.extend([flag.into(), n.to_string()]));
-    }
-    let inc = call.arguments.get("includeText").and_then(|v| v.as_bool());
-    let include_text = logic::or3(
-        cmp::eq(spec.include_text, IncludeTextFlag::Always),
-        logic::and(
-            cmp::eq(spec.include_text, IncludeTextFlag::WhenTrue),
-            inc == Some(true),
+    });
+    spec.gated_num_flags
+        .iter()
+        .for_each(|&(flag, key, required_any)| {
+            let gate_open = required_any.iter().any(|req| arg_bool(call, req) == Some(true));
+            gate_open
+                .then(|| arg_usize(call, key))
+                .flatten()
+                .map(|n| cli_args.extend([flag.into(), n.to_string()]));
+        });
+    spec.default_bool_flags.iter().for_each(|rule| {
+        let suppressed = rule
+            .suppress_if_any_present
+            .iter()
+            .any(|k| arg_is_active(call, k));
+        let explicit = arg_bool(call, rule.key);
+        let emit = logic::and(
+            logic::not(suppressed),
+            logic::or(
+                explicit == Some(true),
+                logic::and(explicit.is_none(), rule.default_when_absent),
+            ),
+        );
+        emit.then(|| cli_args.push(rule.flag.into()));
+    });
+
+    let use_full = logic::and(
+        cmp::eq(
+            spec.output_mode,
+            OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
         ),
-        logic::and(
-            cmp::eq(spec.include_text, IncludeTextFlag::UnlessFalse),
-            logic::or(inc.is_none(), inc == Some(true)),
-        ),
+        logic::or(full_arg == Some(true), compact_arg == Some(false)),
     );
-    include_text
-        .then(|| cli_args.push("--include-text".into()))
-        .unwrap_or(());
+    let output_flag = use_full.then_some("--full").unwrap_or("--compact");
+    cli_args.push(output_flag.into());
     Ok(cli_args)
 }
 
@@ -211,4 +270,329 @@ pub(crate) fn attribute_readonly_and_capability(
         return Ok(CapabilityAttributedTool::ReadFile { raw_path });
     };
     Ok(CapabilityAttributedTool::Rejected(rej))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+
+    fn make_code_call(name: &str, pairs: &[(&str, Value)]) -> ToolCall {
+        let mut arguments = BTreeMap::new();
+        for (k, v) in pairs {
+            arguments.insert((*k).to_string(), v.clone());
+        }
+        ToolCall {
+            call_id: "call-test-1".to_string(),
+            name: name.to_string(),
+            arguments,
+        }
+    }
+
+    fn run_plan(call: ToolCall) -> AdmittedToolExecution {
+        let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
+            Path::new("/tmp/repo"),
+            "/tmp/repo".to_string(),
+            &SandboxConfig::default(),
+            None,
+            &call,
+        );
+        let exec = s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index: 0 });
+        exec.expect("s5_tool_sandbox_plan should succeed")
+    }
+
+    #[test]
+    fn four_subcommands_argv_snapshots() {
+        let search_call = make_code_call(
+            "code.search",
+            &[
+                ("pattern", json!("fn handle_\\w+")),
+                ("scope", json!("crates/ha-runtime")),
+                ("language", json!("rust")),
+                ("regex", json!(true)),
+                ("maxResults", json!(25)),
+                ("contextLines", json!(2)),
+            ],
+        );
+        let search_argv =
+            build_code_intel_cli_args(CodeIntelToolKind::Search, "/repo", &search_call).unwrap();
+        assert_eq!(
+            search_argv,
+            vec![
+                "search",
+                "--repo",
+                "/repo",
+                "--pattern",
+                "fn handle_\\w+",
+                "--scope",
+                "crates/ha-runtime",
+                "--language",
+                "rust",
+                "--regex",
+                "--context-lines",
+                "2",
+                "--max-results",
+                "25",
+                "--compact",
+            ]
+        );
+
+        let symbols_call = make_code_call(
+            "code.symbols",
+            &[
+                ("symbol", json!("handle_kernel_tool")),
+                ("scope", json!("crates/ha-runtime")),
+                ("language", json!("rust")),
+            ],
+        );
+        let symbols_argv =
+            build_code_intel_cli_args(CodeIntelToolKind::Symbols, "/repo", &symbols_call).unwrap();
+        assert_eq!(
+            symbols_argv,
+            vec![
+                "symbols",
+                "--repo",
+                "/repo",
+                "--scope",
+                "crates/ha-runtime",
+                "--language",
+                "rust",
+                "--symbol",
+                "handle_kernel_tool",
+                "--include-body",
+                "--compact",
+            ]
+        );
+
+        let symbols_list_call = make_code_call(
+            "code.symbols",
+            &[
+                ("scope", json!("crates/ha-operators")),
+                ("list", json!(true)),
+                ("maxResults", json!(50)),
+            ],
+        );
+        let symbols_list_argv =
+            build_code_intel_cli_args(CodeIntelToolKind::Symbols, "/repo", &symbols_list_call)
+                .unwrap();
+        assert_eq!(
+            symbols_list_argv,
+            vec![
+                "symbols",
+                "--repo",
+                "/repo",
+                "--scope",
+                "crates/ha-operators",
+                "--list",
+                "--max-results",
+                "50",
+                "--compact",
+            ]
+        );
+
+        let calls_call = make_code_call(
+            "code.calls",
+            &[
+                ("entrySymbol", json!("handle_kernel_tool")),
+                ("scope", json!("crates/ha-runtime/src/dispatch")),
+                ("direction", json!("callees")),
+                ("maxDepth", json!(2)),
+            ],
+        );
+        let calls_argv =
+            build_code_intel_cli_args(CodeIntelToolKind::Calls, "/repo", &calls_call).unwrap();
+        assert_eq!(
+            calls_argv,
+            vec![
+                "calls",
+                "--repo",
+                "/repo",
+                "--symbol",
+                "handle_kernel_tool",
+                "--scope",
+                "crates/ha-runtime/src/dispatch",
+                "--direction",
+                "callees",
+                "--max-depth",
+                "2",
+                "--compact",
+            ]
+        );
+
+        let vf_call = make_code_call(
+            "code.value_flow",
+            &[
+                ("anchorSymbol", json!("effective_call")),
+                ("scope", json!("crates/ha-runtime/src/dispatch/mod.rs")),
+                ("direction", json!("sink")),
+            ],
+        );
+        let vf_argv =
+            build_code_intel_cli_args(CodeIntelToolKind::ValueFlow, "/repo", &vf_call).unwrap();
+        assert_eq!(
+            vf_argv,
+            vec![
+                "value-flow",
+                "--repo",
+                "/repo",
+                "--symbol",
+                "effective_call",
+                "--scope",
+                "crates/ha-runtime/src/dispatch/mod.rs",
+                "--direction",
+                "sink",
+                "--auto-anchor",
+                "--compact",
+            ]
+        );
+    }
+
+    #[test]
+    fn direction_enums_cannot_be_cross_used() {
+        for bad_for_calls in ["origin", "sink", "bogus", "forward"] {
+            let call = make_code_call(
+                "code.calls",
+                &[
+                    ("symbol", json!("foo")),
+                    ("direction", json!(bad_for_calls)),
+                ],
+            );
+            let err = build_code_intel_cli_args(CodeIntelToolKind::Calls, "/repo", &call)
+                .expect_err("calls must reject non-calls direction");
+            assert!(err.contains("invalid --direction"), "err={err}");
+        }
+
+        for bad_for_vf in ["callers", "callees", "bogus", "forward"] {
+            let call = make_code_call(
+                "code.value_flow",
+                &[("symbol", json!("foo")), ("direction", json!(bad_for_vf))],
+            );
+            let err = build_code_intel_cli_args(CodeIntelToolKind::ValueFlow, "/repo", &call)
+                .expect_err("value-flow must reject non-value-flow direction");
+            assert!(err.contains("invalid --direction"), "err={err}");
+        }
+
+        for ok_calls in ["callers", "callees", "both", "CALLERS"] {
+            let call = make_code_call(
+                "code.calls",
+                &[("symbol", json!("foo")), ("direction", json!(ok_calls))],
+            );
+            assert!(
+                build_code_intel_cli_args(CodeIntelToolKind::Calls, "/repo", &call).is_ok(),
+                "calls should accept {ok_calls}"
+            );
+        }
+
+        for ok_vf in ["origin", "sink", "both", "SINK"] {
+            let call = make_code_call(
+                "code.value_flow",
+                &[("symbol", json!("foo")), ("direction", json!(ok_vf))],
+            );
+            assert!(
+                build_code_intel_cli_args(CodeIntelToolKind::ValueFlow, "/repo", &call).is_ok(),
+                "value-flow should accept {ok_vf}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_and_full_are_mutually_exclusive() {
+        let both = make_code_call(
+            "code.search",
+            &[
+                ("pattern", json!("foo")),
+                ("compact", json!(true)),
+                ("full", json!(true)),
+            ],
+        );
+        let err = build_code_intel_cli_args(CodeIntelToolKind::Search, "/repo", &both)
+            .expect_err("compact + full must be rejected");
+        assert!(err.contains("mutually exclusive"));
+
+        let full_only = make_code_call(
+            "code.search",
+            &[("pattern", json!("foo")), ("full", json!(true))],
+        );
+        let argv = build_code_intel_cli_args(CodeIntelToolKind::Search, "/repo", &full_only).unwrap();
+        assert!(argv.contains(&"--full".to_string()));
+        assert!(!argv.contains(&"--compact".to_string()));
+
+        let compact_false = make_code_call(
+            "code.search",
+            &[("pattern", json!("foo")), ("compact", json!(false))],
+        );
+        let argv =
+            build_code_intel_cli_args(CodeIntelToolKind::Search, "/repo", &compact_false).unwrap();
+        assert!(argv.contains(&"--full".to_string()));
+        assert!(!argv.contains(&"--compact".to_string()));
+    }
+
+    #[test]
+    fn forbidden_legacy_flags_are_never_emitted() {
+        let forbidden = [
+            "--query",
+            "--top",
+            "--limit",
+            "--file",
+            "--entry-file",
+            "--include-text",
+        ];
+        for (kind, name) in [
+            (CodeIntelToolKind::Search, "code.search"),
+            (CodeIntelToolKind::Symbols, "code.symbols"),
+            (CodeIntelToolKind::Calls, "code.calls"),
+            (CodeIntelToolKind::ValueFlow, "code.value_flow"),
+            (CodeIntelToolKind::Query, "code.query"),
+        ] {
+            let call = make_code_call(
+                name,
+                &[
+                    ("query", json!("needle")),
+                    ("symbol", json!("needle")),
+                    ("top", json!(10)),
+                    ("limit", json!(20)),
+                    ("file", json!("src/lib.rs")),
+                    ("entryFile", json!("src/lib.rs")),
+                    ("includeText", json!(true)),
+                    ("maxResults", json!(30)),
+                ],
+            );
+            let argv = build_code_intel_cli_args(kind, "/repo", &call).unwrap();
+            for bad in forbidden {
+                assert!(
+                    !argv.iter().any(|a| a == bad),
+                    "{name} must never emit {bad}, got {argv:?}"
+                );
+            }
+            // `--max-results` without `--regex` or `--list` must also not be emitted.
+            assert!(
+                !argv.iter().any(|a| a == "--max-results"),
+                "{name} must not emit --max-results without --regex/--list: {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_policy_allows_nn_node_readonly_and_plan_admits_code_intel() {
+        assert_eq!(
+            evaluate_code_intel_sandbox_path_access(".nn-node").unwrap(),
+            Some(SandboxPathAccessKind::ReadOnly)
+        );
+        let call = make_code_call(
+            "code.value_flow",
+            &[("symbol", json!("cli_args")), ("scope", json!("crates"))],
+        );
+        match run_plan(call) {
+            AdmittedToolExecution::Execute {
+                action: AdmittedToolAction::ExecCodeIntel { cli_args },
+                ..
+            } => {
+                assert_eq!(cli_args[0], "value-flow");
+                assert!(cli_args.contains(&"--auto-anchor".to_string()));
+                assert!(cli_args.contains(&"--compact".to_string()));
+            }
+            other => panic!("expected ExecCodeIntel, got {other:?}"),
+        }
+    }
 }
