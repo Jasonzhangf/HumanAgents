@@ -920,11 +920,11 @@ pub fn ingest_http_response(
     when(tag == "plugin_receipts", || hydrate_plugin_receipts(store, &val));
     when(tag == "upgrade_inbox", || {
         hydrate_upgrade_inbox(store, &val);
-        push_get_effect(store, "bedrock_health", "api/query/bedrock.health");
+        push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
         push_get_effect(
             store,
             "bedrock_tunables",
-            "api/query/runtime.bedrock_tunables",
+            "api/query/runtime/bedrock_tunables",
         );
     });
     when(tag == "cordis_graph", || hydrate_cordis_graph(store, &val));
@@ -1064,18 +1064,18 @@ pub fn ingest_http_response(
                 store.rsi_auto_evolve_enabled = enabled;
             },
         );
-        push_get_effect(store, "plugin_list", "api/query/plugin.list");
+        push_get_effect(store, "plugin_list", "api/query/plugin/list");
         push_get_effect(
             store,
             "plugin_receipts",
-            "api/query/plugin.rehearsal_receipts?limit=20",
+            "api/query/plugin/rehearsal_receipts?limit=20",
         );
-        push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+        push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
     });
     when(tag.starts_with("op:upgrade."), || {
-        push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
-        push_get_effect(store, "plugin_list", "api/query/plugin.list");
-        push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+        push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
+        push_get_effect(store, "plugin_list", "api/query/plugin/list");
+        push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
     });
     when(tag == "op:runtime.set_self_source_repo", || {
         on_some(
@@ -1086,7 +1086,7 @@ pub fn ingest_http_response(
         );
         push_get_effect(store, "meta", "api/meta");
         push_get_effect(store, "workspaces", "api/workspaces");
-        push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
+        push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
     });
     when(tag == "op:runtime.set_bedrock_tunables", || {
         hydrate_bedrock_tunables(store, &val);
@@ -1095,9 +1095,9 @@ pub fn ingest_http_response(
         push_get_effect(
             store,
             "bedrock_tunables",
-            "api/query/runtime.bedrock_tunables",
+            "api/query/runtime/bedrock_tunables",
         );
-        push_get_effect(store, "bedrock_health", "api/query/bedrock.health");
+        push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
     });
     when(tag == "op:runtime.reload_settings", || {
         hydrate_bedrock_tunables(store, &val);
@@ -1106,9 +1106,9 @@ pub fn ingest_http_response(
         push_get_effect(
             store,
             "bedrock_tunables",
-            "api/query/runtime.bedrock_tunables",
+            "api/query/runtime/bedrock_tunables",
         );
-        push_get_effect(store, "bedrock_health", "api/query/bedrock.health");
+        push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
     });
     when(tag.starts_with("op:memory."), || {
         push_get_effect(store, "memory", "api/memory/pending");

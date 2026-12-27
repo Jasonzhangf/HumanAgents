@@ -2385,11 +2385,11 @@ pub fn on_generic_backend_op(
         store.remote_flags.status_notice =
             Some("正在刷新基座健康快照与可配置参数...".to_string());
         when(store.live_sync_enabled, || {
-            push_get_effect(store, "bedrock_health", "api/query/bedrock.health");
+            push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
             push_get_effect(
                 store,
                 "bedrock_tunables",
-                "api/query/runtime.bedrock_tunables",
+                "api/query/runtime/bedrock_tunables",
             );
         });
     });

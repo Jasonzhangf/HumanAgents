@@ -644,7 +644,12 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
                     Ok(Err(err)) => eprintln!("[compactor] daily compaction failed: {err}"),
                     Err(err) => eprintln!("[compactor] daily compaction join failed: {err}"),
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+                let cadence_hours = rt_compact
+                    .bedrock_tunables()
+                    .storage_and_boot
+                    .compaction_cadence_hours
+                    .clamp(1, 168);
+                tokio::time::sleep(std::time::Duration::from_secs(cadence_hours * 3600)).await;
             }
         });
     }

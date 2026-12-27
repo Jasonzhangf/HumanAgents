@@ -11,6 +11,17 @@ pub const ALLOWED_UPGRADE_OVERRIDE_CATEGORIES: &[&str] = &[
     "kernel_ota",
 ];
 
+macro_rules! check_max {
+    ($errs:expr, $field:literal, $val:expr, $max:expr) => {
+        if $val > $max {
+            $errs.push(format!(
+                "{}={} out of allowed range [0..={}]",
+                $field, $val, $max
+            ));
+        }
+    };
+}
+
 macro_rules! check_range {
     ($errs:expr, $field:literal, $val:expr, $min:expr, $max:expr) => {
         if $val < $min || $val > $max {
@@ -116,7 +127,7 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     let mut errs = Vec::new();
 
     let c = &raw.context;
-    check_range!(errs, "context.recentQuoteMaxChars", c.recent_quote_max_chars, 0, 64_000);
+    check_max!(errs, "context.recentQuoteMaxChars", c.recent_quote_max_chars, 64_000);
     check_range!(errs, "context.summaryToolResultThresholdChars", c.summary_tool_result_threshold_chars, 512, 16_384);
     check_range!(errs, "context.summaryToolResultHeadChars", c.summary_tool_result_head_chars, 256, 12_288);
     check_range!(errs, "context.summaryToolResultTailChars", c.summary_tool_result_tail_chars, 128, 4_096);
@@ -178,7 +189,7 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     if t.worker_readonly_gentle_threshold >= t.worker_readonly_detailed_threshold {
         errs.push("turnLoop.workerReadonlyGentleThreshold must be < workerReadonlyDetailedThreshold".into());
     }
-    check_range!(errs, "turnLoop.notificationCoalesceWindowMs", t.notification_coalesce_window_ms, 0, 600_000);
+    check_max!(errs, "turnLoop.notificationCoalesceWindowMs", t.notification_coalesce_window_ms, 600_000);
     check_range!(errs, "turnLoop.maxLiveImplicitSessionsPerProject", t.max_live_implicit_sessions_per_project, 1, 64);
     check_range!(errs, "turnLoop.sseReasoningFlushMs", t.sse_reasoning_flush_ms, 30, 1_000);
     check_range!(errs, "turnLoop.errorStormMaxKeys", t.error_storm_max_keys, 32, 4_096);

@@ -77,7 +77,7 @@ pub use projection::{
 pub use task_lifecycle::CreateTrustLevel;
 pub use workspace::EnqueuePromptRequest;
 
-use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
+use crate::workspace::{load_or_init_workspaces, load_runtime_settings_doc, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::{
@@ -445,16 +445,23 @@ impl KernelRuntime {
                 ha_operators::android_storage_policy_op::ANDROID_TMP_MAX_BYTES,
             );
         }
-        let store = JsonlStore::new(&config.data_root);
-        let (
-            saved_sandbox,
-            saved_overrides,
-            saved_save_success_logs,
-            saved_busy_input_mode,
-            saved_stats_timezone,
-            saved_memory_audit_trigger_mode,
-            saved_self_source_repo_path,
-        ) = load_runtime_settings(&config.data_root);
+        let settings_doc = load_runtime_settings_doc(&config.data_root);
+        let saved_sandbox = settings_doc.sandbox_mode;
+        let saved_overrides = settings_doc.project_overrides;
+        let saved_save_success_logs = settings_doc.save_success_logs;
+        let saved_busy_input_mode = settings_doc.busy_input_mode;
+        let saved_stats_timezone = settings_doc.stats_timezone;
+        let saved_memory_audit_trigger_mode = settings_doc.memory_audit_trigger_mode;
+        let saved_self_source_repo_path = settings_doc.self_source_repo_path;
+        let initial_rsi_auto_evolve_enabled = settings_doc.rsi_auto_evolve_enabled;
+        let initial_bedrock_tunables =
+            ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(settings_doc.bedrock_tunables);
+        let store = JsonlStore::with_capacities(
+            &config.data_root,
+            initial_bedrock_tunables.storage_and_boot.seq_cache_capacity,
+            initial_bedrock_tunables.storage_and_boot.seq_cache_capacity,
+            initial_bedrock_tunables.storage_and_boot.snapshot_cache_capacity,
+        );
         let workspaces = load_or_init_workspaces(&config, saved_self_source_repo_path.as_deref());
         let initial_memory_audit_trigger_mode =
             saved_memory_audit_trigger_mode.unwrap_or(config.memory_audit_trigger_mode);
@@ -531,11 +538,10 @@ impl KernelRuntime {
                 chrono::Utc::now().timestamp_millis().max(0) as u64,
             ),
         );
-        let initial_bedrock_tunables = ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(
-            ha_types::BedrockTunables::default(),
-        );
         let bedrock_tunables_handle = Arc::new(RwLock::new(initial_bedrock_tunables.clone()));
-        let plugin_host = Arc::new(plugin_host::PluginHost::new(&config.data_root));
+        let mut plugin_host_inner = plugin_host::PluginHost::new(&config.data_root);
+        plugin_host_inner.attach_tunables_handle(Arc::clone(&bedrock_tunables_handle));
+        let plugin_host = Arc::new(plugin_host_inner);
         let upgrade_inbox = Arc::new(upgrade_inbox::UpgradeInboxStore::new(&config.data_root));
         let runtime = Arc::new(Self {
             config,
@@ -557,7 +563,7 @@ impl KernelRuntime {
                 memory_audit_trigger_mode: initial_memory_audit_trigger_mode,
                 stats_timezone: saved_stats_timezone,
                 self_source_repo_path: saved_self_source_repo_path,
-                rsi_auto_evolve_enabled: false,
+                rsi_auto_evolve_enabled: initial_rsi_auto_evolve_enabled,
                 bedrock_tunables: initial_bedrock_tunables,
                 safety_guard: initial_safety_guard,
                 policy_overrides: initial_policy_overrides,

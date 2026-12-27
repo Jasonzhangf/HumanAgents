@@ -646,14 +646,20 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
     push_get_effect(store, "memory", "api/memory/pending");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
-    push_get_effect(store, "plugin_list", "api/query/plugin.list");
+    push_get_effect(store, "plugin_list", "api/query/plugin/list");
     push_get_effect(
         store,
         "plugin_receipts",
-        "api/query/plugin.rehearsal_receipts?limit=20",
+        "api/query/plugin/rehearsal_receipts?limit=20",
     );
-    push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
-    push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+    push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
+    push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
+    push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
+    push_get_effect(
+        store,
+        "bedrock_tunables",
+        "api/query/runtime/bedrock_tunables",
+    );
     queue_self_source_tech_master_sessions(store);
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
@@ -706,14 +712,20 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
     push_get_effect(store, "vault_list", "vault/list");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
-    push_get_effect(store, "plugin_list", "api/query/plugin.list");
+    push_get_effect(store, "plugin_list", "api/query/plugin/list");
     push_get_effect(
         store,
         "plugin_receipts",
-        "api/query/plugin.rehearsal_receipts?limit=20",
+        "api/query/plugin/rehearsal_receipts?limit=20",
     );
-    push_get_effect(store, "upgrade_inbox", "api/query/upgrade.inbox_list");
-    push_get_effect(store, "cordis_graph", "api/query/plugin.cordis_graph");
+    push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
+    push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
+    push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
+    push_get_effect(
+        store,
+        "bedrock_tunables",
+        "api/query/runtime/bedrock_tunables",
+    );
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "qqbot_status", "qqbot/status");
     when(is_storage_bridge_client(&store.bootstrap), || {
