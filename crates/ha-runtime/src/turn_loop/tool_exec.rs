@@ -1354,6 +1354,15 @@ impl KernelRuntime {
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");
                 last_msg.content.push_str(&footer);
+                let ledger_entries = self.store.replay(&journal_path);
+                let ledger =
+                    ha_operators::closeout_checklist_op::derive_task_resource_ledger(&ledger_entries);
+                if let Some(reminder) =
+                    ha_operators::closeout_checklist_op::format_in_use_resource_reminder(&ledger)
+                {
+                    last_msg.content.push('\n');
+                    last_msg.content.push_str(&reminder);
+                }
             }
         }
         if let Some(spin_reason) = spin_reason {

@@ -122,20 +122,85 @@ pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
 pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        if let Some(target_tid) = ctx.args.trimmed("taskId") {
+        let raw_task_id = ctx.args.trimmed("taskId").filter(|s| !s.is_empty());
+        let raw_to_agent = ctx
+            .args
+            .alias_str(&["toAgentKey", "toAddress", "to"])
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let caller_proj = ha_types::project_id_from_agent_key(ctx.holder);
+        let to_agent_differs = raw_to_agent.is_some_and(|to| !to.eq_ignore_ascii_case(ctx.holder));
+        let to_is_same_project_implicit = raw_to_agent.is_some_and(|to| {
+            let target_proj = ha_types::project_id_from_agent_key(to);
+            !caller_proj.is_empty()
+                && target_proj == caller_proj
+                && ha_types::ConsoleAgentRole::from_agent_key(to)
+                    == ha_types::ConsoleAgentRole::Implicit
+        });
+        let route_decision = ha_operators::fsm::evaluate_swarm_send_routing(
+            ha_operators::fsm::SwarmSendRoutingFacts {
+                has_task_id: raw_task_id.is_some(),
+                task_id_is_self: raw_task_id == Some(ctx.task_id),
+                has_to_agent_key: raw_to_agent.is_some(),
+                to_agent_differs_from_caller: to_agent_differs,
+                to_agent_is_same_project_implicit: to_is_same_project_implicit,
+            },
+        );
+        let delivery_mode_raw = ctx
+            .args
+            .trimmed("deliveryMode")
+            .map(str::to_ascii_lowercase);
+        let can_wake = ctx.args.bool_or("wake", true);
+
+        let resolved_target_tid: Option<String> = match route_decision {
+            ha_operators::fsm::SwarmSendRouteDecision::DenySelfSend => {
+                let inflight = ctx
+                    .rt
+                    .collect_project_inflight_tasks(ctx.task_id, ctx.caller_project_id());
+                return err_outcome(
+                    AgentErrorCode::InvalidInput,
+                    &ha_operators::fsm::format_self_send_error_hint(&inflight),
+                );
+            }
+            ha_operators::fsm::SwarmSendRouteDecision::RouteToTargetTaskId => {
+                raw_task_id.map(str::to_string)
+            }
+            ha_operators::fsm::SwarmSendRouteDecision::RouteToSameProjectImplicitActiveTaskOrComm => {
+                let should_direct = can_wake || delivery_mode_raw.as_deref() == Some("steer");
+                should_direct
+                    .then(|| raw_to_agent.and_then(|to| ctx.rt.find_active_implicit_root_task_id(to)))
+                    .flatten()
+            }
+            ha_operators::fsm::SwarmSendRouteDecision::RouteViaCommSend => None,
+        };
+
+        if let Some(target_tid_owned) = resolved_target_tid {
+            let target_tid = target_tid_owned.as_str();
             use ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
-            let msg = ctx.args.req_str_any_with(
-                &["message", "directive", "body"],
-                "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
-            )?;
+            let msg_opt = ctx.args.trimmed("message").filter(|s| !s.is_empty());
+            let body_opt = ctx.args.trimmed("body").filter(|s| !s.is_empty());
+            let dir_opt = ctx.args.trimmed("directive").filter(|s| !s.is_empty());
+            let msg = match (route_decision, msg_opt, body_opt, dir_opt) {
+                (
+                    ha_operators::fsm::SwarmSendRouteDecision::RouteToSameProjectImplicitActiveTaskOrComm,
+                    Some(m),
+                    Some(b),
+                    _,
+                ) if b.chars().count() > m.chars().count() => b,
+                (_, Some(m), _, _) => m,
+                (_, None, _, Some(d)) => d,
+                (_, None, Some(b), None) => b,
+                (_, None, None, None) => {
+                    return Err(err_text(
+                        AgentErrorCode::InvalidInput,
+                        "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
+                    ));
+                }
+            };
             let existing = ctx.rt.get_task(target_tid).ok_or_else(|| {
                 err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {target_tid}"))
             })?;
-            let delivery_mode = ctx
-                .args
-                .trimmed("deliveryMode")
-                .map(str::to_ascii_lowercase);
-            let can_wake = ctx.args.bool_or("wake", true);
+            let delivery_mode = delivery_mode_raw;
             let action = ha_operators::fsm::evaluate_swarm_send_task_admission(
                 ctx.holder,
                 ctx.task_id,

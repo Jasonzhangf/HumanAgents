@@ -537,6 +537,160 @@ impl KernelRuntime {
             .map(|s| !s.is_empty())
             .unwrap_or(false)
     }
+
+    pub(crate) fn collect_project_inflight_tasks(
+        &self,
+        caller_task_id: &str,
+        project_id: &str,
+    ) -> Vec<ha_operators::fsm::InflightProjectTaskSummary> {
+        let pid = project_id.trim();
+        if pid.is_empty() {
+            return Vec::new();
+        }
+        let prefix = format!("{pid}:");
+        let proj_cwd = self.find_project_cwd(pid);
+        let st = self.read_scheduler();
+        let mut ranked: Vec<(u8, String, ha_operators::fsm::InflightProjectTaskSummary)> = Vec::new();
+        for task in st.tasks.values() {
+            if !Self::task_matches_project_in_state(
+                task,
+                Some(pid),
+                Some(prefix.as_str()),
+                proj_cwd.as_deref().filter(|c| !c.is_empty()),
+            ) {
+                continue;
+            }
+            if task.is_design_member() || task.is_memory_background() {
+                continue;
+            }
+            let eff_status = Self::effective_task_status_in_state(&st, task);
+            let ak = task.agent_key.as_deref().unwrap_or("");
+            let is_implicit_root = ha_types::ConsoleAgentRole::from_agent_key(ak)
+                == ha_types::ConsoleAgentRole::Implicit
+                && task.parent_task_id.is_none()
+                && task.subagent_role.is_none();
+            let is_subagent = task.subagent_role.is_some() || task.parent_task_id.is_some();
+            let class = ha_operators::fsm::evaluate_project_inflight_task_class(
+                task.task_id == caller_task_id,
+                eff_status.is_in_flight(),
+                is_implicit_root,
+                is_subagent,
+            );
+            let (rank, role_label) = match class {
+                ha_operators::fsm::ProjectInflightTaskClass::Ignore => continue,
+                ha_operators::fsm::ProjectInflightTaskClass::ActiveImplicitRoot => {
+                    (0u8, "implicit".to_string())
+                }
+                ha_operators::fsm::ProjectInflightTaskClass::ActiveSubagent => {
+                    let lbl = task
+                        .subagent_role
+                        .as_ref()
+                        .map(|r| format!("{r:?}").to_ascii_lowercase())
+                        .unwrap_or_else(|| "subagent".to_string());
+                    (1u8, lbl)
+                }
+                ha_operators::fsm::ProjectInflightTaskClass::ActiveOtherTask => {
+                    let lbl = format!("{:?}", ha_types::ConsoleAgentRole::from_agent_key(ak))
+                        .to_ascii_lowercase();
+                    (2u8, lbl)
+                }
+            };
+            ranked.push((
+                rank,
+                task.updated_at.clone(),
+                ha_operators::fsm::InflightProjectTaskSummary {
+                    task_id: task.task_id.clone(),
+                    agent_key: ak.to_string(),
+                    role_label,
+                    status: format!("{eff_status:?}").to_ascii_lowercase(),
+                    title: task.title.clone(),
+                    parent_task_id: task.parent_task_id.clone(),
+                    is_implicit_root,
+                },
+            ));
+        }
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        ranked.into_iter().map(|(_, _, s)| s).collect()
+    }
+
+    pub(crate) fn find_active_implicit_root_task_id(&self, target_agent_key: &str) -> Option<String> {
+        let key = target_agent_key.trim();
+        if key.is_empty()
+            || ha_types::ConsoleAgentRole::from_agent_key(key) != ha_types::ConsoleAgentRole::Implicit
+        {
+            return None;
+        }
+        let st = self.read_scheduler();
+        let mut candidates: Vec<(u8, String, String)> = Vec::new();
+        for task in st.tasks.values() {
+            if task.agent_key.as_deref() != Some(key)
+                || task.parent_task_id.is_some()
+                || task.subagent_role.is_some()
+                || task.is_design_member()
+                || task.archived
+            {
+                continue;
+            }
+            let eff = Self::effective_task_status_in_state(&st, task);
+            let prio = match eff {
+                ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting => 0u8,
+                ha_types::TaskStatus::Queued | ha_types::TaskStatus::Blocked => 1u8,
+                ha_types::TaskStatus::Created => 2u8,
+                _ => continue,
+            };
+            candidates.push((prio, task.updated_at.clone(), task.task_id.clone()));
+        }
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        candidates.into_iter().next().map(|(_, _, tid)| tid)
+    }
+
+    pub(crate) fn collect_project_active_resources(
+        &self,
+        inflight_task_ids: &[String],
+        caller_task_id: &str,
+    ) -> (
+        Vec<ha_operators::fsm::ActiveManagedExecSummary>,
+        Vec<ha_operators::fsm::ActiveBrowserSessionSummary>,
+    ) {
+        let scope: HashSet<&str> = inflight_task_ids
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(caller_task_id))
+            .collect();
+        let mut exec_jobs: Vec<ha_operators::fsm::ActiveManagedExecSummary> = {
+            let st = self.read_exec_pool();
+            st.managed_exec_jobs
+                .values()
+                .filter(|j| Self::is_managed_exec_pending(j) && scope.contains(j.task_id.as_str()))
+                .map(|j| ha_operators::fsm::ActiveManagedExecSummary {
+                    job_id: j.job_id.clone(),
+                    task_id: j.task_id.clone(),
+                    command_preview: j.command.clone(),
+                    status: format!("{:?}", j.status).to_ascii_lowercase(),
+                })
+                .collect()
+        };
+        exec_jobs.sort_by(|a, b| a.job_id.cmp(&b.job_id));
+
+        let mut browser_sessions: Vec<ha_operators::fsm::ActiveBrowserSessionSummary> = self
+            .browser_list_local_sessions()
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|s| ha_operators::fsm::ActiveBrowserSessionSummary {
+                        session_id: s.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string(),
+                        title: s.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                        url: s.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                    })
+                    .filter(|b| !b.session_id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        browser_sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+
+        (exec_jobs, browser_sessions)
+    }
 }
 
 fn format_origin_reference(root_task_id: &str) -> String {
