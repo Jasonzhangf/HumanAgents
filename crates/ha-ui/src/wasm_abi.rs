@@ -605,6 +605,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                 let proj = rt.store.drawer.project();
                 let shell_html = render_app_shell_chip(&rt.store).ok();
                 let (http_effects, bridge_commands, sse_url) = drain_effects(&mut rt.store);
+                let session_seen_at_json = take_dirty_session_seen_json(&mut rt.store);
                 WasmUiResponse {
                     ok: true,
                     scene: rt.store.scene,
@@ -619,12 +620,15 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                         bridge_commands,
                         sse_url,
                         shell_html,
+                        session_seen_at_json,
                         ..WasmUiPayload::default()
                     },
                     error: None,
                 }
             }
             "navigate" => {
+                rt.store
+                    .update_clock_ms(val.get("now_ms").and_then(Value::as_i64));
                 let action_key = val
                     .get("action_key")
                     .and_then(Value::as_str)
@@ -634,6 +638,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     Ok(patches) => {
                         let proj = rt.store.drawer.project();
                         let (http_effects, bridge_commands, sse_url) = drain_effects(&mut rt.store);
+                        let session_seen_at_json = take_dirty_session_seen_json(&mut rt.store);
                         WasmUiResponse {
                             ok: true,
                             scene: rt.store.scene,
@@ -649,6 +654,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                                 http_effects,
                                 bridge_commands,
                                 sse_url,
+                                session_seen_at_json,
                                 ..WasmUiPayload::default()
                             },
                             error: None,
@@ -1006,5 +1012,25 @@ mod tests {
         assert!(!obj4.contains_key("streamHtml"));
         assert!(!obj4.contains_key("topHtml"));
         assert!(!obj4.contains_key("drawerBodyHtml"));
+    }
+
+    #[test]
+    fn boot_and_dispatch_flush_session_seen_at_on_completed_active_session() {
+        let now_ms = 1_798_300_000_000_i64;
+        let boot: Value = serde_json::from_str(&dispatch_ui_command_json(&format!(
+            r#"{{"cmd":"boot","viewport_width_px":1280,"live_sync":true,"now_ms":{now_ms},"session_seen_at":{{"global:ceo#main":1000}}}}"#
+        )))
+        .unwrap();
+        assert_eq!(boot["ok"], true);
+        let select: Value = serde_json::from_str(&dispatch_ui_command_json(&format!(
+            r#"{{"cmd":"dispatch_action","now_ms":{now_ms},"action":{{"act":"select_project","project_id":"proj-seen-1"}}}}"#
+        )))
+        .unwrap();
+        assert_eq!(select["ok"], true);
+        let seen_obj = select["payload"]["sessionSeenAt"]
+            .as_object()
+            .expect("select_project must emit sessionSeenAt");
+        assert!(seen_obj.contains_key("proj-seen-1:explicit"));
+        assert!(seen_obj["proj-seen-1:explicit"].as_i64().unwrap() >= now_ms);
     }
 }

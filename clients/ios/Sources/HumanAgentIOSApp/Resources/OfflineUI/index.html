@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="0d314de23537a36e" />
+  <meta name="ha-ui-build-id" content="70454143dadc3cee" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -735,9 +735,19 @@
     }
     function writeSessionSeenMap(mapObj) {
       try {
-        if (mapObj && typeof mapObj === 'object') {
-          window.localStorage?.setItem(SESSION_SEEN_KEY, JSON.stringify(mapObj));
+        if (!mapObj || typeof mapObj !== 'object') return;
+        const merged = { ...readSessionSeenMap() };
+        for (const [k, rawTs] of Object.entries(mapObj)) {
+          const ts = Number(rawTs);
+          if (!k || !Number.isFinite(ts) || ts <= 0) continue;
+          const prev = Number(merged[k]) || 0;
+          if (ts > prev) merged[k] = Math.floor(ts);
         }
+        const entries = Object.entries(merged)
+          .filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .slice(0, 200);
+        window.localStorage?.setItem(SESSION_SEEN_KEY, JSON.stringify(Object.fromEntries(entries)));
       } catch {
         // Ignore storage quota or private-mode errors.
       }

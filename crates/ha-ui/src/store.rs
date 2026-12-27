@@ -3108,6 +3108,30 @@ impl UiV2AppStore {
                 }
             }
         }
+        for t in self.sse_store.tasks().values() {
+            if t.archived
+                || t.status != TaskStatus::Succeeded
+                || t.parent_task_id.is_some()
+                || t.subagent_role.is_some()
+            {
+                continue;
+            }
+            let Some(task_ak) = t
+                .agent_key
+                .as_deref()
+                .or(t.current_owner.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let task_sid = ha_types::normalize_session_id(t.session_id.as_deref());
+            if ha_types::effective_session_slot_key(task_ak, Some(&task_sid)) == slot {
+                if let Some(ms) = Self::parse_timestamp_ms(&t.updated_at) {
+                    latest_ms = latest_ms.max(ms);
+                }
+            }
+        }
         let seen_ts = latest_ms.max(1);
         let prev = self.session_seen_at_ms.get(&slot).copied().unwrap_or(0);
         if seen_ts > prev {
@@ -3187,6 +3211,18 @@ impl UiV2AppStore {
             }
         }
         self.live_session_slots = current_live;
+        if let Some(ref active_slot) = active_visible_slot {
+            if !self.live_session_slots.contains(active_slot) {
+                let (ak, sid) = match active_slot.split_once('#') {
+                    Some((a, s)) => (a.to_string(), s.to_string()),
+                    None => (
+                        active_slot.clone(),
+                        ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
+                    ),
+                };
+                self.mark_session_seen(&ak, &sid);
+            }
+        }
     }
 
     pub fn session_has_unreviewed_completion(
@@ -3228,47 +3264,89 @@ impl UiV2AppStore {
         if target.is_empty() || target == "global" {
             return false;
         }
-        let explicit_ak = format!("{target}:explicit");
-        let sessions = self.sessions_by_agent.get(&explicit_ak);
-        if let Some(list) = sessions {
-            for s in list {
-                if s.archived {
-                    continue;
+        let agent_keys = [
+            format!("{target}:explicit"),
+            format!("{target}:tech_master"),
+        ];
+        for (idx, ak) in agent_keys.iter().enumerate() {
+            if let Some(list) = self.sessions_by_agent.get(ak) {
+                for s in list {
+                    if s.archived {
+                        continue;
+                    }
+                    let is_live = s.has_live_task
+                        || self.session_has_live_execution(ak, &s.session_id);
+                    let is_active = self.active_agent_key == *ak
+                        && self.active_session_id == s.session_id
+                        && self.active_center_tab != "board";
+                    if self.session_has_unreviewed_completion(
+                        ak,
+                        &s.session_id,
+                        &s.updated_at,
+                        &s.last_message_preview,
+                        is_live,
+                        is_active,
+                    ) {
+                        return true;
+                    }
                 }
-                let is_live = s.has_live_task
-                    || self.session_has_live_execution(&explicit_ak, &s.session_id);
-                let is_active = self.active_agent_key == explicit_ak
-                    && self.active_session_id == s.session_id
+            } else if idx == 0 {
+                let main_sid = ha_types::DEFAULT_MAIN_SESSION_ID;
+                let is_live = self.session_has_live_execution(ak, main_sid);
+                let is_active = self.active_agent_key == *ak
+                    && self.active_session_id == main_sid
                     && self.active_center_tab != "board";
                 if self.session_has_unreviewed_completion(
-                    &explicit_ak,
-                    &s.session_id,
-                    &s.updated_at,
-                    &s.last_message_preview,
+                    ak,
+                    main_sid,
+                    "",
+                    "",
                     is_live,
                     is_active,
                 ) {
                     return true;
                 }
             }
-        } else {
-            let main_sid = ha_types::DEFAULT_MAIN_SESSION_ID;
-            let is_live = self.session_has_live_execution(&explicit_ak, main_sid);
-            let is_active = self.active_agent_key == explicit_ak
-                && self.active_session_id == main_sid
+        }
+        false
+    }
+
+    fn find_newest_unreviewed_session(&self, agent_key: &str) -> Option<String> {
+        let list = self.sessions_by_agent.get(agent_key)?;
+        let mut best: Option<(i64, String)> = None;
+        for s in list {
+            if s.archived {
+                continue;
+            }
+            let is_live = s.has_live_task
+                || self.session_has_live_execution(agent_key, &s.session_id);
+            let is_active = self.active_agent_key == agent_key
+                && self.active_session_id == s.session_id
                 && self.active_center_tab != "board";
-            if self.session_has_unreviewed_completion(
-                &explicit_ak,
-                main_sid,
-                "",
-                "",
+            if !self.session_has_unreviewed_completion(
+                agent_key,
+                &s.session_id,
+                &s.updated_at,
+                &s.last_message_preview,
                 is_live,
                 is_active,
             ) {
-                return true;
+                continue;
+            }
+            let slot = ha_types::effective_session_slot_key(agent_key, Some(&s.session_id));
+            let ts = self
+                .session_completed_at_ms
+                .get(&slot)
+                .copied()
+                .into_iter()
+                .chain(Self::parse_timestamp_ms(&s.updated_at))
+                .max()
+                .unwrap_or(0);
+            if best.as_ref().is_none_or(|(best_ts, _)| ts >= *best_ts) {
+                best = Some((ts, s.session_id.clone()));
             }
         }
-        false
+        best.map(|(_, sid)| sid)
     }
 
     /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
@@ -3807,9 +3885,42 @@ impl UiV2AppStore {
                     self.target_task_ref = None;
                     self.pending_submission = None;
                 }
+                if self.active_center_tab != "board" && !self.active_agent_key.trim().is_empty() {
+                    let prev_ak = self.active_agent_key.clone();
+                    let prev_sid = self.active_session_id.clone();
+                    self.mark_session_seen(&prev_ak, &prev_sid);
+                }
+                let default_sid = self.default_session_id_for_agent(&explicit_ak);
+                let default_is_live_or_unreviewed = self
+                    .sessions_by_agent
+                    .get(&explicit_ak)
+                    .and_then(|list| list.iter().find(|s| s.session_id == default_sid))
+                    .is_some_and(|s| {
+                        let live = s.has_live_task
+                            || self.session_has_live_execution(&explicit_ak, &s.session_id);
+                        live || (!s.archived
+                            && self.session_has_unreviewed_completion(
+                                &explicit_ak,
+                                &s.session_id,
+                                &s.updated_at,
+                                &s.last_message_preview,
+                                false,
+                                false,
+                            ))
+                    })
+                    || self.session_has_live_execution(&explicit_ak, &default_sid);
+                let target_sid = if default_is_live_or_unreviewed {
+                    default_sid
+                } else if let Some(unrev_sid) = self.find_newest_unreviewed_session(&explicit_ak) {
+                    self.active_session_by_agent
+                        .insert(explicit_ak.clone(), unrev_sid.clone());
+                    unrev_sid
+                } else {
+                    default_sid
+                };
                 self.active_agent_key = explicit_ak.clone();
-                self.active_session_id = self.default_session_id_for_agent(&explicit_ak);
-                self.mark_session_seen(&explicit_ak, &self.active_session_id.clone());
+                self.active_session_id = target_sid.clone();
+                self.mark_session_seen(&explicit_ak, &target_sid);
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
@@ -3837,6 +3948,11 @@ impl UiV2AppStore {
                     self.queued_prompts.clear();
                     self.target_task_ref = None;
                     self.pending_submission = None;
+                }
+                if self.active_center_tab != "board" && !self.active_agent_key.trim().is_empty() {
+                    let prev_ak = self.active_agent_key.clone();
+                    let prev_sid = self.active_session_id.clone();
+                    self.mark_session_seen(&prev_ak, &prev_sid);
                 }
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
@@ -3882,6 +3998,11 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
+                if self.active_center_tab != "board" && !self.active_agent_key.trim().is_empty() {
+                    let prev_ak = self.active_agent_key.clone();
+                    let prev_sid = self.active_session_id.clone();
+                    self.mark_session_seen(&prev_ak, &prev_sid);
+                }
                 self.active_agent_key = clean_ak.clone();
                 self.active_session_id = sid.clone();
                 self.mark_session_seen(&clean_ak, &sid);

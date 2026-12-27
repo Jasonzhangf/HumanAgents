@@ -1691,6 +1691,73 @@ mod tests {
             p_recent3.sessions.iter().find(|s| s.session_id == "sub-1").unwrap().dot_cls,
             "idle"
         );
+
+        // Persisted seen watermark survives reload even if server updated_at is ahead of client clock.
+        let future_ts = "2026-12-26T12:00:30Z";
+        let mut store2 = UiV2AppStore::new(1280);
+        store2.live_sync_enabled = true;
+        store2.projects = vec![make_proj("p-skew")];
+        store2.sessions_by_agent.insert(
+            "p-skew:explicit".into(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".into(),
+                    title: "主会话".into(),
+                    is_main: true,
+                    is_sub_session: false,
+                    has_live_task: false,
+                    accepts_external_ingress: false,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-26T00:00:00Z".into(),
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "sub-skew".into(),
+                    title: "刚完成".into(),
+                    is_main: false,
+                    is_sub_session: true,
+                    has_live_task: false,
+                    accepts_external_ingress: true,
+                    last_message_preview: "已完成".into(),
+                    updated_at: future_ts.into(),
+                    archived: false,
+                },
+            ],
+        );
+        store2.hydrate_session_seen_map(Some(now_ms), std::collections::BTreeMap::new());
+        store2.sync_session_completion_watermarks();
+        let vm_before = project_space_index_vm(&store2).unwrap();
+        assert_eq!(vm_before.projects.iter().find(|p| p.id == "p-skew").unwrap().unreviewed_count, 1);
+        // Clicking the project auto-focuses the unreviewed sub-session and marks it seen >= future_ts.
+        store2
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "p-skew".into(),
+            })
+            .unwrap();
+        assert_eq!(store2.active_session_id, "sub-skew");
+        assert!(store2.session_seen_dirty);
+        let saved_seen = store2.session_seen_at_ms.clone();
+
+        // Reloading with persisted seen map keeps the blue dot cleared and folder collapsed.
+        let mut store3 = UiV2AppStore::new(1280);
+        store3.live_sync_enabled = true;
+        store3.projects = store2.projects.clone();
+        store3.sessions_by_agent = store2.sessions_by_agent.clone();
+        store3.hydrate_session_seen_map(Some(now_ms + 5_000), saved_seen);
+        store3.sync_session_completion_watermarks();
+        let vm_reloaded = project_space_index_vm(&store3).unwrap();
+        let p_reloaded = vm_reloaded.projects.iter().find(|p| p.id == "p-skew").unwrap();
+        assert_eq!(p_reloaded.unreviewed_count, 0);
+        assert!(!p_reloaded.is_expanded);
+        assert_eq!(
+            p_reloaded
+                .sessions
+                .iter()
+                .find(|s| s.session_id == "sub-skew")
+                .unwrap()
+                .dot_cls,
+            "idle"
+        );
     }
 
     #[test]
