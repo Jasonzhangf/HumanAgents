@@ -2728,3 +2728,38 @@ async fn blackbox_bug_batch_dispatch_creates_one_explicit_batch_task_per_project
     drop(rt);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn blackbox_bug_batch_dispatch_rejects_cross_project_selection() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let ws_a = rt.create_workspace_with_machine("ProjectA", &dir.join("a").display().to_string(), None, None);
+    let ws_b = rt.create_workspace_with_machine("ProjectB", &dir.join("b").display().to_string(), None, None);
+    let proj_a = ws_a.projects[0].id.clone();
+    let proj_b = ws_b.projects[0].id.clone();
+    let client = reqwest::Client::new();
+    let bug_a: Value = client.post(format!("{base}/api/op/bug/new"))
+        .json(&json!({"op": "create", "projectId": proj_a, "kind": "bug", "title": "A bug"}))
+        .send().await.unwrap().json().await.unwrap();
+    let bug_b: Value = client.post(format!("{base}/api/op/bug/new"))
+        .json(&json!({"op": "create", "projectId": proj_b, "kind": "bug", "title": "B bug"}))
+        .send().await.unwrap().json().await.unwrap();
+    let id_a = bug_a["bug"]["bugId"].as_str().unwrap().to_string();
+    let id_b = bug_b["bug"]["bugId"].as_str().unwrap().to_string();
+    let rejected: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "projectId": proj_a, "bugIds": [id_a, id_b]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert!(rejected["error"].as_str().unwrap_or("").contains(&id_b), "{rejected}");
+    assert!(rt.list_tasks(Some(&proj_a)).is_empty(), "cross-project batch must dispatch nothing");
+    assert!(rt.list_tasks(Some(&proj_b)).is_empty(), "cross-project batch must dispatch nothing");
+    let accepted: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "projectId": proj_a, "bugIds": [id_a]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["dispatchedCount"], 1);
+    assert!(rt.list_tasks(Some(&proj_b)).is_empty());
+    handle.abort();
+    handle.await.expect_err("server aborted");
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}

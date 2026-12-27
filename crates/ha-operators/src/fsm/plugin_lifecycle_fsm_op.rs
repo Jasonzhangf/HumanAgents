@@ -12,6 +12,7 @@ use ha_types::{
     RehearsalReceipt,
 };
 use pipeline_runtime::operators::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
+use pipeline_runtime::operators::mux;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PLUGIN_CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
@@ -291,11 +292,11 @@ pub fn evaluate_plugin_promotion_authority(
     is_high_risk_or_kernel: bool,
     human_confirmed: bool,
 ) -> PluginPromotionDecision {
-    let risk_tier = if is_high_risk_or_kernel {
-        PluginRiskTier::High
-    } else {
-        PluginRiskTier::Low
-    };
+    let risk_tier = mux::mux2(
+        is_high_risk_or_kernel,
+        PluginRiskTier::High,
+        PluginRiskTier::Low,
+    );
     evaluate_plugin_promotion_authority_with_gate1(
         risk_tier,
         receipt_valid,

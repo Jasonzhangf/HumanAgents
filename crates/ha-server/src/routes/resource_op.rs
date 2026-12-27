@@ -324,18 +324,35 @@ fn op_bug_dispatch_ticket((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_bug_dispatch_batch((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
-    let mut bug_ids = str_vec(&body, "bugIds");
-    if bug_ids.is_empty() {
-        if let Ok(single) = req_str(&body, "bugId") {
-            bug_ids.push(single.to_string());
+    sync_ok((|| -> Result<Value, String> {
+        let mut bug_ids = str_vec(&body, "bugIds");
+        if bug_ids.is_empty() {
+            if let Ok(single) = req_str(&body, "bugId") {
+                bug_ids.push(single.to_string());
+            }
         }
-    }
-    let actor = opt_trimmed(&body, "actor").unwrap_or("user");
-    let force = opt_bool(&body, "force", false);
-    sync_ok(
+        if let Some(pid) = opt_trimmed(&body, "projectId") {
+            let mismatched: Vec<String> = bug_ids
+                .iter()
+                .filter_map(|bid| {
+                    st.runtime.get_bug(bid).and_then(|b| {
+                        (b.project_id != pid).then(|| format!("{bid}（{}）", b.project_id))
+                    })
+                })
+                .collect();
+            if !mismatched.is_empty() {
+                return Err(format!(
+                    "所选 Bug 不属于当前项目 {pid}，已拒绝跨项目批量派发：{}",
+                    mismatched.join("、")
+                ));
+            }
+        }
+        let actor = opt_trimmed(&body, "actor").unwrap_or("user");
+        let force = opt_bool(&body, "force", false);
         st.runtime
-            .dispatch_bugs_to_explicit_with_force(&bug_ids, actor, force),
-    )
+            .dispatch_bugs_to_explicit_with_force(&bug_ids, actor, force)
+            .map_err(err_str)
+    })())
 }
 
 fn op_bug_reopen((st, id, body): ResourceOpCall) -> ResourceOpOutcome {

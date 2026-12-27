@@ -255,7 +255,6 @@ pub struct UserCorrectionMemoryAnalysisPlan {
 
 /// Pure event-driven planner waking `global:memory` immediately when a user-facing response
 /// sets `needsUserCorrection=true` (1) upon user anger, dissatisfaction, correction, or praise.
-#[allow(clippy::too_many_arguments)]
 pub fn build_user_correction_memory_analysis_plan_pure(
     source_task_id: &str,
     project_id: &str,

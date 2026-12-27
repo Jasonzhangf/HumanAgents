@@ -3794,7 +3794,11 @@ impl UiV2AppStore {
                     }
                     None => format!("{clean_id}:explicit"),
                 };
+                let project_changed = self.active_project_id != clean_id;
                 self.active_project_id = clean_id.to_string();
+                if self.live_sync_enabled && project_changed {
+                    self.bugs.clear();
+                }
                 self.collapse_live_folds();
                 self.folds.open(format!("space_proj:{clean_id}"));
                 if self.active_agent_key != explicit_ak {

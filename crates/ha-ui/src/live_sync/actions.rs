@@ -504,6 +504,10 @@ pub fn on_triage_submitted(
         when(force, || {
             ids_json.push_str(",\"force\":true");
         });
+        let pid = store.active_project_id.trim();
+        when(!pid.is_empty(), || {
+            ids_json.push_str(&format!(",\"projectId\":{}", q(pid)));
+        });
         push_op_json(
             store,
             "op:bug.dispatch_batch",
@@ -1029,7 +1033,7 @@ pub fn ingest_http_response(
                 ),
             ));
         });
-        push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+        push_get_effect(store, "bugs", &bugs_ledger_api_path(store));
         push_get_effect(
             store,
             "runtime_status",
@@ -1739,7 +1743,7 @@ pub fn ingest_sse_event(
             push_get_effect(store, "approvals", "api/approvals/inbox");
         });
         when(tail_ok && kind.starts_with("bug."), || {
-            push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+            push_get_effect(store, "bugs", &bugs_ledger_api_path(store));
         });
         when(tail_ok && kind.starts_with("memory."), || {
             push_get_effect(store, "memory", "api/memory/pending");

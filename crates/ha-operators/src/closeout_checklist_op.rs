@@ -14,9 +14,10 @@
 //! - Retained tracked open resources are appended to `note` on exit so parent
 //!   tasks and downstream handoffs see what remained open.
 
+use ha_types::circuit_ops::{mux2_lazy, mux_opt_lazy, on_ok, on_some, when};
 use ha_types::{CloseoutChecklist, CloseoutMetadata, JournalEntry};
 use pipeline_runtime::operators::lut::contains_key;
-use pipeline_runtime::operators::{cmp, logic, mux, parse_gate};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde_json::{Number, Value};
 use std::collections::BTreeMap;
 
@@ -214,29 +215,115 @@ impl TaskResourceLedger {
     /// Compact comma-separated summary of concrete open tracked resources
     /// (browsers, worktrees, detached exec jobs).
     pub fn compact_open_summary(&self) -> Option<String> {
-        let mut parts = Vec::new();
-        for r in self
+        let parts: Vec<&str> = self
             .open_browsers
             .iter()
             .chain(self.open_worktrees.iter())
             .chain(self.open_exec_jobs.iter())
-        {
-            parts.push(r.label.clone());
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(", "))
-        }
+            .map(|r| r.label.as_str())
+            .collect();
+        mux2_lazy(parts.is_empty(), || None, || Some(parts.join(", ")))
     }
 }
 
+const SHELL_PREFIX_BINS: &[(&str, ())] = &[
+    ("env", ()),
+    ("nohup", ()),
+    ("exec", ()),
+    ("command", ()),
+];
+
+const EGO_HELP_FLAGS: &[(&str, ())] = &[
+    ("skill", ()),
+    ("help", ()),
+    ("--help", ()),
+    ("-h", ()),
+    ("--version", ()),
+    ("-v", ()),
+];
+
+const FLAG_WITH_VALUE: &[(&str, ())] = &[
+    ("--repo", ()),
+    ("--base", ()),
+    ("--mode", ()),
+    ("--merge-method", ()),
+    ("--title", ()),
+    ("--body", ()),
+    ("--body-file", ()),
+    ("--project", ()),
+    ("--branch", ()),
+    ("--prefix", ()),
+    ("--playground", ()),
+    ("--date", ()),
+];
+
+const EXEC_STOP_ACTIONS: &[(&str, ())] = &[("kill", ()), ("stop", ()), ("cancel", ())];
+const EXEC_TOOL_NAMES: &[(&str, ())] = &[("exec_command", ()), ("exec.run", ()), ("exec.op", ())];
+const WRITE_FILE_TOOL_NAMES: &[(&str, ())] = &[("write_file", ()), ("edit_file", ())];
+
+const SKIP_BROWSER_EXEC_BINS: &[(&str, ())] = &[
+    ("ego-browser", ()),
+    ("git", ()),
+    ("nn-code", ()),
+    ("nn-browser", ()),
+];
+
+const EXEC_DRIVER_BINS: &[(&str, ())] = &[
+    ("node", ()),
+    ("npx", ()),
+    ("playwright", ()),
+    ("sh", ()),
+    ("bash", ()),
+    ("google-chrome", ()),
+    ("chromium", ()),
+];
+
+const STANDALONE_BROWSER_CLASSIFIERS: &[(&str, &str)] = &[
+    ("playwright", "playwright"),
+    ("drive.py", "playwright"),
+    ("puppeteer", "puppeteer"),
+];
+
+const EGO_STATUS_PREFIXES: &[(&str, bool)] = &[
+    ("ready", true),
+    ("user_control", true),
+    ("finished", false),
+    ("closed", false),
+];
+
+const TEMP_WRITE_BINS: &[(&str, ())] = &[("touch", ()), ("mkdir", ()), ("cp", ())];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolCallRoute {
+    BrowserOp,
+    Exec,
+    WriteFile,
+}
+
+const TOOL_CALL_ROUTES: &[(&str, ToolCallRoute)] = &[
+    ("browser.op", ToolCallRoute::BrowserOp),
+    ("exec_command", ToolCallRoute::Exec),
+    ("exec.run", ToolCallRoute::Exec),
+    ("exec.op", ToolCallRoute::Exec),
+    ("write_file", ToolCallRoute::WriteFile),
+    ("edit_file", ToolCallRoute::WriteFile),
+];
+
+fn in_key_set(table: &[(&str, ())], key: &str) -> bool {
+    contains_key(table, &key).unwrap_or(false)
+}
+
 fn upsert_resource(list: &mut Vec<TrackedResource>, item: TrackedResource) {
-    if let Some(existing) = list.iter_mut().find(|r| r.key == item.key) {
-        *existing = item;
-    } else {
-        list.push(item);
-    }
+    let key = item.key.clone();
+    let mut item_slot = Some(item);
+    on_some(list.iter_mut().find(|r| r.key == key), |existing| {
+        on_some(item_slot.take(), |next| {
+            *existing = next;
+        });
+    });
+    on_some(item_slot, |next| {
+        list.push(next);
+    });
 }
 
 fn remove_resource_by_key(list: &mut Vec<TrackedResource>, key: &str) {
@@ -246,17 +333,11 @@ fn remove_resource_by_key(list: &mut Vec<TrackedResource>, key: &str) {
 fn extract_quoted_arg(s: &str) -> Option<String> {
     let trimmed = s.trim_start();
     let quote = trimmed.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
+    (quote == '"' || quote == '\'').then_some(())?;
     let rest = &trimmed[quote.len_utf8()..];
     let end = rest.find(quote)?;
     let value = rest[..end].trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 fn parse_ego_space_names(cmd: &str) -> Vec<String> {
@@ -265,11 +346,11 @@ fn parse_ego_space_names(cmd: &str) -> Vec<String> {
         let mut start = 0usize;
         while let Some(pos) = cmd[start..].find(marker) {
             let after = start + pos + marker.len();
-            if let Some(name) = extract_quoted_arg(&cmd[after..]) {
-                if !names.contains(&name) {
+            on_some(extract_quoted_arg(&cmd[after..]), |name| {
+                when(!names.contains(&name), || {
                     names.push(name);
-                }
-            }
+                });
+            });
             start = after;
         }
     }
@@ -277,34 +358,49 @@ fn parse_ego_space_names(cmd: &str) -> Vec<String> {
 }
 
 fn is_ego_browser_help_or_skill(cmd: &str) -> bool {
-    let mut found_ego = false;
-    for seg in split_shell_segments(cmd) {
-        let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        if basename(first) == "ego-browser" {
-            found_ego = true;
-            let next_non_flag = tokens
-                .iter()
-                .skip(1)
-                .find(|t| !t.starts_with("--ego-server-name="));
-            if let Some(arg) = next_non_flag {
-                if matches!(
-                    *arg,
-                    "skill" | "help" | "--help" | "-h" | "--version" | "-v"
-                ) {
-                    continue;
-                }
-            }
-            return false;
-        }
-    }
-    found_ego
+    let (found_ego, all_help) = split_shell_segments(cmd)
+        .into_iter()
+        .fold((false, true), |(found, ok), seg| {
+            mux2_lazy(
+                !ok,
+                || (found, false),
+                || {
+                    let tokens = strip_shell_prefixes(&seg);
+                    mux_opt_lazy(
+                        tokens.first().copied(),
+                        |first| {
+                            mux2_lazy(
+                                basename(first) != "ego-browser",
+                                || (found, ok),
+                                || {
+                                    let next_non_flag = tokens
+                                        .iter()
+                                        .skip(1)
+                                        .find(|t| !t.starts_with("--ego-server-name="));
+                                    let is_help = next_non_flag
+                                        .is_some_and(|arg| in_key_set(EGO_HELP_FLAGS, arg));
+                                    (true, is_help)
+                                },
+                            )
+                        },
+                        || (found, ok),
+                    )
+                },
+            )
+        });
+    found_ego && all_help
 }
 
 fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
+}
+
+fn flush_shell_segment(cur: &mut String, segments: &mut Vec<String>) {
+    let trimmed = cur.trim();
+    when(!trimmed.is_empty(), || {
+        segments.push(trimmed.to_string());
+    });
+    cur.clear();
 }
 
 fn split_shell_segments(cmd: &str) -> Vec<String> {
@@ -316,158 +412,106 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
     let mut in_double = false;
     while i < chars.len() {
         let c = chars[i];
-        if c == '\'' && !in_double {
+        let next = chars.get(i + 1).copied();
+        let unquoted = !in_single && !in_double;
+        let is_single_toggle = c == '\'' && !in_double;
+        let is_double_toggle = c == '"' && !in_single;
+        let is_single_sep = unquoted && (c == ';' || c == '\n' || c == '|');
+        let is_double_sep =
+            unquoted && ((c == '&' && next == Some('&')) || (c == '|' && next == Some('|')));
+        let is_sep = is_single_sep || is_double_sep;
+        when(is_single_toggle, || {
             in_single = !in_single;
-            cur.push(c);
-            i += 1;
-            continue;
-        }
-        if c == '"' && !in_single {
+        });
+        when(is_double_toggle, || {
             in_double = !in_double;
+        });
+        when(is_sep, || {
+            flush_shell_segment(&mut cur, &mut segments);
+        });
+        when(!is_sep, || {
             cur.push(c);
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double {
-            if c == ';' || c == '\n' {
-                if !cur.trim().is_empty() {
-                    segments.push(cur.trim().to_string());
-                }
-                cur.clear();
-                i += 1;
-                continue;
-            }
-            if (c == '&' && chars.get(i + 1) == Some(&'&'))
-                || (c == '|' && chars.get(i + 1) == Some(&'|'))
-            {
-                if !cur.trim().is_empty() {
-                    segments.push(cur.trim().to_string());
-                }
-                cur.clear();
-                i += 2;
-                continue;
-            }
-            if c == '|' {
-                if !cur.trim().is_empty() {
-                    segments.push(cur.trim().to_string());
-                }
-                cur.clear();
-                i += 1;
-                continue;
-            }
-        }
-        cur.push(c);
-        i += 1;
+        });
+        i += mux::mux2(is_double_sep, 2usize, 1usize);
     }
-    if !cur.trim().is_empty() {
-        segments.push(cur.trim().to_string());
-    }
+    flush_shell_segment(&mut cur, &mut segments);
     segments
 }
 
 fn strip_shell_prefixes(seg: &str) -> Vec<&str> {
-    let mut tokens: Vec<&str> = seg.split_whitespace().collect();
-    while let Some(first) = tokens.first() {
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    let mut idx = 0usize;
+    let mut scanning = true;
+    while scanning && idx < tokens.len() {
+        let first = tokens[idx];
         let b = basename(first);
-        if b == "env" || b == "nohup" || b == "exec" || b == "command" {
-            tokens.remove(0);
-            continue;
-        }
-        if b == "timeout" {
-            tokens.remove(0);
-            if !tokens.is_empty() {
-                tokens.remove(0);
-            }
-            continue;
-        }
-        if first.contains('=') && !first.starts_with('-') && !first.contains('/') {
-            tokens.remove(0);
-            continue;
-        }
-        break;
+        let is_env_assign =
+            first.contains('=') && !first.starts_with('-') && !first.contains('/');
+        let is_timeout = b == "timeout";
+        let is_single_prefix = in_key_set(SHELL_PREFIX_BINS, b) || is_env_assign;
+        let step = mux::mux2(
+            is_timeout,
+            2usize,
+            mux::mux2(is_single_prefix, 1usize, 0usize),
+        );
+        scanning = step > 0;
+        idx = idx.saturating_add(step).min(tokens.len());
     }
-    tokens
+    tokens[idx..].to_vec()
 }
 
 fn detects_standalone_browser_exec(cmd: &str) -> Option<&'static str> {
-    for seg in split_shell_segments(cmd) {
+    split_shell_segments(cmd).into_iter().find_map(|seg| {
         let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
-            continue;
-        };
+        let first = tokens.first().copied()?;
         let b = basename(first);
-        if b == "ego-browser" || contains_key(READONLY_INSPECT_BINS, &b).unwrap_or(false) {
-            continue;
-        }
-        if b == "git" || b == "nn-code" || b == "nn-browser" {
-            continue;
-        }
+        let skip = in_key_set(SKIP_BROWSER_EXEC_BINS, b)
+            || in_key_set(READONLY_INSPECT_BINS, b);
+        (!skip).then_some(())?;
         let seg_lower = seg.to_ascii_lowercase();
         let is_exec_driver = b.starts_with("python")
-            || b == "node"
-            || b == "npx"
-            || b == "playwright"
-            || b == "sh"
-            || b == "bash"
-            || b == "google-chrome"
-            || b == "chromium"
+            || in_key_set(EXEC_DRIVER_BINS, b)
             || b.ends_with("drive.py")
             || seg_lower.contains("google chrome.app");
-        if is_exec_driver
+        let matched = is_exec_driver
             && STANDALONE_BROWSER_KEYWORDS
                 .iter()
-                .any(|kw| seg_lower.contains(kw))
-        {
-            if seg_lower.contains("playwright") || seg_lower.contains("drive.py") {
-                return Some("playwright");
-            }
-            if seg_lower.contains("puppeteer") {
-                return Some("puppeteer");
-            }
-            return Some("chrome");
-        }
-    }
-    None
+                .any(|kw| seg_lower.contains(kw));
+        matched.then(|| {
+            STANDALONE_BROWSER_CLASSIFIERS
+                .iter()
+                .find(|(needle, _)| seg_lower.contains(needle))
+                .map(|(_, label)| *label)
+                .unwrap_or("chrome")
+        })
+    })
 }
 
 /// Parses `ego-browser` output status lines such as:
 /// `[7 "trip" ready: p1 "Flights"; 9 "notes" finished: p2 "Sign in" (user)]`
 fn parse_ego_status_lines(output: &str) -> Vec<(String, bool)> {
-    let mut updates = Vec::new();
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
-            continue;
-        }
-        let inner = &trimmed[1..trimmed.len() - 1];
-        for part in inner.split(';') {
-            let part = part.trim();
-            let Some(q1) = part.find('"') else {
-                continue;
-            };
-            let rest = &part[q1 + 1..];
-            let Some(q2) = rest.find('"') else {
-                continue;
-            };
-            let name = rest[..q2].trim();
-            if name.is_empty() {
-                continue;
-            }
-            let state_tail = rest[q2 + 1..].trim_start().to_ascii_lowercase();
-            let is_open = if state_tail.starts_with("ready") || state_tail.starts_with("user_control")
-            {
-                Some(true)
-            } else if state_tail.starts_with("finished") || state_tail.starts_with("closed") {
-                Some(false)
-            } else {
-                None
-            };
-            if let Some(open) = is_open {
-                updates.push((name.to_string(), open));
-            }
-        }
-    }
-    updates
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|trimmed| trimmed.starts_with('[') && trimmed.ends_with(']'))
+        .flat_map(|trimmed| {
+            let inner = &trimmed[1..trimmed.len() - 1];
+            inner.split(';').filter_map(|raw_part| {
+                let part = raw_part.trim();
+                let q1 = part.find('"')?;
+                let rest = &part[q1 + 1..];
+                let q2 = rest.find('"')?;
+                let name = rest[..q2].trim();
+                (!name.is_empty()).then_some(())?;
+                let state_tail = rest[q2 + 1..].trim_start().to_ascii_lowercase();
+                let is_open = EGO_STATUS_PREFIXES
+                    .iter()
+                    .find(|(prefix, _)| state_tail.starts_with(prefix))
+                    .map(|(_, open)| *open)?;
+                Some((name.to_string(), is_open))
+            })
+        })
+        .collect()
 }
 
 fn extract_shell_command(args: &Value) -> Option<&str> {
@@ -491,110 +535,100 @@ fn extract_worktree_added(cmd: &str) -> (Vec<(String, String)>, bool) {
     let mut used_forbidden = false;
     for seg in split_shell_segments(cmd) {
         let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        let b = basename(first);
-        if b == "wt-new" {
-            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
-                out.push((
-                    format!("worktree:{slug}"),
-                    format!("worktree:{slug}"),
-                ));
-            }
-        } else if b == "git"
-            && tokens.get(1) == Some(&"worktree")
-            && tokens.get(2) == Some(&"add")
-        {
-            if let Some(path) = first_positional_after_flags(&tokens, 3) {
-                let raw_path = path.trim_matches(|c| c == '"' || c == '\'');
-                if FORBIDDEN_WORKTREE_PREFIXES
-                    .iter()
-                    .any(|prefix| raw_path.starts_with(prefix))
-                {
-                    used_forbidden = true;
-                }
-                let label = basename(raw_path);
-                out.push((format!("worktree:{label}"), format!("worktree:{label}")));
-            }
-        }
+        on_some(tokens.first().copied(), |first| {
+            let b = basename(first);
+            let is_wt_new = b == "wt-new";
+            let is_git_wt_add = b == "git"
+                && tokens.get(1) == Some(&"worktree")
+                && tokens.get(2) == Some(&"add");
+            when(is_wt_new, || {
+                on_some(first_positional_after_flags(&tokens, 1), |slug| {
+                    out.push((format!("worktree:{slug}"), format!("worktree:{slug}")));
+                });
+            });
+            when(is_git_wt_add, || {
+                on_some(first_positional_after_flags(&tokens, 3), |path| {
+                    let raw_path = path.trim_matches(|c| c == '"' || c == '\'');
+                    when(
+                        FORBIDDEN_WORKTREE_PREFIXES
+                            .iter()
+                            .any(|prefix| raw_path.starts_with(prefix)),
+                        || {
+                            used_forbidden = true;
+                        },
+                    );
+                    let label = basename(raw_path);
+                    out.push((format!("worktree:{label}"), format!("worktree:{label}")));
+                });
+            });
+        });
     }
     (out, used_forbidden)
 }
 
 fn detects_direct_gh_pr_merge(cmd: &str) -> bool {
-    for seg in split_shell_segments(cmd) {
+    split_shell_segments(cmd).into_iter().any(|seg| {
         let tokens = strip_shell_prefixes(&seg);
-        if tokens.first().map(|t| basename(t)) == Some("gh")
+        tokens.first().map(|t| basename(t)) == Some("gh")
             && tokens.get(1) == Some(&"pr")
             && tokens.get(2) == Some(&"merge")
-        {
-            return true;
-        }
-    }
-    false
+    })
 }
 
 fn first_positional_after_flags<'a>(tokens: &'a [&'a str], start: usize) -> Option<&'a str> {
     let mut i = start;
-    while i < tokens.len() {
+    let mut found = None;
+    while found.is_none() && i < tokens.len() {
         let tok = tokens[i];
-        if matches!(
-            tok,
-            "--repo" | "--base" | "--mode" | "--merge-method" | "--title" | "--body" | "--body-file" | "--project" | "--branch" | "--prefix" | "--playground" | "--date"
-        ) {
-            i += 2;
-            continue;
-        }
-        if tok.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return Some(tok);
+        let takes_val = in_key_set(FLAG_WITH_VALUE, tok);
+        let is_flag = !takes_val && tok.starts_with('-');
+        when(!takes_val && !is_flag, || {
+            found = Some(tok);
+        });
+        i += mux::mux2(takes_val, 2usize, 1usize);
     }
-    None
+    found
 }
 
 fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) {
     for seg in split_shell_segments(cmd) {
         let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        let b = basename(first);
-        if b == "wt-ship" {
-            let has_keep = tokens
-                .iter()
-                .any(|t| *t == "--keep-worktree" || *t == "--dry-run");
-            if has_keep {
-                continue;
-            }
-            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
-                let key = format!("worktree:{slug}");
-                remove_resource_by_key(open_worktrees, &key);
-            } else {
-                open_worktrees.pop();
-            }
-        } else if b == "wt-clean" {
-            let has_apply = tokens.iter().any(|t| *t == "--apply");
-            if !has_apply {
-                continue;
-            }
-            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
-                let key = format!("worktree:{slug}");
-                remove_resource_by_key(open_worktrees, &key);
-            } else {
-                open_worktrees.clear();
-            }
-        } else if b == "git"
-            && tokens.get(1) == Some(&"worktree")
-            && tokens.get(2) == Some(&"remove")
-        {
-            if let Some(path) = first_positional_after_flags(&tokens, 3) {
-                let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
-                remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
-            }
-        }
+        on_some(tokens.first().copied(), |first| {
+            let b = basename(first);
+            let is_wt_ship = b == "wt-ship"
+                && !tokens
+                    .iter()
+                    .any(|t| *t == "--keep-worktree" || *t == "--dry-run");
+            let is_wt_clean = b == "wt-clean" && tokens.iter().any(|t| *t == "--apply");
+            let is_git_wt_rm = b == "git"
+                && tokens.get(1) == Some(&"worktree")
+                && tokens.get(2) == Some(&"remove");
+
+            when(is_wt_ship, || {
+                let slug_opt = first_positional_after_flags(&tokens, 1);
+                on_some(slug_opt, |slug| {
+                    remove_resource_by_key(open_worktrees, &format!("worktree:{slug}"));
+                });
+                when(slug_opt.is_none(), || {
+                    open_worktrees.truncate(open_worktrees.len().saturating_sub(1));
+                });
+            });
+            when(is_wt_clean, || {
+                let slug_opt = first_positional_after_flags(&tokens, 1);
+                on_some(slug_opt, |slug| {
+                    remove_resource_by_key(open_worktrees, &format!("worktree:{slug}"));
+                });
+                when(slug_opt.is_none(), || {
+                    open_worktrees.clear();
+                });
+            });
+            when(is_git_wt_rm, || {
+                on_some(first_positional_after_flags(&tokens, 3), |path| {
+                    let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
+                    remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
+                });
+            });
+        });
     }
 }
 
@@ -621,287 +655,257 @@ fn record_soft_temp_if_matched(
 
 fn cmd_creates_temp_artifact(cmd: &str) -> bool {
     let lower = cmd.to_ascii_lowercase();
-    if lower.contains("mktemp") {
-        return true;
-    }
-    for seg in split_shell_segments(cmd) {
-        let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        let b = basename(first);
-        if contains_key(READONLY_INSPECT_BINS, &b).unwrap_or(false) {
-            continue;
-        }
-        let seg_lower = seg.to_ascii_lowercase();
-        let writes_file = seg_lower.contains('>')
-            || seg_lower.contains("write_text")
-            || seg_lower.contains("writefilesync")
-            || b == "touch"
-            || b == "mkdir"
-            || b == "cp";
-        if writes_file && path_matches_soft_temp(&seg_lower) {
-            return true;
-        }
-    }
-    false
+    lower.contains("mktemp")
+        || split_shell_segments(cmd).into_iter().any(|seg| {
+            let tokens = strip_shell_prefixes(&seg);
+            tokens
+                .first()
+                .copied()
+                .is_some_and(|first| {
+                    let b = basename(first);
+                    let readonly = in_key_set(READONLY_INSPECT_BINS, b);
+                    let seg_lower = seg.to_ascii_lowercase();
+                    let writes_file = seg_lower.contains('>')
+                        || seg_lower.contains("write_text")
+                        || seg_lower.contains("writefilesync")
+                        || in_key_set(TEMP_WRITE_BINS, b);
+                    !readonly && writes_file && path_matches_soft_temp(&seg_lower)
+                })
+        })
 }
 
-/// Pure WAL-derived task resource ledger scanning the ENTIRE task journal chronologically.
-/// Zero I/O, crash-durable, and strictly advisory (never kills processes).
-pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedger {
-    let mut ledger = TaskResourceLedger::default();
-    let mut saw_ego_calls: BTreeMap<String, bool> = BTreeMap::new();
+fn record_browser_op_call(ledger: &mut TaskResourceLedger, args: &Value) {
+    let session_id = args
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let op = args
+        .get("op")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let key = format!("browser.op:{session_id}");
+    let is_close = op == "close";
+    when(is_close, || {
+        remove_resource_by_key(&mut ledger.open_browsers, &key);
+    });
+    when(!is_close, || {
+        let space = args
+            .get("spaceName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let label = mux_opt_lazy(
+            space,
+            |sn| format!("browser.op:{session_id}({sn})"),
+            || format!("browser.op:{session_id}"),
+        );
+        upsert_resource(
+            &mut ledger.open_browsers,
+            TrackedResource {
+                kind: TrackedResourceKind::BrowserOpSession,
+                key: key.clone(),
+                label,
+                unverifiable: false,
+            },
+        );
+    });
+}
 
-    for entry in entries {
-        match entry.kind.as_str() {
-            "tool.call" => {
-                let Some(name) = entry.data.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let args = entry.data.get("arguments").unwrap_or(&Value::Null);
-                match name {
-                    "browser.op" => {
-                        let session_id = args
-                            .get("sessionId")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("default");
-                        let op = args
-                            .get("op")
-                            .and_then(Value::as_str)
-                            .map(|s| s.trim().to_ascii_lowercase())
-                            .unwrap_or_default();
-                        let key = format!("browser.op:{session_id}");
-                        if op == "close" {
-                            remove_resource_by_key(&mut ledger.open_browsers, &key);
-                        } else {
-                            let space = args
-                                .get("spaceName")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty());
-                            let label = match space {
-                                Some(sn) => format!("browser.op:{session_id}({sn})"),
-                                None => format!("browser.op:{session_id}"),
-                            };
-                            upsert_resource(
-                                &mut ledger.open_browsers,
-                                TrackedResource {
-                                    kind: TrackedResourceKind::BrowserOpSession,
-                                    key,
-                                    label,
-                                    unverifiable: false,
-                                },
-                            );
-                        }
-                    }
-                    "exec_command" | "exec.run" | "exec.op" => {
-                        if name == "exec.op" {
-                            let action = args
-                                .get("action")
-                                .and_then(Value::as_str)
-                                .map(|s| s.trim().to_ascii_lowercase())
-                                .unwrap_or_default();
-                            if matches!(action.as_str(), "kill" | "stop" | "cancel") {
-                                if let Some(job_id) = args
-                                    .get("jobId")
-                                    .or_else(|| args.get("id"))
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    remove_resource_by_key(
-                                        &mut ledger.open_exec_jobs,
-                                        &format!("exec-job:{job_id}"),
-                                    );
-                                }
-                                continue;
-                            }
-                            if contains_key(READONLY_EXEC_OP_ACTIONS, &action.as_str())
-                                .unwrap_or(false)
-                            {
-                                continue;
-                            }
-                        }
-                        let Some(cmd) = extract_shell_command(args) else {
-                            continue;
-                        };
-                        if cmd.contains("ego-browser") && !is_ego_browser_help_or_skill(cmd) {
-                            let call_id = entry
-                                .data
-                                .get("callId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            if !call_id.is_empty() {
-                                saw_ego_calls.insert(call_id.to_string(), true);
-                            }
-                            let spaces = parse_ego_space_names(cmd);
-                            let is_finish = cmd.contains(".finish(");
-                            if is_finish {
-                                if spaces.is_empty() {
-                                    if let Some(pos) = ledger.open_browsers.iter().rposition(|r| {
-                                        r.kind == TrackedResourceKind::EgoBrowserTaskSpace
-                                    }) {
-                                        ledger.open_browsers.remove(pos);
-                                    }
-                                } else {
-                                    for sp in spaces {
-                                        remove_resource_by_key(
-                                            &mut ledger.open_browsers,
-                                            &format!("ego-browser:{sp}"),
-                                        );
-                                    }
-                                }
-                            } else if spaces.is_empty() {
-                                upsert_resource(
-                                    &mut ledger.open_browsers,
-                                    TrackedResource {
-                                        kind: TrackedResourceKind::EgoBrowserTaskSpace,
-                                        key: "ego-browser:default".to_string(),
-                                        label: "ego-browser:default".to_string(),
-                                        unverifiable: false,
-                                    },
-                                );
-                            } else {
-                                for sp in spaces {
-                                    let key = format!("ego-browser:{sp}");
-                                    upsert_resource(
-                                        &mut ledger.open_browsers,
-                                        TrackedResource {
-                                            kind: TrackedResourceKind::EgoBrowserTaskSpace,
-                                            key: key.clone(),
-                                            label: key,
-                                            unverifiable: false,
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        if let Some(kind_name) = detects_standalone_browser_exec(cmd) {
-                            ledger.used_standalone_chrome_or_playwright = true;
-                            let key = format!("external-browser:{kind_name}");
-                            upsert_resource(
-                                &mut ledger.open_browsers,
-                                TrackedResource {
-                                    kind: TrackedResourceKind::ExternalBrowserCmd,
-                                    key: key.clone(),
-                                    label: format!("{key}(未核实是否已退出)"),
-                                    unverifiable: true,
-                                },
-                            );
-                        }
-                        let (added_wts, used_forbidden_wt) = extract_worktree_added(cmd);
-                        if used_forbidden_wt {
-                            ledger.used_forbidden_worktree_path = true;
-                        }
-                        for (wt_key, wt_label) in added_wts {
-                            upsert_resource(
-                                &mut ledger.open_worktrees,
-                                TrackedResource {
-                                    kind: TrackedResourceKind::Worktree,
-                                    key: wt_key,
-                                    label: wt_label,
-                                    unverifiable: false,
-                                },
-                            );
-                        }
-                        if detects_direct_gh_pr_merge(cmd) && !ledger.open_worktrees.is_empty() {
-                            ledger.used_direct_gh_pr_merge_with_open_worktree = true;
-                        }
-                        handle_worktree_closed(cmd, &mut ledger.open_worktrees);
-                        if ledger.open_worktrees.is_empty() {
-                            ledger.used_direct_gh_pr_merge_with_open_worktree = false;
-                        }
-                        if cmd_creates_temp_artifact(cmd) {
-                            record_soft_temp_if_matched(
-                                &mut ledger,
-                                "temp:scratch-cmd",
-                                "temp/scratch files (mktemp/.live-qa/.ha-tmp//tmp)",
-                            );
-                        }
-                    }
-                    "write_file" | "edit_file" => {
-                        if let Some(path) = args
-                            .get("path")
-                            .or_else(|| args.get("filePath"))
-                            .and_then(Value::as_str)
-                        {
-                            if path_matches_soft_temp(path) {
-                                record_soft_temp_if_matched(
-                                    &mut ledger,
-                                    "temp:scratch-file",
-                                    "temp/scratch files written",
-                                );
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "tool.result" => {
-                let ok = entry.data.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                if !ok {
-                    continue;
-                }
-                let output = entry
-                    .data
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let call_id = entry
-                    .data
-                    .get("callId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let tool_name = entry
-                    .data
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if saw_ego_calls.contains_key(call_id)
-                    || (output.contains('[')
-                        && (output.contains(" ready:")
-                            || output.contains(" finished:")
-                            || output.contains(" closed]")))
-                {
-                    for (space_name, is_open) in parse_ego_status_lines(output) {
-                        let key = format!("ego-browser:{space_name}");
-                        if is_open {
-                            upsert_resource(
-                                &mut ledger.open_browsers,
-                                TrackedResource {
-                                    kind: TrackedResourceKind::EgoBrowserTaskSpace,
-                                    key: key.clone(),
-                                    label: key,
-                                    unverifiable: false,
-                                },
-                            );
-                        } else {
-                            remove_resource_by_key(&mut ledger.open_browsers, &key);
-                        }
-                    }
-                }
-                if matches!(tool_name, "exec_command" | "exec.run" | "exec.op")
-                    && output.contains("jobId")
-                {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(output) {
-                        let detached = parsed
-                            .get("autoDetached")
+fn record_exec_call(
+    ledger: &mut TaskResourceLedger,
+    saw_ego_calls: &mut BTreeMap<String, bool>,
+    entry: &JournalEntry,
+    name: &str,
+    args: &Value,
+) {
+    let is_exec_op = name == "exec.op";
+    let action = mux2_lazy(
+        is_exec_op,
+        || {
+            args.get("action")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default()
+        },
+        String::new,
+    );
+    let is_stop_action = is_exec_op && in_key_set(EXEC_STOP_ACTIONS, &action);
+    let is_readonly_action = is_exec_op && in_key_set(READONLY_EXEC_OP_ACTIONS, &action);
+    when(is_stop_action, || {
+        on_some(
+            args.get("jobId")
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            |job_id| {
+                remove_resource_by_key(&mut ledger.open_exec_jobs, &format!("exec-job:{job_id}"));
+            },
+        );
+    });
+    when(!is_stop_action && !is_readonly_action, || {
+        on_some(extract_shell_command(args), |cmd| {
+            when(cmd.contains("ego-browser") && !is_ego_browser_help_or_skill(cmd), || {
+                let call_id = entry.data.get("callId").and_then(Value::as_str).unwrap_or("");
+                when(!call_id.is_empty(), || {
+                    saw_ego_calls.insert(call_id.to_string(), true);
+                });
+                let spaces = parse_ego_space_names(cmd);
+                let is_finish = cmd.contains(".finish(");
+                let empty_spaces = spaces.is_empty();
+                when(is_finish && empty_spaces, || {
+                    on_some(
+                        ledger
+                            .open_browsers
+                            .iter()
+                            .rposition(|r| r.kind == TrackedResourceKind::EgoBrowserTaskSpace),
+                        |pos| {
+                            ledger.open_browsers.remove(pos);
+                        },
+                    );
+                });
+                when(is_finish && !empty_spaces, || {
+                    spaces.iter().for_each(|sp| {
+                        remove_resource_by_key(
+                            &mut ledger.open_browsers,
+                            &format!("ego-browser:{sp}"),
+                        );
+                    });
+                });
+                when(!is_finish && empty_spaces, || {
+                    upsert_resource(
+                        &mut ledger.open_browsers,
+                        TrackedResource {
+                            kind: TrackedResourceKind::EgoBrowserTaskSpace,
+                            key: "ego-browser:default".to_string(),
+                            label: "ego-browser:default".to_string(),
+                            unverifiable: false,
+                        },
+                    );
+                });
+                when(!is_finish && !empty_spaces, || {
+                    spaces.iter().for_each(|sp| {
+                        let key = format!("ego-browser:{sp}");
+                        upsert_resource(
+                            &mut ledger.open_browsers,
+                            TrackedResource {
+                                kind: TrackedResourceKind::EgoBrowserTaskSpace,
+                                key: key.clone(),
+                                label: key,
+                                unverifiable: false,
+                            },
+                        );
+                    });
+                });
+            });
+            on_some(detects_standalone_browser_exec(cmd), |kind_name| {
+                ledger.used_standalone_chrome_or_playwright = true;
+                let key = format!("external-browser:{kind_name}");
+                upsert_resource(
+                    &mut ledger.open_browsers,
+                    TrackedResource {
+                        kind: TrackedResourceKind::ExternalBrowserCmd,
+                        key: key.clone(),
+                        label: format!("{key}(未核实是否已退出)"),
+                        unverifiable: true,
+                    },
+                );
+            });
+            let (added_wts, used_forbidden_wt) = extract_worktree_added(cmd);
+            when(used_forbidden_wt, || {
+                ledger.used_forbidden_worktree_path = true;
+            });
+            added_wts.into_iter().for_each(|(wt_key, wt_label)| {
+                upsert_resource(
+                    &mut ledger.open_worktrees,
+                    TrackedResource {
+                        kind: TrackedResourceKind::Worktree,
+                        key: wt_key,
+                        label: wt_label,
+                        unverifiable: false,
+                    },
+                );
+            });
+            when(
+                detects_direct_gh_pr_merge(cmd) && !ledger.open_worktrees.is_empty(),
+                || {
+                    ledger.used_direct_gh_pr_merge_with_open_worktree = true;
+                },
+            );
+            handle_worktree_closed(cmd, &mut ledger.open_worktrees);
+            when(ledger.open_worktrees.is_empty(), || {
+                ledger.used_direct_gh_pr_merge_with_open_worktree = false;
+            });
+            when(cmd_creates_temp_artifact(cmd), || {
+                record_soft_temp_if_matched(
+                    ledger,
+                    "temp:scratch-cmd",
+                    "temp/scratch files (mktemp/.live-qa/.ha-tmp//tmp)",
+                );
+            });
+        });
+    });
+}
+
+fn record_tool_result(
+    ledger: &mut TaskResourceLedger,
+    saw_ego_calls: &BTreeMap<String, bool>,
+    entry: &JournalEntry,
+) {
+    let ok = entry.data.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    when(ok, || {
+        let output = entry.data.get("output").and_then(Value::as_str).unwrap_or("");
+        let call_id = entry.data.get("callId").and_then(Value::as_str).unwrap_or("");
+        let tool_name = entry.data.get("name").and_then(Value::as_str).unwrap_or("");
+        let has_ego_status = saw_ego_calls.contains_key(call_id)
+            || (output.contains('[')
+                && (output.contains(" ready:")
+                    || output.contains(" finished:")
+                    || output.contains(" closed]")));
+        when(has_ego_status, || {
+            parse_ego_status_lines(output)
+                .into_iter()
+                .for_each(|(space_name, is_open)| {
+                    let key = format!("ego-browser:{space_name}");
+                    when(is_open, || {
+                        upsert_resource(
+                            &mut ledger.open_browsers,
+                            TrackedResource {
+                                kind: TrackedResourceKind::EgoBrowserTaskSpace,
+                                key: key.clone(),
+                                label: key.clone(),
+                                unverifiable: false,
+                            },
+                        );
+                    });
+                    when(!is_open, || {
+                        remove_resource_by_key(&mut ledger.open_browsers, &key);
+                    });
+                });
+        });
+        when(
+            in_key_set(EXEC_TOOL_NAMES, tool_name) && output.contains("jobId"),
+            || {
+                on_ok(serde_json::from_str::<Value>(output), |parsed| {
+                    let detached = parsed
+                        .get("autoDetached")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || parsed
+                            .get("managed")
                             .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                            || parsed
-                                .get("managed")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                        if detached {
-                            if let Some(job_id) = parsed
+                            .unwrap_or(false);
+                    when(detached, || {
+                        on_some(
+                            parsed
                                 .get("jobId")
                                 .and_then(Value::as_str)
                                 .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            {
+                                .filter(|s| !s.is_empty()),
+                            |job_id| {
                                 let key = format!("exec-job:{job_id}");
                                 upsert_resource(
                                     &mut ledger.open_exec_jobs,
@@ -912,13 +916,53 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                                         unverifiable: false,
                                     },
                                 );
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
+                            },
+                        );
+                    });
+                });
+            },
+        );
+    });
+}
+
+/// Pure WAL-derived task resource ledger scanning the ENTIRE task journal chronologically.
+/// Zero I/O, crash-durable, and strictly advisory (never kills processes).
+pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedger {
+    let mut ledger = TaskResourceLedger::default();
+    let mut saw_ego_calls: BTreeMap<String, bool> = BTreeMap::new();
+
+    for entry in entries {
+        let kind = entry.kind.as_str();
+        when(kind == "tool.call", || {
+            on_some(entry.data.get("name").and_then(Value::as_str), |name| {
+                let args = entry.data.get("arguments").unwrap_or(&Value::Null);
+                let route = lut::lookup_value(TOOL_CALL_ROUTES, &name).ok().flatten();
+                when(route == Some(ToolCallRoute::BrowserOp), || {
+                    record_browser_op_call(&mut ledger, args);
+                });
+                when(route == Some(ToolCallRoute::Exec), || {
+                    record_exec_call(&mut ledger, &mut saw_ego_calls, entry, name, args);
+                });
+                when(route == Some(ToolCallRoute::WriteFile) || in_key_set(WRITE_FILE_TOOL_NAMES, name), || {
+                    on_some(
+                        args.get("path")
+                            .or_else(|| args.get("filePath"))
+                            .and_then(Value::as_str)
+                            .filter(|path| path_matches_soft_temp(path)),
+                        |_| {
+                            record_soft_temp_if_matched(
+                                &mut ledger,
+                                "temp:scratch-file",
+                                "temp/scratch files written",
+                            );
+                        },
+                    );
+                });
+            });
+        });
+        when(kind == "tool.result", || {
+            record_tool_result(&mut ledger, &saw_ego_calls, entry);
+        });
     }
 
     ledger
@@ -928,78 +972,80 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
 /// or `None` when no browser is open and no direct `gh pr merge` / forbidden worktree
 /// path event occurred (zero noise during normal coding inside a clean `wt-new` worktree).
 pub fn format_in_use_resource_reminder(ledger: &TaskResourceLedger) -> Option<String> {
-    if ledger.open_browsers.is_empty()
-        && !ledger.used_direct_gh_pr_merge_with_open_worktree
-        && !ledger.used_forbidden_worktree_path
-    {
-        return None;
-    }
-    let mut parts = Vec::new();
-    if !ledger.open_browsers.is_empty() {
-        let browsers: Vec<&str> = ledger
-            .open_browsers
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect();
-        parts.push(format!(
-            "Open browser(s): {}. Close when done (`ego-browser`: `task.finish({{ keep: [] }})`; `browser.op`: `op=\"close\"`).",
-            browsers.join(", ")
-        ));
-        if ledger.used_standalone_chrome_or_playwright {
+    let active = !ledger.open_browsers.is_empty()
+        || ledger.used_direct_gh_pr_merge_with_open_worktree
+        || ledger.used_forbidden_worktree_path;
+    active.then(|| {
+        let mut parts = Vec::new();
+        let has_browsers = !ledger.open_browsers.is_empty();
+        when(has_browsers, || {
+            let browsers: Vec<&str> = ledger
+                .open_browsers
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect();
+            parts.push(format!(
+                "Open browser(s): {}. Close when done (`ego-browser`: `task.finish({{ keep: [] }})`; `browser.op`: `op=\"close\"`).",
+                browsers.join(", ")
+            ));
+            when(ledger.used_standalone_chrome_or_playwright, || {
+                parts.push(
+                    "Prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright."
+                        .to_string(),
+                );
+            });
+        });
+        let has_direct_merge_wt =
+            ledger.used_direct_gh_pr_merge_with_open_worktree && !ledger.open_worktrees.is_empty();
+        when(has_direct_merge_wt, || {
+            let wts: Vec<&str> = ledger
+                .open_worktrees
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect();
+            parts.push(format!(
+                "PR merged via `gh pr merge` while worktree(s) remain open: {}. Clean up via `wt-clean --apply` / `git worktree remove` when done, and prefer `wt-ship --mode pr` next time.",
+                wts.join(", ")
+            ));
+        });
+        when(ledger.used_forbidden_worktree_path, || {
             parts.push(
-                "Prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright."
+                "Avoid `/Volumes/extension/worktrees/` or `/tmp` for worktrees; use `wt-new <slug>` under `/Volumes/extension/playground/<project>/` and keep non-git scratch under `/Volumes/extension/tmp/<project>/`."
                     .to_string(),
             );
-        }
-    }
-    if ledger.used_direct_gh_pr_merge_with_open_worktree && !ledger.open_worktrees.is_empty() {
-        let wts: Vec<&str> = ledger
-            .open_worktrees
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect();
-        parts.push(format!(
-            "PR merged via `gh pr merge` while worktree(s) remain open: {}. Clean up via `wt-clean --apply` / `git worktree remove` when done, and prefer `wt-ship --mode pr` next time.",
-            wts.join(", ")
-        ));
-    }
-    if ledger.used_forbidden_worktree_path {
-        parts.push(
-            "Avoid `/Volumes/extension/worktrees/` or `/tmp` for worktrees; use `wt-new <slug>` under `/Volumes/extension/playground/<project>/` and keep non-git scratch under `/Volumes/extension/tmp/<project>/`."
-                .to_string(),
+        });
+        let extras: Vec<&str> = mux2_lazy(
+            has_browsers && !ledger.used_direct_gh_pr_merge_with_open_worktree,
+            || {
+                ledger
+                    .open_worktrees
+                    .iter()
+                    .chain(ledger.open_exec_jobs.iter())
+                    .map(|r| r.label.as_str())
+                    .collect()
+            },
+            || {
+                mux2_lazy(
+                    has_browsers,
+                    || ledger.open_exec_jobs.iter().map(|r| r.label.as_str()).collect(),
+                    Vec::new,
+                )
+            },
         );
-    }
-    let mut extras = Vec::new();
-    if !ledger.open_browsers.is_empty() && !ledger.used_direct_gh_pr_merge_with_open_worktree {
-        for r in ledger
-            .open_worktrees
-            .iter()
-            .chain(ledger.open_exec_jobs.iter())
-        {
-            extras.push(r.label.as_str());
-        }
-    } else if !ledger.open_browsers.is_empty() {
-        for r in ledger.open_exec_jobs.iter() {
-            extras.push(r.label.as_str());
-        }
-    }
-    if !extras.is_empty() {
-        parts.push(format!("Other tracked open: {}.", extras.join(", ")));
-    }
-    parts.push("If still in use or intentionally kept, continue normally.".to_string());
-    Some(format!("[resource-reminder] {}", parts.join(" ")))
+        when(!extras.is_empty(), || {
+            parts.push(format!("Other tracked open: {}.", extras.join(", ")));
+        });
+        parts.push("If still in use or intentionally kept, continue normally.".to_string());
+        format!("[resource-reminder] {}", parts.join(" "))
+    })
 }
 
 /// Returns true if `note` explicitly explains retained/handed-off/cleaned resources.
 pub fn note_acknowledges_resource_state(note: Option<&str>) -> bool {
-    let Some(raw) = note else {
-        return false;
-    };
-    let lower = raw.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    RETENTION_NOTE_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    note.is_some_and(|raw| {
+        let lower = raw.trim().to_ascii_lowercase();
+        !lower.is_empty() && RETENTION_NOTE_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    })
 }
 
 /// Appends `[tracked-open-resources: ...]` to closeout `note` when tracked open
@@ -1008,15 +1054,26 @@ pub fn append_open_resources_handoff_note(
     existing_note: Option<String>,
     ledger: &TaskResourceLedger,
 ) -> Option<String> {
-    let Some(summary) = ledger.compact_open_summary() else {
-        return existing_note;
-    };
-    let marker = format!("[tracked-open-resources: {summary}]");
-    match existing_note {
-        Some(note) if note.contains(&marker) => Some(note),
-        Some(note) if !note.trim().is_empty() => Some(format!("{note}\n{marker}")),
-        _ => Some(marker),
-    }
+    ledger
+        .compact_open_summary()
+        .map(|summary| {
+            let marker = format!("[tracked-open-resources: {summary}]");
+            let clean = existing_note.as_deref().unwrap_or("");
+            let has_marker = clean.contains(&marker);
+            let has_text = !clean.trim().is_empty();
+            mux2_lazy(
+                has_marker,
+                || clean.to_string(),
+                || {
+                    mux2_lazy(
+                        has_text,
+                        || format!("{clean}\n{marker}"),
+                        || marker.clone(),
+                    )
+                },
+            )
+        })
+        .or(existing_note)
 }
 
 /// Builds an evidence-backed, strictly non-forced soft closeout reminder listing
@@ -1025,78 +1082,86 @@ pub fn format_closeout_resource_reminder(
     ledger: &TaskResourceLedger,
     outcome_is_succeeded: bool,
 ) -> String {
-    if !ledger.has_any_open_tracked() && ledger.soft_unverifiable.is_empty() {
-        return PRE_CLOSE_NUDGE_MESSAGE.to_string();
-    }
-    let mut lines = Vec::new();
-    let header = if outcome_is_succeeded {
-        "Soft closeout reminder (runtime does NOT force-kill processes or verify external cleanup):"
-    } else {
-        "Soft closeout reminder before exiting (runtime does NOT force-kill processes):"
-    };
-    lines.push(header.to_string());
-    if !ledger.open_browsers.is_empty() {
-        let items: Vec<&str> = ledger
-            .open_browsers
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect();
-        lines.push(format!(
-            "- Tracked open browser(s): {} — close via `task.finish({{ keep: [] }})` (`ego-browser`) or `browser.op(op=\"close\")`.",
-            items.join(", ")
-        ));
-        if ledger.used_standalone_chrome_or_playwright {
+    mux2_lazy(
+        !ledger.has_any_open_tracked() && ledger.soft_unverifiable.is_empty(),
+        || PRE_CLOSE_NUDGE_MESSAGE.to_string(),
+        || {
+            let mut lines = Vec::new();
+            let header = mux::mux2(
+                outcome_is_succeeded,
+                "Soft closeout reminder (runtime does NOT force-kill processes or verify external cleanup):",
+                "Soft closeout reminder before exiting (runtime does NOT force-kill processes):",
+            );
+            lines.push(header.to_string());
+            when(!ledger.open_browsers.is_empty(), || {
+                let items: Vec<&str> = ledger
+                    .open_browsers
+                    .iter()
+                    .map(|r| r.label.as_str())
+                    .collect();
+                lines.push(format!(
+                    "- Tracked open browser(s): {} — close via `task.finish({{ keep: [] }})` (`ego-browser`) or `browser.op(op=\"close\")`.",
+                    items.join(", ")
+                ));
+                when(ledger.used_standalone_chrome_or_playwright, || {
+                    lines.push(
+                        "- Hint: prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright in future runs."
+                            .to_string(),
+                    );
+                });
+            });
+            when(!ledger.open_worktrees.is_empty(), || {
+                let items: Vec<&str> = ledger
+                    .open_worktrees
+                    .iter()
+                    .map(|r| r.label.as_str())
+                    .collect();
+                let wt_line = mux2_lazy(
+                    ledger.used_direct_gh_pr_merge_with_open_worktree,
+                    || {
+                        format!(
+                            "- Tracked worktree(s) left open after direct `gh pr merge` (bypassed `wt-ship`): {} — recycle via `wt-clean --apply` / `git worktree remove`, or state handoff owner in `note`.",
+                            items.join(", ")
+                        )
+                    },
+                    || {
+                        format!(
+                            "- Tracked worktree(s): {} — recycle via `wt-ship` / `wt-clean --apply`, or state handoff owner in `note` (runtime never auto-deletes).",
+                            items.join(", ")
+                        )
+                    },
+                );
+                lines.push(wt_line);
+            });
+            when(!ledger.open_exec_jobs.is_empty(), || {
+                let items: Vec<&str> = ledger
+                    .open_exec_jobs
+                    .iter()
+                    .map(|r| r.label.as_str())
+                    .collect();
+                lines.push(format!(
+                    "- Detached/managed exec job(s): {} (leave running if async/handed off; otherwise stop explicitly).",
+                    items.join(", ")
+                ));
+            });
+            when(!ledger.soft_unverifiable.is_empty(), || {
+                let items: Vec<&str> = ledger
+                    .soft_unverifiable
+                    .iter()
+                    .map(|r| r.label.as_str())
+                    .collect();
+                lines.push(format!(
+                    "- Possible scratch/temp artifacts (unverifiable by runtime): {}.",
+                    items.join(", ")
+                ));
+            });
             lines.push(
-                "- Hint: prefer `ego-browser` (background TaskSpace) over standalone Chrome/Playwright in future runs."
+                "If cleaned, or intentionally kept/handed off, briefly state why in `note` and re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": ..., \"verified\": ..., \"resourcesCleaned\": ...}` (the next call will pass immediately)."
                     .to_string(),
             );
-        }
-    }
-    if !ledger.open_worktrees.is_empty() {
-        let items: Vec<&str> = ledger
-            .open_worktrees
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect();
-        if ledger.used_direct_gh_pr_merge_with_open_worktree {
-            lines.push(format!(
-                "- Tracked worktree(s) left open after direct `gh pr merge` (bypassed `wt-ship`): {} — recycle via `wt-clean --apply` / `git worktree remove`, or state handoff owner in `note`.",
-                items.join(", ")
-            ));
-        } else {
-            lines.push(format!(
-                "- Tracked worktree(s): {} — recycle via `wt-ship` / `wt-clean --apply`, or state handoff owner in `note` (runtime never auto-deletes).",
-                items.join(", ")
-            ));
-        }
-    }
-    if !ledger.open_exec_jobs.is_empty() {
-        let items: Vec<&str> = ledger
-            .open_exec_jobs
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect();
-        lines.push(format!(
-            "- Detached/managed exec job(s): {} (leave running if async/handed off; otherwise stop explicitly).",
-            items.join(", ")
-        ));
-    }
-    if !ledger.soft_unverifiable.is_empty() {
-        let items: Vec<&str> = ledger
-            .soft_unverifiable
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect();
-        lines.push(format!(
-            "- Possible scratch/temp artifacts (unverifiable by runtime): {}.",
-            items.join(", ")
-        ));
-    }
-    lines.push(
-        "If cleaned, or intentionally kept/handed off, briefly state why in `note` and re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": ..., \"verified\": ..., \"resourcesCleaned\": ...}` (the next call will pass immediately)."
-            .to_string(),
-    );
-    lines.join("\n")
+            lines.join("\n")
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
