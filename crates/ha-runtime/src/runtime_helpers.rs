@@ -170,17 +170,44 @@ impl KernelRuntime {
         Ok(expanded)
     }
 
+    /// Returns true if `path` resides directly inside a `spills` directory and its filename
+    /// belongs to any currently live task (`<task_id>-...`).
+    fn is_spill_owned_by_live_task(path: &std::path::Path, live_prefixes: &[String]) -> bool {
+        if live_prefixes.is_empty() {
+            return false;
+        }
+        let in_spills_dir = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == std::ffi::OsStr::new("spills"));
+        if !in_spills_dir {
+            return false;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        live_prefixes.iter().any(|prefix| fname.starts_with(prefix))
+    }
+
     /// Removes expired (>24h) and over-budget ephemeral files under
-    /// `<playgroundDir>/.ha-tmp/{spills,browser}` bounded by the active [`PowerTierProfile`].
+    /// `<playgroundDir>/.ha-tmp/{spills,browser}` bounded by the active [`PowerTierProfile`],
+    /// while protecting spill files owned by currently live tasks from mid-run eviction.
     pub fn cleanup_expired_playground_tmp(&self) {
         const TTL_SECS: u64 = 24 * 3600;
         let max_total_bytes: u64 = self
             .power_tier_profile()
             .playground_tmp_max_mb
             .saturating_mul(1024 * 1024);
+        let live_prefixes: Vec<String> = self
+            .read_scheduler()
+            .tasks
+            .values()
+            .filter(|t| t.status.is_live())
+            .map(|t| format!("{}-", t.task_id))
+            .collect();
         let tmp_root = self.playground_dir().join(".ha-tmp");
         let now = std::time::SystemTime::now();
-        let mut remaining: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+        let mut remaining: Vec<(PathBuf, std::time::SystemTime, u64, bool)> = Vec::new();
         for sub in ["spills", "browser"] {
             let dir = tmp_root.join(sub);
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -192,9 +219,10 @@ impl KernelRuntime {
                 if !meta.is_file() {
                     continue;
                 }
+                let is_live_spill = Self::is_spill_owned_by_live_task(&path, &live_prefixes);
                 let modified = meta.modified().unwrap_or(now);
                 let age = now.duration_since(modified).map(|d| d.as_secs()).unwrap_or(0);
-                if age > TTL_SECS {
+                if age > TTL_SECS && !is_live_spill {
                     if let Err(err) = std::fs::remove_file(&path) {
                         if err.kind() != std::io::ErrorKind::NotFound {
                             eprintln!(
@@ -204,16 +232,19 @@ impl KernelRuntime {
                         }
                     }
                 } else {
-                    remaining.push((path, modified, meta.len()));
+                    remaining.push((path, modified, meta.len(), is_live_spill));
                 }
             }
         }
-        let mut total: u64 = remaining.iter().map(|(_, _, sz)| *sz).sum();
+        let mut total: u64 = remaining.iter().map(|(_, _, sz, _)| *sz).sum();
         if total > max_total_bytes {
-            remaining.sort_by_key(|(_, m, _)| *m);
-            for (path, _, sz) in remaining {
+            remaining.sort_by_key(|(_, m, _, _)| *m);
+            for (path, _, sz, is_live_spill) in remaining {
                 if total <= max_total_bytes {
                     break;
+                }
+                if is_live_spill {
+                    continue;
                 }
                 if std::fs::remove_file(&path).is_ok() {
                     total = total.saturating_sub(sz);
@@ -370,5 +401,27 @@ impl KernelRuntime {
                 "不支持通过 kernel-tool 桥接调用工具：{tool_name}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_spill_owned_by_live_task_matches_only_spills_dir_and_live_prefix() {
+        let prefixes = vec!["task-live-".to_string(), "task-abc-".to_string()];
+        assert!(KernelRuntime::is_spill_owned_by_live_task(
+            std::path::Path::new("/playground/.ha-tmp/spills/task-live-call_1.txt"),
+            &prefixes
+        ));
+        assert!(!KernelRuntime::is_spill_owned_by_live_task(
+            std::path::Path::new("/playground/.ha-tmp/spills/task-dead-call_1.txt"),
+            &prefixes
+        ));
+        assert!(!KernelRuntime::is_spill_owned_by_live_task(
+            std::path::Path::new("/playground/.ha-tmp/browser/task-live-shot.png"),
+            &prefixes
+        ));
     }
 }
