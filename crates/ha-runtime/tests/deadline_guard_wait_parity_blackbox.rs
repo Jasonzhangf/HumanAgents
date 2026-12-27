@@ -191,28 +191,17 @@ async fn explicit_waiting_on_live_delegated_implicit_lead_not_killed_after_1800s
     let closed_lead = rt.store.rebuild_task_snapshot(&lead_id).expect("rebuild closed lead");
     rt.cache_task_snapshot(&lead_id, closed_lead);
 
-    let acted_orphan = rt.enforce_deterministic_deadlines_at(future);
+    let acted_after_lead_closed = rt.enforce_deterministic_deadlines_at(future);
     assert!(
-        acted_orphan.contains(&explicit.task_id),
-        "once delegated Lead closes, genuine orphaned wait must still be closed by deadline_guard"
+        !acted_after_lead_closed.contains(&explicit.task_id),
+        "user-facing explicit interactive root session must remain Waiting after delegated Lead closes: acted={acted_after_lead_closed:?}"
     );
-    let closed_explicit = rt
+    let settled_explicit = rt
         .get_task(&explicit.task_id)
-        .expect("closed explicit snapshot")
+        .expect("explicit snapshot after lead close")
         .snapshot;
-    assert_eq!(closed_explicit.status, TaskStatus::Failed);
-    let summary = rt
-        .store
-        .replay(&rt.store.journal_path(&explicit.task_id))
-        .into_iter()
-        .rev()
-        .find(|e| e.kind == "task.closed")
-        .and_then(|e| e.data.get("summary").and_then(Value::as_str).map(String::from))
-        .unwrap_or_default();
-    assert!(
-        summary.contains("delegatedPeers=0"),
-        "orphaned wait failure summary must include diagnostic counts: {summary}"
-    );
+    assert_eq!(settled_explicit.status, TaskStatus::Waiting);
+    assert_ne!(settled_explicit.stage, Some(TaskStage::Closed));
 }
 
 #[tokio::test]
@@ -415,5 +404,185 @@ async fn exec_cancel_does_not_force_worker_into_orphaned_wait_on_turn_end() {
         end_json["standbyWaitingChildren"].as_bool(),
         Some(false),
         "turn.end after exec.cancel must NOT trap leaf worker in standbyWaitingChildren=true: {end_json}"
+    );
+}
+
+#[tokio::test]
+async fn tech_master_interactive_session_not_killed_after_child_stopped_from_ui() {
+    let tmp = TempRunDir::new("tech_master_ui_stop");
+    let (rt, proj_id, _, _) = build_runtime(&tmp, "dg-tm");
+    let tm_key = agent_key_for_project(&proj_id, ConsoleAgentRole::TechMaster);
+    let tm = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TechMaster audit session".into(),
+                directive: "Audit upgrade direction".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(tm_key.clone()),
+                agent_key: Some(tm_key.clone()),
+                session_id: Some("main".into()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create tech_master root task")
+        .snapshot;
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Child worker".into(),
+                directive: "Implement change".into(),
+                project_id: Some(proj_id),
+                parent_task_id: Some(tm.task_id.clone()),
+                creator_id: Some(tm_key.clone()),
+                initial_owner: Some(tm_key.clone()),
+                agent_key: Some(tm_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create child task")
+        .snapshot;
+
+    put_task_in_waiting(&rt, &tm.task_id, "Handed off to worker");
+    rt.stop_task(&child.task_id, "stopped from UI V2")
+        .await
+        .expect("stop child from UI");
+
+    let future = chrono::Utc::now() + chrono::Duration::seconds(11_300);
+    let acted = rt.enforce_deterministic_deadlines_at(future);
+    assert!(
+        !acted.contains(&tm.task_id),
+        "tech_master interactive root session must NOT be failed by orphaned wait watchdog: acted={acted:?}"
+    );
+    let after = rt.get_task(&tm.task_id).expect("tm snapshot").snapshot;
+    assert_eq!(after.status, TaskStatus::Waiting);
+    assert_ne!(after.stage, Some(TaskStage::Closed));
+}
+
+#[tokio::test]
+async fn non_interactive_implicit_orphaned_wait_still_fails_after_1800s() {
+    let tmp = TempRunDir::new("implicit_orphan");
+    let (rt, proj_id, _, implicit_key) = build_runtime(&tmp, "dg-imp-orphan");
+    let imp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Background implicit orphan".into(),
+                directive: "Stuck waiting with zero targets".into(),
+                project_id: Some(proj_id),
+                creator_id: Some("user".into()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create implicit task")
+        .snapshot;
+
+    put_task_in_waiting(&rt, &imp.task_id, "Waiting on nothing");
+
+    let future = chrono::Utc::now() + chrono::Duration::seconds(2400);
+    let acted = rt.enforce_deterministic_deadlines_at(future);
+    assert!(
+        acted.contains(&imp.task_id),
+        "non-interactive implicit orphaned wait must still fail after 1800s: acted={acted:?}"
+    );
+    let closed = rt.get_task(&imp.task_id).expect("closed implicit").snapshot;
+    assert_eq!(closed.status, TaskStatus::Failed);
+    let summary = rt
+        .store
+        .replay(&rt.store.journal_path(&imp.task_id))
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "task.closed")
+        .and_then(|e| e.data.get("summary").and_then(Value::as_str).map(String::from))
+        .unwrap_or_default();
+    assert!(
+        summary.contains("delegatedPeers=0"),
+        "orphaned wait failure summary must include diagnostic counts: {summary}"
+    );
+}
+
+#[tokio::test]
+async fn non_interactive_parent_wait_anchor_resets_when_long_running_child_finishes() {
+    let tmp = TempRunDir::new("parent_anchor_reset");
+    let (rt, proj_id, _, implicit_key) = build_runtime(&tmp, "dg-anchor");
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit parent".into(),
+                directive: "Wait for long child".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create implicit parent")
+        .snapshot;
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Long-running child".into(),
+                directive: "Work for 3 hours".into(),
+                project_id: Some(proj_id),
+                parent_task_id: Some(parent.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create child")
+        .snapshot;
+
+    put_task_in_waiting(&rt, &parent.task_id, "Waiting on long child");
+    rt.stop_task(&child.task_id, "stopped after long run")
+        .await
+        .expect("stop child");
+
+    // Backdate parent's updated_at by 3h while child's updated_at stays at "now".
+    let now = chrono::Utc::now();
+    let mut old_parent = rt.get_task(&parent.task_id).expect("parent snap").snapshot;
+    old_parent.updated_at = (now - chrono::Duration::seconds(10_800)).to_rfc3339();
+    rt.cache_task_snapshot(&parent.task_id, old_parent);
+
+    // 10s after child closed, parent must NOT inherit the 3h child runtime as orphaned wait.
+    let shortly_after = now + chrono::Duration::seconds(10);
+    let acted_early = rt.enforce_deterministic_deadlines_at(shortly_after);
+    assert!(
+        !acted_early.contains(&parent.task_id),
+        "non-interactive parent must NOT be killed immediately after long child stops: acted={acted_early:?}"
+    );
+    assert_eq!(
+        rt.get_task(&parent.task_id).expect("parent still waiting").snapshot.status,
+        TaskStatus::Waiting
+    );
+
+    // Once >= 1800s pass after child closed, the orphaned parent still fails deterministically.
+    let later = now + chrono::Duration::seconds(2400);
+    let acted_late = rt.enforce_deterministic_deadlines_at(later);
+    assert!(
+        acted_late.contains(&parent.task_id),
+        "non-interactive parent must still fail once >= 1800s pass after child close: acted={acted_late:?}"
+    );
+    assert_eq!(
+        rt.get_task(&parent.task_id).expect("parent failed").snapshot.status,
+        TaskStatus::Failed
     );
 }
