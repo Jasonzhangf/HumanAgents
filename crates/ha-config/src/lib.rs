@@ -719,7 +719,7 @@ model = "claude-sonnet-4-6"
         assert!(!reviewer_auth.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua"][..])
+            Some(&["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua", "nn-code", "nn-browser"][..])
         );
         assert!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Patrol, None)
@@ -854,6 +854,8 @@ model = "claude-sonnet-4-6"
             "web-search",
             "mcp",
             "cua",
+            "nn-code",
+            "nn-browser",
         ] {
             assert!(routed.contains(&skill), "tech_master must route `{skill}`");
         }
