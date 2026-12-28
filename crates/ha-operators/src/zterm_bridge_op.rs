@@ -198,32 +198,43 @@ pub fn load_zterm_daemon_runtime_for_data_root(
     parse_zterm_daemon_runtime_file(&path)
 }
 
-pub async fn zterm_health(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
-    let url = format!("{}/v1/health", rt.base_url);
-    client
-        .get(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(4))
+async fn zterm_send_authed_json<T: serde::de::DeserializeOwned>(
+    req: reqwest::RequestBuilder,
+    token: &str,
+    timeout_secs: u64,
+    req_label: &str,
+    parse_label: &str,
+) -> Result<T, String> {
+    req.bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .send()
         .await
-        .map_err(|e| format!("zterm health request failed: {e}"))?
-        .json::<Value>()
+        .map_err(|e| format!("{req_label}: {e}"))?
+        .json::<T>()
         .await
-        .map_err(|e| format!("zterm health parse failed: {e}"))
+        .map_err(|e| format!("{parse_label}: {e}"))
+}
+
+pub async fn zterm_health(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
+    zterm_send_authed_json(
+        client.get(format!("{}/v1/health", rt.base_url)),
+        &rt.local_token,
+        4,
+        "zterm health request failed",
+        "zterm health parse failed",
+    )
+    .await
 }
 
 pub async fn zterm_auth_status(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
-    let url = format!("{}/v1/auth/status", rt.base_url);
-    client
-        .get(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(4))
-        .send()
-        .await
-        .map_err(|e| format!("zterm auth status failed: {e}"))?
-        .json::<Value>()
-        .await
-        .map_err(|e| format!("zterm auth status parse failed: {e}"))
+    zterm_send_authed_json(
+        client.get(format!("{}/v1/auth/status", rt.base_url)),
+        &rt.local_token,
+        4,
+        "zterm auth status failed",
+        "zterm auth status parse failed",
+    )
+    .await
 }
 
 pub async fn zterm_auth_login(
@@ -267,17 +278,14 @@ pub async fn zterm_auth_login(
 }
 
 pub async fn zterm_auth_logout(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
-    let url = format!("{}/v1/auth/logout", rt.base_url);
-    client
-        .post(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await
-        .map_err(|e| format!("zterm logout failed: {e}"))?
-        .json::<Value>()
-        .await
-        .map_err(|e| format!("zterm logout parse failed: {e}"))
+    zterm_send_authed_json(
+        client.post(format!("{}/v1/auth/logout", rt.base_url)),
+        &rt.local_token,
+        5,
+        "zterm logout failed",
+        "zterm logout parse failed",
+    )
+    .await
 }
 
 pub async fn zterm_register_app(
@@ -625,33 +633,46 @@ async fn parse_zterm_json_response(resp: reqwest::Response, label: &str) -> Resu
     Ok(val)
 }
 
+async fn zterm_checked_request(
+    req: reqwest::RequestBuilder,
+    token: &str,
+    timeout_secs: u64,
+    req_err_prefix: &str,
+    parse_label: &str,
+) -> Result<Value, String> {
+    let resp = req
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .send()
+        .await
+        .map_err(|e| format!("{req_err_prefix}: {e}"))?;
+    parse_zterm_json_response(resp, parse_label).await
+}
+
 pub async fn zterm_deliver_file(
     client: &Client,
     rt: &ZTermDaemonRuntime,
     req: &ZTermDeliverRequest,
 ) -> Result<Value, String> {
-    let url = format!("{}/api/v1/deliveries", rt.base_url);
-    let resp = client
-        .post(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(60))
-        .json(req)
-        .send()
-        .await
-        .map_err(|e| format!("zterm deliver request failed: {e}"))?;
-    parse_zterm_json_response(resp, "zterm deliver").await
+    zterm_checked_request(
+        client.post(format!("{}/api/v1/deliveries", rt.base_url)).json(req),
+        &rt.local_token,
+        60,
+        "zterm deliver request failed",
+        "zterm deliver",
+    )
+    .await
 }
 
 pub async fn zterm_list_deliveries(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
-    let url = format!("{}/api/v1/deliveries", rt.base_url);
-    let resp = client
-        .get(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(|e| format!("zterm deliveries list failed: {e}"))?;
-    parse_zterm_json_response(resp, "zterm deliveries list").await
+    zterm_checked_request(
+        client.get(format!("{}/api/v1/deliveries", rt.base_url)),
+        &rt.local_token,
+        8,
+        "zterm deliveries list failed",
+        "zterm deliveries list",
+    )
+    .await
 }
 
 pub async fn zterm_get_delivery_status(
@@ -664,38 +685,36 @@ pub async fn zterm_get_delivery_status(
         return Err("attachmentId must not be empty".to_string());
     }
     let url = format!("{}/api/v1/deliveries/{}", rt.base_url, url_encode_path_seg(id));
-    let resp = client
-        .get(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(|e| format!("zterm delivery status failed: {e}"))?;
-    parse_zterm_json_response(resp, "zterm delivery status").await
+    zterm_checked_request(
+        client.get(url),
+        &rt.local_token,
+        8,
+        "zterm delivery status failed",
+        "zterm delivery status",
+    )
+    .await
 }
 
 pub async fn zterm_file_hub_config(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
-    let url = format!("{}/v1/file-hub/config", rt.base_url);
-    let resp = client
-        .get(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(|e| format!("zterm file-hub config failed: {e}"))?;
-    parse_zterm_json_response(resp, "zterm file-hub config").await
+    zterm_checked_request(
+        client.get(format!("{}/v1/file-hub/config", rt.base_url)),
+        &rt.local_token,
+        8,
+        "zterm file-hub config failed",
+        "zterm file-hub config",
+    )
+    .await
 }
 
 pub async fn zterm_file_hub_list(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
-    let url = format!("{}/v1/file-hub/items", rt.base_url);
-    let resp = client
-        .get(&url)
-        .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("zterm file-hub list failed: {e}"))?;
-    parse_zterm_json_response(resp, "zterm file-hub list").await
+    zterm_checked_request(
+        client.get(format!("{}/v1/file-hub/items", rt.base_url)),
+        &rt.local_token,
+        10,
+        "zterm file-hub list failed",
+        "zterm file-hub list",
+    )
+    .await
 }
 
 pub async fn zterm_file_hub_put_file(

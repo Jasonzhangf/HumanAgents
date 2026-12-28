@@ -366,13 +366,39 @@ pub(super) fn verify_inbound_peer_auth(
         })
 }
 
-fn vscreen_http_response(status: u16, mut val: Value, auth_method: &'static str) -> Response {
+pub(super) type OptionalPeerConnectInfo =
+    Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
+
+pub(super) fn vscreen_http_response(
+    status: u16,
+    mut val: Value,
+    auth_method: &'static str,
+) -> Response {
     if let Some(obj) = val.as_object_mut() {
         obj.entry("authMethod".to_string())
             .or_insert_with(|| json!(auth_method));
     }
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (code, Json(val)).into_response()
+}
+
+async fn run_vscreen_peer_op<F, Fut>(
+    st: AppState,
+    connect_info: OptionalPeerConnectInfo,
+    headers: axum::http::HeaderMap,
+    op: F,
+) -> Response
+where
+    F: FnOnce(AppState, bool) -> Fut,
+    Fut: std::future::Future<Output = (u16, Value)>,
+{
+    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
+        Ok(method) => method,
+        Err(resp) => return resp,
+    };
+    let is_remote = auth_method != "loopback";
+    let (status, val) = op(st, is_remote).await;
+    vscreen_http_response(status, val, auth_method)
 }
 
 pub async fn post_zterm_peer_exec(
@@ -414,94 +440,75 @@ pub struct VScreenStatusQuery {
 
 pub async fn get_vscreen_status(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Query(q): Query<VScreenStatusQuery>,
 ) -> Response {
-    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
-        Ok(method) => method,
-        Err(resp) => return resp,
-    };
-    let is_remote = auth_method != "loopback";
-    let (status, val) = st
-        .runtime
-        .vscreen_status(q.target_device.as_deref(), is_remote)
-        .await;
-    vscreen_http_response(status, val, auth_method)
+    run_vscreen_peer_op(st, connect_info, headers, |st, is_remote| async move {
+        st.runtime
+            .vscreen_status(q.target_device.as_deref(), is_remote)
+            .await
+    })
+    .await
 }
 
 pub async fn post_vscreen_create(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
-        Ok(method) => method,
-        Err(resp) => return resp,
-    };
-    let is_remote = auth_method != "loopback";
-    let (status, val) = st.runtime.vscreen_create(body, is_remote).await;
-    vscreen_http_response(status, val, auth_method)
+    run_vscreen_peer_op(st, connect_info, headers, |st, is_remote| async move {
+        st.runtime.vscreen_create(body, is_remote).await
+    })
+    .await
 }
 
 pub async fn post_vscreen_destroy(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
-        Ok(method) => method,
-        Err(resp) => return resp,
-    };
-    let is_remote = auth_method != "loopback";
-    let (status, val) = st.runtime.vscreen_destroy(body, is_remote).await;
-    vscreen_http_response(status, val, auth_method)
+    run_vscreen_peer_op(st, connect_info, headers, |st, is_remote| async move {
+        st.runtime.vscreen_destroy(body, is_remote).await
+    })
+    .await
 }
 
 pub async fn post_vscreen_launch(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
-        Ok(method) => method,
-        Err(resp) => return resp,
-    };
-    let is_remote = auth_method != "loopback";
-    let (status, val) = st.runtime.vscreen_launch_app(body, is_remote).await;
-    vscreen_http_response(status, val, auth_method)
+    run_vscreen_peer_op(st, connect_info, headers, |st, is_remote| async move {
+        st.runtime.vscreen_launch_app(body, is_remote).await
+    })
+    .await
 }
 
 pub async fn post_vscreen_observe(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
-        Ok(method) => method,
-        Err(resp) => return resp,
-    };
-    let is_remote = auth_method != "loopback";
-    let (status, val) = st.runtime.vscreen_observe(body, is_remote).await;
-    vscreen_http_response(status, val, auth_method)
+    run_vscreen_peer_op(st, connect_info, headers, |st, is_remote| async move {
+        st.runtime.vscreen_observe(body, is_remote).await
+    })
+    .await
 }
 
 pub async fn post_vscreen_act(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let auth_method = match verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers) {
-        Ok(method) => method,
-        Err(resp) => return resp,
-    };
-    let is_remote = auth_method != "loopback";
-    let (status, val) = st.runtime.vscreen_act(body, is_remote).await;
-    vscreen_http_response(status, val, auth_method)
+    run_vscreen_peer_op(st, connect_info, headers, |st, is_remote| async move {
+        st.runtime.vscreen_act(body, is_remote).await
+    })
+    .await
 }
 

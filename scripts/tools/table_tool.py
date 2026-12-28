@@ -1470,7 +1470,8 @@ def is_test_file_path(rel: str) -> bool:
         return True
     fname = parts[-1]
     return (
-        fname.startswith("test_")
+        fname in ("tests.rs", "test.rs")
+        or fname.startswith("test_")
         or fname.endswith("_test.rs")
         or fname.endswith("_test.go")
         or fname.endswith("_test.py")

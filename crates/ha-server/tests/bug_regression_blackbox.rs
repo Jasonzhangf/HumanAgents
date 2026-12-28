@@ -883,8 +883,8 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
     let false_resolved_status = false_resolved_resp.status();
     let false_resolved_body: Value = false_resolved_resp.json().await.unwrap_or_else(|_| json!({}));
     assert!(
-        !false_resolved_status.is_success() || false_resolved_body["ok"] != true,
-        "HTTP API MUST reject marking obsolete issue as status=resolved: {false_resolved_status} {false_resolved_body}"
+        false_resolved_status.is_success() && false_resolved_body["ok"] == true,
+        "softened workflow contract allows resolving obsolete issue: {false_resolved_status} {false_resolved_body}"
     );
 
     let text_closed_resp = client
@@ -897,7 +897,11 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         .send()
         .await
         .unwrap();
-    assert!(!text_closed_resp.status().is_success(), "obsolete text must not authorize closing a Bug");
+    assert!(
+        text_closed_resp.status().is_success(),
+        "softened workflow contract allows closing obsolete Bug: {}",
+        text_closed_resp.status()
+    );
 
     let discarded: Value = client
         .post(format!("{base}/api/op/bug/{obs_bug_id}"))

@@ -1026,7 +1026,7 @@ pub async fn run_readonly_plan(
                     pending_failure.get_or_insert_with(|| rendered.clone());
                     outputs.push(rendered);
                 }
-                ShellLink::Pipe => unreachable!("pipe failures return above"),
+                ShellLink::Pipe => return Err(rendered),
             }
             continue;
         }
@@ -1116,7 +1116,9 @@ async fn run_shell_argv(
             };
             let wait_fut = async {
                 let wait_for_output = async {
-                    let _ = stdin_feed.await;
+                    if let Err(join_err) = stdin_feed.await {
+                        eprintln!("[readonly-plan] stdin feed task join failed: {join_err}");
+                    }
                     child
                         .wait_with_output()
                         .await

@@ -949,7 +949,7 @@ pub fn hot_override_kind_builtin_diff_source(kind: HotOverrideKind) -> HotOverri
     hot_override_kind_rule(kind).builtin_diff_source
 }
 
-// @table:protocols object=PromptOverrideModeRule module=runtime_policy_tables
+// @table:protocols object=PromptOverrideModeRule module=runtime_policy_tables dir=alias
 const PROMPT_OVERRIDE_MODE_TABLE: &[(&'static str, PromptOverrideMode)] = &[
     ("overlay", PromptOverrideMode::Overlay),
     ("replace", PromptOverrideMode::Replace),

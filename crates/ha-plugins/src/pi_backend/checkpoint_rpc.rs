@@ -161,6 +161,29 @@ fn pi_message_to_model_messages(
     (assistant_msg, result_msgs, tool_calls, text)
 }
 
+async fn send_http_json_response(stream: &mut TcpStream, status_line: &str, body: &Value) {
+    if let Err(err) = write_http_json_response(stream, status_line, body).await {
+        eprintln!("[pi-rpc] controller HTTP response ({status_line}) send notice: {err}");
+    }
+}
+
+async fn send_pi_abort_command(stdin: &mut tokio::process::ChildStdin) {
+    const ABORT_CMD: &[u8] = b"{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
+    if let Err(err) = stdin.write_all(ABORT_CMD).await {
+        eprintln!("[pi-rpc] abort command write notice: {err}");
+        return;
+    }
+    if let Err(err) = stdin.flush().await {
+        eprintln!("[pi-rpc] abort command flush notice: {err}");
+    }
+}
+
+fn signal_pi_ctrl_stop(tx: &tokio::sync::watch::Sender<bool>) {
+    if tx.send(true).is_err() {
+        // Receiver already dropped because controller loop exited cleanly.
+    }
+}
+
 async fn write_http_json_response(
     stream: &mut TcpStream,
     status_line: &str,
@@ -276,7 +299,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         let (path, token, body) = match read_http_post_json(&mut stream).await {
             Ok(req) => req,
             Err(err) => {
-                let _ = write_http_json_response(
+                send_http_json_response(
                     &mut stream,
                     "400 Bad Request",
                     &json!({ "error": err }),
@@ -286,7 +309,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             }
         };
         if token.as_deref() != Some(expected_token.as_str()) {
-            let _ = write_http_json_response(
+            send_http_json_response(
                 &mut stream,
                 "403 Forbidden",
                 &json!({ "error": "invalid controller token" }),
@@ -357,12 +380,12 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                         "output": format!("未注册的 Pi 内核工具：{wire_name} ({requested_kernel_name})"),
                         "shouldStop": false,
                     });
-                    let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                    send_http_json_response(&mut stream, "200 OK", &resp).await;
                     return;
                 };
 
                 let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
-                    let _ = write_http_json_response(
+                    send_http_json_response(
                         &mut stream,
                         "200 OK",
                         &json!({ "ok": false, "output": format!("找不到任务快照：{task_id}"), "shouldStop": false }),
@@ -384,7 +407,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                             "output": denied.output,
                             "shouldStop": false,
                         });
-                        let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                        send_http_json_response(&mut stream, "200 OK", &resp).await;
                         return;
                     }
                 };
@@ -400,7 +423,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                         "output": denied.output,
                         "shouldStop": false,
                     });
-                    let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
+                    send_http_json_response(&mut stream, "200 OK", &resp).await;
                     return;
                 }
                 let effective_kernel_name = call.name.clone();
@@ -476,7 +499,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             ),
         };
 
-        let _ = write_http_json_response(&mut stream, status_line, &reply).await;
+        send_http_json_response(&mut stream, status_line, &reply).await;
     }
 
     async fn execute_pi_workspace_tool(
@@ -1116,12 +1139,20 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         for c in &init_cmds {
             let line = format!("{}\n", c);
             if let Err(e) = child_stdin.write_all(line.as_bytes()).await {
-                let _ = ctrl_stop_tx.send(true);
-                let _ = child.kill().await;
+                signal_pi_ctrl_stop(&ctrl_stop_tx);
+                if let Err(kill_err) = child.kill().await {
+                    eprintln!("[pi-rpc] kill after init write failure: {kill_err}");
+                }
                 return Err(KernelError::Invalid(format!("写入 Pi RPC 初始化指令失败：{e}")));
             }
         }
-        let _ = child_stdin.flush().await;
+        if let Err(e) = child_stdin.flush().await {
+            signal_pi_ctrl_stop(&ctrl_stop_tx);
+            if let Err(kill_err) = child.kill().await {
+                eprintln!("[pi-rpc] kill after init flush failure: {kill_err}");
+            }
+            return Err(KernelError::Invalid(format!("刷新 Pi RPC 初始化指令失败：{e}")));
+        }
 
         let mut reader = BufReader::new(stdout).lines();
         let mut session_id = request.session_id.clone();
@@ -1132,9 +1163,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         if *abort_rx.borrow() {
             abort_sent = true;
             result_error = Some(CANCELLED_REASON.into());
-            let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
-            let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
-            let _ = child_stdin.flush().await;
+            send_pi_abort_command(&mut child_stdin).await;
         }
 
         loop {
@@ -1143,9 +1172,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                     if *abort_rx.borrow() {
                         abort_sent = true;
                         result_error = Some(CANCELLED_REASON.into());
-                        let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
-                        let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
-                        let _ = child_stdin.flush().await;
+                        send_pi_abort_command(&mut child_stdin).await;
                     }
                 }
                 next_line = reader.next_line() => {
@@ -1183,18 +1210,14 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                                 Some("tool_execution_start") => {
                                     if let Err(e) = self.record_pi_tool_start(task_id, "pi-rpc", &v) {
                                         result_error = Some(e);
-                                        let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
-                                        let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
-                                        let _ = child_stdin.flush().await;
+                                        send_pi_abort_command(&mut child_stdin).await;
                                         break;
                                     }
                                 }
                                 Some("tool_execution_end") => {
                                     if let Err(e) = self.record_pi_tool_end(task_id, "pi-rpc", &v, None) {
                                         result_error = Some(e);
-                                        let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
-                                        let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
-                                        let _ = child_stdin.flush().await;
+                                        send_pi_abort_command(&mut child_stdin).await;
                                         break;
                                     }
                                 }
@@ -1262,7 +1285,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         {
             Ok(Ok(st)) => st,
             Ok(Err(e)) => {
-                let _ = ctrl_stop_tx.send(true);
+                signal_pi_ctrl_stop(&ctrl_stop_tx);
                 ctrl_task.abort();
                 return Err(unsettled_difference_error(
                     &format!("等待 Pi RPC 退出失败：{e}"),
@@ -1271,7 +1294,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             }
             Err(_) => {
                 if let Err(e) = child.kill().await {
-                    let _ = ctrl_stop_tx.send(true);
+                    signal_pi_ctrl_stop(&ctrl_stop_tx);
                     ctrl_task.abort();
                     return Err(stop_failure_error(
                         result_error.as_deref().unwrap_or("Pi RPC 超时未退出"),
@@ -1284,8 +1307,10 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                     .map_err(|e| stop_failure_error("Pi RPC kill 后等待失败", &e))?
             }
         };
-        let _ = ctrl_stop_tx.send(true);
-        let _ = ctrl_task.await;
+        signal_pi_ctrl_stop(&ctrl_stop_tx);
+        if let Err(join_err) = ctrl_task.await {
+            eprintln!("[pi-rpc] controller server task join notice: {join_err}");
+        }
 
         let stderr_text = stderr_handle.await.unwrap_or_default();
         let st_guard = ctrl_state.lock().await;
@@ -1362,7 +1387,12 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                     SNAPSHOT_DISABLED_NOTE,
                 ))
             }
-            _ => unreachable!("failure and committed-fallback-like actions are handled above"),
+            PiAction::FailAbort | PiAction::FailProcess | PiAction::FailDiff | PiAction::FailMissingSettled => {
+                return Err(unsettled_difference_error(
+                    "Pi RPC 轮次未达成有效收敛终态",
+                    SNAPSHOT_DISABLED_NOTE,
+                ))
+            }
         };
 
         Ok((

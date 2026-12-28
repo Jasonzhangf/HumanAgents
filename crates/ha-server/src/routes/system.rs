@@ -475,41 +475,52 @@ pub async fn put_android_storage_policy(
     .into_response()
 }
 
-pub async fn get_mobile_device_security(
-    State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
-    headers: axum::http::HeaderMap,
+fn peer_sync_result(
+    st: &AppState,
+    connect_info: &super::patrol_cluster::OptionalPeerConnectInfo,
+    headers: &axum::http::HeaderMap,
+    err_status: StatusCode,
+    op: impl FnOnce(&AppState) -> Result<Value, String>,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
+    if let Err(resp) =
+        super::patrol_cluster::verify_inbound_peer_auth(st, connect_info.as_ref(), headers)
+    {
         return resp;
     }
-    match st.runtime.get_mobile_device_security() {
+    match op(st) {
         Ok(val) => Json(val).into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => api_error(err_status, err),
     }
+}
+
+fn status_code_json_response(status_code: u16, val: Value) -> Response {
+    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(val)).into_response()
+}
+
+pub async fn get_mobile_device_security(
+    State(st): State<AppState>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    peer_sync_result(
+        &st,
+        &connect_info,
+        &headers,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        |s| s.runtime.get_mobile_device_security(),
+    )
 }
 
 pub async fn put_mobile_device_security(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(cfg): Json<ha_operators::mobile_device_op::MobileDeviceSecurityConfig>,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
-        return resp;
-    }
-    match st.runtime.put_mobile_device_security(cfg) {
-        Ok(val) => Json(val).into_response(),
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
-    }
+    peer_sync_result(&st, &connect_info, &headers, StatusCode::BAD_REQUEST, |s| {
+        s.runtime.put_mobile_device_security(cfg)
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -655,74 +666,60 @@ fn default_read_max_bytes() -> usize {
 
 pub async fn get_android_storage_usage(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
+    peer_sync_result(
         &st,
-        connect_info.as_ref(),
+        &connect_info,
         &headers,
-    ) {
-        return resp;
-    }
-    match st.runtime.android_storage_usage() {
-        Ok(val) => Json(val).into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-    }
+        StatusCode::INTERNAL_SERVER_ERROR,
+        |s| s.runtime.android_storage_usage(),
+    )
 }
 
 pub async fn post_android_storage_list(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<AndroidStorageListBody>,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
+    if let Err(resp) =
+        super::patrol_cluster::verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers)
+    {
         return resp;
     }
-    let (status_code, val) = st.runtime.android_storage_list(&body.path);
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    let (code, val) = st.runtime.android_storage_list(&body.path);
+    status_code_json_response(code, val)
 }
 
 pub async fn post_android_storage_read(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<AndroidStorageReadBody>,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
+    if let Err(resp) =
+        super::patrol_cluster::verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers)
+    {
         return resp;
     }
-    let (status_code, val) = st.runtime.android_storage_read(&body.path, body.max_bytes);
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    let (code, val) = st.runtime.android_storage_read(&body.path, body.max_bytes);
+    status_code_json_response(code, val)
 }
 
 pub async fn post_android_storage_cleanup(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
+    peer_sync_result(
         &st,
-        connect_info.as_ref(),
+        &connect_info,
         &headers,
-    ) {
-        return resp;
-    }
-    match st.runtime.android_storage_cleanup() {
-        Ok(val) => Json(val).into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-    }
+        StatusCode::INTERNAL_SERVER_ERROR,
+        |s| s.runtime.android_storage_cleanup(),
+    )
 }
 
 pub async fn post_android_sandbox_mirror(
@@ -790,7 +787,7 @@ pub struct AndroidBrowserSearchBody {
 
 pub async fn get_android_a11y_status(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let auth_method = match super::patrol_cluster::verify_inbound_peer_auth(
@@ -801,18 +798,13 @@ pub async fn get_android_a11y_status(
         Ok(method) => method,
         Err(resp) => return resp,
     };
-    let (status_code, mut val) = st.runtime.android_a11y_status().await;
-    if let Some(obj) = val.as_object_mut() {
-        obj.entry("authMethod".to_string())
-            .or_insert_with(|| json!(auth_method));
-    }
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    let (code, val) = st.runtime.android_a11y_status().await;
+    super::patrol_cluster::vscreen_http_response(code, val, auth_method)
 }
 
 pub async fn post_android_a11y_action(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
@@ -824,70 +816,58 @@ pub async fn post_android_a11y_action(
         Ok(method) => method,
         Err(resp) => return resp,
     };
-    let is_remote = auth_method != "loopback";
-    let (status_code, mut val) = st.runtime.android_a11y_action(body, is_remote).await;
-    if let Some(obj) = val.as_object_mut() {
-        obj.entry("authMethod".to_string())
-            .or_insert_with(|| json!(auth_method));
-    }
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    let (code, val) = st
+        .runtime
+        .android_a11y_action(body, auth_method != "loopback")
+        .await;
+    super::patrol_cluster::vscreen_http_response(code, val, auth_method)
 }
 
 pub async fn get_android_browser_status(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
+    if let Err(resp) =
+        super::patrol_cluster::verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers)
+    {
         return resp;
     }
-    let (status_code, val) = st.runtime.android_browser_status().await;
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    let (code, val) = st.runtime.android_browser_status().await;
+    status_code_json_response(code, val)
 }
 
 pub async fn post_android_browser_op(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
+    if let Err(resp) =
+        super::patrol_cluster::verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers)
+    {
         return resp;
     }
-    let (status_code, val) = st.runtime.android_browser_op(&body).await;
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    let (code, val) = st.runtime.android_browser_op(&body).await;
+    status_code_json_response(code, val)
 }
 
 pub async fn post_android_browser_search(
     State(st): State<AppState>,
-    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    connect_info: super::patrol_cluster::OptionalPeerConnectInfo,
     headers: axum::http::HeaderMap,
     Json(body): Json<AndroidBrowserSearchBody>,
 ) -> Response {
-    if let Err(resp) = super::patrol_cluster::verify_inbound_peer_auth(
-        &st,
-        connect_info.as_ref(),
-        &headers,
-    ) {
+    if let Err(resp) =
+        super::patrol_cluster::verify_inbound_peer_auth(&st, connect_info.as_ref(), &headers)
+    {
         return resp;
     }
-    let (status_code, val) = st
+    let (code, val) = st
         .runtime
         .android_browser_search(&body.query, body.engine.as_deref(), body.max_results)
         .await;
-    let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(val)).into_response()
+    status_code_json_response(code, val)
 }
 
 pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {

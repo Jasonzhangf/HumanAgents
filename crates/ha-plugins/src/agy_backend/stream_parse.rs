@@ -448,9 +448,15 @@ impl AgySingleTurnHostExt for ha_runtime::KernelRuntime {
             tokio::select! {
                 biased;
                 _ = wait_for_abort(abort_rx) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    let _ = stderr_handle.await;
+                    if let Err(err) = child.kill().await {
+                        eprintln!("[agy] abort kill notice: {err}");
+                    }
+                    if let Err(err) = child.wait().await {
+                        eprintln!("[agy] abort wait notice: {err}");
+                    }
+                    if let Err(err) = stderr_handle.await {
+                        eprintln!("[agy] abort stderr join notice: {err}");
+                    }
                     return Err(RetryError {
                         code: "task.aborted".into(),
                         message: "请求已取消".into(),
@@ -459,7 +465,9 @@ impl AgySingleTurnHostExt for ha_runtime::KernelRuntime {
                 }
                 _ = &mut deadline => {
                     timed_out = true;
-                    let _ = child.kill().await;
+                    if let Err(err) = child.kill().await {
+                        eprintln!("[agy] timeout kill notice: {err}");
+                    }
                     break;
                 }
                 next_line = reader.next_line() => {
@@ -480,7 +488,9 @@ impl AgySingleTurnHostExt for ha_runtime::KernelRuntime {
                                                 "AGY init.model 不一致：请求={}，实际={actual}",
                                                 req.endpoint.model
                                             ));
-                                            let _ = child.kill().await;
+                                            if let Err(err) = child.kill().await {
+                                                eprintln!("[agy] model-mismatch kill notice: {err}");
+                                            }
                                             break;
                                         }
                                     }

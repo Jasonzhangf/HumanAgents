@@ -1149,7 +1149,12 @@ impl McpEventManager {
                             if let Some(ttl) = res.ttl_ms {
                                 cur.ttl_ms = Some(ttl);
                             }
-                            cur.status = McpEventSubscriptionStatus::Active;
+                            if let Err(err) = ha_operators::mcp_op::apply_mcp_event_subscription_transition(
+                                &mut cur.status,
+                                ha_operators::mcp_op::McpEventSubscriptionOp::Activated,
+                            ) {
+                                eprintln!("[ha-runtime][mcp] activate subscription transition skipped: {err}");
+                            }
                             cur.last_error = None;
                             cur.updated_at = now_rfc3339();
                         }

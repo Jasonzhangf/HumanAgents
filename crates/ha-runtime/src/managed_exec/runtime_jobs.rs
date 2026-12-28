@@ -114,12 +114,12 @@ impl KernelRuntime {
             st.managed_exec_timeout_txs.remove(&jid);
             if let Some(job) = st.managed_exec_jobs.get_mut(&jid) {
                 if job.status == ManagedExecStatus::Running {
-                    if let Err(err) =
-                        evaluate_managed_exec_transition(job.status, ManagedExecStatus::Cancelled)
-                    {
+                    if let Err(err) = ha_operators::fsm::apply_managed_exec_transition(
+                        &mut job.status,
+                        ManagedExecStatus::Cancelled,
+                    ) {
                         eprintln!("[ha-runtime][managed_exec] cancel transition failed: {err}");
                     }
-                    job.status = ManagedExecStatus::Cancelled;
                     job.finished_at = Some(now_str.clone());
                     job.error = Some(reason.to_string());
                 }

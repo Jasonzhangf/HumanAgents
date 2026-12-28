@@ -553,22 +553,26 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
     },
 ];
 
+impl ha_types::table_match::RuleMatch<PatrolOverviewCardFacts> for PatrolOverviewCardRule {
+    fn rule_matches(&self, facts: &PatrolOverviewCardFacts) -> bool {
+        let has_alert = facts.check_status_alert || facts.last_status_failed;
+        let has_change_or_action = facts.has_recent_change || facts.has_open_action_items;
+        self.is_live_running.is_none_or(|v| v == facts.is_live_running)
+            && self.has_alert.is_none_or(|v| v == has_alert)
+            && self.has_change_or_action.is_none_or(|v| v == has_change_or_action)
+            && self.enabled.is_none_or(|v| v == facts.enabled)
+    }
+}
+
 pub fn classify_patrol_overview_card(
     facts: PatrolOverviewCardFacts,
 ) -> PatrolOverviewCardProjection {
-    let has_alert = facts.check_status_alert || facts.last_status_failed;
-    let has_change_or_action = facts.has_recent_change || facts.has_open_action_items;
-    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_OVERVIEW_CARD_TABLE, |r| {
-        opt_eq(r.is_live_running, facts.is_live_running)
-            && opt_eq(r.has_alert, has_alert)
-            && opt_eq(r.has_change_or_action, has_change_or_action)
-            && opt_eq(r.enabled, facts.enabled)
-    })
-    .expect("PATROL_OVERVIEW_CARD_TABLE unique")
-    .expect("PATROL_OVERVIEW_CARD_TABLE total");
-    let _ = rule.id;
-    rule.projection
+    ha_types::table_match::expected(
+        PATROL_OVERVIEW_CARD_TABLE,
+        &facts,
+        "PATROL_OVERVIEW_CARD_TABLE",
+        |r| r.projection,
+    )
 }
 
 // Patrol runner role whitelist (constant list, not a decision table).

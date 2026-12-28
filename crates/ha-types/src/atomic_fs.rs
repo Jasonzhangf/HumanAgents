@@ -76,15 +76,18 @@ pub fn append_jsonl_line_with_mode<T: serde::Serialize + ?Sized>(
             .append(true)
             .open(path)?;
         f.write_all(line.as_bytes())?;
-        #[cfg(unix)]
-        if let Some(mode) = unix_mode {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-        }
-        #[cfg(not(unix))]
-        let _ = unix_mode;
+        apply_optional_unix_mode(path, unix_mode)?;
         Ok(())
     })
+}
+
+fn apply_optional_unix_mode(_path: &Path, _unix_mode: Option<u32>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(mode) = _unix_mode {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 pub fn append_jsonl_line<T: serde::Serialize + ?Sized>(
@@ -153,7 +156,7 @@ pub fn atomic_write_bytes_with_mode(
             std::fs::create_dir_all(parent)?;
         }
     }
-    let _ = cleanup_stale_atomic_tmp_files(path, DEFAULT_STALE_TMP_MIN_AGE);
+    let _reaped = cleanup_stale_atomic_tmp_files(path, DEFAULT_STALE_TMP_MIN_AGE);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -173,13 +176,7 @@ pub fn atomic_write_bytes_with_mode(
         return Err(e);
     }
     drop(f);
-    #[cfg(unix)]
-    if let Some(mode) = unix_mode {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = unix_mode;
+    apply_optional_unix_mode(&tmp, unix_mode)?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         if let Err(rm_err) = std::fs::remove_file(&tmp) {
             eprintln!("Warning: failed to remove temp file {}: {rm_err}", tmp.display());

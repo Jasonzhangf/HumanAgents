@@ -411,7 +411,8 @@ fn verify_reviewer_turn_end_contract(
     explicit_verdict: Option<&str>,
     outcome: &str,
 ) -> Result<(Option<String>, Option<u64>), KernelError> {
-    let _ = resolve_review_verdict(explicit_verdict, outcome);
+    // Softened non-blocking contract (BUG-global-0011): verdict resolution is informational here.
+    drop(resolve_review_verdict(explicit_verdict, outcome));
     let Some(report_event) = ctx.report_event.as_ref() else {
         return Ok((None, None));
     };

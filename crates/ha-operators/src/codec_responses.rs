@@ -181,7 +181,17 @@ pub(crate) async fn invoke(
                                     has_transport_or_sse_error: false,
                                 },
                             ),
-                            _ => unreachable!("validated response ends with Completed"),
+                            _ => (
+                                None,
+                                Some("provider response missing terminal Completed event".to_string()),
+                                Some("error"),
+                                crate::cache_slot_op::StickyTurnOutcomeInput {
+                                    is_2xx: false,
+                                    has_non_empty_header: false,
+                                    is_failover: false,
+                                    has_transport_or_sse_error: true,
+                                },
+                            ),
                         },
                         Err(err) => {
                             let is_incomplete_decode = err.code == "provider.incomplete";

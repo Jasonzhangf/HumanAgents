@@ -324,7 +324,7 @@ pub fn is_user_facing_role(role: ConsoleAgentRole) -> bool {
     ha_types::lookup_agent_role_identity(role).is_user_facing
 }
 
-// @table:protocols object=SubagentWorkRole module=stats
+// @table:protocols object=SubagentWorkRole module=stats dir=label
 pub const SUBAGENT_WORK_ROLE_TABLE: &[(SubagentRole, &'static str)] = &[
     (SubagentRole::Worker, "worker"),
     (SubagentRole::Reviewer, "reviewer"),

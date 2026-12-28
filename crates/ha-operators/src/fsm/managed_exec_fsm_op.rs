@@ -217,6 +217,16 @@ pub fn evaluate_managed_exec_transition(
     })
 }
 
+/// Single-owner FSM state mutator for `ManagedExecStatus`.
+pub fn apply_managed_exec_transition(
+    slot: &mut ManagedExecStatus,
+    to: ManagedExecStatus,
+) -> Result<ManagedExecStatus, String> {
+    let next = evaluate_managed_exec_transition(*slot, to)?;
+    *slot = next;
+    Ok(next)
+}
+
 /// Declarative per-status policy controlling whether a status is running, whether it enters
 /// already-delivered, and whether it requires a delivery wakeup back to the owning task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

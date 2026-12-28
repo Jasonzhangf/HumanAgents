@@ -469,7 +469,7 @@ pub enum TechMasterEvolutionInspectAction {
     Retrospectives,
 }
 
-// @table:protocols object=TechMasterEvolutionInspectAction module=tool-action
+// @table:protocols object=TechMasterEvolutionInspectAction module=tool-action dir=sub_action
 pub const TECH_MASTER_EVOLUTION_INSPECT_ACTION_TABLE: &[(&'static str, TechMasterEvolutionInspectAction)] = &[
     ("status", TechMasterEvolutionInspectAction::Status),
     ("history", TechMasterEvolutionInspectAction::History),
@@ -494,7 +494,7 @@ pub enum TechMasterEvolutionTransitionAction {
     Rollback,
 }
 
-// @table:protocols object=TechMasterEvolutionTransitionAction module=tool-action
+// @table:protocols object=TechMasterEvolutionTransitionAction module=tool-action dir=sub_action
 pub const TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE: &[(&'static str, TechMasterEvolutionTransitionAction)] = &[
     ("promote", TechMasterEvolutionTransitionAction::Promote),
     ("confirm", TechMasterEvolutionTransitionAction::Confirm),

@@ -101,9 +101,12 @@ impl PiNativeJsonHostExt for KernelRuntime {
                 .kill()
                 .await
                 .map_err(|e| stop_failure_error(CANCELLED_REASON, &e))?;
-            let status_res = child.wait().await;
-            let _ = stderr_handle.await;
-            let _ = status_res;
+            if let Err(err) = child.wait().await {
+                eprintln!("[pi-native] wait after abort notice: {err}");
+            }
+            if let Err(err) = stderr_handle.await {
+                eprintln!("[pi-native] stderr join after abort notice: {err}");
+            }
             return Err(unsettled_difference_error(
                 CANCELLED_REASON,
                 SNAPSHOT_DISABLED_NOTE,
@@ -152,7 +155,9 @@ impl PiNativeJsonHostExt for KernelRuntime {
                                 Some("tool_execution_start") => {
                                     if let Err(e) = self.record_pi_tool_start(task_id, "pi", &v) {
                                         result_error = Some(e);
-                                        let _ = child.kill().await;
+                                        if let Err(kill_err) = child.kill().await {
+                                            eprintln!("[pi-native] kill on tool_start failure: {kill_err}");
+                                        }
                                         break;
                                     }
                                 }
@@ -160,7 +165,9 @@ impl PiNativeJsonHostExt for KernelRuntime {
                                     let mt = pending_model_timing.take();
                                     if let Err(e) = self.record_pi_tool_end(task_id, "pi", &v, mt) {
                                         result_error = Some(e);
-                                        let _ = child.kill().await;
+                                        if let Err(kill_err) = child.kill().await {
+                                            eprintln!("[pi-native] kill on tool_end failure: {kill_err}");
+                                        }
                                         break;
                                     }
                                 }
@@ -294,7 +301,7 @@ impl PiNativeJsonHostExt for KernelRuntime {
                 SNAPSHOT_DISABLED_NOTE,
             ));
         }
-        let _ = started;
+        let _turn_elapsed = started.elapsed();
         Ok((
             PiTurnOutput {
                 response_text,

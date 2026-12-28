@@ -79,7 +79,7 @@ pub fn load_reusable_agy_session(
 
 pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>) {
     let path = agy_session_path(data_root, scope);
-    let _ = std::fs::remove_file(path);
+    crate::ext_cli_common::remove_session_path(&path, false, "agy", "session");
 }
 
 #[derive(Debug, Clone)]

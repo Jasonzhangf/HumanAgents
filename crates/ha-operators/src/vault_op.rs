@@ -68,7 +68,11 @@ pub fn save_machine_vault(data_root: &Path, store: &MachineVaultStore) -> Result
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            if let Err(err) =
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            {
+                eprintln!("[vault] chmod 0700 {} failed: {err}", parent.display());
+            }
         }
     }
     let body = serde_json::to_string_pretty(store)

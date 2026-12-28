@@ -12,8 +12,7 @@ pub fn clamp_prompt_cache_key(raw: &str) -> String {
     let digest = Sha256::digest(raw.as_bytes());
     let mut hash16 = String::with_capacity(16);
     for b in &digest[..8] {
-        use std::fmt::Write;
-        let _ = write!(&mut hash16, "{b:02x}");
+        hash16.push_str(&format!("{b:02x}"));
     }
     let prefix_budget = MAX_LEN - 1 - hash16.len();
     let prefix: String = raw

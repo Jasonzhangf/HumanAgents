@@ -74,6 +74,19 @@ pub(crate) fn scoped_ext_cli_path(
     }
 }
 
+pub(crate) fn remove_session_path(path: &std::path::Path, is_dir: bool, tag: &str, label: &str) {
+    let result = if is_dir {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    if let Err(err) = result {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[{tag}] remove {label} {} failed: {err}", path.display());
+        }
+    }
+}
+
 pub(crate) fn resolve_ext_cli_binary(
     env_var: &str,
     home_rel_candidates: &[&[&str]],
@@ -124,7 +137,11 @@ pub(crate) fn create_unlinked_stdin_stdio(
         .open(&path)
         .map_err(|e| format!("创建 {cli_label} stdin 临时文件失败：{e}"))?;
     #[cfg(unix)]
-    let _ = std::fs::remove_file(&path);
+    if let Err(err) = std::fs::remove_file(&path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ext-cli] unlink open stdin file {} failed: {err}", path.display());
+        }
+    }
     file.write_all(payload.as_bytes())
         .and_then(|_| file.write_all(b"\n"))
         .and_then(|_| file.flush())
@@ -165,10 +182,15 @@ impl TempPathGuard {
 impl Drop for TempPathGuard {
     fn drop(&mut self) {
         if let Some(p) = self.path.take() {
-            if self.is_dir {
-                let _ = std::fs::remove_dir_all(p);
+            let res = if self.is_dir {
+                std::fs::remove_dir_all(&p)
             } else {
-                let _ = std::fs::remove_file(p);
+                std::fs::remove_file(&p)
+            };
+            if let Err(err) = res {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[ext-cli] temp cleanup {} failed: {err}", p.display());
+                }
             }
         }
     }
@@ -180,7 +202,9 @@ pub(crate) fn spawn_stderr_collector(
     tokio::spawn(async move {
         let mut buf = String::new();
         if let Some(mut err_pipe) = stderr {
-            let _ = err_pipe.read_to_string(&mut buf).await;
+            if let Err(err) = err_pipe.read_to_string(&mut buf).await {
+                eprintln!("[ext-cli] stderr drain failed: {err}");
+            }
         }
         buf
     })

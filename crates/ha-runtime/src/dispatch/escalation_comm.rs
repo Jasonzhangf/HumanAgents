@@ -711,7 +711,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ha_operators::fsm::CommSendTargetDisposition::DeliverDirect => to.to_string(),
                 ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
                 | ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo => {
-                    unreachable!("denied before delivery")
+                    return Err("comm.send 投递目标已被跨项目治理规则拒绝".to_string());
                 }
             };
             let title = if auto_fix {

@@ -256,10 +256,12 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         let abort_tx = st.managed_exec_abort_txs.remove(jid);
         st.managed_exec_timeout_txs.remove(jid);
         if let Some(job_mut) = st.managed_exec_jobs.get_mut(jid) {
-            if evaluate_managed_exec_transition(job_mut.status, ManagedExecStatus::Cancelled)
-                .is_ok()
+            if ha_operators::fsm::apply_managed_exec_transition(
+                &mut job_mut.status,
+                ManagedExecStatus::Cancelled,
+            )
+            .is_ok()
             {
-                job_mut.status = ManagedExecStatus::Cancelled;
                 job_mut.finished_at = Some(chrono::Utc::now().to_rfc3339());
                 job_mut.error = Some(reason.to_string());
                 job_mut.delivered = ha_operators::fsm::evaluate_managed_exec_status_policy(

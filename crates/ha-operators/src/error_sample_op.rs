@@ -100,7 +100,7 @@ pub fn save_error_sample(data_root: &Path, mut sample: ErrorSampleRecord) -> Opt
         .unwrap_or("unknown");
     let errors_root = data_root.join("logs").join("errors");
     let day_dir = errors_root.join(date_dir_name);
-    let _ = std::fs::create_dir_all(&day_dir);
+    std::fs::create_dir_all(&day_dir).ok()?;
 
     let file_path: PathBuf = day_dir.join(format!("{}.json", sample.sample_id));
     let pretty = serde_json::to_string_pretty(&sample).ok()?;

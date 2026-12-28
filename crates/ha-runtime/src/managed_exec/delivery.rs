@@ -447,13 +447,12 @@ impl KernelRuntime {
             let mut st = self.write_exec_pool();
             for mut rec in items {
                 if rec.status == ManagedExecStatus::Running {
-                    if let Err(err) = evaluate_managed_exec_transition(
-                        rec.status,
+                    if let Err(err) = ha_operators::fsm::apply_managed_exec_transition(
+                        &mut rec.status,
                         ManagedExecStatus::InterruptedByRestart,
                     ) {
                         eprintln!("[ha-runtime][managed_exec] restart recovery transition failed: {err}");
                     }
-                    rec.status = ManagedExecStatus::InterruptedByRestart;
                     rec.finished_at = Some(now_str.clone());
                     rec.error = Some(
                         "后台托管命令因服务重启中断，子进程已随旧守护进程退出（非业务逻辑故障）。若是只读或幂等命令，请直接重跑并继续验证，勿为此调用 ask.agent 阻塞任务。"

@@ -161,12 +161,14 @@ impl CdpWsClient {
             }
             match opcode {
                 0x8 => {
-                    let _ = self.send_frame(0x8, &[]).await;
+                    if let Err(err) = self.send_frame(0x8, &[]).await {
+                        eprintln!("[chrome-cdp] close ack send failed: {err}");
+                    }
                     return Err("CDP WebSocket closed by peer".into());
                 }
                 0x9 => {
                     // Ping -> Pong
-                    let _ = self.send_frame(0xA, &payload).await;
+                    self.send_frame(0xA, &payload).await?;
                 }
                 0xA => {
                     // Pong -> ignore
@@ -418,11 +420,14 @@ pub async fn chrome_cdp_exec_op(
     if req.op == BrowserOpKind::Close {
         if let Some(tid) = existing_target_id {
             let close_url = format!("http://127.0.0.1:{cdp_port}/json/close/{tid}");
-            let _ = client
+            if let Err(err) = client
                 .get(&close_url)
                 .timeout(Duration::from_secs(5))
                 .send()
-                .await;
+                .await
+            {
+                eprintln!("[chrome-cdp] close target {tid} failed: {err}");
+            }
         }
         return Ok(json!({ "ok": true, "closed": true }));
     }
@@ -431,8 +436,12 @@ pub async fn chrome_cdp_exec_op(
     let (target_id, ws_url) =
         resolve_cdp_page_target(client, cdp_port, existing_target_id, create_if_missing).await?;
     let mut ws = CdpWsClient::connect(&ws_url, timeout_ms.min(10_000)).await?;
-    let _ = ws.call("Page.enable", json!({}), 5_000).await;
-    let _ = ws.call("Runtime.enable", json!({}), 5_000).await;
+    if let Err(err) = ws.call("Page.enable", json!({}), 5_000).await {
+        eprintln!("[chrome-cdp] Page.enable notice: {err}");
+    }
+    if let Err(err) = ws.call("Runtime.enable", json!({}), 5_000).await {
+        eprintln!("[chrome-cdp] Runtime.enable notice: {err}");
+    }
 
     let mut text_out: Option<String> = None;
     let mut shot_out: Option<String> = None;
@@ -722,10 +731,14 @@ pub async fn chrome_cdp_dispatch_input_op(
                 .await?;
         }
         BrowserHumanInputEvent::Back => {
-            let _ = ws.eval_json("history.back()", 5_000).await;
+            if let Err(err) = ws.eval_json("history.back()", 5_000).await {
+                eprintln!("[chrome-cdp] history.back notice: {err}");
+            }
         }
         BrowserHumanInputEvent::Forward => {
-            let _ = ws.eval_json("history.forward()", 5_000).await;
+            if let Err(err) = ws.eval_json("history.forward()", 5_000).await {
+                eprintln!("[chrome-cdp] history.forward notice: {err}");
+            }
         }
         BrowserHumanInputEvent::Reload => {
             ws.call("Page.reload", json!({}), 10_000).await?;

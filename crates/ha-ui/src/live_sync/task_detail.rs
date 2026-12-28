@@ -476,7 +476,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                             .rev()
                             .find(|s| s.kind == "ask_user")
                             .map(|last| {
-                                last.status = "waiting".to_string();
+                                crate::ops::task_fsm_gate_op::set_ui_optimistic_status(&mut last.status, "waiting");
                                 last.title = format!("{heading} · {}", first_line_text(note, 60));
                                 last.detail = note.chars().take(1200).collect();
                                 let ask = last.ask.get_or_insert_with(LiveAskUser::default);
