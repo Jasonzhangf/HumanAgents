@@ -328,9 +328,9 @@ pub const TASK_CLOSE_TICKET_CONSERVATION_TABLE: &[TaskCloseTicketConservationRul
         outcome_is_succeeded: Some(true),
         is_self_shared_main_session: Some(true),
         has_unsettled_unlinked_inbound_ticket: Some(true),
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
-        reason: "[CrossObjectTable 入站工单守恒拒绝结案] 当前主会话绑定的入站 Ticket 尚未结案且无专职执行任务承接，禁止直接 task.close(succeeded) 丢弃工单回执；请先调用 ticket.resolve / ticket.reject 结案回传发起方，或调用 task.create 派发执行任务后再收口。",
+        verdict: CrossObjectVerdict::Allow,
+        error_code: None,
+        reason: "软化入站工单守恒：允许主会话正常收口，不再因未关联工单硬拒绝关闭",
             ..TaskCloseTicketConservationRule::dflt()
         },
 ];

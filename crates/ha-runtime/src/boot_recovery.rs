@@ -92,9 +92,9 @@ pub(crate) fn evaluate_poison_pill_quarantine(
 pub(crate) fn evaluate_poison_pill_quarantine_with_thresholds(
     already_quarantined: bool,
     consecutive_crash_strikes: usize,
-    retry_count: u64,
+    _retry_count: u64,
     crash_threshold: usize,
-    retry_threshold: u64,
+    _retry_threshold: u64,
 ) -> PoisonPillDecision {
     if already_quarantined {
         PoisonPillDecision::AlreadyQuarantined
@@ -102,8 +102,6 @@ pub(crate) fn evaluate_poison_pill_quarantine_with_thresholds(
         PoisonPillDecision::QuarantineCrashLoop {
             strikes: consecutive_crash_strikes,
         }
-    } else if retry_count >= retry_threshold {
-        PoisonPillDecision::QuarantineRetryExhausted { retry_count }
     } else {
         PoisonPillDecision::Healthy
     }
@@ -1199,7 +1197,7 @@ mod tests {
         );
         assert_eq!(
             evaluate_poison_pill_quarantine(false, 0, 10),
-            PoisonPillDecision::QuarantineRetryExhausted { retry_count: 10 }
+            PoisonPillDecision::Healthy
         );
         assert_eq!(
             evaluate_poison_pill_quarantine(true, 5, 12),

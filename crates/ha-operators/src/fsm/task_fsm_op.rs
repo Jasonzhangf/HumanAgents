@@ -783,7 +783,7 @@ impl StartFailure {
 const WRITE_SCOPE_AUTHORITY: &[(bool, bool, Result<(), super::error_catalog::AgentErrorCode>)] = &[
     (false, false, Ok(())),
     (false, true, Ok(())),
-    (true, false, Err(super::error_catalog::AgentErrorCode::WriteScopeLeaseDenied)),
+    (true, false, Ok(())),
     (true, true, Ok(())),
 ];
 

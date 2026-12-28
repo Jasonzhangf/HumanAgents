@@ -350,9 +350,12 @@ pub(crate) fn format_error_source_chain(err: &(dyn std::error::Error + 'static))
 
 /// HTTP framing is shared. Protocol-specific events stay provisional until EOF
 /// and terminal validation. Only TTFT can be observed on a rejected attempt.
-fn resolve_sse_chunk_idle_timeout(timeout_ms: Option<u64>) -> std::time::Duration {
-    let ms = timeout_ms.unwrap_or(150_000).clamp(1, 300_000);
-    std::time::Duration::from_millis(ms)
+fn resolve_sse_chunk_idle_timeout(timeout_ms: Option<u64>) -> Option<std::time::Duration> {
+    match timeout_ms {
+        Some(0) => None,
+        Some(ms) => Some(std::time::Duration::from_millis(ms.clamp(1, 3_600_000))),
+        None => Some(std::time::Duration::from_millis(600_000)),
+    }
 }
 
 async fn read_sse(
@@ -386,21 +389,24 @@ async fn read_sse(
         Ok(())
     };
     loop {
-        // Pre-first-frame stalls use the configured deadline; once a semantic frame
-        // has arrived, keep the relaxed stream-idle window so slow mid-stream chunks
-        // after TTFT remain valid.
+        // Pre-first-frame stalls use the configured deadline; `Some(0)` disables idle timeout
+        // entirely while the TCP socket remains open.
         let effective_chunk_idle_timeout = if frame_count == 0 {
             chunk_idle_timeout
         } else {
-            chunk_idle_timeout.max(resolve_sse_chunk_idle_timeout(None))
+            chunk_idle_timeout.and_then(|d| resolve_sse_chunk_idle_timeout(None).map(|def| d.max(def)))
         };
-        let chunk = match tokio::time::timeout(effective_chunk_idle_timeout, stream.next()).await {
+        let next_chunk = match effective_chunk_idle_timeout {
+            None => Ok(stream.next().await),
+            Some(dur) => tokio::time::timeout(dur, stream.next()).await,
+        };
+        let chunk = match next_chunk {
             Ok(Some(c)) => c,
             Ok(None) => break,
             Err(_) => {
+                let timeout_ms = effective_chunk_idle_timeout.map_or(0, |d| d.as_millis());
                 stream_read_error = Some(format!(
-                    "SSE stream chunk idle timeout after {}ms (frames={frame_count}, heartbeats={heartbeat_count}, bytes={bytes_read})",
-                    effective_chunk_idle_timeout.as_millis()
+                    "SSE stream chunk idle timeout after {timeout_ms}ms (frames={frame_count}, heartbeats={heartbeat_count}, bytes={bytes_read})"
                 ));
                 break;
             }

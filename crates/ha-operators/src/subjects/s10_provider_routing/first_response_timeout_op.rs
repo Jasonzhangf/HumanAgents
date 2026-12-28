@@ -66,8 +66,7 @@ where
     F: Future<Output = ()>,
 {
     tokio::pin!(request);
-    let max_deadline = tokio::time::Instant::now() + timeout.saturating_mul(6);
-    let mut deadline = std::cmp::min(tokio::time::Instant::now() + timeout, max_deadline);
+    let mut deadline = tokio::time::Instant::now() + timeout;
     loop {
         if matches!(*first_response.borrow(), FirstResponseState::Received) {
             request.await;
@@ -87,8 +86,8 @@ where
                     request.await;
                     return false;
                 }
-                // Live keepalive heartbeat received while waiting: reset silence timer up to max_deadline.
-                deadline = std::cmp::min(tokio::time::Instant::now() + timeout, max_deadline);
+                // Live keepalive heartbeat received while waiting: reset silence timer with no hard ceiling.
+                deadline = tokio::time::Instant::now() + timeout;
             }
             _ = &mut request => return false,
             _ = &mut sleep => return true,

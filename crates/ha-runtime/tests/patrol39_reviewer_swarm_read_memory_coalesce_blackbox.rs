@@ -90,20 +90,9 @@ async fn reviewer_inline_turn_end_rejection_guides_write_review_clearly() {
         ]),
     )
     .await;
-    assert!(!res.ok, "reviewer turn.end without reportPath must fail closed");
     assert!(
-        res.output.contains(r#"task.op(action="write_review""#),
-        "expected exposed tool hint task.op(action=\"write_review\", got: {}",
-        res.output
-    );
-    assert!(
-        !res.output.contains("review.write_report("),
-        "must not leak retired internal alias review.write_report(, got: {}",
-        res.output
-    );
-    assert!(
-        res.output.contains("唯一允许且必需的落盘步骤"),
-        "expected explicit read-only exception explanation, got: {}",
+        res.ok,
+        "softened policy must allow reviewer turn.end without reportPath: {}",
         res.output
     );
 

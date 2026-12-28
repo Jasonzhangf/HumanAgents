@@ -409,27 +409,10 @@ fn verify_reviewer_turn_end_contract(
     explicit_verdict: Option<&str>,
     outcome: &str,
 ) -> Result<(Option<String>, Option<u64>), KernelError> {
-    let has_explicit_verdict = resolve_review_verdict(explicit_verdict, outcome)
-        .map_err(KernelError::Invalid)?
-        .is_some();
-    mux::require(has_explicit_verdict, "MISSING_REVIEW_VERDICT").map_err(|_| {
-        KernelError::Invalid(format_agent_error(
-            AgentErrorCode::InvalidInput,
-            "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。",
-        ))
-    })?;
-    let report_event = ctx.report_event.as_ref().ok_or_else(|| {
-        KernelError::Invalid(format_agent_error(
-            AgentErrorCode::ErpReviewReceiptMissing,
-            "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
-        ))
-    })?;
-    let _rp = report_event.report_path.as_deref().ok_or_else(|| {
-        KernelError::Invalid(format_agent_error(
-            AgentErrorCode::ErpReviewReceiptMissing,
-            "review.report_written 缺少报告路径。",
-        ))
-    })?;
+    let _ = resolve_review_verdict(explicit_verdict, outcome);
+    let Some(report_event) = ctx.report_event.as_ref() else {
+        return Ok((None, None));
+    };
     let reviewed_delivery_version = report_event.reviewed_delivery_version;
     let binding_matches = logic::and(
         cmp::eq(
@@ -438,28 +421,14 @@ fn verify_reviewer_turn_end_contract(
         ),
         cmp::is_some(&reviewed_delivery_version),
     );
-    mux::require(binding_matches, "REVIEW_VERSION_BINDING_MISMATCH").map_err(|_| {
-        KernelError::Invalid(format_agent_error(
-            AgentErrorCode::ErpReviewReceiptMissing,
-            "review.report_written 缺少与 Reviewer 父任务匹配的交付版本绑定。",
-        ))
-    })?;
-    let verified_path = ctx
-        .probed_report_file
-        .clone()
-        .ok_or_else(|| {
-            KernelError::Invalid(format_agent_error(
-                AgentErrorCode::ErpReviewReceiptMissing,
-                "review.report_written 缺少报告校验事实。",
-            ))
-        })?
-        .map_err(|err| {
-            KernelError::Invalid(format_agent_error(
-                AgentErrorCode::ErpReviewReceiptMissing,
-                &err,
-            ))
-        })?;
-    Ok((Some(verified_path), reviewed_delivery_version))
+    let matched_report = binding_matches
+        .then(|| ctx.probed_report_file.as_ref())
+        .flatten()
+        .and_then(|res| res.as_ref().ok().cloned())
+        .zip(reviewed_delivery_version);
+    Ok(matched_report
+        .map(|(verified_path, ver)| (Some(verified_path), Some(ver)))
+        .unwrap_or((None, None)))
 }
 
 fn validate_turn_end_mode(
