@@ -823,6 +823,34 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     assert!(implicit_prompt.contains("deliveryStop"));
     assert!(implicit_prompt.contains("downstreams"));
 
+    for (label, prompt) in [
+        ("ceo", &ceo_prompt),
+        ("explicit", &explicit_prompt),
+    ] {
+        for required in [
+            "Extreme Task Ownership",
+            "任务第一责任人",
+            "Multi-Route Exhaustion Iron Law",
+            "Zero Lazy Bounce-Back",
+            "禁怯懦请示与甩锅停机",
+        ] {
+            assert!(
+                prompt.contains(required),
+                "{label} prompt must enforce aggressive task-owner marker `{required}`"
+            );
+        }
+    }
+    for required in [
+        "后台攻坚总指挥",
+        "Accountable Swarm Lead",
+        "Route Exhaustion Before Yielding/Escalating",
+    ] {
+        assert!(
+            implicit_prompt.contains(required),
+            "implicit prompt must enforce aggressive swarm-lead marker `{required}`"
+        );
+    }
+
     // Built-in SKILL.md cold-tool hygiene: no bare direct `task.close` or bare `user.habits_save`.
     for (skill_name, body) in ha_config::builtin_skill_entries() {
         for (line_no, line) in body.lines().enumerate() {

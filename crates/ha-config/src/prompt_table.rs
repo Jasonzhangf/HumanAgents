@@ -88,13 +88,13 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "problem_explicit_ceo",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_explicit_ceo.md",
-        summary: "有界暂态退避重试、毒丸隔离、版本绑定交付裁决、在途引导与动态 DAG 重布线阶梯及两路升级边界",
+        summary: "任务第一责任人铁律、遇阻多路径穷尽、禁甩锅停机、有界重试毒丸隔离与版本绑定交付裁决",
     },
     PromptItemDef {
         id: "problem_implicit",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_implicit.md",
-        summary: "后台 DAG 编排器原地退避重试、毒丸隔离、核验回路熔断与零等待槽位让出",
+        summary: "执行域总负责人遇阻必破、穷尽自治路径后方可上抛、原地重试与毒丸隔离替换推进",
     },
     PromptItemDef {
         id: "problem_leaf",
@@ -207,7 +207,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Top-Level Governance Supervisor (CEO)",
         compiled_filename: "ceo.md",
-        max_compiled_bytes: 14_200,
+        max_compiled_bytes: 15_600,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -231,7 +231,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "explicit",
         title: "Front-Stage Interaction Coordinator",
         compiled_filename: "explicit.md",
-        max_compiled_bytes: 14_200,
+        max_compiled_bytes: 16_800,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -257,7 +257,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 9_600,
+        max_compiled_bytes: 11_400,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,

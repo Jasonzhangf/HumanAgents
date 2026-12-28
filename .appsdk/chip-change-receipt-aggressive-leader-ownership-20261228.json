@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/tmp/wt-leader-aggressive-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0012",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/error_fsm_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "grep -Fq '向用户清晰说明原因与下一步' crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T14:05:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "grep -Fq '按需重新派发或向上汇报' crates/ha-operators/src/fsm/error_fsm_op.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T14:05:10Z"
+  },
+  "whitebox_green": {
+    "cmd": "! grep -Fq '向用户清晰说明原因与下一步' crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs && grep -Fq '你是本任务第一责任人' crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs && grep -Fq '你是任务总负责人' crates/ha-operators/src/fsm/error_fsm_op.rs",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T14:16:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "node scripts/quality-gates.mjs && python3 scripts/tools/chip-netlist.py build --root . --strict --enforce-zero-branch > /dev/null && CHIP_NETLIST_PATH=scripts/tools/chip-netlist.py node scripts/check-chip-docs-drift.mjs",
+    "exit_code": 0,
+    "stdout_tail": "[quality] ok\n[chip-docs-drift] docs/chip-netlist.md and docs/chip-diagrams.md are in sync\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T14:16:10Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T14:16:15Z",
+  "bug_bound_at": "2026-12-28T14:05:00Z",
+  "verified_at": "2026-12-28T14:16:15Z"
+}
