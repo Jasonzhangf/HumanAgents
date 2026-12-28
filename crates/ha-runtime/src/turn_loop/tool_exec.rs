@@ -1603,7 +1603,6 @@ mod code_intel_telemetry_tests {
             turn_file_changes: Vec::new(),
             turn_tool_calls_used: 0,
             turn_tool_trace: Vec::new(),
-            progress: Vec::new(),
             last_failed_tool: None,
             consecutive_tool_failures: 0,
             repeat_tool_chain: ha_operators::fsm::RepeatToolChain::default(),
@@ -1681,14 +1680,9 @@ mod code_intel_telemetry_tests {
         };
         let _outcome = rt
             .execute_turn_tools(
-                &snap.task_id,
-                &snap,
-                &explicit_key,
-                ConsoleAgentRole::Explicit,
-                &repo,
-                &policy,
-                vec![call],
-                &serde_json::json!({}),
+                (&snap.task_id, &snap, &explicit_key, ConsoleAgentRole::Explicit),
+                (&repo, &policy),
+                (vec![call], &serde_json::json!({})),
                 &mut rx,
                 fresh_state(),
             )
