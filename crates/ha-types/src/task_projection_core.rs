@@ -746,9 +746,16 @@ pub fn derive_task_actions(snap: &TaskSnapshot) -> Vec<UiTaskAction> {
     actions.extend(accept_ready.then_some(UiTaskAction::AcceptClose));
     let can_stop = flags.is_live && snap.status != TaskStatus::ReadyForReview;
     actions.extend(can_stop.then_some(UiTaskAction::StopTask));
-    let can_resume = !can_stop
-        && !snap.archived
-        && matches!(snap.status, TaskStatus::Stopped | TaskStatus::Failed);
+    let is_orphaned_block =
+        snap.status == TaskStatus::Blocked && snap.pending_approval.is_none();
+    let is_orphaned_wait = snap.status == TaskStatus::Waiting
+        && snap.pending_approval.is_none()
+        && snap.pending_ask.is_none()
+        && snap.waiting_question.is_none();
+    let can_resume = !snap.archived
+        && ((!can_stop && matches!(snap.status, TaskStatus::Stopped | TaskStatus::Failed))
+            || is_orphaned_block
+            || is_orphaned_wait);
     actions.extend(can_resume.then_some(UiTaskAction::ResumeTask));
     actions
 }

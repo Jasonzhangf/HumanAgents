@@ -411,27 +411,32 @@ impl KernelRuntime {
                     return;
                 }
                 // Successful delivery uses its checkpoint identity. Failures/blocks/stops that
-                // occurred before checkpoint creation use the matching durable Journal sequence.
-                let journal_delivery_id =
-                    ha_operators::fsm::resolve_outcome_delivery_journal_kind(bucket)
-                        .and_then(|kind| {
-                            let entries = self.store.replay(&self.store.journal_path(&snap.task_id));
-                            entries
-                                .iter()
-                                .rev()
-                                .find(|event| event.kind == kind)
-                                .or_else(|| {
-                                    (bucket == ha_operators::fsm::TaskOutcomeStatusBucket::Stopped)
-                                        .then(|| {
-                                            entries
-                                                .iter()
-                                                .rev()
-                                                .find(|event| event.kind == "task.handoff")
-                                        })
-                                        .flatten()
-                                })
-                                .map(|event| format!("{}:{}:{}", snap.task_id, event.kind, event.seq))
-                        });
+                // occurred before checkpoint creation use the matching durable Journal sequence
+                // (`task.failed` or `task.error` for `Failed`, whichever is latest).
+                let delivery_kinds =
+                    ha_operators::fsm::object_coupling_table::resolve_outcome_delivery_journal_kinds(
+                        bucket,
+                    );
+                let journal_delivery_id = (!delivery_kinds.is_empty())
+                    .then(|| {
+                        let entries = self.store.replay(&self.store.journal_path(&snap.task_id));
+                        entries
+                            .iter()
+                            .rev()
+                            .find(|event| delivery_kinds.contains(&event.kind.as_str()))
+                            .or_else(|| {
+                                (bucket == ha_operators::fsm::TaskOutcomeStatusBucket::Stopped)
+                                    .then(|| {
+                                        entries
+                                            .iter()
+                                            .rev()
+                                            .find(|event| event.kind == "task.handoff")
+                                    })
+                                    .flatten()
+                            })
+                            .map(|event| format!("{}:{}:{}", snap.task_id, event.kind, event.seq))
+                    })
+                    .flatten();
                 let delivery_event_id = journal_delivery_id.or_else(|| {
                     snap.checkpoint
                         .as_ref()
@@ -865,10 +870,64 @@ impl KernelRuntime {
                             });
                         (body, ckpt_summary)
                     }
-                    ha_operators::fsm::TaskOutcomeStatusBucket::Failed => (
-                        format!("【任务失败交代】任务「{}」因异常停止：{detail}", snap.title),
-                        Some(detail.chars().take(160).collect()),
-                    ),
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Failed => {
+                        let entries = self.store.replay(&self.store.journal_path(&snap.task_id));
+                        let latest_err = entries
+                            .iter()
+                            .rev()
+                            .find(|e| e.kind == "task.error" || e.kind == "task.failed");
+                        let err_msg = snap
+                            .error
+                            .as_ref()
+                            .map(|e| e.message.trim())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                latest_err
+                                    .and_then(|e| e.data.get("message").and_then(Value::as_str))
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or(detail);
+                        let err_code = snap
+                            .error
+                            .as_ref()
+                            .map(|e| e.code.as_str())
+                            .or_else(|| {
+                                latest_err.and_then(|e| e.data.get("code").and_then(Value::as_str))
+                            });
+                        let err_provider = latest_err
+                            .and_then(|e| e.data.get("providerId").and_then(Value::as_str));
+                        let err_model =
+                            latest_err.and_then(|e| e.data.get("model").and_then(Value::as_str));
+                        let retryable = snap.error.as_ref().is_some_and(|e| e.retryable);
+                        let recovery_class = snap
+                            .error
+                            .as_ref()
+                            .and_then(|e| e.recovery_class)
+                            .or_else(|| {
+                                latest_err
+                                    .and_then(|e| e.data.get("recoveryClass"))
+                                    .and_then(ha_types::parse_error_recovery_class)
+                            })
+                            .unwrap_or_else(|| {
+                                ha_operators::fsm::error_fsm_op::classify_error_recovery_class(
+                                    err_code.unwrap_or(""),
+                                    err_msg,
+                                    retryable,
+                                )
+                            });
+                        (
+                            ha_operators::fsm::error_fsm_op::format_user_facing_failure_notice(
+                                &snap.title,
+                                err_msg,
+                                err_code,
+                                err_provider,
+                                err_model,
+                                recovery_class,
+                            ),
+                            Some(err_msg.chars().take(160).collect()),
+                        )
+                    }
                     ha_operators::fsm::TaskOutcomeStatusBucket::Blocked => (
                         format!("【任务受阻交代】任务「{}」当前受阻：{detail}", snap.title),
                         Some(detail.chars().take(160).collect()),

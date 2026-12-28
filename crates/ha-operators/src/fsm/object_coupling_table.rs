@@ -849,26 +849,38 @@ table_rule! {
     pub struct OutcomeDeliveryJournalKindRule {
         pub bucket: TaskOutcomeStatusBucket = TaskOutcomeStatusBucket::Live,
         pub journal_kind: Option<&'static str>,
+        pub journal_kinds: &'static [&'static str] = &[],
     }
 }
 
 // @table:decisions object=OutcomeDeliveryJournalKind module=cross_object_lifecycle
 pub const OUTCOME_DELIVERY_JOURNAL_KIND_TABLE: &[OutcomeDeliveryJournalKindRule] = &[
-    OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Failed, journal_kind: Some("task.failed"),
-            ..OutcomeDeliveryJournalKindRule::dflt()
-        },
-    OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Blocked, journal_kind: Some("task.blocked"),
-            ..OutcomeDeliveryJournalKindRule::dflt()
-        },
-    OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Stopped, journal_kind: Some("task.stopped"),
-            ..OutcomeDeliveryJournalKindRule::dflt()
-        },
-    OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::SucceededOrClosed,
-            ..OutcomeDeliveryJournalKindRule::dflt()
-        },
-    OutcomeDeliveryJournalKindRule { bucket: TaskOutcomeStatusBucket::Live,
-            ..OutcomeDeliveryJournalKindRule::dflt()
-        },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Failed,
+        journal_kind: Some("task.failed"),
+        journal_kinds: &["task.failed", "task.error"],
+        ..OutcomeDeliveryJournalKindRule::dflt()
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Blocked,
+        journal_kind: Some("task.blocked"),
+        journal_kinds: &["task.blocked"],
+        ..OutcomeDeliveryJournalKindRule::dflt()
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Stopped,
+        journal_kind: Some("task.stopped"),
+        journal_kinds: &["task.stopped"],
+        ..OutcomeDeliveryJournalKindRule::dflt()
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::SucceededOrClosed,
+        ..OutcomeDeliveryJournalKindRule::dflt()
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Live,
+        ..OutcomeDeliveryJournalKindRule::dflt()
+    },
 ];
 
 pub fn resolve_outcome_delivery_journal_kind(
@@ -880,6 +892,18 @@ pub fn resolve_outcome_delivery_journal_kind(
     .ok()
     .flatten()
     .and_then(|r| r.journal_kind)
+}
+
+pub fn resolve_outcome_delivery_journal_kinds(
+    bucket: TaskOutcomeStatusBucket,
+) -> &'static [&'static str] {
+    appsdk_table_engine::find_rule(OUTCOME_DELIVERY_JOURNAL_KIND_TABLE, |r| {
+        r.bucket == bucket
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.journal_kinds)
+    .unwrap_or(&[])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

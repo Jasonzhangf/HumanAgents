@@ -652,12 +652,17 @@ impl KernelRuntime {
                 raw_response_tail: Vec::new(),
             },
         );
+        let recovery_class =
+            ha_operators::fsm::error_fsm_op::classify_error_recovery_class(code, err_summary, false);
         let mut m = BTreeMap::new();
         m.insert("code".into(), Value::String(code.to_string()));
         m.insert("message".into(), Value::String(err_summary.to_string()));
         m.insert("providerId".into(), Value::String(provider_label.to_string()));
         m.insert("model".into(), Value::String(model.to_string()));
         m.insert("retryable".into(), Value::Bool(false));
+        if let Ok(rc_val) = serde_json::to_value(recovery_class) {
+            m.insert("recoveryClass".into(), rc_val);
+        }
         if let Some(ref sp) = sample_path {
             m.insert("errorSamplePath".into(), Value::String(sp.clone()));
         }
@@ -669,6 +674,18 @@ impl KernelRuntime {
                 "[ha-runtime][provider] failed to append task.error for {task_id}: {err}"
             );
         }
+        self.broadcast_update(
+            "task.error",
+            json!({
+                "taskId": task_id,
+                "code": code,
+                "message": err_summary,
+                "providerId": provider_label,
+                "model": model,
+                "recoveryClass": recovery_class,
+                "retryable": false,
+            }),
+        );
         self.record_task_error_backoff(task_id);
 
         let parent_is_live = snap
@@ -835,8 +852,6 @@ impl KernelRuntime {
             }
         }
 
-        // Provider failures stay strictly in error logs (`~/.humanagent/logs/errors/`),
-        // control-plane `task.error`, and dispatch log — NEVER appended to chat history.
         self.record_dispatch_event(
             task_id,
             snap.parent_task_id.as_deref(),
@@ -851,6 +866,25 @@ impl KernelRuntime {
             Some(err_summary),
         );
         self.return_failed_turn(task_id, holder, err_summary);
+        // Surface terminal provider/network failures directly to user-facing top-level sessions
+        // using conclusion-chat dedupe so `finalize_turn` never double-posts the same failure.
+        if ha_types::is_user_facing_agent_key(holder) && snap.parent_task_id.is_none() {
+            let notice = ha_operators::fsm::error_fsm_op::format_user_facing_failure_notice(
+                &snap.title,
+                err_summary,
+                Some(code),
+                Some(provider_label),
+                Some(model),
+                recovery_class,
+            );
+            let auth_snap = self
+                .store
+                .rebuild_task_snapshot(task_id)
+                .unwrap_or_else(|| snap.clone());
+            let summary_short: String = err_summary.chars().take(160).collect();
+            let meta = self.build_task_conclusion_meta(&auth_snap, "failed", Some(&summary_short));
+            self.append_task_conclusion_chat_with_meta(&notice, holder, task_id, Some(&meta));
+        }
     }
 
 }

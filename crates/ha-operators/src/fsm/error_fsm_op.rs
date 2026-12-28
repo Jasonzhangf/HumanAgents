@@ -10,7 +10,7 @@
 
 use super::table_engine::{declare_ontology_transitions, ontology_enabled_operations, TransitionRule};
 use super::EnabledOp;
-use ha_types::ConsoleAgentRole;
+use ha_types::{ConsoleAgentRole, ErrorRecoveryClass};
 use pipeline_runtime::operators::lut;
 use serde::{Deserialize, Serialize};
 
@@ -220,6 +220,235 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
             .expect("ERROR_FAMILY_TABLE must contain a default row");
             family.1
         })
+}
+
+/// Pure table-driven error recovery classification rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorRecoveryMatch {
+    CodeExact(&'static str),
+    CodeContains(&'static str),
+    MsgContains(&'static str),
+    MsgWord(&'static str),
+    ErrorKindIs(ErrorKind),
+    IsRetryable,
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorRecoveryClassRule {
+    pub matcher: ErrorRecoveryMatch,
+    pub recovery_class: ErrorRecoveryClass,
+}
+
+// @table:decisions object=ErrorRecoveryClass module=error_fsm_op
+pub const ERROR_RECOVERY_CLASS_TABLE: &[ErrorRecoveryClassRule] = &[
+    // 1. User decision required (precedes generic auth/provider rules)
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("approval_rejected"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("approval.rejected"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("permission_required"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("permission_denied"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("missing_credential"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("missing credential"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("approval rejected"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("permission required"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("审批被明确拒绝"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("缺少凭据"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("需要权限"), recovery_class: ErrorRecoveryClass::RequiresUserDecision },
+    // 2. Terminal logic / safety breakers
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("anti_spin"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("anti-spin"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("circuit_breaker"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("poison_pill"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("quarantined"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("invalid_contract"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("missing_exit_contract"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeContains("checkpoint.write_failed"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("anti-spin"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("anti_spin"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("circuit breaker"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("poison pill"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("invalid contract"), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::Aborted), recovery_class: ErrorRecoveryClass::TerminalLogic },
+    // 3. Provider non-retryable / auth / quota / model unavailable -> switch provider
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("agy.non_retryable"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.resolve_failed"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.design_pinned_unavailable"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.policy_error"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.invalid_url"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.encode"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.401"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.402"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.403"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("provider.404"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::NonRetryableConfig), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("non-retryable"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("non_retryable"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("insufficient_quota"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("quota"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("billing"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("model unavailable"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("model_not_found"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("model not found"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("unauthorized"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("invalid api key"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("authentication"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("auth failed"), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::Client4xx), recovery_class: ErrorRecoveryClass::RecoverableWithProviderSwitch },
+    // 4. Transient infra / network / timeout / stream EOF / 5xx / 429 / restart / conn refused
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("upstream_empty_response"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("agy.transient"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::CodeExact("agy.exec_failed"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::Network), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::HeaderTimeout), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::StreamIdleTimeout), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::StreamDecode), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::RateLimited), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::ErrorKindIs(ErrorKind::Upstream5xx), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("connection refused"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("connection reset"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("broken pipe"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("unexpected eof"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("stream eof"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgWord("eof"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("timed out"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("timeout"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("network"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("restart"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgContains("rate limit"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgWord("429"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgWord("500"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgWord("502"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgWord("503"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::MsgWord("504"), recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    // 5. Fallback by retryable flag, then conservative TerminalLogic
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::IsRetryable, recovery_class: ErrorRecoveryClass::RecoverableInfra },
+    ErrorRecoveryClassRule { matcher: ErrorRecoveryMatch::Any, recovery_class: ErrorRecoveryClass::TerminalLogic },
+];
+
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token == needle)
+}
+
+fn recovery_rule_matches(
+    matcher: ErrorRecoveryMatch,
+    code: &str,
+    msg: &str,
+    kind: ErrorKind,
+    retryable: bool,
+) -> bool {
+    match matcher {
+        ErrorRecoveryMatch::CodeExact(expected) => code == expected,
+        ErrorRecoveryMatch::CodeContains(part) => code.contains(part),
+        ErrorRecoveryMatch::MsgContains(part) => msg.contains(part),
+        ErrorRecoveryMatch::MsgWord(word) => contains_ascii_word(msg, word),
+        ErrorRecoveryMatch::ErrorKindIs(expected) => kind == expected,
+        ErrorRecoveryMatch::IsRetryable => retryable,
+        ErrorRecoveryMatch::Any => true,
+    }
+}
+
+/// Pure table-driven classifier mapping `(code, message, retryable)` to structured `ErrorRecoveryClass`.
+pub fn classify_error_recovery_class(
+    code: &str,
+    message: &str,
+    retryable: bool,
+) -> ErrorRecoveryClass {
+    let kind = classify_error_kind(code, message);
+    let norm_code = code.trim().to_ascii_lowercase();
+    let norm_msg = message.trim().to_ascii_lowercase();
+    appsdk_table_engine::decide(
+        ERROR_RECOVERY_CLASS_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |rule| recovery_rule_matches(rule.matcher, &norm_code, &norm_msg, kind, retryable),
+        |rule| Ok(*rule),
+    )
+    .expect("ERROR_RECOVERY_CLASS_TABLE must be valid")
+    .into_iter()
+    .next()
+    .expect("ERROR_RECOVERY_CLASS_TABLE must contain a default row")
+    .recovery_class
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorRecoveryPresentation {
+    pub label_zh: &'static str,
+    pub instruction_zh: &'static str,
+}
+
+// @table:protocols object=ErrorRecoveryPresentation module=error_fsm_op
+pub const ERROR_RECOVERY_PRESENTATION_TABLE: &[(ErrorRecoveryClass, ErrorRecoveryPresentation)] = &[
+    (
+        ErrorRecoveryClass::RecoverableInfra,
+        ErrorRecoveryPresentation {
+            label_zh: "基础设施可重试",
+            instruction_zh: "可点击「恢复继续」或发送「继续」从断点续跑，若持续失败可切换模型重试。",
+        },
+    ),
+    (
+        ErrorRecoveryClass::RecoverableWithProviderSwitch,
+        ErrorRecoveryPresentation {
+            label_zh: "需切换模型/供应商重试",
+            instruction_zh: "请切换其他可用 Provider 或模型后，点击「恢复继续」或发送「继续」重试。",
+        },
+    ),
+    (
+        ErrorRecoveryClass::RequiresUserDecision,
+        ErrorRecoveryPresentation {
+            label_zh: "需用户决策",
+            instruction_zh: "请先补齐凭据或处理审批/权限决策，再点击「恢复继续」或发送「继续」。",
+        },
+    ),
+    (
+        ErrorRecoveryClass::TerminalLogic,
+        ErrorRecoveryPresentation {
+            label_zh: "终态逻辑终止",
+            instruction_zh: "请检查错误原因与任务契约，调整指令后再点击「恢复继续」或重新发起。",
+        },
+    ),
+];
+
+pub fn lookup_error_recovery_presentation(
+    recovery_class: ErrorRecoveryClass,
+) -> ErrorRecoveryPresentation {
+    lut::lookup_value(ERROR_RECOVERY_PRESENTATION_TABLE, &recovery_class)
+        .expect("unique ERROR_RECOVERY_PRESENTATION_TABLE")
+        .expect("exhaustive ERROR_RECOVERY_PRESENTATION_TABLE")
+}
+
+/// Shared structured failure notice formatter used by both `provider_router` and `finalize`
+/// so user-facing sessions receive one consistent, deduplicated failure accounting message.
+pub fn format_user_facing_failure_notice(
+    task_title: &str,
+    err_summary: &str,
+    code: Option<&str>,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    recovery_class: ErrorRecoveryClass,
+) -> String {
+    let pres = lookup_error_recovery_presentation(recovery_class);
+    let mut lines = vec![format!(
+        "【任务失败交代】任务「{task_title}」因异常停止：{err_summary}"
+    )];
+    if let Some(c) = code.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("- 错误码：{c}"));
+    }
+    let clean_provider = provider_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_model = model.map(str::trim).filter(|s| !s.is_empty());
+    match (clean_provider, clean_model) {
+        (Some(p), Some(m)) => lines.push(format!("- 模型 / Provider：{p} / {m}")),
+        (Some(p), None) => lines.push(format!("- Provider：{p}")),
+        (None, Some(m)) => lines.push(format!("- 模型：{m}")),
+        (None, None) => {}
+    }
+    lines.push(format!(
+        "- 恢复分类：{}（{}）",
+        pres.label_zh,
+        recovery_class.as_str()
+    ));
+    lines.push(format!("- 恢复建议：{}", pres.instruction_zh));
+    lines.join("\n")
 }
 
 /// Single authoritative predicate determining whether an error `(code, message)` is a
