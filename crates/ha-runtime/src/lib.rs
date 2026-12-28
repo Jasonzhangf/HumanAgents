@@ -138,6 +138,8 @@ pub struct LiveTurnContext {
     pub(crate) inbox: Option<inbox::InboxNotices>,
     pub holder: String,
     pub role: ConsoleAgentRole,
+    #[serde(default)]
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub workspace_cwd: Option<String>,
     pub checkpoint_count: usize,
     pub seen_journal_len: usize,
@@ -159,6 +161,7 @@ impl LiveTurnContext {
             inbox: None,
             holder: holder.to_string(),
             role: ConsoleAgentRole::Explicit,
+            interactive_mode: None,
             workspace_cwd: None,
             checkpoint_count,
             seen_journal_len: 1,
@@ -434,6 +437,7 @@ pub struct KernelRuntime {
     pub(crate) patrol_jobs_started: std::sync::atomic::AtomicBool,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) provider_recovery_notify: Arc<tokio::sync::Notify>,
+    pub(crate) last_healthy_recovery_notify_ms: std::sync::atomic::AtomicU64,
     pub(crate) prefix_warmup_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
 }
@@ -709,6 +713,7 @@ impl KernelRuntime {
             patrol_jobs_started: std::sync::atomic::AtomicBool::new(false),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             provider_recovery_notify: Arc::new(tokio::sync::Notify::new()),
+            last_healthy_recovery_notify_ms: std::sync::atomic::AtomicU64::new(0),
             prefix_warmup_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
         });

@@ -1193,6 +1193,13 @@ impl KernelRuntime {
                     sections.push(rendered);
                 }
             }
+            if let Some(charter_block) = self.build_charter_governance_prompt(
+                role,
+                pid,
+                chrono::Utc::now().timestamp_millis(),
+            ) {
+                sections.push(charter_block);
+            }
             return sections.join("\n\n");
         }
 
@@ -1219,6 +1226,13 @@ impl KernelRuntime {
                     break;
                 }
             }
+        }
+        if let Some(charter_block) = self.build_charter_governance_prompt(
+            role,
+            Some(pid),
+            chrono::Utc::now().timestamp_millis(),
+        ) {
+            sections.push(charter_block);
         }
         sections.join("\n\n")
     }

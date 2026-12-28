@@ -1552,9 +1552,7 @@ impl KernelRuntime {
                 if it.task_id.is_some() {
                     task_id = it.task_id.clone();
                 }
-                if it.interactive_mode.is_some() {
-                    interactive_mode = it.interactive_mode;
-                }
+                interactive_mode = it.interactive_mode;
                 merged_mcp.extend(it.selected_mcp_servers.iter().cloned());
             }
             let now = chrono::Utc::now().to_rfc3339();

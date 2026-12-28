@@ -1031,6 +1031,7 @@ impl KernelRuntime {
                 inbox: ctx.inbox,
                 holder: ctx.holder,
                 role: ctx.role,
+                interactive_mode: ctx.interactive_mode,
                 workspace_cwd: ctx.workspace_cwd,
                 checkpoint_count: ctx.checkpoint_count,
                 seen_journal_len: ctx.seen_journal_len,

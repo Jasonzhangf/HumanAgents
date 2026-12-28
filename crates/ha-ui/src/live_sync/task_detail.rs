@@ -560,9 +560,8 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
         live_steps.retain(|s| s.status != "transient_error");
     });
     let active_running_title = live_steps
-        .iter()
-        .rev()
-        .find(|s| s.status == "transient_error")
+        .last()
+        .filter(|s| s.status == "transient_error")
         .or_else(|| live_steps.iter().rev().find(|s| s.status == "running"))
         .map(|s| s.title.clone());
     let progress_note = str_or(snap_val, "progressNote", "progress_note")

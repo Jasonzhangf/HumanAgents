@@ -201,6 +201,8 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     // Context, checkpoints, inbox, workspace, policy & memory (14)
     kt_op("scope.status", "Workspace", None, "readonly_query", sync_tool!(context_memory::op_scope_status)),
     kt_op("policy.manage", "RuntimeGovernanceState", None, "explicit_or_ceo_policy", sync_tool!(context_memory::op_policy_manage)),
+    kt_op("charter.read", "Workspace", None, "readonly_query", sync_tool!(context_memory::op_charter_read)),
+    kt_op("charter.update", "Workspace", None, "dual_authority_charter_guard", sync_tool!(context_memory::op_charter_update)),
     kt_op("inbox.list", "InboxItem", None, "readonly_query", sync_tool!(context_memory::op_inbox_list)),
     kt_op("inbox.read", "InboxItem", None, "readonly_query", sync_tool!(context_memory::op_inbox_list)),
     kt_op("inbox.claim", "InboxItem", None, "inbox_fsm_claim", sync_tool!(context_memory::op_inbox_claim)),

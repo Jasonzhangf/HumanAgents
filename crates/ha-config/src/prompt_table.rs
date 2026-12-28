@@ -479,6 +479,11 @@ pub const STANDALONE_PROMPT_TABLE: &[StandalonePromptSpec] = &[
         rel_path: "prompts/android_local_workspace.md",
         max_bytes: 2_800,
     },
+    StandalonePromptSpec {
+        id: "base_charter",
+        rel_path: "prompts/base_charter.md",
+        max_bytes: 2_400,
+    },
 ];
 
 /// Pure table lookup returning the role-scoped `routed_skills` list declared in

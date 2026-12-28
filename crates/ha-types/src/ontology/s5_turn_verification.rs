@@ -181,6 +181,8 @@ pub struct CachedLiveTurnContext {
     pub inbox: Option<InboxNotices>,
     pub holder: String,
     pub role: ConsoleAgentRole,
+    #[serde(default)]
+    pub interactive_mode: Option<crate::InteractiveMode>,
     pub workspace_cwd: Option<String>,
     pub checkpoint_count: usize,
     pub seen_journal_len: usize,
